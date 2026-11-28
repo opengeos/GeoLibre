@@ -98,9 +98,10 @@ const CONTROL_OWNED_METADATA = [
 /**
  * The record the drape's hidden map syncs for `layer`: the layer itself, or,
  * for a {@link DRAPE_AS_VECTOR_TILES} row, a copy without the control-owned
- * markers so the 2D sync builds its fill, line and circle layers from the
- * record's style. Records are memoised so an unchanged layer keeps its
- * identity across syncs, which the hidden map's diff relies on.
+ * markers and with extrusion off, so the 2D sync builds its flat fill, line
+ * and circle layers from the record's style. Records are memoised so an
+ * unchanged layer keeps its identity across syncs, which the hidden map's diff
+ * relies on.
  */
 export function drapeRecord(layer: GeoLibreLayer): GeoLibreLayer {
   if (layer.type !== "vector-tiles" || layer.metadata?.[DRAPE_AS_VECTOR_TILES] !== true)
@@ -110,7 +111,12 @@ export function drapeRecord(layer: GeoLibreLayer): GeoLibreLayer {
     const metadata = { ...layer.metadata };
     for (const key of CONTROL_OWNED_METADATA) delete metadata[key];
     delete metadata[DRAPE_AS_VECTOR_TILES];
-    record = { ...layer, metadata };
+    // The drape is flat: a saved 3D row would otherwise swap its fill, line
+    // and circle layers for a fill-extrusion the drape cannot show.
+    const style = layer.style?.extrusionEnabled
+      ? { ...layer.style, extrusionEnabled: false }
+      : layer.style;
+    record = { ...layer, metadata, style };
     drapeRecords.set(layer, record);
   }
   return record;

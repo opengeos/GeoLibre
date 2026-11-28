@@ -251,6 +251,19 @@ describe("drapeRecord", () => {
     assert.equal(drapeRecord(layer), record, "an unchanged row keeps its draped identity");
   });
 
+  it("drapes a flagged row with 3D extrusion on as flat, leaving the store row untouched", () => {
+    const layer = overture();
+    layer.style = { ...layer.style, extrusionEnabled: true };
+    const record = drapeRecord(layer);
+    assert.equal(record.style.extrusionEnabled, false);
+    assert.equal(
+      record.style.fillColor,
+      layer.style.fillColor,
+      "the rest of the style carries over",
+    );
+    assert.equal(layer.style.extrusionEnabled, true, "the store row keeps its 3D setting");
+  });
+
   it("leaves unflagged rows, and non vector tile kinds, alone", () => {
     const plain = vectorTiles();
     assert.equal(drapeRecord(plain), plain);
