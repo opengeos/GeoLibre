@@ -369,6 +369,9 @@ export function applyGeoJsonExtrusion(
   // Parsed once: a full 3D-buildings layer would otherwise re-parse the
   // same CSS string per polygon. withAlpha() below returns a fresh Color.
   const baseColor = Cesium.Color.fromCssColorString(extColorStr);
+  // Expression colours parsed once per distinct value in this pass: a
+  // classified building layer resolves thousands of features to a few colours.
+  const parsedColors = new Map<string, Color | undefined>();
   let changed = false;
   for (const entity of dataSource.entities.values) {
     if (!entity.polygon) continue;
@@ -406,6 +409,7 @@ export function applyGeoJsonExtrusion(
       feat,
       colorEvaluator,
       zoom,
+      parsedColors,
     );
     const fullColorKey = `${colorKey}|${extOpacity}`;
 
@@ -418,8 +422,6 @@ export function applyGeoJsonExtrusion(
     ) {
       continue;
     }
-    appliedExtrusions.set(entity, { extrudedHeight, base, colorKey: fullColorKey });
-    changed = true;
 
     entity.polygon.extrudedHeight = makeProp(extrudedHeight) as never;
     if (perPosition) {
@@ -434,6 +436,10 @@ export function applyGeoJsonExtrusion(
     if (!previous || previous.colorKey !== fullColorKey) {
       entity.polygon.material = makeMat(resolvedColor.withAlpha(extOpacity)) as never;
     }
+    // Recorded only once every write landed, so a throw part-way leaves the
+    // entity to be retried rather than skipped as up to date.
+    appliedExtrusions.set(entity, { extrudedHeight, base, colorKey: fullColorKey });
+    changed = true;
   }
   return changed;
 }
@@ -509,6 +515,7 @@ function extrusionFeatureColor(
   feat: Feature | null,
   colorEvaluator: ExtrusionEvaluator | undefined,
   zoom: number,
+  parsedColors: Map<string, Color | undefined>,
 ): { color: Color; key: string } {
   if (feat && colorEvaluator) {
     try {
@@ -519,7 +526,12 @@ function extrusionFeatureColor(
           : colVal && typeof (colVal as { toString?: () => string }).toString === "function"
             ? (colVal as { toString: () => string }).toString()
             : null;
-      if (css) return { color: Cesium.Color.fromCssColorString(css), key: css };
+      if (css) {
+        if (!parsedColors.has(css)) parsedColors.set(css, Cesium.Color.fromCssColorString(css));
+        // fromCssColorString returns undefined for a string it cannot parse.
+        const color = parsedColors.get(css);
+        if (color) return { color, key: css };
+      }
     } catch {
       // fallback to the base colour
     }

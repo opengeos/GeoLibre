@@ -570,7 +570,9 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
           // A zoom-dependent height, base or colour is evaluated at the
           // camera's zoom now and re-run when the camera settles (#3346).
           entry.zoomExtrusion = extrusionIsZoomDependent(style);
-          entry.extrusionFeatures = sourceGeoJson.features;
+          // Only a zoom re-run reads them back; a Z or elevated layer's copy is
+          // a full transformed collection, so don't keep it alive otherwise.
+          entry.extrusionFeatures = entry.zoomExtrusion ? sourceGeoJson.features : undefined;
           entry.extrusionZoom = entry.zoomExtrusion ? this.cameraZoomExact() : 0;
           applyGeoJsonExtrusion(
             Cesium,
