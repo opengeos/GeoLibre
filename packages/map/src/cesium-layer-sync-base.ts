@@ -126,11 +126,14 @@ export class CesiumLayerSyncBase {
   /**
    * The camera's fractional MapLibre zoom, as `fill-extrusion-*` expressions
    * evaluate on the 2D map (an interpolation between stops is continuous).
+   * Rounded to 0.01: the globe derives zoom from the camera height, so a pan
+   * nudges it by tiny amounts that would otherwise re-run zoom passes for no
+   * visible change.
    */
   protected cameraZoomExact(): number {
     try {
       const zoom = this.readZoom();
-      return Number.isFinite(zoom) ? zoom : 0;
+      return Number.isFinite(zoom) ? Math.round(zoom * 100) / 100 : 0;
     } catch {
       return 0;
     }
