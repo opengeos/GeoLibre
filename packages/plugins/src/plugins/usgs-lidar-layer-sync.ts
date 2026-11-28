@@ -79,6 +79,17 @@ export function createUsgsLidarLayer(itemId: string, info: LoadedItemInfo): GeoL
   };
 }
 
+/** Options for {@link bindUsgsLidarLayerSync}. */
+export interface UsgsLidarLayerSyncOptions {
+  /**
+   * The store rows are what draws the clouds (the Cesium globe decodes each
+   * row's COPC/EPT URL itself), so the control's own level-of-detail streaming,
+   * which feeds a deck.gl overlay with no map to draw on, is paused once a
+   * cloud has loaded instead of downloading every node a second time.
+   */
+  storeRowsDraw?: boolean;
+}
+
 /**
  * Mirror the USGS LiDAR control's loaded point clouds into the store so they
  * show in the Layers panel, and keep the two in step: loading or unloading a
@@ -87,15 +98,18 @@ export function createUsgsLidarLayer(itemId: string, info: LoadedItemInfo): GeoL
  *
  * @param control - The mounted USGS LiDAR control.
  * @param adapter - The layer adapter built on that control.
+ * @param options - See {@link UsgsLidarLayerSyncOptions}.
  * @returns A dispose function that stops syncing and removes the rows.
  */
 export function bindUsgsLidarLayerSync(
   control: UsgsLidarControl,
   adapter: UsgsLidarLayerAdapter,
+  options: UsgsLidarLayerSyncOptions = {},
 ): () => void {
   const addRow = (itemId: string) => {
     const info = control.getState().loadedItems.get(itemId);
     if (!info) return;
+    if (options.storeRowsDraw) control.getLidarControl()?.pauseStreaming(info.id);
     const store = useAppStore.getState();
     if (store.layers.some((layer) => layer.id === usgsLidarLayerId(itemId))) return;
     store.addLayer(createUsgsLidarLayer(itemId, info));

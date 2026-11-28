@@ -26,6 +26,7 @@ import { maplibreSatelliteEmbeddingsPlugin } from "../packages/plugins/src/plugi
 import { maplibreVantorPlugin } from "../packages/plugins/src/plugins/maplibre-vantor";
 import { maplibreEarthaccessPlugin } from "../packages/plugins/src/plugins/maplibre-earthaccess";
 import { maplibreUsgsDemPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-dem";
+import { maplibreUsgsLidarPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-lidar";
 import { maplibreUsgsNldiPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-nldi";
 import { cartoLightPlugin } from "../packages/plugins/src/plugins/carto-light";
 import {
@@ -158,6 +159,12 @@ describe("Tier 1 built-in plugin engine support audit", () => {
   // its hover popup goes through `createMapPopup`.
   it("declares every engine on USGS NLDI", () => {
     assert.deepEqual(maplibreUsgsNldiPlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
+  });
+
+  // USGS LiDAR's clouds are store `lidar` rows the globe decodes from their
+  // COPC/EPT URLs; its deck.gl overlay stays on the 2D engines.
+  it("declares the globe on USGS LiDAR", () => {
+    assert.deepEqual(maplibreUsgsLidarPlugin.engines, ["maplibre", "mapbox", "cesium"]);
   });
 
   it("defaults MapLibre-only plugins without explicit engines to maplibre", () => {

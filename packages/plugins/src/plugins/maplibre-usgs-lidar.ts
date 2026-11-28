@@ -117,6 +117,19 @@ const USGS_LIDAR_OPTIONS = {
   },
 } satisfies UsgsLidarControlOptions;
 
+/**
+ * Whether the plugin runs on the Cesium globe, where the deck.gl overlay the
+ * control renders through has no map to attach to and the store rows are drawn
+ * by the globe's own point-cloud renderer instead.
+ *
+ * @param app - The host app API.
+ * @returns True on the globe.
+ */
+function onGlobe(app: GeoLibreAppAPI): boolean {
+  // eslint-disable-next-line local/no-renderer-kind-checks -- picks the engine's own point-cloud path
+  return app.getMapRenderer?.() === "cesium";
+}
+
 let usgsLidarControl: UsgsLidarControl | null = null;
 let stopLayerSync: (() => void) | null = null;
 let unregisterPanel: (() => void) | null = null;
@@ -132,7 +145,10 @@ export const maplibreUsgsLidarPlugin: GeoLibrePlugin = {
 
   // The point clouds stream through a deck.gl overlay (`lidar-url` layers are
   // plugin-owned on Mapbox) and the 3DEP coverage index is a raster tile
-  // layer the engine adopts under its native ids.
+  // layer the engine adopts under its native ids. On the Cesium globe the
+  // control runs on the host's facade map: its search footprints become
+  // ground-clamped entities, and each loaded cloud's store row (a COPC or EPT
+  // URL) is decoded and drawn by the globe's own point-cloud renderer.
 
   activate: (app: GeoLibreAppAPI) => {
     if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel) return false;
@@ -141,7 +157,9 @@ export const maplibreUsgsLidarPlugin: GeoLibrePlugin = {
     // Apply the side effects up front: the plugin manager marks the plugin
     // active as soon as activate returns, so deactivate is always reachable to
     // undo them, and the control below loads asynchronously.
-    forceMercatorProjection();
+    // The globe draws the clouds itself (see bindUsgsLidarLayerSync), and
+    // Mercator there would morph it into its 2D scene mode.
+    if (!onGlobe(app)) forceMercatorProjection();
     addDepIndexLayer();
 
     unregisterPanel = app.registerRightPanel({
@@ -166,7 +184,11 @@ export const maplibreUsgsLidarPlugin: GeoLibrePlugin = {
             usgsLidarControl = control;
             unmount = mounted;
             // List each loaded point cloud in the Layers panel.
-            stopLayerSync = bindUsgsLidarLayerSync(control, new UsgsLidarLayerAdapter(control));
+            // On the globe the rows are what draws: it decodes each row's
+            // COPC/EPT URL as a point cloud of its own.
+            stopLayerSync = bindUsgsLidarLayerSync(control, new UsgsLidarLayerAdapter(control), {
+              storeRowsDraw: onGlobe(app),
+            });
             control.expand();
           })
           .catch((error: unknown) => {

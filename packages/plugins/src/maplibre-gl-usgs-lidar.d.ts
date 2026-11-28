@@ -12,7 +12,7 @@ declare module "maplibre-gl-usgs-lidar" {
   // as `Partial<LidarControlOptions>` from `maplibre-gl-lidar`, so that package
   // must stay a direct dependency of @geolibre/plugins for this shim (the only
   // remaining consumer after the old LiDAR viewer was removed) to resolve.
-  import type { LidarControlOptions, PointCloudInfo } from "maplibre-gl-lidar";
+  import type { LidarControl, LidarControlOptions, PointCloudInfo } from "maplibre-gl-lidar";
 
   /** A point cloud the control has loaded, named after its USGS item. */
   export interface LoadedItemInfo extends PointCloudInfo {
@@ -78,5 +78,7 @@ declare module "maplibre-gl-usgs-lidar" {
     getState(): UsgsLidarState;
     /** Unloads one loaded item's point cloud. */
     unloadItem(itemId: string): void;
+    /** The internal LidarControl that loads and renders the point clouds. */
+    getLidarControl(): LidarControl | null;
   }
 }

@@ -8,6 +8,8 @@ import type {
   UsgsLidarLayerAdapter,
 } from "maplibre-gl-usgs-lidar";
 import { layerPath } from "../apps/geolibre-desktop/src/lib/whitebox-layer-inputs";
+import { entryKind } from "../packages/map/src/cesium-layer-entry";
+import { isCesiumSupportedLayerType } from "../packages/map/src/cesium-layer-sync";
 import { isMapboxPluginLayer } from "../packages/map/src/mapbox-layers";
 import {
   USGS_LIDAR_SOURCE_KIND,
@@ -21,7 +23,11 @@ import {
 // adapter that mirror the upstream event contract (`add`/`remove` keyed by
 // item id, per-item visibility and opacity).
 
-function pointCloud(id: string, name: string): LoadedItemInfo {
+function pointCloud(
+  id: string,
+  name: string,
+  source = "https://example.com/tile.copc.laz?sig=abc",
+): LoadedItemInfo {
   return {
     id,
     name,
@@ -30,7 +36,7 @@ function pointCloud(id: string, name: string): LoadedItemInfo {
     hasRGB: false,
     hasIntensity: true,
     hasClassification: true,
-    source: "https://example.com/tile.copc.laz?sig=abc",
+    source,
   } as LoadedItemInfo;
 }
 
@@ -39,6 +45,7 @@ function fakeUsgs() {
   const callbacks = new Set<(event: "add" | "remove", itemId: string) => void>();
   const visibility: Array<[string, boolean]> = [];
   const opacity: Array<[string, number]> = [];
+  const paused: string[] = [];
   let destroyed = false;
   const emit = (event: "add" | "remove", itemId: string) => {
     for (const callback of [...callbacks]) callback(event, itemId);
@@ -49,6 +56,12 @@ function fakeUsgs() {
       if (!loadedItems.delete(itemId)) return;
       emit("remove", itemId);
     },
+    getLidarControl: () => ({
+      pauseStreaming: (id: string) => {
+        paused.push(id);
+        return true;
+      },
+    }),
   } as unknown as UsgsLidarControl;
   const adapter = {
     getLayerIds: () => [...loadedItems.keys()],
@@ -67,6 +80,7 @@ function fakeUsgs() {
     adapter,
     visibility,
     opacity,
+    paused,
     isDestroyed: () => destroyed,
     listenerCount: () => callbacks.size,
     /** Simulate the panel loading an item: state first, then the event. */
@@ -201,6 +215,46 @@ describe("USGS LiDAR layer sync", () => {
     const layer = storeLayer(usgsLidarLayerId("item-a"));
     assert.ok(layer);
     assert.equal(isMapboxPluginLayer(layer), true);
+    stop();
+  });
+
+  it("leaves the control's streaming alone where its overlay draws", () => {
+    const usgs = fakeUsgs();
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter);
+    usgs.load("item-a", pointCloud("pc-a", "A"));
+    assert.deepEqual(usgs.paused, []);
+    stop();
+  });
+
+  it("pauses the control's streaming when the rows draw the clouds (Cesium)", () => {
+    const usgs = fakeUsgs();
+    usgs.load("early", pointCloud("pc-early", "Early"));
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, { storeRowsDraw: true });
+    usgs.load("item-a", pointCloud("pc-a", "A"));
+    // Keyed by the internal LidarControl's point-cloud id, not the USGS item id.
+    assert.deepEqual(usgs.paused, ["pc-early", "pc-a"]);
+    stop();
+  });
+
+  it("mirrors COPC and EPT clouds as rows the globe decodes itself", () => {
+    const usgs = fakeUsgs();
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, { storeRowsDraw: true });
+    // Planetary Computer hands out signed COPC links; AWS Open Data serves EPT.
+    usgs.load("copc-item", pointCloud("pc-1", "COPC"));
+    usgs.load(
+      "ept-item",
+      pointCloud(
+        "pc-2",
+        "EPT",
+        "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/USGS_LPC_TN_Eastern/ept.json",
+      ),
+    );
+    for (const itemId of ["copc-item", "ept-item"]) {
+      const layer = storeLayer(usgsLidarLayerId(itemId));
+      assert.ok(layer, itemId);
+      assert.equal(isCesiumSupportedLayerType(layer), true, itemId);
+      assert.equal(entryKind(layer), "pointcloud", itemId);
+    }
     stop();
   });
 });

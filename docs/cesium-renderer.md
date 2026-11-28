@@ -93,6 +93,12 @@ map and otherwise places the same markup through `project()` on every frame
 (the facade fires `render` from the scene's `postRender`). The facade also
 drops the `click` that ends a drag, as MapLibre's click tolerance does, so
 panning the globe does not trigger a click-driven control.
+USGS LiDAR searches and draws its footprints through the facade too. Its
+deck.gl overlay has nothing to draw into, so each cloud it loads is listed as
+a store `lidar` row whose COPC or EPT URL the globe decodes and streams as a
+point cloud of its own; the control's own streaming is paused once the row
+exists. The plugin leaves the projection alone on the globe, where Mercator
+would morph the scene into 2D.
 
 ## Scene and camera
 
