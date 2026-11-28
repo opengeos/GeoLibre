@@ -33,6 +33,8 @@ function makeFakes() {
     geojsonLoads: [] as { data: unknown; options: Record<string, unknown> }[],
     tilesetUrls: [] as unknown[],
     cameraListeners: [] as (() => void)[],
+    moveEndListeners: [] as (() => void)[],
+    changedListeners: [] as (() => void)[],
     suspendEventsCount: 0,
     resumeEventsCount: 0,
   };
@@ -42,8 +44,8 @@ function makeFakes() {
       currentTime: { dayNumber: 0, secondsOfDay: 0 },
     },
     camera: {
-      moveEnd: mkEvent(calls.cameraListeners),
-      changed: mkEvent(calls.cameraListeners),
+      moveEnd: mkEvent(calls.cameraListeners, calls.moveEndListeners),
+      changed: mkEvent(calls.cameraListeners, calls.changedListeners),
     },
     scene: {
       canvas: { clientWidth: 800, clientHeight: 600, width: 800, height: 600 },
@@ -366,15 +368,17 @@ function mkPolygonLayer(id: string, name: string): GeoLibreLayer {
   });
 }
 
-/** A minimal Cesium `Event` stand-in that records its listeners in `bag`. */
-function mkEvent(bag: (() => void)[]) {
+/** A minimal Cesium `Event` stand-in that records its listeners in each of `bags`. */
+function mkEvent(...bags: (() => void)[][]) {
   return {
     addEventListener: (fn: () => void) => {
-      bag.push(fn);
+      for (const bag of bags) bag.push(fn);
     },
     removeEventListener: (fn: () => void) => {
-      const i = bag.indexOf(fn);
-      if (i >= 0) bag.splice(i, 1);
+      for (const bag of bags) {
+        const i = bag.indexOf(fn);
+        if (i >= 0) bag.splice(i, 1);
+      }
     },
   };
 }
@@ -2347,7 +2351,7 @@ describe("CesiumLayerSync", () => {
                 { x: 1, y: 0, z: 100 },
                 { x: 1, y: 1, z: 100 },
               ],
-              holes: [],
+              holes: [{ positions: [{ x: 0.5, y: 0.2, z: 100 }], holes: [] }],
             }),
           };
         }
@@ -2405,6 +2409,97 @@ describe("CesiumLayerSync", () => {
     assert.equal(polygon.extrudedHeight?.value, 110);
   });
 
+  it("re-offsets a Z polygon from its loaded vertices when a zoom base changes (#3346)", async () => {
+    const cesium = f.Cesium as unknown as Record<string, unknown>;
+    cesium.Cartographic = {
+      fromCartesian: (p: { x: number; y: number; z: number }) => ({
+        longitude: p.x,
+        latitude: p.y,
+        height: p.z,
+      }),
+    };
+    cesium.PolygonHierarchy = class {
+      constructor(
+        public positions: unknown[],
+        public holes: unknown[] = [],
+      ) {}
+    };
+    const load = f.Cesium.GeoJsonDataSource.load;
+    f.Cesium.GeoJsonDataSource.load = async (data, options) => {
+      const ds = await load(data, options);
+      for (const entity of ds.entities.values as Array<{ polygon?: Record<string, unknown> }>) {
+        if (entity.polygon?.perPositionHeight) {
+          entity.polygon.hierarchy = {
+            getValue: () => ({
+              positions: [
+                { x: 0, y: 0, z: 100 },
+                { x: 1, y: 0, z: 100 },
+              ],
+              holes: [{ positions: [{ x: 0.5, y: 0.2, z: 100 }], holes: [] }],
+            }),
+          };
+        }
+      }
+      return ds;
+    };
+    let zoom = 16;
+    const sync = newSync(f, () => zoom);
+    sync.sync([
+      mkLayer({
+        id: "zoom-base-z",
+        type: "geojson",
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: { top: 10 },
+              geometry: {
+                type: "Polygon",
+                coordinates: [
+                  [
+                    [0, 0, 100],
+                    [1, 0, 100],
+                    [1, 1, 100],
+                    [0, 0, 100],
+                  ],
+                ],
+              },
+            },
+          ],
+        },
+        style: {
+          extrusionEnabled: true,
+          extrusionHeightProperty: "top",
+          extrusionAdvancedStyleEnabled: true,
+          extrusionBaseExpression: '["step", ["zoom"], 0, 15, 5, 17, 8]',
+        },
+      }),
+    ]);
+    await f.flush();
+    type Hier = { positions: Array<{ z: number }>; holes: Hier[] };
+    const ds = f.calls.dataSourcesAdded[0] as {
+      entities: { values: Array<{ polygon?: { hierarchy?: { value?: Hier } } }> };
+    };
+    const heights = () => {
+      const h = ds.entities.values.find((e) => e.polygon)?.polygon?.hierarchy;
+      const value = (
+        h && "value" in h ? h.value : (h as { getValue: () => Hier }).getValue()
+      ) as Hier;
+      return [...value.positions.map((p) => p.z), ...value.holes[0].positions.map((p) => p.z)];
+    };
+    // Base 5 at zoom 16, holes included.
+    assert.deepEqual(heights(), [105, 105, 105]);
+    // Base 8 at zoom 17.5: offset from the loaded 100 m, not stacked on 105.
+    zoom = 17.5;
+    for (const listener of [...f.calls.moveEndListeners]) listener();
+    assert.deepEqual(heights(), [108, 108, 108]);
+    // Base back to 0: the loaded vertices are restored.
+    zoom = 14;
+    for (const listener of [...f.calls.moveEndListeners]) listener();
+    assert.deepEqual(heights(), [100, 100, 100]);
+  });
+
   it("evaluates zoom-dependent extrusion heights at the fractional camera zoom (#3346)", async () => {
     let zoom = 5.25;
     const sync = newSync(f, () => zoom);
@@ -2450,16 +2545,21 @@ describe("CesiumLayerSync", () => {
     // Not floored to zoom 5 (20 m), nor evaluated at zoom 0 (10 m).
     assert.equal(polygon()?.extrudedHeight?.value, 20.5);
 
-    // The camera settles at a new zoom: the moveEnd listener re-runs it.
+    // Mid-flight `changed` events leave the extrusion alone: each changed
+    // height rebuilds the polygon, so it waits for the camera to settle.
     zoom = 5.75;
     const written = polygon()?.extrudedHeight;
-    for (const listener of [...f.calls.cameraListeners]) listener();
+    for (const listener of [...f.calls.changedListeners]) listener();
+    assert.equal(polygon()?.extrudedHeight, written);
+
+    // The camera settles at the new zoom: the moveEnd listener re-runs it.
+    for (const listener of [...f.calls.moveEndListeners]) listener();
     assert.equal(polygon()?.extrudedHeight?.value, 21.5);
     assert.notEqual(polygon()?.extrudedHeight, written);
 
     // Settling again at the same zoom writes nothing.
     const settled = polygon()?.extrudedHeight;
-    for (const listener of [...f.calls.cameraListeners]) listener();
+    for (const listener of [...f.calls.moveEndListeners]) listener();
     assert.equal(polygon()?.extrudedHeight, settled);
   });
 
@@ -2507,10 +2607,10 @@ describe("CesiumLayerSync", () => {
     assert.equal(polygon()?.extrudedHeight?.value, 0);
     const first = polygon()?.extrudedHeight;
     zoom = 14.8;
-    for (const listener of [...f.calls.cameraListeners]) listener();
+    for (const listener of [...f.calls.moveEndListeners]) listener();
     assert.equal(polygon()?.extrudedHeight, first);
     zoom = 15.1;
-    for (const listener of [...f.calls.cameraListeners]) listener();
+    for (const listener of [...f.calls.moveEndListeners]) listener();
     assert.equal(polygon()?.extrudedHeight?.value, 40);
   });
 

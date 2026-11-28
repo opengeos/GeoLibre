@@ -126,7 +126,6 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
     for (const entry of this.entries.values()) {
       if (entry.kind !== "geojson" || !entry.zoomExtrusion || !entry.handle) continue;
       if (entry.extrusionZoom === zoom) continue;
-      entry.extrusionZoom = zoom;
       const dataSource = entry.handle as DataSource;
       const style = entry.layer.style ?? {};
       const extOpacity =
@@ -149,6 +148,13 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
         ) {
           changed = true;
         }
+        // Recorded only after a pass that completed, so a failed one is
+        // retried on the next settle.
+        entry.extrusionZoom = zoom;
+      } catch (error) {
+        // One layer's failure must not escape the moveEnd listener, which
+        // Cesium does not isolate from the camera's other listeners.
+        console.warn(`[GeoLibre] Cesium extrusion refresh failed for ${entry.layer.id}`, error);
       } finally {
         (dataSource.entities as { resumeEvents?: () => void }).resumeEvents?.();
       }

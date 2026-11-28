@@ -177,16 +177,27 @@ type ExtrusionEvaluator = (f: Feature, zoom: number) => unknown;
  * `zoomDependent` is true when any compiled one reads `["zoom"]`, so the
  * extrusion has to be re-run as the camera zooms (#3346).
  */
-function compileExtrusionEvaluators(
-  style: LayerStyle,
-  extColorVal: ReturnType<typeof extrusionColorValue>,
-  baseVal: ReturnType<typeof extrusionBaseValue>,
-): {
+interface ExtrusionEvaluators {
   heightEvaluator: ExtrusionEvaluator | undefined;
   baseEvaluator: ExtrusionEvaluator | undefined;
   colorEvaluator: ExtrusionEvaluator | undefined;
   zoomDependent: boolean;
-} {
+}
+
+/**
+ * Compiled evaluators per style object. The store hands every edit a fresh
+ * style, so a style object's expressions never change: a re-run after a camera
+ * settle reuses the compiled ones rather than recompiling per pass.
+ */
+const compiledExtrusions = new WeakMap<LayerStyle, ExtrusionEvaluators>();
+
+function compileExtrusionEvaluators(
+  style: LayerStyle,
+  extColorVal: ReturnType<typeof extrusionColorValue>,
+  baseVal: ReturnType<typeof extrusionBaseValue>,
+): ExtrusionEvaluators {
+  const cached = compiledExtrusions.get(style);
+  if (cached) return cached;
   let zoomDependent = false;
   const compile = (
     source: string,
@@ -214,7 +225,9 @@ function compileExtrusionEvaluators(
   const baseEvaluator = Array.isArray(baseVal)
     ? compile(JSON.stringify(baseVal), "number")
     : undefined;
-  return { heightEvaluator, baseEvaluator, colorEvaluator, zoomDependent };
+  const compiled = { heightEvaluator, baseEvaluator, colorEvaluator, zoomDependent };
+  compiledExtrusions.set(style, compiled);
+  return compiled;
 }
 
 /** Whether a layer's Cesium extrusion reads `["zoom"]` in its height, base or colour. */
@@ -334,7 +347,7 @@ export function applyGeoJsonExtrusion(
   features: FeatureCollection["features"],
   extOpacity: number,
   writers: EntityHeightWriters,
-  zoom = 0,
+  zoom: number,
 ): boolean {
   const { heightRef, makeProp, makeMat, perPositionHeight } = writers;
   const heightProp = style.extrusionHeightProperty?.trim() || "height";
