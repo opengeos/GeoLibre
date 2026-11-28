@@ -23,6 +23,8 @@ declare module "maplibre-gl-usgs-lidar" {
   export interface UsgsLidarState {
     /** Loaded point clouds, keyed by USGS item id. */
     loadedItems: Map<string, LoadedItemInfo>;
+    /** The internal LidarControl's state; `opacity` is the panel's slider. */
+    lidarState: { opacity?: number } | null;
   }
 
   /**
@@ -78,6 +80,10 @@ declare module "maplibre-gl-usgs-lidar" {
     getState(): UsgsLidarState;
     /** Unloads one loaded item's point cloud. */
     unloadItem(itemId: string): void;
+    /** Subscribes to a control event (`statechange` follows panel edits). */
+    on(event: "statechange", handler: () => void): void;
+    /** Removes a handler added with {@link on}. */
+    off(event: "statechange", handler: () => void): void;
     /**
      * The internal LidarControl that loads and renders the point clouds;
      * `undefined` until the control has initialized on a map.

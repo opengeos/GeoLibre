@@ -101,12 +101,14 @@ panning the globe does not trigger a click-driven control.
 
 USGS LiDAR searches and draws its footprints through the facade too. Its
 deck.gl overlay has nothing to draw into, so each cloud it loads is listed as
-a store `lidar` row whose COPC or EPT URL the globe decodes and streams as a
-point cloud of its own; the control's own streaming is paused once such a row
-exists, and resumed if the row goes while the cloud stays loaded. A cloud the
-globe cannot load does not fall back to the control's stream. The plugin
-leaves the projection alone on the globe, where Mercator would morph the
-scene into 2D.
+a store `lidar` row. A row with a COPC, LAS or EPT URL is decoded and streamed
+by the globe as a point cloud of its own, and the control's own streaming is
+paused for it, resuming if the row goes while the cloud stays loaded. A row
+the globe cannot draw (no such URL) keeps the control's stream, though on the
+globe that stream's overlay has no map to draw on. A cloud the globe accepts
+but then fails to load does not fall back to the control's stream. The panel's
+opacity slider is forwarded to the drawn rows. The plugin leaves the
+projection alone on the globe, where Mercator would morph the scene into 2D.
 
 Timelapse has no native frame stack to add on the globe. Its one store layer
 carries the active year's tile template instead, so a year step is a store

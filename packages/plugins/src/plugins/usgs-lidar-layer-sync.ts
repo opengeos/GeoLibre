@@ -87,6 +87,8 @@ export interface UsgsLidarLayerSyncOptions {
    * streaming, which feeds a deck.gl overlay with no map to draw on, is paused
    * once the cloud has loaded instead of downloading every node a second time.
    * A row the map cannot draw (no URL, say) keeps the control streaming.
+   * The panel's opacity slider, which only reaches the control's overlay, is
+   * forwarded to such rows' store opacity, which the map does draw.
    */
   drawsRow?: (layer: GeoLibreLayer) => boolean;
 }
@@ -121,12 +123,35 @@ export function bindUsgsLidarLayerSync(
       control.getLidarControl()?.resumeStreaming(pointCloudId);
   };
 
+  /** The opacity the panel's slider last set, if the control has reported one. */
+  const panelOpacity = (): number | undefined => {
+    const opacity = control.getState().lidarState?.opacity;
+    return typeof opacity === "number" ? opacity : undefined;
+  };
+  let lastPanelOpacity = panelOpacity();
+  /** Forward a panel opacity change to the rows the map draws. */
+  const onControlState = () => {
+    const opacity = panelOpacity();
+    if (opacity === undefined || opacity === lastPanelOpacity) return;
+    lastPanelOpacity = opacity;
+    const store = useAppStore.getState();
+    for (const layer of store.layers) {
+      if (!isUsgsLidarLayer(layer) || layer.opacity === opacity) continue;
+      if (options.drawsRow?.(layer)) store.updateLayer(layer.id, { opacity });
+    }
+  };
+  if (options.drawsRow) control.on("statechange", onControlState);
+
   const addRow = (itemId: string) => {
     const info = control.getState().loadedItems.get(itemId);
     if (!info) return;
     const row = createUsgsLidarLayer(itemId, info);
-    if (options.drawsRow?.(row) && pauseControlStreaming(control, info.id))
-      paused.set(itemId, info.id);
+    if (options.drawsRow?.(row)) {
+      // A cloud loaded after the slider moved starts at the panel's opacity,
+      // as it does in the control's overlay.
+      row.opacity = panelOpacity() ?? row.opacity;
+      if (pauseControlStreaming(control, info.id)) paused.set(itemId, info.id);
+    }
     const store = useAppStore.getState();
     if (store.layers.some((layer) => layer.id === row.id)) return;
     store.addLayer(row);
@@ -178,6 +203,7 @@ export function bindUsgsLidarLayerSync(
   });
 
   return () => {
+    if (options.drawsRow) control.off("statechange", onControlState);
     stopStore();
     stopAdapter();
     adapter.destroy();

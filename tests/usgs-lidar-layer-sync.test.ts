@@ -48,12 +48,16 @@ function fakeUsgs() {
   const paused: string[] = [];
   const resumed: string[] = [];
   let keepOnUnload = false;
+  let lidarState: { opacity?: number } | null = null;
+  const stateHandlers = new Set<() => void>();
   let destroyed = false;
   const emit = (event: "add" | "remove", itemId: string) => {
     for (const callback of [...callbacks]) callback(event, itemId);
   };
   const control = {
-    getState: () => ({ loadedItems }),
+    getState: () => ({ loadedItems, lidarState }),
+    on: (_event: "statechange", handler: () => void) => stateHandlers.add(handler),
+    off: (_event: "statechange", handler: () => void) => stateHandlers.delete(handler),
     unloadItem: (itemId: string) => {
       if (keepOnUnload || !loadedItems.delete(itemId)) return;
       emit("remove", itemId);
@@ -87,6 +91,12 @@ function fakeUsgs() {
     opacity,
     paused,
     resumed,
+    /** Simulate the panel's opacity slider: control state, then `statechange`. */
+    setPanelOpacity(opacity: number) {
+      lidarState = { ...lidarState, opacity };
+      for (const handler of [...stateHandlers]) handler();
+    },
+    stateHandlerCount: () => stateHandlers.size,
     /** Make `unloadItem` leave the cloud loaded, as a failed unload would. */
     keepCloudsOnUnload() {
       keepOnUnload = true;
@@ -278,6 +288,37 @@ describe("USGS LiDAR layer sync", () => {
     stop();
     assert.deepEqual(usgs.resumed, ["pc-a"]);
     assert.equal(usgs.has("item-a"), true);
+  });
+
+  it("forwards the panel's opacity slider to the rows the globe draws", () => {
+    const usgs = fakeUsgs();
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, {
+      drawsRow: isCesiumSupportedLayerType,
+    });
+    usgs.load("item-a", pointCloud("pc-a", "A"));
+    usgs.load("no-url", pointCloud("pc-none", "No URL", ""));
+
+    usgs.setPanelOpacity(0.3);
+    assert.equal(storeLayer(usgsLidarLayerId("item-a"))?.opacity, 0.3);
+    // The control's overlay still draws a row the globe cannot, so it keeps 1.
+    assert.equal(storeLayer(usgsLidarLayerId("no-url"))?.opacity, 1);
+
+    // A cloud loaded after the slider moved starts at the panel's opacity.
+    usgs.load("item-b", pointCloud("pc-b", "B"));
+    assert.equal(storeLayer(usgsLidarLayerId("item-b"))?.opacity, 0.3);
+
+    stop();
+    assert.equal(usgs.stateHandlerCount(), 0, "the statechange handler is removed");
+  });
+
+  it("leaves row opacity to the control's overlay off the globe", () => {
+    const usgs = fakeUsgs();
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter);
+    usgs.load("item-a", pointCloud("pc-a", "A"));
+    usgs.setPanelOpacity(0.3);
+    assert.equal(storeLayer(usgsLidarLayerId("item-a"))?.opacity, 1);
+    assert.equal(usgs.stateHandlerCount(), 0);
+    stop();
   });
 
   it("keeps a cloud the globe cannot draw streaming in the control", () => {
