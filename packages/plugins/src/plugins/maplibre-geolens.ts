@@ -2088,6 +2088,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         : labels.publishError(messageOf(error));
     } finally {
       setBusy(null);
+      // A project opened during the run starts private, under its own name;
+      // the store subscription left the controls alone while the run was busy.
+      if (useAppStore.getState().projectLoadCount !== projectLoad) resetForProject(false);
     }
   };
 
@@ -2111,6 +2114,16 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   let lastBasemap: unknown = null;
   let lastBasemapVisible: unknown = null;
   let lastProjectLoad = useAppStore.getState().projectLoadCount;
+  /** Defaults for a newly opened project: private, under its own name. */
+  function resetForProject(clearMessages: boolean): void {
+    visibilitySelect.value = "private";
+    nameInput.value = useAppStore.getState().projectName;
+    if (clearMessages) {
+      results.replaceChildren();
+      status.textContent = "";
+      errorLine.textContent = "";
+    }
+  }
   // A style slider changes `layers` on every tick, and a plan compiles every
   // layer's style, so repaint once the changes settle.
   let renderTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2123,15 +2136,10 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   };
   const unsubscribe = useAppStore.subscribe((store) => {
     if (store.projectLoadCount !== lastProjectLoad) {
-      // A newly opened project starts private, under its own name.
+      // A newly opened project starts private, under its own name. During a
+      // run, the run's own cleanup does this when it ends.
       lastProjectLoad = store.projectLoadCount;
-      if (busy === null) {
-        visibilitySelect.value = "private";
-        nameInput.value = store.projectName;
-        results.replaceChildren();
-        status.textContent = "";
-        errorLine.textContent = "";
-      }
+      if (busy === null) resetForProject(true);
     }
     if (
       store.layers === lastLayers &&
