@@ -8,6 +8,8 @@ import { describeWcs, discoverWcs, downloadWcs } from "../../../../lib/wcs-fetch
 import {
   WCS_CRSES,
   WcsError,
+  downloadWithAxisRetry,
+  isWcsRefusal,
   wcsCoverageUrl,
   withSubsettingCrsAxes,
   type WcsBounds,
@@ -120,47 +122,28 @@ export function WcsSource({ initialUrl = "" }: { initialUrl?: string }) {
         Number(height),
         description,
       );
-      // Only a refusal qualifies for a retry or the CRS hint (an exception
-      // report or non-raster body, or an HTTP 4xx); size, timeout, and
-      // conversion failures keep their own message.
-      const isRefusal = (error: unknown) =>
-        (error instanceof WcsError && error.code === "response") ||
-        (error instanceof Error && /^WCS HTTP 4\d\d$/.test(error.message));
       // Servers disagree on subset axis labels in a non-native CRS, so a
-      // refusal gets one retry with the CRS's own labels (GeoLibre#3727). Any
-      // refusal qualifies: a bare 4xx carries no exception code to tell an
-      // InvalidAxisLabel apart, and only reprojected 2.0.1 requests retry. A
-      // refusal is quick, so the cost is one extra short round trip, and the
-      // first refusal is still the error shown (with the CRS hint below).
+      // refusal gets one retry with the CRS's own labels (GeoLibre#3727).
       const crsAxes = withSubsettingCrsAxes(description);
-      const file = await downloadWcs(url, coverage, request.signal)
-        .catch((error: unknown) => {
-          if (!crsAxes || !isRefusal(error) || request.signal.aborted) throw error;
-          const retryUrl = wcsCoverageUrl(
-            endpoint,
-            coverage,
-            area,
-            Number(width),
-            Number(height),
-            crsAxes,
-          );
-          // Report the first refusal if the retry is refused too.
-          return downloadWcs(retryUrl, coverage, request.signal).catch((retryError: unknown) => {
-            throw isRefusal(retryError) ? error : retryError;
-          });
-        })
-        .catch((error: unknown) => {
-          // Point at the CRS choice when the server refused one it never listed.
-          const refused = isRefusal(error);
-          const advertised = described.crses ?? [];
-          if (!refused || !advertised.length || advertised.includes(description.crs)) throw error;
-          throw new WcsMessageError(
-            `${errorMessage(error)} ${t("addData.wcs.unadvertisedCrs", {
-              crs: description.crs,
-              list: advertised.join(", "),
-            })}`,
-          );
-        });
+      const retryUrl =
+        crsAxes && wcsCoverageUrl(endpoint, coverage, area, Number(width), Number(height), crsAxes);
+      const file = await downloadWithAxisRetry(
+        (target) => downloadWcs(target, coverage, request.signal),
+        url,
+        retryUrl,
+        request.signal,
+      ).catch((error: unknown) => {
+        // Point at the CRS choice when the server refused one it never listed.
+        const refused = isWcsRefusal(error);
+        const advertised = described.crses ?? [];
+        if (!refused || !advertised.length || advertised.includes(description.crs)) throw error;
+        throw new WcsMessageError(
+          `${errorMessage(error)} ${t("addData.wcs.unadvertisedCrs", {
+            crs: description.crs,
+            list: advertised.join(", "),
+          })}`,
+        );
+      });
       request.signal.throwIfAborted();
       const app = createAppAPI(source.shell.mapControllerRef);
       const before = new Set(useAppStore.getState().layers.map((layer) => layer.id));

@@ -400,6 +400,55 @@ export function withSubsettingCrsAxes(description: WcsDescription): WcsDescripti
   return { ...description, axes: labels };
 }
 
+/**
+ * Whether a GetCoverage failure is the server refusing the request.
+ *
+ * An exception report or non-raster body, or an HTTP 4xx, is a refusal; size,
+ * timeout, network and conversion failures are not.
+ *
+ * @param error - The download failure
+ * @returns True for a refusal
+ */
+export function isWcsRefusal(error: unknown): boolean {
+  return (
+    (error instanceof WcsError && error.code === "response") ||
+    (error instanceof Error && /^WCS HTTP 4\d\d$/.test(error.message))
+  );
+}
+
+/**
+ * Downloads a coverage, retrying a refusal once at an alternative URL.
+ *
+ * Used with {@link withSubsettingCrsAxes}: any refusal earns the retry, since
+ * a bare 4xx carries no exception code to single out InvalidAxisLabel. The
+ * first refusal is the error reported whenever the retry fails too, unless the
+ * request was aborted, because it explains the failure and carries the CRS
+ * context; the retry is a fallback the user never asked for.
+ *
+ * @param download - Fetches one URL
+ * @param url - The request with the coverage's native axis labels
+ * @param retryUrl - The request with the subsetting CRS's labels, if any
+ * @param signal - Aborts both attempts
+ * @returns The downloaded coverage
+ */
+export async function downloadWithAxisRetry<T>(
+  download: (url: string) => Promise<T>,
+  url: string,
+  retryUrl: string | undefined,
+  signal: AbortSignal,
+): Promise<T> {
+  try {
+    return await download(url);
+  } catch (error) {
+    if (!retryUrl || !isWcsRefusal(error) || signal.aborted) throw error;
+    try {
+      return await download(retryUrl);
+    } catch (retryError) {
+      throw signal.aborted ? retryError : error;
+    }
+  }
+}
+
 const MERCATOR_RADIUS = 6378137;
 const MERCATOR_MAX_LATITUDE = 85.0511287798066;
 

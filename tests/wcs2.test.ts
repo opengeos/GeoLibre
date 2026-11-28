@@ -8,6 +8,8 @@ import {
   parseWcsDescription,
   wcsCoverageUrl,
   withSubsettingCrsAxes,
+  downloadWithAxisRetry,
+  isWcsRefusal,
   wcsTiffBytes,
   WcsError,
 } from "../apps/geolibre-desktop/src/lib/wcs";
@@ -352,4 +354,59 @@ test("offers the subsetting CRS's own axis labels as the one retry (#3727)", () 
   assert.equal(withSubsettingCrsAxes({ crs: "EPSG:4326", format: "GeoTIFF" }), undefined);
   // Labels that already match the CRS need no retry.
   assert.equal(withSubsettingCrsAxes({ ...info, axes: { x: "Long", y: "Lat" } }), undefined);
+});
+
+test("retries a refusal once with the CRS labels and reports the first refusal (#3727)", async () => {
+  const refusal = new Error("WCS HTTP 404");
+  const exception = new WcsError("response", "InvalidAxisLabel");
+  assert.equal(isWcsRefusal(refusal), true);
+  assert.equal(isWcsRefusal(exception), true);
+  assert.equal(isWcsRefusal(new Error("WCS HTTP 500")), false);
+  assert.equal(isWcsRefusal(new WcsError("size")), false);
+  const signal = new AbortController().signal;
+  const stub = (results: Record<string, unknown>) => {
+    const calls: string[] = [];
+    const download = async (url: string) => {
+      calls.push(url);
+      const result = results[url];
+      if (result instanceof Error) throw result;
+      return result as string;
+    };
+    return { calls, download };
+  };
+
+  // Native labels refused, CRS labels accepted.
+  let s = stub({ native: refusal, crs: "tiff" });
+  assert.equal(await downloadWithAxisRetry(s.download, "native", "crs", signal), "tiff");
+  assert.deepEqual(s.calls, ["native", "crs"]);
+
+  // Both refused, or the retry fails some other way: the first refusal wins.
+  for (const retryError of [new Error("WCS HTTP 400"), new Error("timeout")]) {
+    s = stub({ native: refusal, crs: retryError });
+    await assert.rejects(downloadWithAxisRetry(s.download, "native", "crs", signal), refusal);
+  }
+
+  // No retry without an alternative, or for a failure that is not a refusal.
+  s = stub({ native: refusal });
+  await assert.rejects(downloadWithAxisRetry(s.download, "native", undefined, signal), refusal);
+  assert.deepEqual(s.calls, ["native"]);
+  const timeout = new Error("timeout");
+  s = stub({ native: timeout, crs: "tiff" });
+  await assert.rejects(downloadWithAxisRetry(s.download, "native", "crs", signal), timeout);
+  assert.deepEqual(s.calls, ["native"]);
+
+  // An abort skips the retry and surfaces the abort from a retry in flight.
+  const aborted = new AbortController();
+  aborted.abort();
+  s = stub({ native: refusal, crs: "tiff" });
+  await assert.rejects(downloadWithAxisRetry(s.download, "native", "crs", aborted.signal), refusal);
+  assert.deepEqual(s.calls, ["native"]);
+  const midway = new AbortController();
+  const abortError = new DOMException("aborted", "AbortError");
+  const download = async (url: string) => {
+    if (url === "native") throw refusal;
+    midway.abort();
+    throw abortError;
+  };
+  await assert.rejects(downloadWithAxisRetry(download, "native", "crs", midway.signal), abortError);
 });
