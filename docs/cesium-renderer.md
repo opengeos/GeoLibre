@@ -113,6 +113,17 @@ repository directly, so they work for every dataset; the picked point is a
 GeoJSON circle the globe draws as an entity. A renderer swap restarts the
 panel, so a picked point does not carry over.
 
+USGS LiDAR searches and draws its footprints through the facade too. Its
+deck.gl overlay has nothing to draw into, so each cloud it loads is listed as
+a store `lidar` row. A row with a COPC, LAS or EPT URL is decoded and streamed
+by the globe as a point cloud of its own, and the control's own streaming is
+paused for it, resuming if the row goes while the cloud stays loaded. A row
+the globe cannot draw (no such URL) keeps the control's stream, though on the
+globe that stream's overlay has no map to draw on. A cloud the globe accepts
+but then fails to load does not fall back to the control's stream. The panel's
+opacity slider is forwarded to the drawn rows. The plugin leaves the
+projection alone on the globe, where Mercator would morph the scene into 2D.
+
 Timelapse has no native frame stack to add on the globe. Its one store layer
 carries the active year's tile template instead, so a year step is a store
 update the layer sync redraws as a new imagery layer (ArcGIS draws it the same
