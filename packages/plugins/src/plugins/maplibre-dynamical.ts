@@ -12,7 +12,6 @@ import {
   type DynamicalDataset,
   type DynamicalVariable,
   datasetGlobeUnsupported,
-  isGeographicGrid,
   datasetMapSupport,
   defaultSliceIndex,
   defaultVariableStyle,
@@ -1388,9 +1387,9 @@ function buildPanel(container: HTMLElement): () => void {
         setStatus(null);
         return;
       }
-      // A latitude/longitude grid on renamed axes needs no CRS, and the globe refuses any proj4.
-      // Decided after the last read, for the renderer the layer is added to.
-      const proj4 = onGlobe() && isGeographicGrid(dataset) ? null : storeProj4;
+      // The globe refuses any proj4, and the gate above leaves it latitude/longitude grids only,
+      // which need none. Decided after the last read, for the renderer the layer is added to.
+      const proj4 = onGlobe() ? null : storeProj4;
       const bounds = projected ? projectedBounds(dataset) : null;
       const name = layerName(dataset, variable, sliceAxes, indices);
       const minZoom = needsRegionalView(dataset, variable)
@@ -1763,8 +1762,9 @@ function buildPanel(container: HTMLElement): () => void {
     stopPicking();
     renderRegionalHint();
     renderGlobeBlock();
-    // The picked point's marker went with the replaced map.
-    if (state.point && appRef) showPointMarker(appRef, state.point.lng, state.point.lat);
+    // No marker redraw here: this runs inside setPrimaryRenderer, while the old map is still the
+    // control map, and once the new map mounts the plugin manager deactivates and reactivates
+    // this plugin, which starts the panel (and its picked point) afresh.
   });
 
   renderDatasets();

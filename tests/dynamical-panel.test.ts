@@ -27,8 +27,16 @@ function fakeMap() {
     off: (type: string, listener: ClickListener) => {
       if (type === "click") clicks.delete(listener);
     },
-    getSource: (id: string) => sources.get(id),
-    addSource: (id: string, source: { data: unknown }) => void sources.set(id, source),
+    /** Marker draws: a new source, or new data on the existing one. */
+    markerWrites: 0,
+    getSource(id: string) {
+      const source = sources.get(id);
+      return source && { ...source, setData: () => void (this.markerWrites += 1) };
+    },
+    addSource(id: string, source: { data: unknown }) {
+      this.markerWrites += 1;
+      sources.set(id, source);
+    },
     removeSource: (id: string) => void sources.delete(id),
     getLayer: (id: string) => (layers.has(id) ? { id } : undefined),
     addLayer: (layer: { id: string }) => void layers.add(layer.id),
@@ -114,21 +122,24 @@ describe("Dynamical panel", () => {
     assert.equal(button.textContent, "Pick a point on the map");
   });
 
-  it("redraws the picked point's marker on the new map after a renderer change", () => {
+  it("leaves the picked point to the restart a renderer swap brings, drawing nothing on the old map", () => {
     const before = maps.current;
     pickButton().click();
     const [click] = before.clicks;
     click({ lngLat: { lng: -81, lat: 48.9 } });
     assert.equal(before.layers.size, 1);
+    const written = before.markerWrites;
 
-    maps.current = fakeMap();
+    // The app's order: the store subscriber runs inside setPrimaryRenderer while the old map is
+    // still the control map; the new map mounts afterwards.
     useAppStore.getState().setPrimaryRenderer(otherRenderer);
+    assert.equal(before.markerWrites, written, "no marker drawn on the map being replaced");
 
-    const [marker] = maps.current.sources.values() as Iterable<{
-      data: { features: Array<{ geometry: { coordinates: number[] } }> };
-    }>;
-    assert.ok(marker, "the new map has the marker source");
-    assert.deepEqual(marker.data.features[0].geometry.coordinates, [-81, 48.9]);
-    assert.equal(maps.current.layers.size, 1);
+    // Then the plugin manager restarts the plugin on the new map, as restoreProjectState does.
+    maps.current = fakeMap();
+    maplibreDynamicalPlugin.deactivate?.(app);
+    maplibreDynamicalPlugin.activate(app);
+    assert.equal(maps.current.sources.size, 0, "the restarted panel has no picked point");
+    assert.equal(pickButton().textContent, "Pick a point on the map");
   });
 });
