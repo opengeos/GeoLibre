@@ -95,6 +95,9 @@ const CONTROL_OWNED_METADATA = [
   "controlOwnsPaint",
 ] as const;
 
+/** {@link drapeRecord}'s copies, keyed by the store record they were made from. */
+const drapeRecords = new WeakMap<GeoLibreLayer, GeoLibreLayer>();
+
 /**
  * The record the drape's hidden map syncs for `layer`: the layer itself, or,
  * for a {@link DRAPE_AS_VECTOR_TILES} row, a copy without the control-owned
@@ -121,8 +124,6 @@ export function drapeRecord(layer: GeoLibreLayer): GeoLibreLayer {
   }
   return record;
 }
-
-const drapeRecords = new WeakMap<GeoLibreLayer, GeoLibreLayer>();
 
 /**
  * What a change has to touch to re-render the drape: the layers' identity,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
-import { useAppStore } from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, DRAPE_AS_VECTOR_TILES, useAppStore } from "@geolibre/core";
 import { builtInPluginMetadata } from "../packages/plugins/src/builtin-plugin-metadata";
 import type {
   GeoLibreAppAPI,
@@ -617,6 +617,48 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
       useAppStore.getState().layers.filter((layer) => layer.id.startsWith("overture-maps-")).length,
       0,
     );
+  });
+
+  it("keeps the Style panel paint a restored Overture row was saved with", async () => {
+    // A project row that already carries its own paint (the drape flag) is not
+    // overwritten by the control's colour when the plugin attaches.
+    useAppStore.setState({
+      layers: [
+        {
+          id: "overture-maps-buildings-building",
+          name: "Overture Building",
+          type: "vector-tiles",
+          source: { type: "vector", sourceId: "overture-buildings", sourceLayer: "building" },
+          visible: true,
+          opacity: 0.8,
+          style: { ...DEFAULT_LAYER_STYLE, fillColor: "#abcdef", strokeWidth: 3 },
+          metadata: {
+            customLayerType: "overture-maps",
+            externalNativeLayer: true,
+            sourceKind: "overture-maps",
+            overtureTheme: "buildings",
+            overtureSourceLayer: "building",
+            [DRAPE_AS_VECTOR_TILES]: true,
+          },
+        },
+      ],
+    });
+    const map = fakeMapboxMap(document);
+    const { app } = mapboxOnlyHost(map, document);
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({ Popup: class {} });
+    assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
+    const deadline = Date.now() + 5000;
+    while (!map.getSource("overture-buildings") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.ok(map.getSource("overture-buildings"), "the control applied its release");
+    const row = useAppStore
+      .getState()
+      .layers.find((layer) => layer.id === "overture-maps-buildings-building")!;
+    assert.equal(row.style.fillColor, "#abcdef");
+    assert.equal(row.style.strokeWidth, 3);
+    assert.ok(row.source.url, "the row was still adopted (its archive URL filled in)");
+    maplibreOvertureMapsPlugin.deactivate(app);
   });
 
   it("describes the Overture control's paint per geometry as GeoLibre style keys", () => {

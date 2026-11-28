@@ -501,9 +501,31 @@ function attachStoreSync(control: OvertureMapsControl): void {
     if (state.layers === prev.layers) return;
     handleStoreChange(control);
   });
+  seedRestoredRows(control);
   // Mirror the control's current source layers and adopt any layers restored
   // from a project, pushing their state back into the control.
   handleStoreChange(control);
+}
+
+/**
+ * Record the control's current values for rows already in the store (restored
+ * from a project) that carry their own paint, so attaching does not read as a
+ * control recolour and overwrite a Style panel paint the project saved. Rows
+ * saved before they carried paint (no drape flag) are left unseeded and adopt
+ * the control's paint, and source layers with no row are not seeded at all,
+ * since a seeded value without a row reads as a Layers-panel deletion.
+ */
+function seedRestoredRows(control: OvertureMapsControl): void {
+  const state = control.getState();
+  const layers = useAppStore.getState().layers;
+  for (const unit of OVERTURE_UNITS) {
+    const layerState = state.themes[unit.theme]?.layers[unit.sourceLayer];
+    if (!layerState) continue;
+    const row = layers.find((layer) => layer.id === storeLayerId(unit));
+    if (row?.metadata?.[DRAPE_AS_VECTOR_TILES] !== true) continue;
+    const { visible, opacity, color, size } = layerState;
+    lastControlValues.set(unitKey(unit), { visible, opacity, color, size });
+  }
 }
 
 function detachStoreSync(): void {
