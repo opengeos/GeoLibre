@@ -126,7 +126,10 @@ const USGS_LIDAR_OPTIONS = {
  * @returns True on the globe.
  */
 function onGlobe(app: GeoLibreAppAPI): boolean {
-  // eslint-disable-next-line local/no-renderer-kind-checks -- picks the engine's own point-cloud path
+  // `rendererCapabilities` is a value export of the @geolibre/map root, which
+  // the plugins package only type-imports; a value import would pull the map
+  // root into this plugin's chunk, so the kind is read directly.
+  // eslint-disable-next-line local/no-renderer-kind-checks -- no capability without a map-root value import
   return app.getMapRenderer?.() === "cesium";
 }
 

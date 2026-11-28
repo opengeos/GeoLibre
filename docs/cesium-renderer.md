@@ -98,12 +98,15 @@ map and otherwise places the same markup through `project()` on every frame
 (the facade fires `render` from the scene's `postRender`). The facade also
 drops the `click` that ends a drag, as MapLibre's click tolerance does, so
 panning the globe does not trigger a click-driven control.
+
 USGS LiDAR searches and draws its footprints through the facade too. Its
 deck.gl overlay has nothing to draw into, so each cloud it loads is listed as
 a store `lidar` row whose COPC or EPT URL the globe decodes and streams as a
 point cloud of its own; the control's own streaming is paused once such a row
-exists. The plugin leaves the projection alone on the globe, where Mercator
-would morph the scene into 2D.
+exists, and resumed if the row goes while the cloud stays loaded. A cloud the
+globe cannot load does not fall back to the control's stream. The plugin
+leaves the projection alone on the globe, where Mercator would morph the
+scene into 2D.
 
 Timelapse has no native frame stack to add on the globe. Its one store layer
 carries the active year's tile template instead, so a year step is a store

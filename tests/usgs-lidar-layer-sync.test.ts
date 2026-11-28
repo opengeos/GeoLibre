@@ -46,6 +46,8 @@ function fakeUsgs() {
   const visibility: Array<[string, boolean]> = [];
   const opacity: Array<[string, number]> = [];
   const paused: string[] = [];
+  const resumed: string[] = [];
+  let keepOnUnload = false;
   let destroyed = false;
   const emit = (event: "add" | "remove", itemId: string) => {
     for (const callback of [...callbacks]) callback(event, itemId);
@@ -53,13 +55,16 @@ function fakeUsgs() {
   const control = {
     getState: () => ({ loadedItems }),
     unloadItem: (itemId: string) => {
-      if (!loadedItems.delete(itemId)) return;
+      if (keepOnUnload || !loadedItems.delete(itemId)) return;
       emit("remove", itemId);
     },
     getLidarControl: () => ({
       pauseStreaming: (id: string) => {
         paused.push(id);
         return true;
+      },
+      resumeStreaming: (id: string) => {
+        resumed.push(id);
       },
     }),
   } as unknown as UsgsLidarControl;
@@ -81,6 +86,11 @@ function fakeUsgs() {
     visibility,
     opacity,
     paused,
+    resumed,
+    /** Make `unloadItem` leave the cloud loaded, as a failed unload would. */
+    keepCloudsOnUnload() {
+      keepOnUnload = true;
+    },
     isDestroyed: () => destroyed,
     listenerCount: () => callbacks.size,
     /** Simulate the panel loading an item: state first, then the event. */
@@ -236,6 +246,38 @@ describe("USGS LiDAR layer sync", () => {
     // Keyed by the internal LidarControl's point-cloud id, not the USGS item id.
     assert.deepEqual(usgs.paused, ["pc-early", "pc-a"]);
     stop();
+  });
+
+  it("resumes the control's streaming when a drawn row goes but its cloud stays", () => {
+    const usgs = fakeUsgs();
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, {
+      drawsRow: isCesiumSupportedLayerType,
+    });
+    usgs.load("item-a", pointCloud("pc-a", "A"));
+    usgs.load("item-b", pointCloud("pc-b", "B"));
+    assert.deepEqual(usgs.paused, ["pc-a", "pc-b"]);
+
+    // Removed with its cloud: nothing left to stream.
+    useAppStore.getState().removeLayer(usgsLidarLayerId("item-a"));
+    assert.deepEqual(usgs.resumed, []);
+
+    // Removed while the cloud stays loaded: the control streams it again.
+    usgs.keepCloudsOnUnload();
+    useAppStore.getState().removeLayer(usgsLidarLayerId("item-b"));
+    assert.deepEqual(usgs.resumed, ["pc-b"]);
+    stop();
+    assert.deepEqual(usgs.resumed, ["pc-b"], "not resumed twice on dispose");
+  });
+
+  it("resumes paused clouds when the sync is disposed (renderer swap)", () => {
+    const usgs = fakeUsgs();
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, {
+      drawsRow: isCesiumSupportedLayerType,
+    });
+    usgs.load("item-a", pointCloud("pc-a", "A"));
+    stop();
+    assert.deepEqual(usgs.resumed, ["pc-a"]);
+    assert.equal(usgs.has("item-a"), true);
   });
 
   it("keeps a cloud the globe cannot draw streaming in the control", () => {

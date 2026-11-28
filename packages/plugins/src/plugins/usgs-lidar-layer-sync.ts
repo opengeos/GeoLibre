@@ -109,11 +109,24 @@ export function bindUsgsLidarLayerSync(
   adapter: UsgsLidarLayerAdapter,
   options: UsgsLidarLayerSyncOptions = {},
 ): () => void {
+  // Clouds whose control streaming is paused because their row draws them,
+  // keyed by USGS item id, valued by the LidarControl point-cloud id.
+  const paused = new Map<string, string>();
+  /** Hand a paused cloud back to the control's own streaming. */
+  const resume = (itemId: string) => {
+    const pointCloudId = paused.get(itemId);
+    if (pointCloudId === undefined) return;
+    paused.delete(itemId);
+    if (control.getState().loadedItems.has(itemId))
+      control.getLidarControl()?.resumeStreaming(pointCloudId);
+  };
+
   const addRow = (itemId: string) => {
     const info = control.getState().loadedItems.get(itemId);
     if (!info) return;
     const row = createUsgsLidarLayer(itemId, info);
-    if (options.drawsRow?.(row)) pauseControlStreaming(control, info.id);
+    if (options.drawsRow?.(row) && pauseControlStreaming(control, info.id))
+      paused.set(itemId, info.id);
     const store = useAppStore.getState();
     if (store.layers.some((layer) => layer.id === row.id)) return;
     store.addLayer(row);
@@ -124,6 +137,7 @@ export function bindUsgsLidarLayerSync(
       addRow(itemId);
       return;
     }
+    paused.delete(itemId);
     const store = useAppStore.getState();
     const id = usgsLidarLayerId(itemId);
     if (store.layers.some((layer) => layer.id === id)) store.removeLayer(id);
@@ -153,6 +167,9 @@ export function bindUsgsLidarLayerSync(
         // Removed from the Layers panel (or undone): unload the cloud too. The
         // control's own unload event finds the row already gone.
         if (loaded.has(itemId)) control.unloadItem(itemId);
+        // A cloud that outlives its row is no longer drawn by it, so the
+        // control streams it again.
+        resume(itemId);
         continue;
       }
       if (current.visible !== layer.visible) adapter.setVisibility(itemId, current.visible);
@@ -164,6 +181,9 @@ export function bindUsgsLidarLayerSync(
     stopStore();
     stopAdapter();
     adapter.destroy();
+    // The rows go but the clouds stay with the control (a renderer swap off
+    // the globe disposes the sync this way), so they stream on their own again.
+    for (const itemId of [...paused.keys()]) resume(itemId);
     const store = useAppStore.getState();
     for (const layer of store.layers.filter(isUsgsLidarLayer)) store.removeLayer(layer.id);
   };
@@ -176,16 +196,15 @@ export function bindUsgsLidarLayerSync(
  *
  * @param control - The mounted USGS LiDAR control.
  * @param pointCloudId - The LidarControl's id for the cloud.
+ * @returns Whether the cloud's streaming was paused.
  */
-function pauseControlStreaming(control: UsgsLidarControl, pointCloudId: string): void {
+function pauseControlStreaming(control: UsgsLidarControl, pointCloudId: string): boolean {
   const lidarControl = control.getLidarControl();
-  if (lidarControl) {
-    lidarControl.pauseStreaming(pointCloudId);
-    return;
-  }
-  if (warnedMissingLidarControl) return;
+  if (lidarControl) return lidarControl.pauseStreaming(pointCloudId);
+  if (warnedMissingLidarControl) return false;
   warnedMissingLidarControl = true;
   console.warn(
     "[maplibre-usgs-lidar] no internal LidarControl to pause; the cloud keeps streaming",
   );
+  return false;
 }
