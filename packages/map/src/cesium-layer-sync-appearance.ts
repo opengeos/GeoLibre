@@ -70,6 +70,9 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
   /** Removes the camera listeners installed by {@link watchCameraZoom}, or null when none are. */
   protected unwatchCamera: (() => void) | null = null;
 
+  /** Layers whose zoom extrusion refresh already logged a failure. */
+  private readonly extrusionFailureWarned = new Set<string>();
+
   /**
    * Keep camera listeners installed exactly while some entry's filter reads
    * `["zoom"]`. MapLibre evaluates such a filter live; on the globe the filter
@@ -183,13 +186,19 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
         // retried on the next settle.
         entry.extrusionZoom = zoom;
       } catch (error) {
+        // The pass may have written some entities before it threw, so render.
+        changed = true;
         // Some entities may already hold this zoom's values, so forget the
         // last completed zoom: the next settle, even back at that zoom,
         // reconciles them rather than skipping the layer.
         entry.extrusionZoom = undefined;
         // One layer's failure must not escape the moveEnd listener, which
-        // Cesium does not isolate from the camera's other listeners.
-        console.warn(`[GeoLibre] Cesium extrusion refresh failed for ${entry.layer.id}`, error);
+        // Cesium does not isolate from the camera's other listeners. Warn once
+        // per layer: a persistently failing layer retries on every settle.
+        if (!this.extrusionFailureWarned.has(entry.layer.id)) {
+          this.extrusionFailureWarned.add(entry.layer.id);
+          console.warn(`[GeoLibre] Cesium extrusion refresh failed for ${entry.layer.id}`, error);
+        }
       } finally {
         (dataSource.entities as { resumeEvents?: () => void }).resumeEvents?.();
       }
