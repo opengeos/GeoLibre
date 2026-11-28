@@ -2563,6 +2563,76 @@ describe("CesiumLayerSync", () => {
     assert.equal(polygon()?.extrudedHeight, settled);
   });
 
+  it("keeps a selected polygon's highlight through a zoom extrusion pass (#3346)", async () => {
+    let zoom = 14.2;
+    const sync = newSync(f, () => zoom);
+    sync.sync([
+      mkLayer({
+        id: "sel",
+        type: "geojson",
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              id: "b1",
+              properties: {},
+              geometry: {
+                type: "Polygon",
+                coordinates: [
+                  [
+                    [0, 0],
+                    [1, 0],
+                    [1, 1],
+                    [0, 0],
+                  ],
+                ],
+              },
+            },
+          ],
+        },
+        style: {
+          extrusionEnabled: true,
+          extrusionAdvancedStyleEnabled: true,
+          extrusionHeightExpression: '["step", ["zoom"], 0, 15, 40]',
+          extrusionColorExpression: '["step", ["zoom"], "#ff0000", 15, "#00ff00"]',
+        },
+      }),
+    ]);
+    await f.flush();
+    type Poly = {
+      extrudedHeight?: { value: number };
+      material?: { color?: { css?: string } };
+    };
+    const ds = f.calls.dataSourcesAdded[0] as { entities: { values: Array<{ polygon?: Poly }> } };
+    const polygon = () => ds.entities.values.find((e) => e.polygon)?.polygon;
+
+    // Give the fake graphics the clone() the selection highlight uses.
+    const withClone = (g: Record<string, unknown>): Record<string, unknown> =>
+      Object.assign(g, { clone: () => withClone({ ...g }) });
+    for (const entity of ds.entities.values as Array<Record<string, unknown>>) {
+      for (const key of ["polygon", "polyline", "billboard", "point"]) {
+        const graphics = entity[key] as Record<string, unknown> | undefined;
+        if (graphics) withClone(graphics);
+      }
+    }
+
+    sync.highlight("sel", ["b1"]);
+    assert.equal(polygon()?.material?.color?.css, "#facc15");
+
+    // Crossing the stop while selected: the new height shows, and the
+    // highlight stays on instead of being replaced by the expression colour.
+    zoom = 15.5;
+    for (const listener of [...f.calls.moveEndListeners]) listener();
+    assert.equal(polygon()?.extrudedHeight?.value, 40);
+    assert.equal(polygon()?.material?.color?.css, "#facc15");
+
+    // Deselecting restores the polygon the pass wrote, not the pre-zoom one.
+    sync.highlight(undefined, []);
+    assert.equal(polygon()?.extrudedHeight?.value, 40);
+    assert.equal(polygon()?.material?.color?.css, "rgba(0,255,0,1)");
+  });
+
   it("does not rebuild a step-zoom extrusion until the zoom crosses a stop (#3346)", async () => {
     let zoom = 14.2;
     const sync = newSync(f, () => zoom);

@@ -504,9 +504,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     // (applyGeoJsonStyle) rather than reloading the whole data source.
     const opacity = this.effectiveOpacity(entry);
     const fillAlpha = (style.fillOpacity ?? 0.6) * opacity;
-    const extOpacity =
-      (Number.isFinite(style.extrusionOpacity) ? (style.extrusionOpacity as number) : 0.8) *
-      opacity;
+    const extOpacity = this.extrusionAlpha(entry);
 
     const has3dElevation = Boolean(
       style.elevation3dEnabled || geojsonHasZCoordinates(layer.geojson),

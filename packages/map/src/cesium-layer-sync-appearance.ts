@@ -113,6 +113,17 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
   }
 
   /**
+   * An extruded polygon's alpha: the extrusion opacity (0.8 when unset) times
+   * the layer's effective opacity. The load, restyle and zoom passes share it,
+   * so the colour key the zoom pass compares cannot drift between them.
+   */
+  protected extrusionAlpha(entry: LayerEntry): number {
+    const style = entry.layer.style ?? {};
+    const own = Number.isFinite(style.extrusionOpacity) ? (style.extrusionOpacity as number) : 0.8;
+    return own * this.effectiveOpacity(entry);
+  }
+
+  /**
    * Re-evaluate every zoom-dependent extrusion at the camera's fractional
    * zoom, as MapLibre evaluates `fill-extrusion-*` (#3346). It runs when the
    * camera settles rather than per frame, since every changed height rebuilds
@@ -122,15 +133,35 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
    */
   private reapplyZoomExtrusions(): void {
     const zoom = this.cameraZoomExact();
+    const stale = [...this.entries.values()].filter(
+      (entry) =>
+        entry.kind === "geojson" &&
+        entry.zoomExtrusion &&
+        entry.handle &&
+        entry.extrusionZoom !== zoom,
+    );
+    if (stale.length === 0) return;
+    // A selected polygon is a highlighted clone whose restorer reinstates the
+    // pre-highlight original. Take the highlight off first so the pass writes
+    // the polygon the entity keeps (and its record matches it), then put it
+    // back, cloned from the updated polygon, as the load path does.
+    this.restoreHighlight();
     let changed = false;
-    for (const entry of this.entries.values()) {
-      if (entry.kind !== "geojson" || !entry.zoomExtrusion || !entry.handle) continue;
-      if (entry.extrusionZoom === zoom) continue;
+    try {
+      changed = this.runZoomExtrusions(stale, zoom);
+    } finally {
+      this.applyHighlight();
+    }
+    if (changed) this.viewer.scene?.requestRender?.();
+  }
+
+  /** The extrusion pass behind {@link reapplyZoomExtrusions}; returns whether any entity changed. */
+  private runZoomExtrusions(stale: LayerEntry[], zoom: number): boolean {
+    let changed = false;
+    for (const entry of stale) {
       const dataSource = entry.handle as DataSource;
       const style = entry.layer.style ?? {};
-      const extOpacity =
-        (Number.isFinite(style.extrusionOpacity) ? (style.extrusionOpacity as number) : 0.8) *
-        this.effectiveOpacity(entry);
+      const extOpacity = this.extrusionAlpha(entry);
       // One definition-change event for the whole pass (#2311).
       (dataSource.entities as { suspendEvents?: () => void }).suspendEvents?.();
       try {
@@ -159,7 +190,7 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
         (dataSource.entities as { resumeEvents?: () => void }).resumeEvents?.();
       }
     }
-    if (changed) this.viewer.scene?.requestRender?.();
+    return changed;
   }
 
   /**
@@ -836,9 +867,7 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
     if (!dataSource) return;
     const style = entry.layer.style ?? {};
     const opacity = this.effectiveOpacity(entry);
-    const extOpacity =
-      (Number.isFinite(style.extrusionOpacity) ? (style.extrusionOpacity as number) : 0.8) *
-      opacity;
+    const extOpacity = this.extrusionAlpha(entry);
     const resolver = this.resolverFor(entry);
     const zoom = resolver.zoomDependent ? this.cameraZoom() : 0;
     // Any opacity change, any style-object change (the in-place fields), and a

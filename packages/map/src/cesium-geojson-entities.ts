@@ -171,12 +171,7 @@ const ZOOM_OPERAND = /\[\s*"zoom"\s*\]/;
 /** A compiled per-feature extrusion expression, evaluated at a camera zoom. */
 type ExtrusionEvaluator = (f: Feature, zoom: number) => unknown;
 
-/**
- * The extrusion's optional per-feature height, base and colour expressions,
- * compiled once per layer; each is undefined when unset or invalid.
- * `zoomDependent` is true when any compiled one reads `["zoom"]`, so the
- * extrusion has to be re-run as the camera zooms (#3346).
- */
+/** The compiled extrusion expressions {@link compileExtrusionEvaluators} returns. */
 interface ExtrusionEvaluators {
   heightEvaluator: ExtrusionEvaluator | undefined;
   baseEvaluator: ExtrusionEvaluator | undefined;
@@ -191,6 +186,12 @@ interface ExtrusionEvaluators {
  */
 const compiledExtrusions = new WeakMap<LayerStyle, ExtrusionEvaluators>();
 
+/**
+ * The extrusion's optional per-feature height, base and colour expressions,
+ * compiled once per style object; each is undefined when unset or invalid.
+ * `zoomDependent` is true when any compiled one reads `["zoom"]`, so the
+ * extrusion has to be re-run as the camera zooms (#3346).
+ */
 function compileExtrusionEvaluators(
   style: LayerStyle,
   extColorVal: ReturnType<typeof extrusionColorValue>,
@@ -255,6 +256,15 @@ interface HierarchyLike {
   holes?: HierarchyLike[];
 }
 
+/** The Cesium members {@link offsetHierarchy} uses (any may be absent in a stub). */
+interface HierarchyGeodesy {
+  Cartographic?: {
+    fromCartesian?: (p: unknown) => { longitude: number; latitude: number; height: number };
+  };
+  Cartesian3?: { fromRadians?: (lon: number, lat: number, h: number) => unknown };
+  PolygonHierarchy?: new (positions: unknown[], holes: unknown[]) => HierarchyLike;
+}
+
 /**
  * Raise every vertex of a polygon hierarchy by `offset` metres along the
  * ellipsoid normal (holes included). Returns null when Cesium lacks the
@@ -265,23 +275,7 @@ function offsetHierarchy(
   hierarchy: HierarchyLike,
   offset: number,
 ): HierarchyLike | null {
-  const Cartographic = (
-    Cesium as {
-      Cartographic?: {
-        fromCartesian?: (p: unknown) => { longitude: number; latitude: number; height: number };
-      };
-    }
-  ).Cartographic;
-  const Cartesian3 = (
-    Cesium as {
-      Cartesian3?: { fromRadians?: (lon: number, lat: number, h: number) => unknown };
-    }
-  ).Cartesian3;
-  const PolygonHierarchy = (
-    Cesium as {
-      PolygonHierarchy?: new (positions: unknown[], holes: unknown[]) => HierarchyLike;
-    }
-  ).PolygonHierarchy;
+  const { Cartographic, Cartesian3, PolygonHierarchy } = Cesium as unknown as HierarchyGeodesy;
   if (!Cartographic?.fromCartesian || !Cartesian3?.fromRadians || !PolygonHierarchy) return null;
   const fromCartesian = Cartographic.fromCartesian;
   const fromRadians = Cartesian3.fromRadians;
