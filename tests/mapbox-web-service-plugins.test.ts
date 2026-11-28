@@ -661,6 +661,58 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     maplibreOvertureMapsPlugin.deactivate(app);
   });
 
+  it("fills a legacy restored Overture row with the control's paint once", async () => {
+    // A row saved before the rows carried paint has only the default style
+    // (no drape flag), so it adopts the control's colour on restore.
+    useAppStore.setState({
+      layers: [
+        {
+          id: "overture-maps-buildings-building",
+          name: "Overture Building",
+          type: "vector-tiles",
+          source: { type: "vector", sourceId: "overture-buildings" },
+          visible: true,
+          opacity: 0.8,
+          style: { ...DEFAULT_LAYER_STYLE },
+          metadata: {
+            customLayerType: "overture-maps",
+            externalNativeLayer: true,
+            sourceKind: "overture-maps",
+            overtureTheme: "buildings",
+            overtureSourceLayer: "building",
+          },
+        },
+      ],
+    });
+    const map = fakeMapboxMap(document);
+    const { app } = mapboxOnlyHost(map, document);
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({ Popup: class {} });
+    assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
+    const deadline = Date.now() + 5000;
+    while (!map.getSource("overture-buildings") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const row = () =>
+      useAppStore
+        .getState()
+        .layers.find((layer) => layer.id === "overture-maps-buildings-building")!;
+    // The control's current colour (an earlier test may have recoloured it).
+    const state = maplibreOvertureMapsPlugin.getProjectState?.() as {
+      themes: Record<string, { layers: Record<string, { color: string }> }>;
+    };
+    const controlColor = state.themes.buildings.layers.building.color;
+    assert.notEqual(controlColor, DEFAULT_LAYER_STYLE.fillColor);
+    assert.equal(row().style.fillColor, controlColor);
+    assert.equal(row().style.fillOpacity, 0.3);
+    assert.equal(row().metadata[DRAPE_AS_VECTOR_TILES], true, "now marked as carrying paint");
+    // Once filled, a later Style panel edit sticks.
+    useAppStore.getState().updateLayer("overture-maps-buildings-building", {
+      style: { ...row().style, fillColor: "#654321" },
+    });
+    assert.equal(row().style.fillColor, "#654321");
+    maplibreOvertureMapsPlugin.deactivate(app);
+  });
+
   it("describes the Overture control's paint per geometry as GeoLibre style keys", () => {
     assert.deepEqual(overtureStylePaint({ geometry: "polygon" }, "#ff0000", 0.8), {
       fillColor: "#ff0000",
