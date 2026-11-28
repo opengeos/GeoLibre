@@ -180,15 +180,16 @@ interface ExtrusionEvaluators {
 }
 
 /**
- * Compiled evaluators per style object. The store hands every edit a fresh
- * style, so a style object's expressions never change: a re-run after a camera
- * settle reuses the compiled ones rather than recompiling per pass.
+ * Compiled evaluators keyed by the expression sources they were built from,
+ * so a settle-time re-run reuses them and an in-place style edit can never be
+ * served stale ones. Bounded: cleared when it grows past a handful of styles.
  */
-const compiledExtrusions = new WeakMap<LayerStyle, ExtrusionEvaluators>();
+const compiledExtrusions = new Map<string, ExtrusionEvaluators>();
+const MAX_COMPILED_EXTRUSIONS = 64;
 
 /**
  * The extrusion's optional per-feature height, base and colour expressions,
- * compiled once per style object; each is undefined when unset or invalid.
+ * compiled once per distinct set of sources; each is undefined when unset or invalid.
  * `zoomDependent` is true when any compiled one reads `["zoom"]`, so the
  * extrusion has to be re-run as the camera zooms (#3346).
  */
@@ -197,7 +198,19 @@ function compileExtrusionEvaluators(
   extColorVal: ReturnType<typeof extrusionColorValue>,
   baseVal: ReturnType<typeof extrusionBaseValue>,
 ): ExtrusionEvaluators {
-  const cached = compiledExtrusions.get(style);
+  const heightSource =
+    style.extrusionAdvancedStyleEnabled && style.extrusionHeightExpression
+      ? style.extrusionHeightExpression
+      : "";
+  let colorExprStr: string | null = null;
+  if (typeof extColorVal !== "string") {
+    colorExprStr = JSON.stringify(extColorVal);
+  } else if (style.extrusionAdvancedStyleEnabled && style.extrusionColorExpression) {
+    colorExprStr = style.extrusionColorExpression;
+  }
+  const baseSource = Array.isArray(baseVal) ? JSON.stringify(baseVal) : "";
+  const cacheKey = JSON.stringify([heightSource, colorExprStr ?? "", baseSource]);
+  const cached = compiledExtrusions.get(cacheKey);
   if (cached) return cached;
   let zoomDependent = false;
   const compile = (
@@ -210,24 +223,12 @@ function compileExtrusionEvaluators(
     return res.evaluate;
   };
 
-  const heightEvaluator =
-    style.extrusionAdvancedStyleEnabled && style.extrusionHeightExpression
-      ? compile(style.extrusionHeightExpression, "number")
-      : undefined;
-
-  let colorExprStr: string | null = null;
-  if (typeof extColorVal !== "string") {
-    colorExprStr = JSON.stringify(extColorVal);
-  } else if (style.extrusionAdvancedStyleEnabled && style.extrusionColorExpression) {
-    colorExprStr = style.extrusionColorExpression;
-  }
+  const heightEvaluator = heightSource ? compile(heightSource, "number") : undefined;
   const colorEvaluator = colorExprStr ? compile(colorExprStr, "color") : undefined;
-
-  const baseEvaluator = Array.isArray(baseVal)
-    ? compile(JSON.stringify(baseVal), "number")
-    : undefined;
+  const baseEvaluator = baseSource ? compile(baseSource, "number") : undefined;
   const compiled = { heightEvaluator, baseEvaluator, colorEvaluator, zoomDependent };
-  compiledExtrusions.set(style, compiled);
+  if (compiledExtrusions.size >= MAX_COMPILED_EXTRUSIONS) compiledExtrusions.clear();
+  compiledExtrusions.set(cacheKey, compiled);
   return compiled;
 }
 
