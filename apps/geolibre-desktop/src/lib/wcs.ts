@@ -392,7 +392,7 @@ const WCS_CRS_AXES: Record<WcsCrs, { x: string; y: string }> = {
  * @returns The description with CRS axis labels, or undefined when the
  *   request already uses the native CRS or those labels
  */
-export function wcsSubsettingCrsAxes(description: WcsDescription): WcsDescription | undefined {
+export function withSubsettingCrsAxes(description: WcsDescription): WcsDescription | undefined {
   const { axes, crs, crsExtension, nativeCrs, version } = description;
   if (version !== "2.0.1" || !crsExtension || !axes || nativeCrs === crs) return undefined;
   const labels = WCS_CRS_AXES[crs];

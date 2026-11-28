@@ -7,7 +7,7 @@ import {
   parseWcsCapabilities,
   parseWcsDescription,
   wcsCoverageUrl,
-  wcsSubsettingCrsAxes,
+  withSubsettingCrsAxes,
   wcsTiffBytes,
   WcsError,
 } from "../apps/geolibre-desktop/src/lib/wcs";
@@ -306,8 +306,9 @@ for (const newline of ["\n", "\r\n"]) {
 }
 
 test("offers the subsetting CRS's own axis labels as the one retry (#3727)", () => {
-  // TINITALY on GeoServer: native UTM 32N with E/N axes, which GeoServer
-  // rejects once SUBSETTINGCRS is EPSG:4326 or EPSG:3857.
+  // A simulated GeoServer description shaped like TINITALY's (native UTM 32N
+  // with E/N axes, which GeoServer rejects once SUBSETTINGCRS is EPSG:4326 or
+  // EPSG:3857), made by rewriting the captured USGS description.
   const service = parseWcsCapabilities(fixture("usgs-capabilities.xml").toString())[0];
   const xml = fixture("usgs-description.xml")
     .toString()
@@ -330,7 +331,7 @@ test("offers the subsetting CRS's own axis labels as the one retry (#3727)", () 
   );
   // ArcGIS Server and MapServer need the native labels, so they go first.
   assert.deepEqual(first.searchParams.getAll("SUBSET"), ["E(14.9,15.1)", "N(37.65,37.85)"]);
-  const retry = wcsSubsettingCrsAxes(info)!;
+  const retry = withSubsettingCrsAxes(info)!;
   const url = new URL(
     wcsCoverageUrl(
       "https://example.org/wcs",
@@ -343,12 +344,12 @@ test("offers the subsetting CRS's own axis labels as the one retry (#3727)", () 
   );
   assert.deepEqual(url.searchParams.getAll("SUBSET"), ["Long(14.9,15.1)", "Lat(37.65,37.85)"]);
   assert.equal(url.searchParams.get("SCALESIZE"), first.searchParams.get("SCALESIZE"));
-  const mercator = wcsSubsettingCrsAxes({ ...info, crs: "EPSG:3857" })!;
+  const mercator = withSubsettingCrsAxes({ ...info, crs: "EPSG:3857" })!;
   assert.deepEqual(mercator.axes, { x: "X", y: "Y" });
   // No retry in the native CRS, without the CRS extension, or for WCS 1.0.
-  assert.equal(wcsSubsettingCrsAxes({ ...info, nativeCrs: "EPSG:4326" }), undefined);
-  assert.equal(wcsSubsettingCrsAxes({ ...info, crsExtension: false }), undefined);
-  assert.equal(wcsSubsettingCrsAxes({ crs: "EPSG:4326", format: "GeoTIFF" }), undefined);
+  assert.equal(withSubsettingCrsAxes({ ...info, nativeCrs: "EPSG:4326" }), undefined);
+  assert.equal(withSubsettingCrsAxes({ ...info, crsExtension: false }), undefined);
+  assert.equal(withSubsettingCrsAxes({ crs: "EPSG:4326", format: "GeoTIFF" }), undefined);
   // Labels that already match the CRS need no retry.
-  assert.equal(wcsSubsettingCrsAxes({ ...info, axes: { x: "Long", y: "Lat" } }), undefined);
+  assert.equal(withSubsettingCrsAxes({ ...info, axes: { x: "Long", y: "Lat" } }), undefined);
 });

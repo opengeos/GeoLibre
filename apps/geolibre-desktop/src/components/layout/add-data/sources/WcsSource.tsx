@@ -9,7 +9,7 @@ import {
   WCS_CRSES,
   WcsError,
   wcsCoverageUrl,
-  wcsSubsettingCrsAxes,
+  withSubsettingCrsAxes,
   type WcsBounds,
   type WcsCoverage,
   type WcsCrs,
@@ -127,8 +127,12 @@ export function WcsSource({ initialUrl = "" }: { initialUrl?: string }) {
         (error instanceof WcsError && error.code === "response") ||
         (error instanceof Error && /^WCS HTTP 4\d\d$/.test(error.message));
       // Servers disagree on subset axis labels in a non-native CRS, so a
-      // refusal gets one retry with the CRS's own labels (GeoLibre#3727).
-      const crsAxes = wcsSubsettingCrsAxes(description);
+      // refusal gets one retry with the CRS's own labels (GeoLibre#3727). Any
+      // refusal qualifies: a bare 4xx carries no exception code to tell an
+      // InvalidAxisLabel apart, and only reprojected 2.0.1 requests retry. A
+      // refusal is quick, so the cost is one extra short round trip, and the
+      // first refusal is still the error shown (with the CRS hint below).
+      const crsAxes = withSubsettingCrsAxes(description);
       const file = await downloadWcs(url, coverage, request.signal)
         .catch((error: unknown) => {
           if (!crsAxes || !isRefusal(error) || request.signal.aborted) throw error;
