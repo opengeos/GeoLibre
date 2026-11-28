@@ -231,6 +231,7 @@ export interface GeoLensLabels {
   publishSavingMap: string;
   publishDryRunDone: string;
   publishDone: string;
+  publishDonePartly: string;
   publishMapFailed: string;
   publishError: (message: string) => string;
   publishDatasetAction: (name: string, action: string, dryRun: boolean) => string;
@@ -374,6 +375,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishSavingMap: "Saving the map…",
   publishDryRunDone: "Dry run complete. Nothing was uploaded or changed.",
   publishDone: "Published.",
+  publishDonePartly: "The map was saved, but not everything was published; see below.",
   publishMapFailed: "The datasets were published, but the map wasn't saved.",
   publishError: (message) => `Could not publish: ${message}`,
   publishDatasetAction: (name, action, dryRun) =>
@@ -2072,13 +2074,16 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       const anyDataset = plan.entries.some(
         (e) => e.datasetKey && settledKeys.has(e.datasetKey) && !unsettled.has(e.layerId),
       );
+      const mapSaved = result.map !== null && result.map.action !== "error";
       status.textContent = dryRun
         ? labels.publishDryRunDone
-        : result.map && result.map.action !== "error"
-          ? labels.publishDone
-          : anyDataset
-            ? labels.publishMapFailed
-            : labels.publishNothing;
+        : mapSaved && (result.error !== null || result.pending.length > 0)
+          ? labels.publishDonePartly
+          : mapSaved
+            ? labels.publishDone
+            : anyDataset
+              ? labels.publishMapFailed
+              : labels.publishNothing;
       if (result.error) {
         errorLine.textContent = result.cancelled
           ? labels.publishCancelled
