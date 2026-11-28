@@ -2633,6 +2633,114 @@ describe("CesiumLayerSync", () => {
     assert.equal(polygon()?.material?.color?.css, "rgba(0,255,0,1)");
   });
 
+  describe("zoom extrusion pass after a partial failure (#3346)", () => {
+    const square = (k: number) => ({
+      type: "Feature" as const,
+      properties: { k },
+      geometry: {
+        type: "Polygon" as const,
+        coordinates: [
+          [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 0],
+          ],
+        ],
+      },
+    });
+    type Poly = { extrudedHeight?: { value: number } };
+    const heights = (ds: unknown) =>
+      (ds as { entities: { values: Array<{ polygon?: Poly }> } }).entities.values
+        .filter((e) => e.polygon)
+        .map((e) => e.polygon?.extrudedHeight?.value);
+    /** Make `new ConstantProperty(value)` throw for values `failOn` accepts. */
+    const failConstantProperty = (failOn: (value: unknown) => boolean) => {
+      f.Cesium.ConstantProperty = class {
+        constructor(public value: unknown) {
+          if (failOn(value)) throw new Error("write failed");
+        }
+      };
+    };
+    const quietly = async (run: () => void) => {
+      const warn = console.warn;
+      console.warn = () => {};
+      try {
+        run();
+      } finally {
+        console.warn = warn;
+      }
+    };
+    const settle = () => {
+      for (const listener of [...f.calls.moveEndListeners]) listener();
+    };
+
+    it("reconciles an entity that updated before a later one threw", async () => {
+      let zoom = 14;
+      const sync = newSync(f, () => zoom);
+      sync.sync([
+        mkLayer({
+          id: "partial-layer",
+          type: "geojson",
+          geojson: { type: "FeatureCollection", features: [square(1), square(2)] },
+          style: {
+            extrusionEnabled: true,
+            extrusionAdvancedStyleEnabled: true,
+            extrusionHeightExpression: '["*", ["get", "k"], ["zoom"]]',
+          },
+        }),
+      ]);
+      await f.flush();
+      const ds = f.calls.dataSourcesAdded[0];
+      assert.deepEqual(heights(ds), [14, 28]);
+
+      // At zoom 15 the first polygon takes 15 m, then the second's write throws.
+      failConstantProperty((value) => value === 30);
+      zoom = 15;
+      await quietly(settle);
+      assert.deepEqual(heights(ds), [15, 28]);
+
+      // Back at zoom 14 the layer is not skipped as already done at 14.
+      failConstantProperty(() => false);
+      zoom = 14;
+      settle();
+      assert.deepEqual(heights(ds), [14, 28]);
+    });
+
+    it("rewrites an entity whose write threw after its roof was set", async () => {
+      let zoom = 14;
+      const sync = newSync(f, () => zoom);
+      sync.sync([
+        mkLayer({
+          id: "partial-entity",
+          type: "geojson",
+          geojson: { type: "FeatureCollection", features: [square(1)] },
+          style: {
+            extrusionEnabled: true,
+            extrusionAdvancedStyleEnabled: true,
+            extrusionHeightExpression: '["zoom"]',
+            extrusionBaseExpression: '["step", ["zoom"], 0, 15, 2]',
+          },
+        }),
+      ]);
+      await f.flush();
+      const ds = f.calls.dataSourcesAdded[0];
+      assert.deepEqual(heights(ds), [14]);
+
+      // At zoom 15 the roof (15 m) is written, then the base (2 m) write throws.
+      failConstantProperty((value) => value === 2);
+      zoom = 15;
+      await quietly(settle);
+      assert.deepEqual(heights(ds), [15]);
+
+      // Back at zoom 14 its old record no longer matches, so the roof returns to 14 m.
+      failConstantProperty(() => false);
+      zoom = 14;
+      settle();
+      assert.deepEqual(heights(ds), [14]);
+    });
+  });
+
   it("does not rebuild a step-zoom extrusion until the zoom crosses a stop (#3346)", async () => {
     let zoom = 14.2;
     const sync = newSync(f, () => zoom);
