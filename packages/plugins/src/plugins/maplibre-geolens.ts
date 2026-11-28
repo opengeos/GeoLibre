@@ -244,6 +244,8 @@ export interface GeoLensLabels {
   publishCapabilitiesError: (message: string) => string;
   publishUnknownOutcome: (message: string) => string;
   publishDatasetPending: (name: string) => string;
+  publishCancelledInFlight: string;
+  publishImportedFrom: (host: string) => string;
   publishOpenMap: string;
   publishCancelled: string;
 }
@@ -419,6 +421,9 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
     `Could not read this server's publishing settings (${message}). Reconnect to try again.`,
   publishUnknownOutcome: (message) =>
     `The server didn't answer (${message}), so the publish may or may not have gone through. Publish again: it updates whatever was created instead of copying it.`,
+  publishCancelledInFlight:
+    "Publishing was cancelled while the server was handling it, so it may have gone through. Publish again to update whatever was created.",
+  publishImportedFrom: (host) => `GeoLens will fetch this raster from ${host}`,
   publishDatasetPending: (name) =>
     `${name}: still processing on the server; publish again later to put it on the map`,
   publishOpenMap: "Open map in GeoLens",
@@ -1892,6 +1897,16 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         el("span", `${CSS.badge}${PUBLISH_STATUS_COLORS[entry.status]}`, statusLabel(entry.status)),
       );
       row.append(titleRow);
+      // The GeoLens server fetches a URL source itself, so say from where.
+      if (entry.source?.kind === "url") {
+        let host = entry.source.url;
+        try {
+          host = new URL(entry.source.url).host;
+        } catch {
+          // Keep the raw URL.
+        }
+        row.append(el("div", CSS.hint, labels.publishImportedFrom(host)));
+      }
       for (const loss of entry.losses) row.append(el("div", CSS.hint, loss.detail));
       layerList.append(row);
     }
@@ -2080,7 +2095,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         // the retry updates it.
         setGeoLensProjectState(error.state);
         useAppStore.setState({ isDirty: true });
-        errorLine.textContent = labels.publishUnknownOutcome(error.message);
+        errorLine.textContent = error.cancelled
+          ? labels.publishCancelledInFlight
+          : labels.publishUnknownOutcome(error.message);
         return;
       }
       errorLine.textContent = isAbort(error)

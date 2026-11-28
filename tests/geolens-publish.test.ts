@@ -1379,3 +1379,102 @@ describe("review fixes, round 3", () => {
     assert.equal(uploads, 2);
   });
 });
+
+describe("review fixes, round 4", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
+  const opts = (fetchImpl: GeoLensFetch, extra = {}) => ({
+    mapName: "Map",
+    visibility: "private" as const,
+    intent: "published",
+    dryRun: false,
+    clientVersion: "test",
+    fetchImpl,
+    pollMs: 1,
+    layers: new Map([["layer-1", layer()]]),
+    ...extra,
+  });
+
+  it("keeps the planned keys when the user cancels during the first apply", async () => {
+    const plan = planGeoLensPublish(input());
+    const controller = new AbortController();
+    const fetchImpl: GeoLensFetch = async (url) => {
+      if (url.endsWith("/api/ingest/upload"))
+        return { ok: true, status: 201, json: async () => ({ job_id: "j" }) };
+      controller.abort();
+      throw new DOMException("Aborted", "AbortError");
+    };
+    await assert.rejects(
+      runGeoLensPublish(
+        { baseUrl: SERVER, apiKey: "k" },
+        plan,
+        opts(fetchImpl, { signal: controller.signal }),
+      ),
+      (error: unknown) =>
+        error instanceof GeoLensPublishUnknownOutcomeError &&
+        error.cancelled &&
+        error.state.layerKeys["layer-1"] === plan.entries[0].datasetKey,
+    );
+  });
+
+  it("uploads a reused dataset again when the map names it in an error of any code", async () => {
+    const state: GeoLensProjectState = {
+      serverUrl: SERVER,
+      mapKey: "geolibre-map-x",
+      layerKeys: { "layer-1": "geolibre-x" },
+    };
+    const plan = planGeoLensPublish(input({ state }));
+    let uploads = 0;
+    let broken = false;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: `job-${++uploads}` }),
+      "POST /api/ingest/manifest/apply": (body) => {
+        const manifest = body as { datasets: unknown[] };
+        const results = manifest.datasets.length
+          ? [{ dataset_key: "geolibre-x", action: "skip", job_id: "old", message: "" }]
+          : [];
+        const map =
+          broken && !manifest.datasets.length
+            ? {
+                map_key: "geolibre-map-x",
+                action: "error",
+                messages: [{ code: "A099", severity: "error", message: "gone", layer: "layer-1" }],
+              }
+            : { map_key: "geolibre-map-x", action: "update", map_id: "m", messages: [] };
+        return { accepted: true, results, maps: [map] };
+      },
+      "POST /api/jobs/*": () => ({}),
+    });
+    await runGeoLensPublish({ baseUrl: SERVER, apiKey: "k" }, plan, opts(fetchImpl));
+    broken = true;
+    await runGeoLensPublish({ baseUrl: SERVER, apiKey: "k" }, plan, opts(fetchImpl));
+    assert.equal(uploads, 2);
+  });
+
+  it("treats a fanned-out job as finished", async () => {
+    const plan = planGeoLensPublish(input());
+    const key = plan.entries[0].datasetKey!;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
+      "POST /api/ingest/manifest/apply": () => ({
+        accepted: true,
+        results: [{ dataset_key: key, action: "create", job_id: "job-1", message: "" }],
+        maps: [
+          {
+            map_key: plan.mapKey,
+            action: "error",
+            messages: [{ code: "A052", severity: "error", message: "wait" }],
+          },
+        ],
+      }),
+      "GET /api/jobs/job-1": () => ({ status: "fanned_out" }),
+    });
+    const result = await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      opts(fetchImpl, { timeoutMs: 60_000 }),
+    );
+    assert.deepEqual(result.pending, []);
+    assert.equal(result.failed.length, 1);
+  });
+});

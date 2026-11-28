@@ -622,15 +622,15 @@ interface ConvertedStyle {
  *   are scaled by the field maximum, as GeoLibre draws them).
  */
 export function convertVectorStyle(
-  layer: GeoLibreLayer,
+  original: GeoLibreLayer,
   kind: GeometryKind,
   collection: FeatureCollection | null,
   options: { mixed?: boolean } = {},
 ): ConvertedStyle {
   const losses: GeoLensPublishLoss[] = [];
-  const excluded = excludedFields(layer);
-  const sanitized = withoutExcludedFields(layer, excluded, losses);
-  layer = sanitized;
+  const excluded = excludedFields(original);
+  // Everything below reads the layer with excluded-field styling turned off.
+  const layer = withoutExcludedFields(original, excluded, losses);
   const style = layer.style;
   // Opacity and visibility travel as GeoLens's own layer fields, and GeoLens
   // has no extrusion here, so compile the flat 2D paint at full opacity.
@@ -991,6 +991,9 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
       });
     };
 
+    // One pass over the features per layer and plan.
+    const counts = hasFeatures(layer) ? geometryCounts(layer.geojson!) : null;
+
     // A layer that came from this server references its dataset, no upload.
     const originServer = layer.metadata.geolensBaseUrl;
     const originDataset = layer.metadata.geolensDatasetId;
@@ -1002,12 +1005,11 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
     ) {
       const isRaster = layer.metadata.sourceKind === "geolens-raster-tiles";
       const declared = layer.metadata.geometryType;
-      const kind: GeometryKind | null = hasFeatures(layer)
-        ? dominantKind(geometryCounts(layer.geojson!))
+      const kind: GeometryKind | null = counts
+        ? dominantKind(counts)
         : declared === "point" || declared === "line" || declared === "polygon"
           ? declared
           : null;
-      const counts = hasFeatures(layer) ? geometryCounts(layer.geojson!) : null;
       const mixed = counts ? Object.values(counts).filter((n) => n > 0).length > 1 : false;
       let converted = isRaster
         ? rasterStyle(layer)
@@ -1057,7 +1059,6 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
       continue;
     }
 
-    const counts = hasFeatures(layer) ? geometryCounts(layer.geojson!) : null;
     const kind = counts ? dominantKind(counts) : null;
     if (counts && kind) {
       const collection = layer.geojson!;
@@ -1481,6 +1482,8 @@ export class GeoLensPublishUnknownOutcomeError extends Error {
   constructor(
     message: string,
     readonly state: GeoLensProjectState,
+    /** The user cancelled while the request was out. */
+    readonly cancelled = false,
   ) {
     super(message);
   }
@@ -1628,19 +1631,20 @@ export async function runGeoLensPublish(
       signal,
     );
   } catch (error) {
-    if (!signal?.aborted && !options.dryRun && !(error instanceof GeoLensHttpError)) {
-      // No answer at all: the server may have applied it, and claimed the
-      // uploads, so leave them and keep every planned key.
+    if (!options.dryRun && !(error instanceof GeoLensHttpError)) {
+      // No answer at all (a dropped connection, or a cancel while the request
+      // was out): the server may have applied it and claimed the uploads, so
+      // leave them and keep every planned key. Only an HTTP error is a refusal.
       const layerKeys: Record<string, string> = { ...(plan.previous?.layerKeys ?? {}) };
       for (const entry of entries) {
         if (entry.datasetKey && sources[entry.datasetKey])
           layerKeys[entry.layerId] = entry.datasetKey;
       }
-      throw new GeoLensPublishUnknownOutcomeError(messageOf(error), {
-        serverUrl: plan.serverUrl,
-        mapKey: plan.mapKey,
-        layerKeys,
-      });
+      throw new GeoLensPublishUnknownOutcomeError(
+        messageOf(error),
+        { serverUrl: plan.serverUrl, mapKey: plan.mapKey, layerKeys },
+        signal?.aborted === true,
+      );
     }
     // Refused: nothing claimed the staged uploads; let the server drop them now.
     for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
@@ -1733,6 +1737,12 @@ export async function runGeoLensPublish(
             markFailed(result.datasetKey, job.errorMessage ?? `the ingest job ${job.status}`);
             open.delete(jobId);
             finished++;
+          } else if (job.status === "fanned_out") {
+            // Terminal: the server split the file into several datasets, so
+            // none of them is this key's. A one-layer GeoJSON shouldn't do this.
+            markFailed(result.datasetKey, "the server split the upload into several datasets");
+            open.delete(jobId);
+            finished++;
           }
         }
         if (open.size === 0) break;
@@ -1794,9 +1804,11 @@ export async function runGeoLensPublish(
     // Remember what each settled dataset was published from, and forget a
     // reused one the map could not find (deleted on the server), so the next
     // publish uploads it again.
+    // Any map error naming a reused layer counts, whatever its code: the
+    // server's copy can't be trusted to match, so the next send uploads it.
     const missing = new Set(
       (map?.action === "error" ? map.messages : [])
-        .filter((m) => m.code === "A052" && m.layer)
+        .filter((m) => m.severity === "error" && m.layer)
         .map((m) => m.layer!),
     );
     let reusedMissing = false;
@@ -1823,7 +1835,17 @@ export async function runGeoLensPublish(
     // (deleted since): its cache entry is cleared above, so publish once more
     // now, uploading it again, rather than leaving the map broken.
     if (reusedMissing && !runError && pending.length === 0 && !options.retriedMissing) {
-      return runGeoLensPublish(client, plan, { ...options, retriedMissing: true });
+      // Start from what this pass already got the server to accept, so a
+      // dataset it created keeps its key even if the retry's upload fails.
+      const accepted = nextState(plan, datasets, map, failed);
+      return runGeoLensPublish(
+        client,
+        {
+          ...plan,
+          previous: { ...accepted, mapKey: accepted.mapKey ?? plan.previous?.mapKey ?? null },
+        },
+        { ...options, retriedMissing: true },
+      );
     }
   }
 
