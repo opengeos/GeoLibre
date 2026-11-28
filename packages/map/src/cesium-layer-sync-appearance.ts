@@ -183,6 +183,10 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
         // retried on the next settle.
         entry.extrusionZoom = zoom;
       } catch (error) {
+        // Some entities may already hold this zoom's values, so forget the
+        // last completed zoom: the next settle, even back at that zoom,
+        // reconciles them rather than skipping the layer.
+        entry.extrusionZoom = undefined;
         // One layer's failure must not escape the moveEnd listener, which
         // Cesium does not isolate from the camera's other listeners.
         console.warn(`[GeoLibre] Cesium extrusion refresh failed for ${entry.layer.id}`, error);
