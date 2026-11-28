@@ -85,6 +85,7 @@ import {
   planGeoLensPublish,
   publicationIntent,
   publishedEntries,
+  GeoLensPublishUnknownOutcomeError,
   runGeoLensPublish,
   type GeoLensPublishPlan,
   type GeoLensPublishResult,
@@ -240,6 +241,9 @@ export interface GeoLensLabels {
   publishPartial: (message: string) => string;
   publishProjectChanged: string;
   publishConnectionChanged: string;
+  publishCapabilitiesError: (message: string) => string;
+  publishUnknownOutcome: (message: string) => string;
+  publishDatasetPending: (name: string) => string;
   publishOpenMap: string;
   publishCancelled: string;
 }
@@ -411,6 +415,12 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
     "Another project was opened while publishing, so the publish keys were not saved to it.",
   publishConnectionChanged:
     "The connection changed while publishing; reconnect and publish again to see the current state.",
+  publishCapabilitiesError: (message) =>
+    `Could not read this server's publishing settings (${message}). Reconnect to try again.`,
+  publishUnknownOutcome: (message) =>
+    `The server didn't answer (${message}), so the publish may or may not have gone through. Publish again: it updates whatever was created instead of copying it.`,
+  publishDatasetPending: (name) =>
+    `${name}: still processing on the server; publish again later to put it on the map`,
   publishOpenMap: "Open map in GeoLens",
   publishCancelled: "Publishing was cancelled.",
 };
@@ -1708,11 +1718,6 @@ interface PanelState {
   busyLayerIds: Set<string>;
 }
 
-/**
- * Build the panel DOM and return a teardown. `fetchImpl` is injectable for the
- * same reason the API module's is — the panel logic can be exercised without a
- * live server.
- */
 // ---------------------------------------------------------------------------
 // Publish map (issue #3106). The conversion and the upload/apply flow live in
 // the DOM-free `./geolens-publish`; this section only collects the options,
@@ -1738,7 +1743,12 @@ interface PublishSection {
   setConnection: (
     client: GeoLensClientOptions | null,
     capabilities: GeoLensPublishCapabilities | null,
+    capabilitiesError?: string | null,
   ) => void;
+  /** Repaint the open plan (an edit save changed what it reports). */
+  refresh: () => void;
+  /** The server the section publishes to, or null. */
+  baseUrl: () => string | null;
   dispose: () => void;
 }
 
@@ -1752,6 +1762,7 @@ const PUBLISH_STATUS_COLORS: Record<GeoLensPublishStatus, string> = {
 function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch): PublishSection {
   let client: GeoLensClientOptions | null = null;
   let capabilities: GeoLensPublishCapabilities | null = null;
+  let capabilitiesError: string | null = null;
   let open = false;
   let busy: AbortController | null = null;
 
@@ -1824,6 +1835,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const currentPlan = (): GeoLensPublishPlan | null => {
     if (!client) return null;
     const store = useAppStore.getState();
+    // Built on first use, once per plan.
+    let editable: Map<string, GeoLensEditableLayer> | undefined;
     return planGeoLensPublish({
       serverUrl: client.baseUrl,
       layers: store.layers,
@@ -1834,8 +1847,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       serverBasemaps: capabilities?.basemaps ?? [],
       state: getGeoLensProjectState(),
       hasPendingEdits: (layer) => {
-        const editable = editableLayersForServer(client!.baseUrl).find((l) => l.id === layer.id);
-        const counts = editable ? pendingCountsFor(editable) : null;
+        editable ??= new Map(editableLayersForServer(client!.baseUrl).map((l) => [l.id, l]));
+        const entry = editable.get(layer.id);
+        const counts = entry ? pendingCountsFor(entry) : null;
         return counts !== null && counts.added + counts.changed + counts.deleted > 0;
       },
     });
@@ -1844,6 +1858,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   /** Why publishing is unavailable on this connection, or "". */
   const blockedReason = (): string => {
     if (!client?.apiKey) return labels.publishNeedsKey;
+    if (capabilitiesError) return labels.publishCapabilitiesError(capabilitiesError);
     if (!capabilities || capabilities.publishContract < 2) return labels.publishUnsupported;
     if (!capabilities.canUpload) return labels.publishNoPermission;
     return "";
@@ -1906,8 +1921,17 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     );
     const line = (text: string, error = false) =>
       results.append(el("div", error ? CSS.error : CSS.hint, text));
+    // One final outcome per dataset: a failed or still-running ingest
+    // overrides the action the first apply reported.
+    const failedNames = new Set(result.failed.map((f) => f.name));
+    const pendingNames = new Set(result.pending.map((p) => p.name));
     for (const dataset of result.datasets) {
       const name = nameByDatasetKey.get(dataset.datasetKey) ?? dataset.datasetKey;
+      if (!result.dryRun && failedNames.has(name)) continue; // listed below with its reason
+      if (!result.dryRun && pendingNames.has(name)) {
+        line(labels.publishDatasetPending(name));
+        continue;
+      }
       line(
         labels.publishDatasetAction(name, dataset.action, result.dryRun),
         dataset.action === "error",
@@ -1920,7 +1944,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     for (const failure of result.failed) {
       line(labels.publishLayerFailed(failure.name, failure.reason), true);
     }
-    for (const waiting of result.pending) line(labels.publishLayerPending(waiting.name));
+    for (const waiting of result.pending) {
+      if (!result.datasets.some((d) => nameByDatasetKey.get(d.datasetKey) === waiting.name)) {
+        line(labels.publishLayerPending(waiting.name));
+      }
+    }
     if (result.map) {
       line(
         labels.publishMapAction(result.map.action, result.dryRun),
@@ -2011,10 +2039,19 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         status.textContent = labels.publishConnectionChanged;
         return;
       }
-      const failedIds = new Set(result.failed.map((f) => f.layerId));
-      const anyDataset =
-        result.datasets.some((d) => d.action !== "error" && d.action !== "blocked") &&
-        plan.entries.some((e) => e.datasetKey && !failedIds.has(e.layerId));
+      // A dataset counts as published once confirmed: not failed, not pending.
+      const unsettled = new Set([
+        ...result.failed.map((f) => f.layerId),
+        ...result.pending.map((p) => p.layerId),
+      ]);
+      const settledKeys = new Set(
+        result.datasets
+          .filter((d) => d.action !== "error" && d.action !== "blocked")
+          .map((d) => d.datasetKey),
+      );
+      const anyDataset = plan.entries.some(
+        (e) => e.datasetKey && settledKeys.has(e.datasetKey) && !unsettled.has(e.layerId),
+      );
       status.textContent = dryRun
         ? labels.publishDryRunDone
         : result.map && result.map.action !== "error"
@@ -2030,6 +2067,17 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       showResult(plan, result);
     } catch (error) {
       status.textContent = "";
+      if (
+        error instanceof GeoLensPublishUnknownOutcomeError &&
+        useAppStore.getState().projectLoadCount === projectLoad
+      ) {
+        // The server may have created what was sent; keep the planned keys so
+        // the retry updates it.
+        setGeoLensProjectState(error.state);
+        useAppStore.setState({ isDirty: true });
+        errorLine.textContent = labels.publishUnknownOutcome(error.message);
+        return;
+      }
       errorLine.textContent = isAbort(error)
         ? labels.publishCancelled
         : labels.publishError(messageOf(error));
@@ -2057,7 +2105,29 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   let lastGroups: unknown = null;
   let lastBasemap: unknown = null;
   let lastBasemapVisible: unknown = null;
+  let lastProjectLoad = useAppStore.getState().projectLoadCount;
+  // A style slider changes `layers` on every tick, and a plan compiles every
+  // layer's style, so repaint once the changes settle.
+  let renderTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleRender = (): void => {
+    if (renderTimer) clearTimeout(renderTimer);
+    renderTimer = setTimeout(() => {
+      renderTimer = null;
+      if (open && client && busy === null) renderPlan();
+    }, 250);
+  };
   const unsubscribe = useAppStore.subscribe((store) => {
+    if (store.projectLoadCount !== lastProjectLoad) {
+      // A newly opened project starts private, under its own name.
+      lastProjectLoad = store.projectLoadCount;
+      if (busy === null) {
+        visibilitySelect.value = "private";
+        nameInput.value = store.projectName;
+        results.replaceChildren();
+        status.textContent = "";
+        errorLine.textContent = "";
+      }
+    }
     if (
       store.layers === lastLayers &&
       store.layerGroups === lastGroups &&
@@ -2070,12 +2140,12 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     lastGroups = store.layerGroups;
     lastBasemap = store.basemapStyleUrl;
     lastBasemapVisible = store.basemapVisible;
-    if (open && client && busy === null) renderPlan();
+    scheduleRender();
   });
 
   return {
     element: section,
-    setConnection: (nextClient, nextCapabilities) => {
+    setConnection: (nextClient, nextCapabilities, nextError = null) => {
       if (nextClient?.baseUrl !== client?.baseUrl) {
         busy?.abort();
         results.replaceChildren();
@@ -2084,16 +2154,25 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       }
       client = nextClient;
       capabilities = nextCapabilities;
+      capabilitiesError = nextError;
       section.style.display = client ? "flex" : "none";
       if (open) renderPlan();
     },
+    refresh: scheduleRender,
+    baseUrl: () => client?.baseUrl ?? null,
     dispose: () => {
       unsubscribe();
+      if (renderTimer) clearTimeout(renderTimer);
       busy?.abort();
     },
   };
 }
 
+/**
+ * Build the panel DOM and return a teardown. `fetchImpl` is injectable for the
+ * same reason the API module's is — the panel logic can be exercised without a
+ * live server.
+ */
 function buildPanel(
   container: HTMLElement,
   app: GeoLibreAppAPI | null,
@@ -2309,6 +2388,8 @@ function buildPanel(
    */
   const renderEdits = (): void => {
     rowStatusNodes.clear();
+    // A save can clear the unsaved-edits warning the publish plan shows.
+    publish.refresh();
     const client = state.client;
     const layers = client ? editableLayersForServer(client.baseUrl) : [];
     if (!client || layers.length === 0) {
@@ -2659,6 +2740,10 @@ function buildPanel(
     apiKeyInput.value = "";
   };
 
+  // Each connect bumps this; an older attempt that resumes after a newer one
+  // started must not touch the publish section.
+  let connectAttempt = 0;
+
   const capabilitiesFor = async (client: GeoLensClientOptions): Promise<boolean> => {
     const { datasetEditing } = await fetchCapabilities(client, fetchImpl);
     return datasetEditing;
@@ -2667,9 +2752,11 @@ function buildPanel(
   const connect = async (): Promise<void> => {
     const baseUrl = normalizeBaseUrl(baseUrlInput.value);
     if (!baseUrl) return;
+    const attempt = ++connectAttempt;
     // Until this attempt's capabilities arrive, Publish must not target the
-    // server the panel was connected to before.
-    publish.setConnection(null, null);
+    // server the panel was connected to before. Reconnecting to the same
+    // server leaves a publish in progress alone.
+    if (publish.baseUrl() !== baseUrl) publish.setConnection(null, null);
     state.client = { baseUrl, apiKey: apiKeyInput.value.trim() || undefined };
     // Drop the outgoing server's catalog before the new one is queried. Those
     // cards belong to a server this panel is no longer pointed at: their Add
@@ -2697,17 +2784,22 @@ function buildPanel(
     renderEdits();
     // Publishing reads its own capabilities document; a server too old to have
     // one leaves the section explaining why it can't publish.
+    if (attempt !== connectAttempt) return; // a newer connect owns the panel
     const publishClient = connected ? state.client : null;
     let publishCapabilities: GeoLensPublishCapabilities | null = null;
+    let capabilitiesError: string | null = null;
     if (publishClient) {
       try {
         publishCapabilities = await fetchPublishCapabilities(publishClient, fetchImpl);
-      } catch {
-        publishCapabilities = null;
+      } catch (error) {
+        // 404 means the server predates publishing; anything else is a
+        // failure worth showing as such.
+        const status = /HTTP (\d+)/.exec(messageOf(error))?.[1];
+        capabilitiesError = status === "404" ? null : messageOf(error);
       }
     }
-    // A newer connect may have replaced this one while the request was out.
-    if (state.client === publishClient) publish.setConnection(publishClient, publishCapabilities);
+    if (attempt !== connectAttempt) return;
+    publish.setConnection(publishClient, publishCapabilities, capabilitiesError);
     // Restored private rasters (project reopen, plugin reactivation) are in the
     // store but hold no registered key — and their Add button is disabled, so
     // re-adding is not a path back. The key entered here is the one credential

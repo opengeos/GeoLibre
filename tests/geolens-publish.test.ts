@@ -12,12 +12,15 @@ import type { GeoLensProjectState } from "../packages/plugins/src/plugins/geolen
 import {
   buildGeoLensManifest,
   geoJsonForUpload,
+  GeoLensPublishUnknownOutcomeError,
   mapLayerKey,
   matchBasemap,
   planGeoLensPublish,
   publicationIntent,
   resetGeoLensPublishCache,
   runGeoLensPublish,
+  sha256Hex,
+  sha256HexPortable,
   type GeoLensPublishInput,
 } from "../packages/plugins/src/plugins/geolens-publish";
 
@@ -1056,5 +1059,221 @@ describe("review fixes", () => {
     });
     assert.equal(parsed.maps[0].viewerUrl, null);
     assert.equal(parsed.datasets[0].pageUrl, "https://x.org/d/1");
+  });
+});
+
+describe("review fixes, round 2", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
+  const runOptions = (fetchImpl: GeoLensFetch, layers: GeoLibreLayer[], extra = {}) => ({
+    mapName: "Map",
+    visibility: "private" as const,
+    intent: "published",
+    dryRun: false,
+    clientVersion: "test",
+    fetchImpl,
+    pollMs: 1,
+    layers: new Map(layers.map((l) => [l.id, l])),
+    ...extra,
+  });
+
+  it("strips editor-internal properties and virtual fields built on excluded ones", () => {
+    const collection: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { name: "A", salary: 10, band: "low", __gm_shape: "circle" },
+          geometry: { type: "Point", coordinates: [0, 0] },
+        },
+      ],
+    };
+    const out = geoJsonForUpload(
+      layer({
+        geojson: collection,
+        fieldVisibility: { salary: "excluded" },
+        virtualFields: [
+          { id: "v", name: "band", expression: "CASE WHEN \"salary\" < 20 THEN 'low' END" },
+        ],
+      }),
+    );
+    assert.deepEqual(out.features[0].properties, { name: "A" });
+  });
+
+  it("hashes the same without Web Crypto", async () => {
+    const bytes = new TextEncoder().encode("GeoLibre publish".repeat(20));
+    assert.equal(sha256HexPortable(bytes), await sha256Hex(bytes));
+    assert.equal(
+      sha256HexPortable(new Uint8Array()),
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    );
+  });
+
+  it("refuses COG URLs that carry credentials", () => {
+    const cog = (url: string) =>
+      layer({
+        id: url,
+        type: "cog",
+        geojson: undefined,
+        source: { url },
+        metadata: { rasterSource: "url" },
+      });
+    const plan = planGeoLensPublish(
+      input({
+        layers: [
+          cog("https://user:pw@x.org/a.tif"),
+          cog("https://x.org/b.tif?X-Amz-Signature=abc"),
+          cog("https://x.org/c.tif?v=2"),
+        ],
+      }),
+    );
+    const status = Object.fromEntries(plan.entries.map((e) => [e.layerId, e.status]));
+    assert.equal(status["https://user:pw@x.org/a.tif"], "unsupported");
+    assert.equal(status["https://x.org/b.tif?X-Amz-Signature=abc"], "unsupported");
+    assert.equal(status["https://x.org/c.tif?v=2"], "publishable");
+  });
+
+  it("matches OpenFreeMap by host and path, not by a mention in the query", () => {
+    const basemaps = [{ id: "openfreemap-positron" }];
+    assert.equal(
+      matchBasemap(
+        "https://example.org/style.json?src=https://tiles.openfreemap.org/styles/positron",
+        true,
+        basemaps,
+      ).id,
+      null,
+    );
+    assert.equal(
+      matchBasemap("https://tiles.openfreemap.org/styles/positron", true, basemaps).id,
+      "openfreemap-positron",
+    );
+  });
+
+  it("rejects numeric strings that overflow to infinity", async () => {
+    const fetchImpl: GeoLensFetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        publish_contract: "9".repeat(400),
+        upload: { max_file_size_bytes: "1048576" },
+      }),
+    });
+    const caps = await fetchPublishCapabilities({ baseUrl: SERVER }, fetchImpl);
+    assert.equal(caps.publishContract, 0);
+    assert.equal(caps.maxFileSizeBytes, 1048576);
+  });
+
+  it("draws a heatmap tile layer from this server as circles", () => {
+    const plan = planGeoLensPublish(
+      input({
+        layers: [
+          layer({
+            type: "vector-tiles",
+            geojson: undefined,
+            style: style({ pointRenderer: "heatmap" }),
+            metadata: { geolensBaseUrl: SERVER, geolensDatasetId: "d", geometryType: "point" },
+          }),
+        ],
+      }),
+    );
+    const mapLayer = plan.entries[0].mapLayer!;
+    assert.ok("circle-color" in mapLayer.paint!);
+    assert.notEqual(mapLayer.style_config?.render_mode, "heatmap");
+  });
+
+  it("reports excluded fields left in a same-server dataset", () => {
+    const plan = planGeoLensPublish(
+      input({
+        layers: [
+          layer({
+            type: "vector-tiles",
+            geojson: undefined,
+            fieldVisibility: { secret: "excluded" },
+            metadata: { geolensBaseUrl: SERVER, geolensDatasetId: "d", geometryType: "point" },
+          }),
+        ],
+      }),
+    );
+    assert.ok(plan.entries[0].losses.some((l) => l.kind === "excluded_field"));
+  });
+
+  it("does not fall back to an older copy when a redacted upload fails", async () => {
+    const state: GeoLensProjectState = {
+      serverUrl: SERVER,
+      mapKey: "geolibre-map-x",
+      layerKeys: { "layer-1": "geolibre-x" },
+    };
+    const redactedLayer = layer({ fieldVisibility: { secret: "excluded" } });
+    const plan = planGeoLensPublish(input({ state, layers: [redactedLayer] }));
+    let applies = 0;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/manifest/apply": () => {
+        applies++;
+        return { accepted: true, results: [], maps: [] };
+      },
+    });
+    // The upload endpoint is missing, so the upload fails.
+    const result = await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      runOptions(fetchImpl, [redactedLayer]),
+    );
+    assert.equal(result.failed.length, 1);
+    // Nothing is left to send as a map, and the old dataset isn't referenced.
+    assert.equal(applies, 1);
+  });
+
+  it("keeps the planned keys when the first apply gets no answer", async () => {
+    const plan = planGeoLensPublish(input());
+    const fetchImpl: GeoLensFetch = async (url) => {
+      if (url.endsWith("/api/ingest/upload"))
+        return { ok: true, status: 201, json: async () => ({ job_id: "j" }) };
+      throw new TypeError("Failed to fetch");
+    };
+    await assert.rejects(
+      runGeoLensPublish({ baseUrl: SERVER, apiKey: "k" }, plan, runOptions(fetchImpl, [layer()])),
+      (error: unknown) =>
+        error instanceof GeoLensPublishUnknownOutcomeError &&
+        error.state.mapKey === plan.mapKey &&
+        error.state.layerKeys["layer-1"] === plan.entries[0].datasetKey,
+    );
+  });
+
+  it("uploads again after a replacement was still running", async () => {
+    const state: GeoLensProjectState = {
+      serverUrl: SERVER,
+      mapKey: "geolibre-map-x",
+      layerKeys: { "layer-1": "geolibre-x" },
+    };
+    const plan = planGeoLensPublish(input({ state }));
+    let uploads = 0;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: `job-${++uploads}` }),
+      "POST /api/ingest/manifest/apply": () => ({
+        accepted: true,
+        results: [
+          { dataset_key: "geolibre-x", action: "update", job_id: `job-${uploads}`, message: "" },
+        ],
+        maps: [
+          {
+            map_key: "geolibre-map-x",
+            action: "error",
+            messages: [{ code: "A052", severity: "error", message: "wait" }],
+          },
+        ],
+      }),
+      "GET /api/jobs/*": () => ({ status: "running" }),
+    });
+    await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      runOptions(fetchImpl, [layer()], { timeoutMs: 10 }),
+    );
+    await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      runOptions(fetchImpl, [layer()], { timeoutMs: 10 }),
+    );
+    assert.equal(uploads, 2);
   });
 });

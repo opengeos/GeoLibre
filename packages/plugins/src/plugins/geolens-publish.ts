@@ -35,12 +35,13 @@ import {
 } from "@geolibre/core";
 import { buildMapboxStyle } from "@geolibre/map/style-export";
 import type { Feature, FeatureCollection } from "geojson";
-import { GEOMETRY_EDIT_FID_PROPERTY } from "./geo-editor-geometry";
 import {
   applyManifest,
   cancelJob,
   fetchJobStatus,
   GEOLENS_MANIFEST_VERSION,
+  GeoLensHttpError,
+  isInternalProperty,
   normalizeBaseUrl,
   uploadFile,
   type GeoLensClientOptions,
@@ -250,6 +251,21 @@ function geometryCounts(collection: FeatureCollection): Record<GeometryKind, num
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const CREDENTIAL_PARAM_RE =
+  /^(token|access_token|api_?key|key|sig|signature|x-amz-signature|x-amz-credential|x-goog-signature|se|sv|sp|password|auth)$/i;
+
+/** Whether a URL carries a user name, password or a credential-like query parameter. */
+function urlCarriesCredentials(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    if (parsed.username || parsed.password) return true;
+    for (const key of parsed.searchParams.keys()) if (CREDENTIAL_PARAM_RE.test(key)) return true;
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function isHttpUrl(value: unknown): value is string {
@@ -478,12 +494,35 @@ function symbolLosses(style: LayerStyle, kind: GeometryKind, losses: GeoLensPubl
 }
 
 /** The layer's fields marked excluded: they never leave the project. */
-function excludedFields(layer: GeoLibreLayer): Set<string> {
-  return new Set(
+export function excludedFields(layer: GeoLibreLayer): Set<string> {
+  const excluded = new Set(
     Object.entries(layer.fieldVisibility ?? {})
       .filter(([, visibility]) => visibility === "excluded")
       .map(([field]) => field),
   );
+  // A virtual field computed from an excluded one (a banded salary, say) is
+  // stored as a plain property, so it would carry the excluded data out
+  // under another name. Drop it too; repeat for virtual fields built on those.
+  const virtual = (layer.virtualFields ?? []).filter((f) => f.enabled !== false);
+  for (let changed = excluded.size > 0; changed;) {
+    changed = false;
+    for (const field of virtual) {
+      const name = field.addedField ?? field.name;
+      if (!name || excluded.has(name)) continue;
+      if ([...excluded].some((source) => mentionsField(field.expression, source))) {
+        excluded.add(name);
+        changed = true;
+      }
+    }
+  }
+  return excluded;
+}
+
+/** Whether an expression's text names a field (as a whole word or quoted). */
+function mentionsField(expression: string, field: string): boolean {
+  if (!expression || !field) return false;
+  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^A-Za-z0-9_])${escaped}([^A-Za-z0-9_]|$)`).test(expression);
 }
 
 /** Field names an expression reads through `get` or `has`. */
@@ -608,13 +647,15 @@ export function convertVectorStyle(
 
   // GeoLibre draws heatmaps and clusters only for point-only layers, and so
   // does the compiled style; a mixed layer falls back to plain circles.
-  const pointOnly = kind === "point" && !options.mixed;
+  // Without features to inspect (a tile layer) the compiler can't know the
+  // layer is point-only either, so it emits circles.
+  const pointOnly = kind === "point" && !options.mixed && collection !== null;
   const chosenRenderer = styleValue(style, "pointRenderer");
   const renderer = pointOnly ? chosenRenderer : "single";
-  if (kind === "point" && options.mixed && chosenRenderer !== "single") {
+  if (kind === "point" && !pointOnly && chosenRenderer !== "single") {
     losses.push({
       kind: "symbol_style",
-      detail: `${chosenRenderer} rendering needs a point-only layer; points are drawn as circles`,
+      detail: `${chosenRenderer} rendering needs a point-only layer with its features loaded; points are drawn as circles`,
     });
   }
   let paint: Record<string, unknown>;
@@ -827,13 +868,23 @@ export function matchBasemap(
     };
   }
   const ids = new Set(serverBasemaps.map((b) => b.id));
-  const url = basemapStyleUrl.toLowerCase();
-  const openFreeMap = /tiles\.openfreemap\.org\/styles\/([a-z0-9-]+)/.exec(url)?.[1];
-  // Only exact counterparts: a basemap that merely sounds similar (another
-  // provider's dark style) is reported, not swapped for a different one.
+  // Only exact counterparts, judged on the parsed host and path: a basemap
+  // that merely sounds similar (another provider's dark style), or a URL that
+  // only mentions OpenFreeMap in its query, is reported, not swapped.
+  let host = "";
+  let path = "";
+  try {
+    const parsed = new URL(basemapStyleUrl);
+    host = parsed.hostname.toLowerCase();
+    path = parsed.pathname.toLowerCase();
+  } catch {
+    // Not a URL: nothing matches.
+  }
+  const openFreeMap =
+    host === "tiles.openfreemap.org" ? /^\/styles\/([a-z0-9-]+)\/?$/.exec(path)?.[1] : undefined;
   const candidates = [
     ...(openFreeMap ? [`openfreemap-${openFreeMap}`] : []),
-    ...(/^https?:\/\/([a-z0-9-]+\.)*openstreetmap\.(org|fr)\//.test(url) ? ["openstreetmap"] : []),
+    ...(/(^|\.)openstreetmap\.(org|fr)$/.test(host) ? ["openstreetmap"] : []),
   ];
   const id = candidates.find((candidate) => ids.has(candidate)) ?? null;
   return {
@@ -853,11 +904,7 @@ export function matchBasemap(
  */
 export function geoJsonForUpload(layer: GeoLibreLayer): FeatureCollection {
   const collection = layer.geojson!;
-  const excluded = new Set(
-    Object.entries(layer.fieldVisibility ?? {})
-      .filter(([, visibility]) => visibility === "excluded")
-      .map(([field]) => field),
-  );
+  const excluded = excludedFields(layer);
   return {
     type: "FeatureCollection",
     features: collection.features
@@ -865,7 +912,7 @@ export function geoJsonForUpload(layer: GeoLibreLayer): FeatureCollection {
       .map((feature): Feature => {
         const properties: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(feature.properties ?? {})) {
-          if (excluded.has(key) || key === GEOMETRY_EDIT_FID_PROPERTY) continue;
+          if (excluded.has(key) || isInternalProperty(key)) continue;
           properties[key] = value;
         }
         return { type: "Feature", geometry: feature.geometry, properties };
@@ -974,6 +1021,13 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
             "only the features in one view were loaded; the map shows the whole GeoLens dataset",
         });
       }
+      if (excludedFields(layer).size > 0) {
+        losses.push({
+          kind: "excluded_field",
+          detail:
+            "fields marked excluded are still in the GeoLens dataset; nothing is uploaded, so they aren't removed from it",
+        });
+      }
       if (input.hasPendingEdits?.(layer)) {
         losses.push({
           kind: "server_dataset",
@@ -1014,7 +1068,15 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
 
     if (layer.type === "cog") {
       const url = isRecord(layer.source) ? layer.source.url : undefined;
-      if (isHttpUrl(url) && layer.metadata.rasterSource !== "file") {
+      if (isHttpUrl(url) && layer.metadata.rasterSource !== "file" && urlCarriesCredentials(url)) {
+        // GeoLens stores the URL as the dataset's source, readable by anyone
+        // who can see the dataset.
+        skip("unsupported", {
+          kind: "unsupported_layer",
+          detail:
+            "the COG URL carries credentials (a user name, token or signature), which GeoLens would store and show",
+        });
+      } else if (isHttpUrl(url) && layer.metadata.rasterSource !== "file") {
         finish({ kind: "url", url }, rasterStyle(layer), datasetKeyFor());
       } else {
         skip("unsupported", {
@@ -1159,6 +1221,9 @@ export function buildGeoLensManifest(
     client: { id: "geolibre", version: options.clientVersion, app: "GeoLibre" },
     catalog: { title: name.slice(0, 500) },
     datasets,
+    // Where the server limits public visibility, share with the organization
+    // (warning A020) rather than failing the publish.
+    ...(options.visibility === "public" ? { public_fallback: "internal" as const } : {}),
     // A map needs at least one layer; with none there is only datasets to send.
     ...(layers.length
       ? {
@@ -1238,10 +1303,81 @@ export interface GeoLensPublishRunOptions {
   layers: ReadonlyMap<string, GeoLibreLayer>;
 }
 
-/** Hex SHA-256 of some bytes, via Web Crypto. */
+/**
+ * Hex SHA-256 of some bytes. Web Crypto's `subtle` exists only in secure
+ * contexts, so a web build served over plain HTTP on a LAN host falls back to
+ * the portable implementation below.
+ */
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes as BufferSource);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const digest = await subtle.digest("SHA-256", bytes as BufferSource);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return sha256HexPortable(bytes);
+}
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+/** FIPS 180-4 SHA-256 in plain JavaScript (exported for tests). */
+export function sha256HexPortable(bytes: Uint8Array): string {
+  const bitLength = bytes.length * 8;
+  const padded = new Uint8Array(((bytes.length + 9 + 63) >> 6) << 6);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(bitLength / 0x100000000));
+  view.setUint32(padded.length - 4, bitLength >>> 0);
+  const h = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 64; i++) {
+      const t1 =
+        (hh +
+          (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) +
+          ((e & f) ^ (~e & g)) +
+          SHA256_K[i] +
+          w[i]) >>>
+        0;
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      hh = g;
+      g = f;
+      f = e;
+      e = (d + t1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    h[0] += a;
+    h[1] += b;
+    h[2] += c;
+    h[3] += d;
+    h[4] += e;
+    h[5] += f;
+    h[6] += g;
+    h[7] += hh;
+  }
+  return Array.from(h, (x) => x.toString(16).padStart(8, "0")).join("");
 }
 
 /**
@@ -1313,6 +1449,21 @@ function onlyWaitingOnJobs(messages: readonly GeoLensManifestMessage[]): boolean
 }
 
 /**
+ * The first apply failed without a server answer (a dropped connection), so
+ * the server may have taken it. `state` holds the planned keys: keeping them
+ * makes a retry update whatever was created instead of copying it.
+ */
+export class GeoLensPublishUnknownOutcomeError extends Error {
+  override readonly name = "GeoLensPublishUnknownOutcomeError";
+  constructor(
+    message: string,
+    readonly state: GeoLensProjectState,
+  ) {
+    super(message);
+  }
+}
+
+/**
  * Publish a plan: upload each vector layer, apply the manifest, wait for the
  * ingest jobs and send the map again once its datasets exist. A dry run sends
  * the manifest with placeholder sources and uploads nothing.
@@ -1344,6 +1495,17 @@ export async function runGeoLensPublish(
       .map((e) => e.datasetKey!),
   );
   const cacheKey = (datasetKey: string) => `${plan.serverUrl}|${datasetKey}`;
+  // Datasets whose layer has excluded fields: the copy already on the server
+  // may predate the exclusion, so it is referenced only once this run's
+  // redacted upload has replaced it (or the server confirmed it unchanged).
+  const redacted = new Set(
+    entries
+      .filter((e) => {
+        const layer = options.layers.get(e.layerId);
+        return e.datasetKey && layer && excludedFields(layer).size > 0;
+      })
+      .map((e) => e.datasetKey!),
+  );
 
   const uploads = entries.filter((e) => e.source?.kind === "upload" && e.datasetKey);
   let done = 0;
@@ -1412,6 +1574,12 @@ export async function runGeoLensPublish(
     onProgress?.({ phase: "upload", done, total: uploads.length });
   }
 
+  // A redacted layer whose upload failed must not fall back to the older copy.
+  for (const failure of failed) {
+    const key = entries.find((e) => e.layerId === failure.layerId)?.datasetKey;
+    if (key && redacted.has(key)) existingKeys.delete(key);
+  }
+
   const failedLosses = (): GeoLensLossItem[] =>
     failed.map((f) => ({ path: `layers/${f.name}`, kind: "upload_failed", detail: f.reason }));
   const base = {
@@ -1437,7 +1605,21 @@ export async function runGeoLensPublish(
       signal,
     );
   } catch (error) {
-    // Nothing claimed the staged uploads; let the server drop them now.
+    if (!signal?.aborted && !options.dryRun && !(error instanceof GeoLensHttpError)) {
+      // No answer at all: the server may have applied it, and claimed the
+      // uploads, so leave them and keep every planned key.
+      const layerKeys: Record<string, string> = { ...(plan.previous?.layerKeys ?? {}) };
+      for (const entry of entries) {
+        if (entry.datasetKey && sources[entry.datasetKey])
+          layerKeys[entry.layerId] = entry.datasetKey;
+      }
+      throw new GeoLensPublishUnknownOutcomeError(messageOf(error), {
+        serverUrl: plan.serverUrl,
+        mapKey: plan.mapKey,
+        layerKeys,
+      });
+    }
+    // Refused: nothing claimed the staged uploads; let the server drop them now.
     for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
     throw error;
   }
@@ -1465,8 +1647,13 @@ export async function runGeoLensPublish(
       failed.push({ layerId: entry.layerId, name: entry.name, reason });
     }
   };
-  // Dataset keys whose data is final on the server after this run.
-  const settled = new Set<string>([...existingKeys]);
+  // Dataset keys the map may reference after this run: those that already
+  // existed (minus unconfirmed redacted ones) plus those this run confirmed.
+  const settled = new Set<string>([...existingKeys].filter((key) => !redacted.has(key)));
+  // Keys whose current data this run confirmed: skipped as unchanged, reused,
+  // or replaced by a completed job. Only these are cached as published.
+  const confirmed = new Set<string>(reused);
+  for (const key of reused) settled.add(key);
 
   if (!options.dryRun) {
     // Free uploads the server didn't need (an unchanged dataset, a refused entry).
@@ -1482,6 +1669,7 @@ export async function runGeoLensPublish(
         );
       } else if (result.action === "skip") {
         settled.add(result.datasetKey);
+        confirmed.add(result.datasetKey);
       }
     }
 
@@ -1515,6 +1703,7 @@ export async function runGeoLensPublish(
           if (job.status === "complete") {
             result.datasetId = job.datasetId ?? result.datasetId;
             settled.add(result.datasetKey);
+            confirmed.add(result.datasetKey);
             open.delete(jobId);
             finished++;
           } else if (job.status === "failed" || job.status === "cancelled") {
@@ -1595,10 +1784,14 @@ export async function runGeoLensPublish(
         publishedFingerprints.delete(cacheKey(key));
       } else if (
         fingerprint &&
-        settled.has(key) &&
+        confirmed.has(key) &&
         !failed.some((f) => f.layerId === entry.layerId)
       ) {
         publishedFingerprints.set(cacheKey(key), fingerprint);
+      } else {
+        // A replacement that is still running, failed or was never sent: the
+        // server's copy is not known to match, so upload next time.
+        publishedFingerprints.delete(cacheKey(key));
       }
     }
   }

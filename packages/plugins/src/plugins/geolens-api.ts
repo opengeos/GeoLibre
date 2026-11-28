@@ -937,7 +937,7 @@ export function isEditPlanEmpty(plan: GeoLensEditPlan): boolean {
  * Geoman's own `__gm_*` shape hints and the GeoEditor's transient feature-key
  * tag. Both can survive into a layer's `geojson` after an edit session.
  */
-function isInternalProperty(key: string): boolean {
+export function isInternalProperty(key: string): boolean {
   return key.startsWith("__gm_") || key === GEOMETRY_EDIT_FID_PROPERTY;
 }
 
@@ -1349,7 +1349,10 @@ export interface GeoLensPublishCapabilities {
 /** A number, or a numeric string, as a finite number; anything else is null. */
 function finiteNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value === "string" && /^\s*\d+(\.\d+)?\s*$/.test(value)) return Number(value);
+  if (typeof value === "string" && /^\s*\d+(\.\d+)?\s*$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
   return null;
 }
 
@@ -1471,6 +1474,8 @@ export interface GeoLensManifestRequest {
   catalog: { title: string };
   datasets: GeoLensManifestDataset[];
   maps?: GeoLensManifestMap[];
+  /** When public is refused for an item, write it as internal (warning A020) instead of failing it. */
+  public_fallback?: "internal";
 }
 
 export interface GeoLensManifestDatasetResult {
