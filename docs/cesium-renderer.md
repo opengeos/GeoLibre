@@ -107,7 +107,9 @@ control's colour and size as its style, its tile layer as
 (`drapeRecord` in `cesium-drape.ts`) drops that row's control-owned markers
 and draws it as a plain vector tile layer, so toggling, recolouring and
 resizing in the panel, and Layers-panel visibility and opacity, reach the
-globe. Draped content is flat, so the Style panel's 3D extrusion does not
+globe. Style panel colour and size edits on these rows also apply on the globe,
+while on the 2D maps the Overture control's own colour and size controls set
+the paint. Draped content is flat, so the Style panel's 3D extrusion does not
 apply there, and the panel's "Inspect features on click" opens no popup on
 the globe (picking draped content is not implemented yet).
 

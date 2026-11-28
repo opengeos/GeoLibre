@@ -409,7 +409,16 @@ export const maplibreOvertureMapsPlugin: GeoLibrePlugin = {
   applyProjectState: (_app: GeoLibreAppAPI, state: unknown) => {
     if (!isOvertureMapsState(state)) return false;
     if (overtureControl) {
-      if (!applyOvertureMapsState(overtureControl, state)) return false;
+      // A project restore into the live control is not a control edit: the
+      // rows the project brought keep their saved paint (see reconcileStore).
+      restoringState = true;
+      let applied: boolean;
+      try {
+        applied = applyOvertureMapsState(overtureControl, state);
+      } finally {
+        restoringState = false;
+      }
+      if (!applied) return false;
       pendingState = restorableOvertureState(overtureControl.getState());
     } else {
       const base = pendingState
@@ -455,6 +464,8 @@ interface OvertureUnit {
 let storeUnsubscribe: (() => void) | null = null;
 let controlEventHandler: OvertureMapsEventHandler | null = null;
 let syncing = false;
+// True while applyProjectState pushes saved settings into the live control.
+let restoringState = false;
 // Last visibility/opacity observed on the control per source layer. Doubles as
 // the record of source layers this sync manages, so a panel deletion can be
 // told apart from a source layer that was never mirrored.
@@ -543,7 +554,7 @@ function handleControlEvent(control: OvertureMapsControl): void {
   if (syncing) return;
   syncing = true;
   try {
-    reconcileStore(control);
+    reconcileStore(control, !restoringState);
   } finally {
     syncing = false;
   }
@@ -560,8 +571,15 @@ function handleStoreChange(control: OvertureMapsControl): void {
   }
 }
 
-/** Mirrors the control's source-layer state into the store (control -> store). */
-function reconcileStore(control: OvertureMapsControl): void {
+/**
+ * Mirrors the control's source-layer state into the store (control -> store).
+ *
+ * @param control - The live control.
+ * @param pushPaint - Whether a change to the control's colour or size is a
+ *   control edit to push into the rows' style; false while a project restore
+ *   applies saved control settings, whose rows carry their own saved paint.
+ */
+function reconcileStore(control: OvertureMapsControl, pushPaint = true): void {
   const state = control.getState();
   const store = useAppStore.getState();
 
@@ -603,7 +621,13 @@ function reconcileStore(control: OvertureMapsControl): void {
       // Style panel setting (3D extrusion) survives a recolour. Pushed only
       // when the row is adopted or the control's colour or size changed, so
       // a Style panel paint edit is not reverted by an unrelated event.
-      const paintChanged = !last || color !== last.color || size !== last.size;
+      // A row with no recorded control values is being adopted: a legacy row
+      // (no drape flag) takes the control's paint once, while a row that
+      // carries its own paint (restored from a project, possibly after the
+      // control was attached) keeps it.
+      const paintChanged = last
+        ? pushPaint && (color !== last.color || size !== last.size)
+        : existing.metadata?.[DRAPE_AS_VECTOR_TILES] !== true;
       const paint = overtureStylePaint(unit, color, size);
       if (paintChanged && !stylePaintMatches(existing.style, paint)) {
         store.updateLayer(id, { style: { ...existing.style, ...paint } });

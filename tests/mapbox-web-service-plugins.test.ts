@@ -540,7 +540,7 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
       }
     }
     const map = fakeMapboxMap(document);
-    const { app, controls } = mapboxOnlyHost(map, document);
+    const { app, controls, containers } = mapboxOnlyHost(map, document);
     (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
       Popup: FakePopup,
     });
@@ -574,12 +574,15 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     useAppStore.getState().updateLayer("overture-maps-buildings-building", {
       style: { ...stored[0].style, extrusionEnabled: true },
     });
-    assert.equal(
-      maplibreOvertureMapsPlugin.applyProjectState?.(app, {
-        themes: { buildings: { layers: { building: { color: "#1e88e5", size: 2 } } } },
-      }),
-      true,
-    );
+    // Through the control's own panel inputs: applyProjectState is a project
+    // restore, which keeps the rows' saved paint.
+    const panel = containers.get("overture-maps-panel")!;
+    const colour = panel.querySelector('input[aria-label="Building color"]') as HTMLInputElement;
+    colour.value = "#1e88e5";
+    colour.dispatchEvent(new window.Event("input"));
+    const width = panel.querySelector('input[aria-label="Building width"]') as HTMLInputElement;
+    width.value = "2";
+    width.dispatchEvent(new window.Event("input"));
     const recoloured = useAppStore
       .getState()
       .layers.find((layer) => layer.id === "overture-maps-buildings-building")!;
@@ -658,6 +661,44 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     assert.equal(row.style.fillColor, "#abcdef");
     assert.equal(row.style.strokeWidth, 3);
     assert.ok(row.source.url, "the row was still adopted (its archive URL filled in)");
+    maplibreOvertureMapsPlugin.deactivate(app);
+  });
+
+  it("keeps a project's row paint when the project loads into an active Overture", async () => {
+    const map = fakeMapboxMap(document);
+    const { app, containers } = mapboxOnlyHost(map, document);
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({ Popup: class {} });
+    assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
+    const deadline = Date.now() + 5000;
+    while (!map.getSource("overture-buildings") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const id = "overture-maps-buildings-building";
+    const row = () => useAppStore.getState().layers.find((layer) => layer.id === id)!;
+    // The project load: the store's rows are replaced with the project's (a
+    // custom paint), then its saved control settings (another colour and
+    // size) are applied to the live control.
+    const saved = { ...row(), style: { ...row().style, fillColor: "#abcdef", strokeWidth: 3 } };
+    useAppStore.setState({
+      layers: useAppStore.getState().layers.map((layer) => (layer.id === id ? saved : layer)),
+    });
+    assert.equal(
+      maplibreOvertureMapsPlugin.applyProjectState?.(app, {
+        themes: { buildings: { layers: { building: { color: "#00aa00", size: 5 } } } },
+      }),
+      true,
+    );
+    assert.equal(row().style.fillColor, "#abcdef", "the project's paint is kept");
+    assert.equal(row().style.strokeWidth, 3);
+    // A later recolour in the control's own panel is a control edit and lands.
+    const input = containers
+      .get("overture-maps-panel")
+      ?.querySelector('input[aria-label="Building color"]') as HTMLInputElement | null;
+    assert.ok(input, "the panel's Building colour input");
+    input.value = "#ff00ff";
+    input.dispatchEvent(new window.Event("input"));
+    assert.equal(row().style.fillColor, "#ff00ff");
+    assert.equal(row().style.strokeColor, "#ff00ff");
     maplibreOvertureMapsPlugin.deactivate(app);
   });
 
