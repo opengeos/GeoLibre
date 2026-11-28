@@ -297,7 +297,9 @@ function offsetHierarchy(
  * the resolved base. Cesium takes each vertex's own height as the floor there
  * and ignores `polygon.height`, so the base is added to the vertices
  * themselves; the hierarchy as loaded is kept so a later pass (a zoom step, a
- * restyle) offsets from it rather than stacking offsets.
+ * restyle) offsets from it rather than stacking offsets. Returns false when
+ * the floor could not be moved (no hierarchy, or Cesium lacks the geodesy
+ * helpers), so the caller does not record the base as applied.
  */
 function applyPerPositionBase(
   Cesium: CesiumNs,
@@ -305,20 +307,22 @@ function applyPerPositionBase(
   entity: Entity,
   base: number,
   makeProp: (v: unknown) => unknown,
-): void {
+): boolean {
   const polygon = entity.polygon as { hierarchy?: unknown } | undefined;
-  if (!polygon) return;
+  if (!polygon) return false;
   if (!loadedHierarchies.has(entity)) {
-    if (base === 0) return;
+    if (base === 0) return true;
     const prop = polygon.hierarchy as { getValue?: (time: unknown) => unknown } | undefined;
     const value =
       prop && typeof prop.getValue === "function" ? prop.getValue(viewer.clock?.currentTime) : prop;
-    if (!value || typeof value !== "object") return;
+    if (!value || typeof value !== "object") return false;
     loadedHierarchies.set(entity, value);
   }
   const loaded = loadedHierarchies.get(entity) as HierarchyLike;
   const next = base === 0 ? loaded : offsetHierarchy(Cesium, loaded, base);
-  if (next) polygon.hierarchy = makeProp(next);
+  if (!next) return false;
+  polygon.hierarchy = makeProp(next);
+  return true;
 }
 
 /**
@@ -412,7 +416,9 @@ export function applyGeoJsonExtrusion(
       zoom,
       parsedColors,
     );
-    const fullColorKey = `${colorKey}|${extOpacity}`;
+    // The flat colour stands in for an expression's, so a flat-colour edit is
+    // never skipped as unchanged.
+    const fullColorKey = `${colorKey || extColorStr}|${extOpacity}`;
 
     const previous = appliedExtrusions.get(entity);
     if (
@@ -425,9 +431,15 @@ export function applyGeoJsonExtrusion(
     }
 
     entity.polygon.extrudedHeight = makeProp(extrudedHeight) as never;
+    let appliedBase = base;
     if (perPosition) {
-      if (!previous || previous.base !== base) {
-        applyPerPositionBase(Cesium, viewer, entity, base, makeProp);
+      if (
+        (!previous || previous.base !== base) &&
+        !applyPerPositionBase(Cesium, viewer, entity, base, makeProp)
+      ) {
+        // The floor did not move: record that, so the next pass tries again
+        // rather than treating this base as already applied.
+        appliedBase = Number.NaN;
       }
     } else {
       entity.polygon.height = makeProp(base) as never;
@@ -439,7 +451,7 @@ export function applyGeoJsonExtrusion(
     }
     // Recorded only once every write landed, so a throw part-way leaves the
     // entity to be retried rather than skipped as up to date.
-    appliedExtrusions.set(entity, { extrudedHeight, base, colorKey: fullColorKey });
+    appliedExtrusions.set(entity, { extrudedHeight, base: appliedBase, colorKey: fullColorKey });
     changed = true;
   }
   return changed;
