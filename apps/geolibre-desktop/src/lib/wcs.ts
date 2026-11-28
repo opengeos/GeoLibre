@@ -372,7 +372,10 @@ export function defaultWcsCrs(crses: readonly string[]): WcsCrs {
   return WCS_CRSES.find((value) => crses.includes(value)) ?? "EPSG:4326";
 }
 
-/** Axis abbreviations each request CRS carries in the EPSG registry. */
+/**
+ * Axis labels a SUBSET takes in each request CRS, as GeoServer spells them.
+ * Keep `Long`: GeoServer rejects `Lon`, the current EPSG abbreviation.
+ */
 const WCS_CRS_AXES: Record<WcsCrs, { x: string; y: string }> = {
   "EPSG:4326": { x: "Long", y: "Lat" },
   "EPSG:3857": { x: "X", y: "Y" },
@@ -397,7 +400,7 @@ export function withSubsettingCrsAxes(description: WcsDescription): WcsDescripti
   if (version !== "2.0.1" || !crsExtension || !axes || nativeCrs === crs) return undefined;
   const labels = WCS_CRS_AXES[crs];
   if (!labels || (labels.x === axes.x && labels.y === axes.y)) return undefined;
-  return { ...description, axes: labels };
+  return { ...description, axes: { ...labels } };
 }
 
 /**
