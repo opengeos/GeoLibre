@@ -97,10 +97,12 @@ Dynamical runs on the globe too: its weather layers go through
 `addZarrRasterLayer`, which on the globe adds a store `zarr` record with the
 Icechunk repository registered as the layer's store, so zarr-cesium draws it
 and the panel's sliders re-slice it through the record. zarr-cesium places
-EPSG:4326 and EPSG:3857 grids only and has no minimum zoom, so on the globe the
-panel refuses to add a projected dataset (HRRR, RTMA, RRFS, HRDPS, WeatherNext)
-or a regional one (analyses and ensembles that draw a region at a time) and
-asks for a 2D map instead. Point time series read the repository directly, so
+EPSG:4326 and EPSG:3857 grids only, draws nothing for 0 to 360 degree
+longitudes, and has no minimum zoom, so on the globe the panel refuses to add a
+projected or rotated dataset (HRRR, RTMA, RRFS, HRDPS), a 0 to 360 one
+(WeatherNext), or a regional one (analyses and ensembles that draw a region at
+a time) and asks for a 2D map instead. A latitude/longitude grid is recognised
+by the CF units of its axes, not their names. Point time series read the repository directly, so
 they work for every dataset; the picked point is a GeoJSON circle the globe
 draws as an entity.
 

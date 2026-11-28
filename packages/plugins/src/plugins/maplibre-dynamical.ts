@@ -12,6 +12,7 @@ import {
   type DynamicalDataset,
   type DynamicalVariable,
   datasetGlobeUnsupported,
+  isGeographicGrid,
   datasetMapSupport,
   defaultSliceIndex,
   defaultVariableStyle,
@@ -904,20 +905,26 @@ function buildPanel(container: HTMLElement): () => void {
   const currentVariable = (): DynamicalVariable | undefined =>
     currentDataset()?.variables.find((variable) => variable.name === state.variable);
 
+  /** Whether the 3D globe is the primary map. */
+  // eslint-disable-next-line local/no-renderer-kind-checks -- the limit is zarr-cesium's grid support (EPSG:4326/3857 on -180..180, no minimum zoom), a property of that one library rather than an engine capability, and `datasetGlobeUnsupported` is the single place it is spelled out; a capability flag would only restate it.
+  const onGlobe = (): boolean => useAppStore.getState().primaryRenderer === "cesium";
+
   /**
    * Why the dataset cannot be added to the 3D globe that is drawing now, or null when it can (or
    * the map is 2D). The globe still reads point series from it: only the layer is refused.
    */
   const globeBlock = (dataset: DynamicalDataset | undefined): string | null => {
-    // zarr-cesium's own limits (EPSG:4326/3857 grids only, no minimum zoom); no engine
-    // capability describes them.
-    // eslint-disable-next-line local/no-renderer-kind-checks -- see above
-    if (!dataset || useAppStore.getState().primaryRenderer !== "cesium") return null;
+    if (!dataset || !onGlobe()) return null;
     const reason = datasetGlobeUnsupported(dataset);
     if (reason === "projected")
       return tr(
         "globeProjected",
         "The 3D globe cannot place this dataset's projected grid. Switch to a 2D map to add it as a layer; point time series still work here.",
+      );
+    if (reason === "wrapped")
+      return tr(
+        "globeWrapped",
+        "The 3D globe cannot draw this dataset's 0 to 360 degree longitudes. Switch to a 2D map to add it as a layer; point time series still work here.",
       );
     if (reason === "regional")
       return tr(
@@ -1375,7 +1382,9 @@ function buildPanel(container: HTMLElement): () => void {
         }
       }
       const projected = projectedDimensions(dataset);
-      const proj4 = projected ? await readProjection(store) : null;
+      // A latitude/longitude grid on renamed axes needs no CRS, and the globe refuses any proj4.
+      const proj4 =
+        projected && !(onGlobe() && isGeographicGrid(dataset)) ? await readProjection(store) : null;
       const bounds = projected ? projectedBounds(dataset) : null;
       const name = layerName(dataset, variable, sliceAxes, indices);
       const minZoom = needsRegionalView(dataset, variable)
@@ -1744,6 +1753,8 @@ function buildPanel(container: HTMLElement): () => void {
   // A renderer swap with the panel open moves the dataset onto or off the globe.
   const unsubscribeRenderer = useAppStore.subscribe((next, previous) => {
     if (next.primaryRenderer === previous.primaryRenderer) return;
+    // A pending pick listens on the map being replaced, so it could never complete.
+    stopPicking();
     renderRegionalHint();
     renderGlobeBlock();
   });
