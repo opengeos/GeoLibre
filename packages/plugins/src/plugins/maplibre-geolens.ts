@@ -53,6 +53,7 @@ import {
   fetchCapabilities,
   fetchDatasetFeatures,
   fetchDatasetFields,
+  fetchPublishCapabilities,
   GEOLENS_API_KEY_HEADER,
   geometryKind,
   isEditPlanEmpty,
@@ -73,8 +74,22 @@ import {
   type GeoLensEditPlan,
   type GeoLensFeatureBaseline,
   type GeoLensFetch,
+  type GeoLensPublishCapabilities,
 } from "./geolens-api";
-import { setGeoLensProjectState, snapshotGeoLensProjectState } from "./geolens-project-state";
+import {
+  getGeoLensProjectState,
+  setGeoLensProjectState,
+  snapshotGeoLensProjectState,
+} from "./geolens-project-state";
+import {
+  planGeoLensPublish,
+  publicationIntent,
+  publishedEntries,
+  runGeoLensPublish,
+  type GeoLensPublishPlan,
+  type GeoLensPublishResult,
+  type GeoLensPublishStatus,
+} from "./geolens-publish";
 
 /**
  * Metadata `sourceKind` of a layer loaded from GeoLens as editable GeoJSON —
@@ -184,6 +199,44 @@ export interface GeoLensLabels {
   refreshSavePrompt: (pending: number) => string;
   refreshDiscardPrompt: (pending: number) => string;
   revertConfirm: (added: number, changed: number, deleted: number) => string;
+  publishHeading: string;
+  publishOpen: string;
+  publishOpenTitle: string;
+  publishHint: string;
+  publishAgainHint: string;
+  publishNeedsKey: string;
+  publishUnsupported: string;
+  publishNoPermission: string;
+  publishMapName: string;
+  publishVisibility: string;
+  publishVisibilityPrivate: string;
+  publishVisibilityInternal: string;
+  publishVisibilityPublic: string;
+  publishLayersHeading: (published: number, total: number) => string;
+  publishNoLayers: string;
+  publishStatusPublishable: string;
+  publishStatusLossy: string;
+  publishStatusUnsupported: string;
+  publishStatusExternal: string;
+  publishBasemap: (detail: string) => string;
+  publishDryRun: string;
+  publishDryRunTitle: string;
+  publishRun: string;
+  publishRunTitle: string;
+  publishCancel: string;
+  publishUploading: (done: number, total: number) => string;
+  publishApplying: string;
+  publishProcessing: (done: number, total: number) => string;
+  publishSavingMap: string;
+  publishDryRunDone: string;
+  publishDone: string;
+  publishMapFailed: string;
+  publishError: (message: string) => string;
+  publishDatasetAction: (name: string, action: string, dryRun: boolean) => string;
+  publishMapAction: (action: string, dryRun: boolean) => string;
+  publishLayerFailed: (name: string, reason: string) => string;
+  publishOpenMap: string;
+  publishCancelled: string;
 }
 
 export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
@@ -274,6 +327,66 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
     ]
       .filter(Boolean)
       .join(", ")}) and reload it from GeoLens?`,
+  publishHeading: "Publish map",
+  publishOpen: "Publish…",
+  publishOpenTitle: "Publish this project's layers and map to the connected GeoLens server",
+  publishHint:
+    "Uploads each publishable layer as a GeoLens dataset and saves a GeoLens map with the " +
+    "layer order, visibility, opacity, view, folders and styling GeoLens can represent.",
+  publishAgainHint:
+    "This project was published to this server before; publishing again updates the same " +
+    "datasets and map.",
+  publishNeedsKey: "Connect with an API key that can upload to this server to publish.",
+  publishUnsupported:
+    "This GeoLens server is too old to accept published maps (it needs publish contract 2).",
+  publishNoPermission: "This API key's account isn't allowed to upload datasets.",
+  publishMapName: "Map name",
+  publishVisibility: "Visibility",
+  publishVisibilityPrivate: "Private (only you)",
+  publishVisibilityInternal: "Internal (signed-in users)",
+  publishVisibilityPublic: "Public (anyone)",
+  publishLayersHeading: (published, total) => `Layers: ${published} of ${total} will be published`,
+  publishNoLayers: "The project has no layers to publish.",
+  publishStatusPublishable: "publishes",
+  publishStatusLossy: "with losses",
+  publishStatusUnsupported: "not publishable",
+  publishStatusExternal: "external",
+  publishBasemap: (detail) => `Basemap: ${detail}`,
+  publishDryRun: "Dry run",
+  publishDryRunTitle: "Ask the server what publishing would do, without uploading anything",
+  publishRun: "Publish",
+  publishRunTitle: "Upload the publishable layers and save the map on the GeoLens server",
+  publishCancel: "Cancel",
+  publishUploading: (done, total) => `Uploading layer ${Math.min(done + 1, total)} of ${total}…`,
+  publishApplying: "Sending the map to GeoLens…",
+  publishProcessing: (done, total) => `GeoLens is processing datasets (${done} of ${total} done)…`,
+  publishSavingMap: "Saving the map…",
+  publishDryRunDone: "Dry run complete. Nothing was uploaded or changed.",
+  publishDone: "Published.",
+  publishMapFailed: "The datasets were published, but the map wasn't saved.",
+  publishError: (message) => `Could not publish: ${message}`,
+  publishDatasetAction: (name, action, dryRun) =>
+    `${name}: ${dryRun ? "would " : ""}${
+      {
+        create: dryRun ? "create a dataset" : "dataset created",
+        update: dryRun ? "update its dataset" : "dataset updated",
+        skip: dryRun ? "keep its dataset" : "unchanged",
+        blocked: "held for review on the server",
+        error: "failed",
+      }[action] ?? action
+    }`,
+  publishMapAction: (action, dryRun) =>
+    `Map: ${dryRun ? "would " : ""}${
+      {
+        create: dryRun ? "be created" : "created",
+        update: dryRun ? "be updated" : "updated",
+        skip: dryRun ? "stay unchanged" : "unchanged",
+        error: "has errors",
+      }[action] ?? action
+    }`,
+  publishLayerFailed: (name, reason) => `${name}: not published (${reason})`,
+  publishOpenMap: "Open map in GeoLens",
+  publishCancelled: "Publishing was cancelled.",
 };
 
 let labels: GeoLensLabels = { ...DEFAULT_GEOLENS_LABELS };
@@ -1574,6 +1687,347 @@ interface PanelState {
  * same reason the API module's is — the panel logic can be exercised without a
  * live server.
  */
+// ---------------------------------------------------------------------------
+// Publish map (issue #3106). The conversion and the upload/apply flow live in
+// the DOM-free `./geolens-publish`; this section only collects the options,
+// shows the plan and reports the outcome.
+// ---------------------------------------------------------------------------
+
+declare const __GEOLIBRE_VERSION__: string | undefined;
+
+/** The host app version sent as the manifest's client version. */
+function clientVersion(): string {
+  try {
+    return typeof __GEOLIBRE_VERSION__ === "string" && __GEOLIBRE_VERSION__
+      ? __GEOLIBRE_VERSION__
+      : "dev";
+  } catch {
+    return "dev";
+  }
+}
+
+interface PublishSection {
+  element: HTMLElement;
+  /** Show the section for a live connection, or hide it (null). */
+  setConnection: (
+    client: GeoLensClientOptions | null,
+    capabilities: GeoLensPublishCapabilities | null,
+  ) => void;
+  dispose: () => void;
+}
+
+const PUBLISH_STATUS_COLORS: Record<GeoLensPublishStatus, string> = {
+  publishable: "background:hsl(142 70% 40% / 0.18);color:hsl(var(--foreground));",
+  lossy: "background:hsl(38 92% 50% / 0.22);color:hsl(var(--foreground));",
+  unsupported: "background:hsl(var(--destructive) / 0.18);color:hsl(var(--foreground));",
+  external: "background:hsl(var(--accent));color:hsl(var(--accent-foreground));",
+};
+
+function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch): PublishSection {
+  let client: GeoLensClientOptions | null = null;
+  let capabilities: GeoLensPublishCapabilities | null = null;
+  let open = false;
+  let busy: AbortController | null = null;
+
+  const section = el("div", CSS.edits);
+  section.style.display = "none";
+  const headerRow = el("div", "display:flex;align-items:center;gap:6px;");
+  const heading = el("div", `${CSS.editsHeading}flex:1 1 auto;`, labels.publishHeading);
+  const toggle = button(labels.publishOpen, CSS.action, labels.publishOpenTitle);
+  toggle.setAttribute("aria-expanded", "false");
+  headerRow.append(heading, toggle);
+
+  const body = el("div", "display:none;flex-direction:column;gap:6px;");
+  const hint = el("div", CSS.hint, labels.publishHint);
+  const againHint = el("div", CSS.hint, labels.publishAgainHint);
+  const blocker = el("div", CSS.error, "");
+
+  const nameLabel = el("label", "font-size:11px;font-weight:600;", labels.publishMapName);
+  const nameInput = el("input", `${CSS.input}display:block;margin-top:3px;`) as HTMLInputElement;
+  nameInput.maxLength = 255;
+  nameLabel.append(nameInput);
+
+  const visibilityLabel = el("label", "font-size:11px;font-weight:600;", labels.publishVisibility);
+  const visibilitySelect = el(
+    "select",
+    `${CSS.input}display:block;margin-top:3px;`,
+  ) as HTMLSelectElement;
+  for (const [value, text] of [
+    ["private", labels.publishVisibilityPrivate],
+    ["internal", labels.publishVisibilityInternal],
+    ["public", labels.publishVisibilityPublic],
+  ] as const) {
+    const option = el("option", "", text);
+    option.value = value;
+    visibilitySelect.append(option);
+  }
+  visibilitySelect.value = "private";
+  visibilityLabel.append(visibilitySelect);
+
+  const layersHeading = el("div", CSS.editsHeading, "");
+  const layerList = el("div", "display:flex;flex-direction:column;gap:4px;");
+  const basemapLine = el("div", CSS.hint, "");
+
+  const actions = el("div", CSS.actions);
+  const dryRunButton = button(labels.publishDryRun, CSS.action, labels.publishDryRunTitle);
+  const publishButton = button(labels.publishRun, CSS.primaryButton, labels.publishRunTitle);
+  const cancelButton = button(labels.publishCancel, CSS.action);
+  cancelButton.style.display = "none";
+  actions.append(dryRunButton, publishButton, cancelButton);
+
+  const status = el("div", CSS.status, "");
+  const errorLine = el("div", CSS.error, "");
+  const results = el("div", "display:flex;flex-direction:column;gap:3px;");
+
+  body.append(
+    hint,
+    againHint,
+    blocker,
+    nameLabel,
+    visibilityLabel,
+    layersHeading,
+    layerList,
+    basemapLine,
+    actions,
+    status,
+    errorLine,
+    results,
+  );
+  section.append(headerRow, body);
+
+  const currentPlan = (): GeoLensPublishPlan | null => {
+    if (!client) return null;
+    const store = useAppStore.getState();
+    return planGeoLensPublish({
+      serverUrl: client.baseUrl,
+      layers: store.layers,
+      layerGroups: store.layerGroups,
+      mapView: store.mapView,
+      basemapStyleUrl: store.basemapStyleUrl,
+      basemapVisible: store.basemapVisible,
+      serverBasemaps: capabilities?.basemaps ?? [],
+      state: getGeoLensProjectState(),
+    });
+  };
+
+  /** Why publishing is unavailable on this connection, or "". */
+  const blockedReason = (): string => {
+    if (!client?.apiKey) return labels.publishNeedsKey;
+    if (!capabilities || capabilities.publishContract < 2) return labels.publishUnsupported;
+    if (!capabilities.canUpload) return labels.publishNoPermission;
+    return "";
+  };
+
+  const statusLabel = (value: GeoLensPublishStatus): string =>
+    ({
+      publishable: labels.publishStatusPublishable,
+      lossy: labels.publishStatusLossy,
+      unsupported: labels.publishStatusUnsupported,
+      external: labels.publishStatusExternal,
+    })[value];
+
+  const renderPlan = (): void => {
+    const plan = currentPlan();
+    const reason = blockedReason();
+    blocker.textContent = reason;
+    blocker.style.display = reason ? "" : "none";
+    againHint.style.display = plan?.previous?.mapKey ? "" : "none";
+    layerList.replaceChildren();
+    if (!plan) return;
+    const published = publishedEntries(plan).length;
+    layersHeading.textContent = plan.entries.length
+      ? labels.publishLayersHeading(published, plan.entries.length)
+      : labels.publishNoLayers;
+    for (const entry of plan.entries) {
+      const row = el("div", CSS.editRow);
+      const titleRow = el("div", CSS.titleRow);
+      titleRow.append(
+        el("div", `${CSS.editName}flex:1 1 auto;`, entry.name),
+        el("span", `${CSS.badge}${PUBLISH_STATUS_COLORS[entry.status]}`, statusLabel(entry.status)),
+      );
+      row.append(titleRow);
+      for (const loss of entry.losses) row.append(el("div", CSS.hint, loss.detail));
+      layerList.append(row);
+    }
+    const basemapLoss = plan.mapLosses.find((loss) => loss.kind === "basemap");
+    basemapLine.textContent = basemapLoss ? labels.publishBasemap(basemapLoss.detail) : "";
+    basemapLine.style.display = basemapLoss ? "" : "none";
+    const idle = busy === null;
+    dryRunButton.disabled = !idle || !!reason || published === 0;
+    publishButton.disabled = !idle || !!reason || published === 0;
+  };
+
+  const setBusy = (controller: AbortController | null): void => {
+    busy = controller;
+    cancelButton.style.display = controller ? "" : "none";
+    nameInput.disabled = !!controller;
+    visibilitySelect.disabled = !!controller;
+    renderPlan();
+  };
+
+  const showResult = (plan: GeoLensPublishPlan, result: GeoLensPublishResult): void => {
+    results.replaceChildren();
+    const nameByDatasetKey = new Map(
+      plan.entries.filter((e) => e.datasetKey).map((e) => [e.datasetKey!, e.name]),
+    );
+    const nameByLayerKey = new Map(
+      plan.entries.filter((e) => e.mapLayer).map((e) => [e.mapLayer!.key, e.name]),
+    );
+    const line = (text: string, error = false) =>
+      results.append(el("div", error ? CSS.error : CSS.hint, text));
+    for (const dataset of result.datasets) {
+      const name = nameByDatasetKey.get(dataset.datasetKey) ?? dataset.datasetKey;
+      line(
+        labels.publishDatasetAction(name, dataset.action, result.dryRun),
+        dataset.action === "error",
+      );
+      for (const message of dataset.messages.filter((m) => m.severity !== "info")) {
+        line(`${name}: ${message.message}`, message.severity === "error");
+      }
+      if (result.dryRun) for (const error of dataset.errors) line(`${name}: ${error}`, true);
+    }
+    for (const failure of result.failed)
+      line(labels.publishLayerFailed(failure.name, failure.reason), true);
+    if (result.map) {
+      line(
+        labels.publishMapAction(result.map.action, result.dryRun),
+        result.map.action === "error",
+      );
+      for (const message of result.map.messages) {
+        // A052 only means "wait for the job", which the run already did.
+        if (!result.dryRun && message.code === "A052" && result.map.action !== "error") continue;
+        const layerName = message.layer ? nameByLayerKey.get(message.layer) : undefined;
+        line(
+          `${layerName ? `${layerName}: ` : ""}${message.message}${message.fix ? ` ${message.fix}` : ""}`,
+          message.severity === "error",
+        );
+      }
+      const viewer = result.map.viewerUrl;
+      if (!result.dryRun && viewer && result.map.action !== "error") {
+        const link = button(labels.publishOpenMap, CSS.action);
+        link.style.alignSelf = "flex-start";
+        link.addEventListener("click", () => {
+          if (app?.openExternalUrl) app.openExternalUrl(viewer);
+          else window.open(viewer, "_blank", "noopener,noreferrer");
+        });
+        results.append(link);
+      }
+    }
+  };
+
+  const run = async (dryRun: boolean): Promise<void> => {
+    if (!client || busy || blockedReason()) return;
+    const plan = currentPlan();
+    if (!plan || publishedEntries(plan).length === 0) return;
+    const controller = new AbortController();
+    setBusy(controller);
+    errorLine.textContent = "";
+    results.replaceChildren();
+    status.textContent = labels.publishApplying;
+    const store = useAppStore.getState();
+    try {
+      const result = await runGeoLensPublish(client, plan, {
+        mapName: nameInput.value.trim() || store.projectName,
+        visibility: visibilitySelect.value as "private" | "internal" | "public",
+        intent: publicationIntent(
+          capabilities?.statusOrder ?? [],
+          capabilities?.requireMetadataForPublish ?? false,
+        ),
+        dryRun,
+        clientVersion: clientVersion(),
+        maxFileSizeBytes: capabilities?.maxFileSizeBytes,
+        fetchImpl,
+        signal: controller.signal,
+        layers: new Map(useAppStore.getState().layers.map((l) => [l.id, l])),
+        onProgress: (progress) => {
+          status.textContent =
+            progress.phase === "upload"
+              ? labels.publishUploading(progress.done, progress.total)
+              : progress.phase === "process"
+                ? labels.publishProcessing(progress.done, progress.total)
+                : progress.phase === "map"
+                  ? labels.publishSavingMap
+                  : labels.publishApplying;
+        },
+      });
+      if (!dryRun) {
+        const before = JSON.stringify(getGeoLensProjectState());
+        setGeoLensProjectState(result.state);
+        // The keys are project data: saving the project is what keeps the
+        // next publish from creating copies.
+        if (JSON.stringify(getGeoLensProjectState()) !== before) {
+          useAppStore.setState({ isDirty: true });
+        }
+      }
+      status.textContent = dryRun
+        ? labels.publishDryRunDone
+        : result.map && result.map.action !== "error"
+          ? labels.publishDone
+          : labels.publishMapFailed;
+      showResult(plan, result);
+    } catch (error) {
+      status.textContent = "";
+      errorLine.textContent = isAbort(error)
+        ? labels.publishCancelled
+        : labels.publishError(messageOf(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  toggle.addEventListener("click", () => {
+    open = !open;
+    body.style.display = open ? "flex" : "none";
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open) {
+      if (!nameInput.value) nameInput.value = useAppStore.getState().projectName;
+      renderPlan();
+    }
+  });
+  dryRunButton.addEventListener("click", () => void run(true));
+  publishButton.addEventListener("click", () => void run(false));
+  cancelButton.addEventListener("click", () => busy?.abort());
+
+  // Follow the project while the section is open: only the layer stack, the
+  // groups and the basemap change the plan (not every view change).
+  let lastLayers: unknown = null;
+  let lastGroups: unknown = null;
+  let lastBasemap: unknown = null;
+  const unsubscribe = useAppStore.subscribe((store) => {
+    if (
+      store.layers === lastLayers &&
+      store.layerGroups === lastGroups &&
+      store.basemapStyleUrl === lastBasemap
+    ) {
+      return;
+    }
+    lastLayers = store.layers;
+    lastGroups = store.layerGroups;
+    lastBasemap = store.basemapStyleUrl;
+    if (open && client && busy === null) renderPlan();
+  });
+
+  return {
+    element: section,
+    setConnection: (nextClient, nextCapabilities) => {
+      if (nextClient?.baseUrl !== client?.baseUrl) {
+        busy?.abort();
+        results.replaceChildren();
+        status.textContent = "";
+        errorLine.textContent = "";
+      }
+      client = nextClient;
+      capabilities = nextCapabilities;
+      section.style.display = client ? "flex" : "none";
+      if (open) renderPlan();
+    },
+    dispose: () => {
+      unsubscribe();
+      busy?.abort();
+    },
+  };
+}
+
 function buildPanel(
   container: HTMLElement,
   app: GeoLibreAppAPI | null,
@@ -1685,6 +2139,7 @@ function buildPanel(
   errorLine.style.display = "none";
   const edits = el("div", CSS.edits);
   edits.style.display = "none";
+  const publish = buildPublishSection(app, fetchImpl);
   const list = el("div", CSS.list);
 
   panel.append(
@@ -1698,6 +2153,7 @@ function buildPanel(
     status,
     errorLine,
     edits,
+    publish.element,
     list,
   );
   container.replaceChildren(panel);
@@ -2170,6 +2626,19 @@ function buildPanel(
     // and a failure resolves to "no editing", so this never blocks connecting.
     state.editingEnabled = connected && state.client ? await capabilitiesFor(state.client) : false;
     renderEdits();
+    // Publishing reads its own capabilities document; a server too old to have
+    // one leaves the section explaining why it can't publish.
+    const publishClient = connected ? state.client : null;
+    let publishCapabilities: GeoLensPublishCapabilities | null = null;
+    if (publishClient) {
+      try {
+        publishCapabilities = await fetchPublishCapabilities(publishClient, fetchImpl);
+      } catch {
+        publishCapabilities = null;
+      }
+    }
+    // A newer connect may have replaced this one while the request was out.
+    if (state.client === publishClient) publish.setConnection(publishClient, publishCapabilities);
     // Restored private rasters (project reopen, plugin reactivation) are in the
     // store but hold no registered key — and their Add button is disabled, so
     // re-adding is not a path back. The key entered here is the one credential
@@ -2253,6 +2722,7 @@ function buildPanel(
 
   return () => {
     unsubscribe();
+    publish.dispose();
     state.controller?.abort();
   };
 }

@@ -126,8 +126,11 @@ export type GeoLensFetch = (
     /** Defaults to GET; the feature-editing calls set POST/PUT/PATCH/DELETE. */
     method?: string;
     headers?: Record<string, string>;
-    /** JSON request body, already serialized. */
-    body?: string;
+    /**
+     * Request body: serialized JSON for the feature-editing and manifest calls,
+     * or multipart form data for a file upload (the transport sets its boundary).
+     */
+    body?: string | FormData;
     signal?: AbortSignal;
   },
 ) => Promise<GeoLensHttpResponse>;
@@ -1102,6 +1105,18 @@ async function writeError(res: GeoLensHttpResponse, fallback: string): Promise<E
     const body = (await res.json()) as Record<string, unknown>;
     const candidate = body?.detail ?? body?.title;
     if (typeof candidate === "string") detail = candidate;
+    // FastAPI validation errors carry a list of `{ loc, msg }` objects.
+    else if (Array.isArray(candidate)) {
+      detail = candidate
+        .map((item) =>
+          item && typeof item === "object" && typeof (item as { msg?: unknown }).msg === "string"
+            ? (item as { msg: string }).msg
+            : "",
+        )
+        .filter(Boolean)
+        .slice(0, 3)
+        .join("; ");
+    }
   } catch {
     // A non-JSON error body (a proxy's HTML 502) leaves just the status.
   }
@@ -1295,4 +1310,371 @@ export function stacCatalogUrl(options: GeoLensClientOptions): string {
 /** STAC collections URL. */
 export function stacCollectionsUrl(options: GeoLensClientOptions): string {
   return `${options.baseUrl}/api/stac/collections`;
+}
+
+// ---------------------------------------------------------------------------
+// Publishing (manifest version 2).
+//
+// GeoLens publishes datasets and maps by key through one endpoint,
+// `POST /api/ingest/manifest/apply`. A vector layer travels as a staged upload
+// (`POST /api/ingest/upload`, named in the manifest as `upload:<job_id>`), a
+// remote COG by its URL. Datasets and the map go in one request; a map layer
+// is written only once its dataset's ingest job completes (code A052 until
+// then), so the caller polls the jobs and sends the map again. Republishing
+// with the same keys updates the same datasets and map, and an unchanged
+// upload answers `skip`. See `geolens-publish.ts` for the conversion.
+// ---------------------------------------------------------------------------
+
+/** The manifest format this client writes. */
+export const GEOLENS_MANIFEST_VERSION = "2";
+
+/** What `GET /api/capabilities` says about publishing to a deployment. */
+export interface GeoLensPublishCapabilities {
+  /** Highest manifest version the server accepts (0 when it does not say). */
+  publishContract: number;
+  /** Basemap ids a published map may name. */
+  basemaps: { id: string; name: string }[];
+  /** Upload size cap in bytes, or null when unknown. */
+  maxFileSizeBytes: number | null;
+  /** Publication intents in workflow order, e.g. `draft` ... `published`. */
+  statusOrder: string[];
+  /** Whether publishing needs metadata beyond a title. */
+  requireMetadataForPublish: boolean;
+  /** Whether public visibility is limited to admins. */
+  restrictPublicVisibility: boolean;
+  /** Whether the connection may upload (the key's account has `upload`). */
+  canUpload: boolean;
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/**
+ * Read a deployment's publishing capabilities. Throws on an HTTP error, so a
+ * server too old to answer reads as "cannot publish" rather than as defaults.
+ */
+export async function fetchPublishCapabilities(
+  options: GeoLensClientOptions,
+  fetchImpl: GeoLensFetch = defaultGeoLensFetch,
+  signal?: AbortSignal,
+): Promise<GeoLensPublishCapabilities> {
+  const body = (await getJson(
+    `${options.baseUrl}/api/capabilities`,
+    options,
+    fetchImpl,
+    signal,
+  )) as Record<string, unknown> | null;
+  const record = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const root = record(body);
+  const upload = record(root.upload);
+  const flags = record(root.flags);
+  const me = record(root.me);
+  const basemaps = Array.isArray(root.basemaps)
+    ? root.basemaps.flatMap((entry) => {
+        const item = record(entry);
+        return typeof item.id === "string" && item.id
+          ? [{ id: item.id, name: typeof item.name === "string" ? item.name : item.id }]
+          : [];
+      })
+    : [];
+  const contract = Number(root.publish_contract);
+  const maxBytes = Number(upload.max_file_size_bytes);
+  return {
+    publishContract: Number.isFinite(contract) ? contract : 0,
+    basemaps,
+    maxFileSizeBytes: Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : null,
+    statusOrder: stringList(root.status_order),
+    requireMetadataForPublish: flags.require_metadata_for_publish === true,
+    restrictPublicVisibility: flags.restrict_public_visibility === true,
+    canUpload: stringList(me.permissions).includes("upload"),
+  };
+}
+
+/** One coded message GeoLens attaches to a manifest entry or map. */
+export interface GeoLensManifestMessage {
+  code: string;
+  severity: "error" | "warning" | "info";
+  message: string;
+  fix?: string | null;
+  /** The map layer key the message is about. */
+  layer?: string | null;
+}
+
+/** A dataset source: a staged upload, or a URL the server fetches. */
+export interface GeoLensManifestSource {
+  type: "vector" | "raster_cog";
+  uri: string;
+  format?: string;
+  /** `sha256:<hex>`; required on an `upload:` source. */
+  checksum?: string;
+}
+
+export interface GeoLensManifestDataset {
+  key: string;
+  title: string;
+  description?: string;
+  sources: [GeoLensManifestSource];
+  publication: { intent: string };
+  visibility?: "private" | "internal" | "public";
+}
+
+export interface GeoLensManifestMapLayer {
+  key: string;
+  dataset_key?: string;
+  dataset_id?: string;
+  display_name?: string;
+  visible: boolean;
+  opacity: number;
+  min_zoom?: number;
+  max_zoom?: number;
+  paint?: Record<string, unknown>;
+  layout?: Record<string, unknown>;
+  filter?: unknown[];
+  style_config?: Record<string, unknown>;
+  label_config?: Record<string, unknown>;
+  popup_config?: Record<string, unknown>;
+  show_in_legend: boolean;
+}
+
+export interface GeoLensLossItem {
+  path: string;
+  kind: string;
+  detail?: string;
+}
+
+export interface GeoLensManifestMap {
+  key: string;
+  name: string;
+  description?: string;
+  view?: { center: [number, number]; zoom: number; bearing: number; pitch: number };
+  basemap_style?: string;
+  visibility?: "private" | "internal" | "public";
+  loss_report?: { items: GeoLensLossItem[]; summary: Record<string, number> };
+  layers: GeoLensManifestMapLayer[];
+}
+
+export interface GeoLensManifestRequest {
+  manifest_version: typeof GEOLENS_MANIFEST_VERSION;
+  dry_run: boolean;
+  client: { id: string; version: string; app?: string; project?: string };
+  catalog: { title: string };
+  datasets: GeoLensManifestDataset[];
+  maps?: GeoLensManifestMap[];
+}
+
+export interface GeoLensManifestDatasetResult {
+  datasetKey: string;
+  action: "create" | "update" | "skip" | "blocked" | "error";
+  jobId: string | null;
+  datasetId: string | null;
+  message: string;
+  errors: string[];
+  messages: GeoLensManifestMessage[];
+  pageUrl: string | null;
+}
+
+export interface GeoLensManifestMapResult {
+  mapKey: string;
+  action: "create" | "update" | "skip" | "error";
+  mapId: string | null;
+  messages: GeoLensManifestMessage[];
+  viewerUrl: string | null;
+}
+
+export interface GeoLensManifestResponse {
+  accepted: boolean;
+  dryRun: boolean;
+  datasets: GeoLensManifestDatasetResult[];
+  maps: GeoLensManifestMapResult[];
+}
+
+function parseMessages(value: unknown): GeoLensManifestMessage[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const item = entry as Record<string, unknown>;
+    if (typeof item.code !== "string" || typeof item.message !== "string") return [];
+    const severity =
+      item.severity === "error" || item.severity === "warning" ? item.severity : "info";
+    return [
+      {
+        code: item.code,
+        severity,
+        message: item.message,
+        fix: typeof item.fix === "string" ? item.fix : null,
+        layer: typeof item.layer === "string" ? item.layer : null,
+      },
+    ];
+  });
+}
+
+function str(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+/** Normalize a manifest apply answer, trusting none of its shape. */
+export function parseManifestResponse(body: unknown): GeoLensManifestResponse {
+  const root = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  const datasets = Array.isArray(root.results)
+    ? root.results.flatMap((entry): GeoLensManifestDatasetResult[] => {
+        if (!entry || typeof entry !== "object") return [];
+        const item = entry as Record<string, unknown>;
+        const key = str(item.dataset_key);
+        if (!key) return [];
+        const action = ["create", "update", "skip", "blocked"].includes(item.action as string)
+          ? (item.action as GeoLensManifestDatasetResult["action"])
+          : "error";
+        const links = (item.links && typeof item.links === "object" ? item.links : {}) as Record<
+          string,
+          unknown
+        >;
+        return [
+          {
+            datasetKey: key,
+            action,
+            jobId: str(item.job_id),
+            datasetId: str(item.dataset_id),
+            message: typeof item.message === "string" ? item.message : "",
+            errors: stringList(item.errors),
+            messages: parseMessages(item.messages),
+            pageUrl: str(links.page),
+          },
+        ];
+      })
+    : [];
+  const maps = Array.isArray(root.maps)
+    ? root.maps.flatMap((entry): GeoLensManifestMapResult[] => {
+        if (!entry || typeof entry !== "object") return [];
+        const item = entry as Record<string, unknown>;
+        const key = str(item.map_key);
+        if (!key) return [];
+        const action = ["create", "update", "skip"].includes(item.action as string)
+          ? (item.action as GeoLensManifestMapResult["action"])
+          : "error";
+        const links = (item.links && typeof item.links === "object" ? item.links : {}) as Record<
+          string,
+          unknown
+        >;
+        return [
+          {
+            mapKey: key,
+            action,
+            mapId: str(item.map_id),
+            messages: parseMessages(item.messages),
+            viewerUrl: str(links.viewer),
+          },
+        ];
+      })
+    : [];
+  return { accepted: root.accepted === true, dryRun: root.dry_run === true, datasets, maps };
+}
+
+/** Send a manifest to `POST /api/ingest/manifest/apply`. */
+export async function applyManifest(
+  options: GeoLensClientOptions,
+  manifest: GeoLensManifestRequest,
+  fetchImpl: GeoLensFetch = defaultGeoLensFetch,
+  signal?: AbortSignal,
+): Promise<GeoLensManifestResponse> {
+  const res = await writeRequest(
+    `${options.baseUrl}/api/ingest/manifest/apply`,
+    "POST",
+    options,
+    manifest,
+    fetchImpl,
+    signal,
+    "GeoLens publish failed",
+  );
+  return parseManifestResponse(await res.json());
+}
+
+/**
+ * Stage one file for ingest (`POST /api/ingest/upload`) and return its job id,
+ * which a manifest names as `upload:<job_id>`. Nothing is ingested until a
+ * manifest (or the preview/commit flow) claims the upload.
+ */
+export async function uploadFile(
+  options: GeoLensClientOptions,
+  file: Blob,
+  filename: string,
+  fetchImpl: GeoLensFetch = defaultGeoLensFetch,
+  signal?: AbortSignal,
+): Promise<string> {
+  const url = `${options.baseUrl}/api/ingest/upload`;
+  if (!HTTP_URL_RE.test(url)) throw new Error("GeoLens URL must be http(s)");
+  const form = new FormData();
+  form.append("file", file, filename);
+  // No Content-Type header: the transport writes the multipart boundary.
+  const res = await fetchImpl(url, {
+    method: "POST",
+    headers: authHeaders(options),
+    body: form,
+    signal,
+  });
+  if (!res.ok) throw await writeError(res, "GeoLens upload failed");
+  const body = (await res.json()) as Record<string, unknown> | null;
+  const jobId = str(body?.job_id);
+  if (!jobId) throw new Error("GeoLens upload answered without a job id");
+  return jobId;
+}
+
+/** An ingest job's state, from `GET /api/jobs/{job_id}`. */
+export interface GeoLensJobStatus {
+  status: "pending" | "running" | "complete" | "failed" | "cancelled" | "fanned_out";
+  datasetId: string | null;
+  errorMessage: string | null;
+}
+
+export async function fetchJobStatus(
+  options: GeoLensClientOptions,
+  jobId: string,
+  fetchImpl: GeoLensFetch = defaultGeoLensFetch,
+  signal?: AbortSignal,
+): Promise<GeoLensJobStatus> {
+  const body = (await getJson(
+    `${options.baseUrl}/api/jobs/${encodeURIComponent(jobId)}`,
+    options,
+    fetchImpl,
+    signal,
+  )) as Record<string, unknown> | null;
+  const status = str(body?.status);
+  return {
+    status: (["pending", "running", "complete", "failed", "cancelled", "fanned_out"].includes(
+      status ?? "",
+    )
+      ? status
+      : "running") as GeoLensJobStatus["status"],
+    datasetId: str(body?.dataset_id),
+    errorMessage: str(body?.error_message),
+  };
+}
+
+/**
+ * Cancel a staged upload the server no longer needs, which it asks for when a
+ * manifest entry is unchanged (`skip`). Best effort: a failure leaves a pending
+ * job the server expires on its own.
+ */
+export async function cancelJob(
+  options: GeoLensClientOptions,
+  jobId: string,
+  fetchImpl: GeoLensFetch = defaultGeoLensFetch,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    await writeRequest(
+      `${options.baseUrl}/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+      "POST",
+      options,
+      undefined,
+      fetchImpl,
+      signal,
+      "GeoLens cancel failed",
+    );
+  } catch {
+    // Best effort, see above.
+  }
 }

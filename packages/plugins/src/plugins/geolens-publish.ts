@@ -1,0 +1,1302 @@
+/**
+ * Convert a GeoLibre project into a GeoLens publish manifest (issue #3106).
+ *
+ * The GeoLens plugin publishes the open project as a GeoLens map: each layer
+ * whose data can travel becomes a GeoLens dataset, and one keyed map lists the
+ * layers in stack order with the styling GeoLens can represent. This module is
+ * the pure half of that: it decides, layer by layer, what is publishable, what
+ * survives with losses and what cannot go at all, converts GeoLibre styles to
+ * GeoLens paint / `style_config` / `label_config` / `popup_config`, and builds
+ * the manifest plus the loss report saved with the map. It touches neither the
+ * network nor the DOM; `runGeoLensPublish` below drives the upload and apply
+ * calls through an injected transport, so the whole flow is unit testable.
+ *
+ * Paint is compiled by `buildMapboxStyle` (the Mapbox/MapLibre style exporter),
+ * so a published layer draws with exactly the expressions GeoLibre renders.
+ * `style_config` only adds the metadata GeoLens's builder reads to edit and
+ * legend a style (classes, categories, render modes, folders).
+ *
+ * Keys: GeoLens identifies published datasets and maps by keys that are unique
+ * across the server. The plugin keeps them in the project state
+ * (`geolens-project-state.ts`), so publishing again updates the same datasets
+ * and map instead of creating copies. Keys belong to one server; publishing to
+ * another starts over with new ones.
+ */
+
+import {
+  compileLayerFilters,
+  effectiveVectorRules,
+  ruleBasedVisibilityFilter,
+  styleValue,
+  type GeoLibreLayer,
+  type LayerGroup,
+  type LayerStyle,
+  type MapViewState,
+} from "@geolibre/core";
+import { buildMapboxStyle } from "@geolibre/map/style-export";
+import type { Feature, FeatureCollection } from "geojson";
+import { GEOMETRY_EDIT_FID_PROPERTY } from "./geo-editor-geometry";
+import {
+  applyManifest,
+  cancelJob,
+  fetchJobStatus,
+  GEOLENS_MANIFEST_VERSION,
+  normalizeBaseUrl,
+  uploadFile,
+  type GeoLensClientOptions,
+  type GeoLensFetch,
+  type GeoLensLossItem,
+  type GeoLensManifestDataset,
+  type GeoLensManifestDatasetResult,
+  type GeoLensManifestMap,
+  type GeoLensManifestMapLayer,
+  type GeoLensManifestMapResult,
+  type GeoLensManifestMessage,
+  type GeoLensManifestRequest,
+  type GeoLensManifestSource,
+} from "./geolens-api";
+import type { GeoLensProjectState } from "./geolens-project-state";
+
+/** How much of a layer reaches GeoLens. */
+export type GeoLensPublishStatus =
+  /** Data and styling carry over. */
+  | "publishable"
+  /** Data carries over; some styling or behavior does not (see the losses). */
+  | "lossy"
+  /** Not published: GeoLens cannot hold the data. */
+  | "unsupported"
+  /** Not published: the layer reads a service or tiles outside the project. */
+  | "external";
+
+/**
+ * What a published map loses, by kind. The kinds are stable identifiers
+ * written to the GeoLens loss report; the detail text is for people.
+ */
+export type GeoLensLossKind =
+  | "unsupported_layer"
+  | "external_layer"
+  | "local_raster"
+  | "no_features"
+  | "mixed_geometry"
+  | "symbol_style"
+  | "label_style"
+  | "rule_style"
+  | "computed_fields"
+  | "nested_group"
+  | "raster_style"
+  | "basemap"
+  | "upload_failed"
+  | "publish_failed";
+
+export interface GeoLensPublishLoss {
+  kind: GeoLensLossKind;
+  detail: string;
+}
+
+/** Where a published layer's data comes from. */
+export type GeoLensPublishSource =
+  /** The layer's in-memory features, uploaded as GeoJSON. */
+  | { kind: "upload" }
+  /** A COG the server imports from its http(s) URL. */
+  | { kind: "url"; url: string }
+  /** A dataset already on this GeoLens server (the layer came from it). */
+  | { kind: "dataset"; datasetId: string };
+
+/** The plan for one GeoLibre layer. */
+export interface GeoLensPublishEntry {
+  layerId: string;
+  name: string;
+  status: GeoLensPublishStatus;
+  losses: GeoLensPublishLoss[];
+  source: GeoLensPublishSource | null;
+  /** Key of the dataset this layer publishes, for `upload` and `url` sources. */
+  datasetKey: string | null;
+  /** The map layer, without its dataset reference, or null when not published. */
+  mapLayer: Omit<GeoLensManifestMapLayer, "dataset_key" | "dataset_id"> | null;
+}
+
+/** Everything a publish (or its dry run) needs, derived from the project. */
+export interface GeoLensPublishPlan {
+  serverUrl: string;
+  mapKey: string;
+  /** One entry per layer, top of the stack first (GeoLens map order). */
+  entries: GeoLensPublishEntry[];
+  view: GeoLensManifestMap["view"];
+  /** A basemap id from the server's list, or null for the server default. */
+  basemapStyle: string | null;
+  /** Map-level losses (the basemap). */
+  mapLosses: GeoLensPublishLoss[];
+  /**
+   * The saved state for this server, or null when the project was last
+   * published elsewhere (or never). Its keys name datasets and a map that
+   * already exist, so a failed republish must not forget them.
+   */
+  previous: GeoLensProjectState | null;
+}
+
+export interface GeoLensPublishInput {
+  /** The GeoLens server being published to. */
+  serverUrl: string;
+  /** Project layers in store order (bottom of the stack first). */
+  layers: readonly GeoLibreLayer[];
+  layerGroups: readonly LayerGroup[];
+  mapView: MapViewState;
+  basemapStyleUrl: string;
+  basemapVisible: boolean;
+  /** Basemap ids the server accepts, from its capabilities. */
+  serverBasemaps: readonly { id: string }[];
+  /** The plugin's saved keys for this project. */
+  state: GeoLensProjectState;
+  /** Key factory, injectable so tests get stable keys. */
+  newKey?: (prefix: string) => string;
+}
+
+// Layer types that hold data GeoLens has no dataset kind for.
+const UNSUPPORTED_TYPES = new Set([
+  "3d-tiles",
+  "lidar",
+  "zarr",
+  "gaussian-splat",
+  "video",
+  "image",
+  "deckgl-viz",
+]);
+
+// Layer types drawn from tiles or a service the project only points at.
+const EXTERNAL_TYPES = new Set([
+  "vector-tiles",
+  "pmtiles",
+  "mbtiles",
+  "xyz",
+  "wms",
+  "wmts",
+  "arcgis",
+  "raster",
+]);
+
+const KEY_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+const MAX_DISPLAY_NAME = 255;
+const MAX_FOLDER_ID = 120;
+
+/** A random server-unique key such as `geolibre-3f9c...`. */
+export function randomGeoLensKey(prefix: string): string {
+  const bytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${prefix}-${hex}`;
+}
+
+/**
+ * A map layer key derived from the GeoLibre layer id, so a republish addresses
+ * the same GeoLens map layer. Keys need only be unique within the map.
+ */
+export function mapLayerKey(layerId: string, taken: Set<string>): string {
+  let base = layerId
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, 120);
+  if (!base) base = "layer";
+  let key = base;
+  for (let n = 2; taken.has(key); n++) key = `${base}-${n}`;
+  taken.add(key);
+  return key;
+}
+
+type GeometryKind = "point" | "line" | "polygon";
+
+function geometryKindOf(type: string | undefined): GeometryKind | null {
+  switch (type) {
+    case "Point":
+    case "MultiPoint":
+      return "point";
+    case "LineString":
+    case "MultiLineString":
+      return "line";
+    case "Polygon":
+    case "MultiPolygon":
+      return "polygon";
+    default:
+      return null;
+  }
+}
+
+/** Feature counts per geometry family; a GeometryCollection counts its parts. */
+function geometryCounts(collection: FeatureCollection): Record<GeometryKind, number> {
+  const counts: Record<GeometryKind, number> = { point: 0, line: 0, polygon: 0 };
+  for (const feature of collection.features) {
+    const geometry = feature?.geometry;
+    if (!geometry) continue;
+    if (geometry.type === "GeometryCollection") {
+      for (const part of geometry.geometries) {
+        const kind = geometryKindOf(part.type);
+        if (kind) counts[kind]++;
+      }
+      continue;
+    }
+    const kind = geometryKindOf(geometry.type);
+    if (kind) counts[kind]++;
+  }
+  return counts;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isHttpUrl(value: unknown): value is string {
+  return typeof value === "string" && /^https?:\/\/\S+$/i.test(value);
+}
+
+/** Paint without the `null` resets and MapLibre-only keys GeoLens can't store. */
+function cleanPaint(paint: unknown): Record<string, unknown> {
+  if (!isRecord(paint)) return {};
+  return Object.fromEntries(
+    Object.entries(paint).filter(
+      ([key, value]) => value !== null && value !== undefined && !key.endsWith("-layer-opacity"),
+    ),
+  );
+}
+
+function mergeStyleConfig(
+  base: Record<string, unknown> | null,
+  extra: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const merged: Record<string, unknown> = { ...(base ?? {}) };
+  for (const [key, value] of Object.entries(extra)) {
+    if (key === "builder" && isRecord(value)) {
+      merged.builder = { ...(isRecord(merged.builder) ? merged.builder : {}), ...value };
+    } else {
+      merged[key] = value;
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
+}
+
+/** GeoLibre's graduated stops, cleaned the way its renderer cleans them. */
+function graduatedStops(style: LayerStyle): { color: string; value: number }[] {
+  const sorted = styleValue(style, "vectorStyleStops")
+    .map((stop) => ({
+      color: stop.color,
+      value: typeof stop.value === "number" ? stop.value : Number.parseFloat(String(stop.value)),
+    }))
+    .filter((stop) => Number.isFinite(stop.value) && /^#[0-9a-f]{6}$/i.test(stop.color))
+    .sort((a, b) => a.value - b.value);
+  return sorted.filter((stop, index) => index === 0 || stop.value > sorted[index - 1].value);
+}
+
+/** `["==", ["get", P], literal]` (either operand order) → `{ property, value }`. */
+function equalityRule(filter: unknown[]): { property: string; value: string } | null {
+  if (filter.length !== 3 || filter[0] !== "==") return null;
+  const [, a, b] = filter;
+  const getOf = (v: unknown) =>
+    Array.isArray(v) && v.length === 2 && v[0] === "get" && typeof v[1] === "string" ? v[1] : null;
+  const literal = (v: unknown) =>
+    typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : null;
+  const property = getOf(a) ?? getOf(b);
+  const value = getOf(a) ? literal(b) : literal(a);
+  return property && value !== null ? { property, value } : null;
+}
+
+/**
+ * The `style_config` classification metadata GeoLens's builder reads, from the
+ * GeoLibre style mode. The colors themselves travel in the paint.
+ */
+function classificationConfig(
+  style: LayerStyle,
+  losses: GeoLensPublishLoss[],
+): Record<string, unknown> | null {
+  const mode = styleValue(style, "vectorStyleMode");
+  const property = styleValue(style, "vectorStyleProperty").trim();
+  if (mode === "categorized" && property) {
+    const categories = styleValue(style, "vectorStyleStops")
+      .filter((stop) => String(stop.value).trim() && /^#[0-9a-f]{6}$/i.test(stop.color))
+      .map((stop) => ({
+        value: String(stop.value).trim(),
+        color: stop.color,
+        label: stop.label?.trim() || String(stop.value).trim(),
+      }));
+    return categories.length
+      ? { mode: "categorical", column: property, ramp: "custom", categories }
+      : null;
+  }
+  if (mode === "graduated" && property) {
+    const stops = graduatedStops(style);
+    if (stops.length < 2) return null;
+    return {
+      mode: "graduated",
+      column: property,
+      method: "manual",
+      ramp: "custom",
+      classCount: stops.length,
+      breaks: stops.slice(1).map((stop) => stop.value),
+      colors: stops.map((stop) => stop.color),
+    };
+  }
+  if (mode === "rule-based") {
+    const { rules } = effectiveVectorRules(style);
+    const parsed = rules.map((rule) => ({ rule, eq: equalityRule(rule.filter) }));
+    const property0 = parsed[0]?.eq?.property;
+    const simple =
+      parsed.length > 0 &&
+      parsed.every(
+        ({ rule, eq }) =>
+          eq !== null &&
+          eq.property === property0 &&
+          rule.minZoom === undefined &&
+          rule.maxZoom === undefined &&
+          rule.strokeColor === undefined &&
+          rule.strokeWidth === undefined &&
+          rule.fillOpacity === undefined &&
+          rule.circleRadius === undefined,
+      );
+    if (simple && property0) {
+      return {
+        mode: "categorical",
+        column: property0,
+        ramp: "custom",
+        categories: parsed.map(({ rule, eq }) => ({
+          value: eq!.value,
+          color: rule.color,
+          label: rule.label || eq!.value,
+        })),
+      };
+    }
+    if (rules.length > 0) {
+      losses.push({
+        kind: "rule_style",
+        detail:
+          "rules are published as a color expression; GeoLens shows them as a custom " +
+          "style, without per-rule zoom ranges or symbol overrides",
+      });
+    }
+  }
+  return null;
+}
+
+/** GeoLibre label settings → GeoLens `label_config`. */
+function labelConfig(
+  style: LayerStyle,
+  kind: GeometryKind,
+  losses: GeoLensPublishLoss[],
+): Record<string, unknown> | null {
+  const labels = styleValue(style, "labels");
+  if (!labels?.enabled) return null;
+  const field = labels.field?.trim();
+  if (!field) {
+    if (labels.expression?.trim()) {
+      losses.push({
+        kind: "label_style",
+        detail: "labels built from an expression are not published (GeoLens labels name a field)",
+      });
+    }
+    return null;
+  }
+  const config: Record<string, unknown> = {
+    column: field,
+    fontSize: labels.size,
+    textColor: labels.color,
+    haloColor: labels.haloColor,
+    haloWidth: labels.haloWidth,
+    allowOverlap: labels.allowOverlap,
+  };
+  if (labels.minZoom > 0) config.minZoom = labels.minZoom;
+  if (labels.maxZoom < 24) config.maxZoom = labels.maxZoom;
+  if (labels.placement === "line" && kind !== "point") {
+    config.placement = "line";
+  } else {
+    if (labels.anchor && labels.anchor !== "center") config.textAnchor = labels.anchor;
+    if (labels.offsetX || labels.offsetY) config.textOffset = [labels.offsetX, labels.offsetY];
+  }
+  const dropped: string[] = [];
+  if (labels.expression?.trim()) dropped.push("text expression (the field is used)");
+  if (labels.rotation) dropped.push("rotation");
+  if (labels.transform && labels.transform !== "none") dropped.push("letter case");
+  if (labels.numberFormatEnabled) dropped.push("number format");
+  if (labels.dedupe && labels.dedupe !== "off") dropped.push("duplicate handling");
+  if (labels.lineGap) dropped.push("line gap");
+  for (const [key, name] of [
+    ["sizeExpression", "data-defined size"],
+    ["colorExpression", "data-defined color"],
+    ["opacityExpression", "data-defined opacity"],
+    ["visibilityExpression", "data-defined visibility"],
+    ["priorityExpression", "priority"],
+  ] as const) {
+    if (labels[key]?.trim()) dropped.push(name);
+  }
+  if (dropped.length) losses.push({ kind: "label_style", detail: `label ${dropped.join(", ")}` });
+  return config;
+}
+
+/** GeoLibre popup settings → GeoLens `popup_config`, or undefined for its default. */
+function popupConfig(layer: GeoLibreLayer): Record<string, unknown> | undefined {
+  const popup = layer.popup;
+  if (!popup) return undefined;
+  const hidden = (field: string) => layer.fieldVisibility?.[field] !== undefined;
+  const visible = (popup.fields ?? []).map((f) => f.field).filter((f) => f && !hidden(f));
+  const title = popup.titleField?.trim();
+  return {
+    enabled: popup.click !== false,
+    expression: title && !hidden(title) ? `{${title}}` : null,
+    visible_fields: visible.length ? visible : null,
+  };
+}
+
+/** Style properties GeoLens has no counterpart for, as one loss line. */
+function symbolLosses(style: LayerStyle, kind: GeometryKind, losses: GeoLensPublishLoss[]): void {
+  const dropped: string[] = [];
+  if (kind === "polygon") {
+    if (style.fillPattern && style.fillPattern !== "none") dropped.push("fill pattern");
+    if (style.extrusionEnabled) dropped.push("3D extrusion");
+    if (style.invertedFillEnabled) dropped.push("inverted fill");
+  }
+  if (kind === "point") {
+    if (style.markerEnabled) dropped.push("marker symbol (drawn as a circle)");
+  }
+  if (
+    kind === "line" &&
+    style.lineDecoration &&
+    !["none", "arrow"].includes(style.lineDecoration)
+  ) {
+    dropped.push(`${style.lineDecoration} line decoration`);
+  }
+  if (style.diagramType && style.diagramType !== "none") dropped.push("diagrams");
+  if (style.geometryGenerator && style.geometryGenerator !== "none") {
+    dropped.push("geometry generator");
+  }
+  if (style.elevation3dEnabled) dropped.push("3D elevation");
+  if (style.blendMode && style.blendMode !== "normal") dropped.push("blend mode");
+  if (dropped.length) losses.push({ kind: "symbol_style", detail: dropped.join(", ") });
+}
+
+interface ConvertedStyle {
+  mapLayer: Omit<GeoLensManifestMapLayer, "dataset_key" | "dataset_id" | "key">;
+  losses: GeoLensPublishLoss[];
+}
+
+/**
+ * Convert a vector layer's style into GeoLens map-layer fields.
+ *
+ * @param layer - The GeoLibre layer.
+ * @param kind - The geometry family GeoLens will draw.
+ * @param collection - The layer's features, when it has them (heatmap weights
+ *   are scaled by the field maximum, as GeoLibre draws them).
+ */
+export function convertVectorStyle(
+  layer: GeoLibreLayer,
+  kind: GeometryKind,
+  collection: FeatureCollection | null,
+): ConvertedStyle {
+  const losses: GeoLensPublishLoss[] = [];
+  const style = layer.style;
+  // Opacity and visibility travel as GeoLens's own layer fields, and GeoLens
+  // has no extrusion here, so compile the flat 2D paint at full opacity.
+  const compiled = buildMapboxStyle(
+    {
+      ...layer,
+      opacity: 1,
+      visible: true,
+      style: { ...style, extrusionEnabled: false },
+    },
+    collection,
+  ).style.layers as { type: string; paint?: unknown }[];
+  const paintOf = (type: string) => cleanPaint(compiled.find((l) => l.type === type)?.paint);
+
+  const pointOnly = kind === "point";
+  const renderer = pointOnly ? styleValue(style, "pointRenderer") : "single";
+  let paint: Record<string, unknown>;
+  let config = classificationConfig(style, losses);
+
+  if (kind === "point" && renderer === "heatmap") {
+    paint = paintOf("heatmap");
+    const weight = styleValue(style, "heatmapWeightProperty").trim();
+    config = mergeStyleConfig(null, {
+      render_mode: "heatmap",
+      ...(weight ? { builder: { heatmap_weight_column: weight } } : {}),
+    });
+  } else if (kind === "point") {
+    paint = paintOf("circle");
+    if (renderer === "cluster") {
+      config = mergeStyleConfig(config, {
+        render_mode: "cluster",
+        builder: {
+          cluster_radius: styleValue(style, "clusterRadius"),
+          cluster_max_zoom: styleValue(style, "clusterMaxZoom"),
+          cluster_color: styleValue(style, "fillColor"),
+        },
+      });
+    }
+  } else if (kind === "line") {
+    paint = paintOf("line");
+    if (style.lineDecoration === "arrow") {
+      config = mergeStyleConfig(config, {
+        render_mode: "arrow",
+        builder: {
+          arrow_color: styleValue(style, "lineDecorationColor"),
+          arrow_size: styleValue(style, "lineDecorationSize"),
+          arrow_spacing: styleValue(style, "lineDecorationSpacing"),
+        },
+      });
+    }
+  } else {
+    paint = paintOf("fill");
+    // GeoLens draws a polygon's outline from its builder settings.
+    const outline = paintOf("line");
+    const color = outline["line-color"];
+    const width = outline["line-width"];
+    config = mergeStyleConfig(config, {
+      builder: {
+        outline_color: typeof color === "string" ? color : styleValue(style, "strokeColor"),
+        outline_width: typeof width === "number" ? width : styleValue(style, "strokeWidth"),
+      },
+    });
+  }
+  symbolLosses(style, kind, losses);
+
+  if (styleValue(style, "proportionalSizeEnabled") && kind === "point") {
+    const property = styleValue(style, "proportionalSizeProperty").trim();
+    if (property) config = mergeStyleConfig(config, { sizeLabel: property });
+  }
+
+  const filters = [compileLayerFilters(layer), ruleBasedVisibilityFilter(style)].filter(
+    (f): f is unknown[] => f !== null,
+  );
+  const minZoom = styleValue(style, "minZoom");
+  const maxZoom = styleValue(style, "maxZoom");
+  const labels = labelConfig(style, kind, losses);
+  const popup = popupConfig(layer);
+
+  return {
+    mapLayer: {
+      display_name: layer.name.slice(0, MAX_DISPLAY_NAME),
+      visible: layer.visible,
+      opacity: clamp01(layer.opacity),
+      ...(minZoom > 0 ? { min_zoom: Math.min(24, minZoom) } : {}),
+      ...(maxZoom < 24 ? { max_zoom: Math.max(0, maxZoom) } : {}),
+      paint,
+      ...(filters.length
+        ? { filter: filters.length === 1 ? filters[0] : ["all", ...filters] }
+        : {}),
+      ...(config ? { style_config: config } : {}),
+      ...(labels ? { label_config: labels } : {}),
+      ...(popup ? { popup_config: popup } : {}),
+      show_in_legend: true,
+    },
+    losses,
+  };
+}
+
+function clamp01(value: number): number {
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1;
+}
+
+/** A COG's GeoLibre render state → GeoLens raster builder settings. */
+function rasterStyle(layer: GeoLibreLayer): ConvertedStyle {
+  const losses: GeoLensPublishLoss[] = [];
+  const state = isRecord(layer.metadata.rasterState) ? layer.metadata.rasterState : {};
+  const builder: Record<string, unknown> = {};
+  const dropped: string[] = [];
+  if (state.mode === "single" || state.mode === undefined) {
+    const colormap = state.colormap;
+    if (typeof colormap === "string" && colormap && colormap !== "palette") {
+      builder.colormap = colormap.toLowerCase();
+    }
+    const bands = Array.isArray(state.bands) ? state.bands : [1];
+    if (bands.length && bands[0] !== 1) dropped.push(`band ${String(bands[0])}`);
+  } else if (state.mode === "rgb") {
+    const bands = Array.isArray(state.bands) ? state.bands.join(",") : "1,2,3";
+    if (bands !== "1,2,3") dropped.push(`band combination ${bands}`);
+  }
+  for (const key of ["rescale", "min", "max", "vmin", "vmax"]) {
+    if (state[key] !== undefined && state[key] !== null) {
+      dropped.push("value range");
+      break;
+    }
+  }
+  if (dropped.length) losses.push({ kind: "raster_style", detail: dropped.join(", ") });
+  return {
+    mapLayer: {
+      display_name: layer.name.slice(0, MAX_DISPLAY_NAME),
+      visible: layer.visible,
+      opacity: clamp01(layer.opacity),
+      ...(Object.keys(builder).length ? { style_config: { builder } } : {}),
+      show_in_legend: true,
+    },
+    losses,
+  };
+}
+
+/** Group chain of a layer, outermost first (cycles cut). */
+function groupChain(
+  groupId: string | undefined,
+  groups: ReadonlyMap<string, LayerGroup>,
+): LayerGroup[] {
+  const chain: LayerGroup[] = [];
+  const seen = new Set<string>();
+  let id = groupId;
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const group = groups.get(id);
+    if (!group) break;
+    chain.unshift(group);
+    id = group.parentId;
+  }
+  return chain;
+}
+
+/**
+ * Apply a layer's groups: GeoLens has one level of folders, so the outermost
+ * group becomes the folder and deeper groups fold into it. Group visibility
+ * and opacity multiply into the layer, as GeoLibre draws it.
+ */
+function applyGroups(
+  mapLayer: Omit<GeoLensManifestMapLayer, "dataset_key" | "dataset_id">,
+  chain: LayerGroup[],
+  losses: GeoLensPublishLoss[],
+): void {
+  if (chain.length === 0) return;
+  const folder = chain[0];
+  mapLayer.visible = mapLayer.visible && chain.every((g) => g.visible);
+  mapLayer.opacity =
+    Math.round(chain.reduce((acc, g) => acc * clamp01(g.opacity), mapLayer.opacity) * 1000) / 1000;
+  mapLayer.style_config = mergeStyleConfig(mapLayer.style_config ?? null, {
+    builder: {
+      folder_group_id: folder.id.slice(0, MAX_FOLDER_ID),
+      folder_group_name: folder.name.slice(0, MAX_DISPLAY_NAME) || "Group",
+    },
+  })!;
+  if (chain.length > 1) {
+    losses.push({
+      kind: "nested_group",
+      detail: `group "${chain[chain.length - 1].name}" is folded into folder "${folder.name}"`,
+    });
+  }
+}
+
+/** The server basemap id closest to the project's basemap, or null. */
+export function matchBasemap(
+  basemapStyleUrl: string,
+  basemapVisible: boolean,
+  serverBasemaps: readonly { id: string }[],
+): { id: string | null; loss: GeoLensPublishLoss | null } {
+  if (!basemapVisible || !basemapStyleUrl) return { id: null, loss: null };
+  const ids = new Set(serverBasemaps.map((b) => b.id));
+  const url = basemapStyleUrl.toLowerCase();
+  const openFreeMap = /tiles\.openfreemap\.org\/styles\/([a-z0-9-]+)/.exec(url)?.[1];
+  const candidates = [
+    ...(openFreeMap ? [`openfreemap-${openFreeMap}`] : []),
+    ...(url.includes("openstreetmap") || /\bosm\b/.test(url) ? ["openstreetmap"] : []),
+    ...(url.includes("dark") ? ["openfreemap-dark"] : []),
+    ...(url.includes("positron") || url.includes("light") ? ["openfreemap-positron"] : []),
+  ];
+  const id = candidates.find((candidate) => ids.has(candidate)) ?? null;
+  return {
+    id,
+    loss: id
+      ? null
+      : {
+          kind: "basemap",
+          detail: "the project's basemap isn't offered by this server; the map uses its default",
+        },
+  };
+}
+
+/**
+ * The project's features as an upload, without the fields marked excluded
+ * (they never leave the project) and GeoLibre's internal properties.
+ */
+export function geoJsonForUpload(layer: GeoLibreLayer): FeatureCollection {
+  const collection = layer.geojson!;
+  const excluded = new Set(
+    Object.entries(layer.fieldVisibility ?? {})
+      .filter(([, visibility]) => visibility === "excluded")
+      .map(([field]) => field),
+  );
+  return {
+    type: "FeatureCollection",
+    features: collection.features
+      .filter((feature) => feature?.geometry)
+      .map((feature): Feature => {
+        const properties: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(feature.properties ?? {})) {
+          if (excluded.has(key) || key === GEOMETRY_EDIT_FID_PROPERTY) continue;
+          properties[key] = value;
+        }
+        return { type: "Feature", geometry: feature.geometry, properties };
+      }),
+  };
+}
+
+function hasFeatures(layer: GeoLibreLayer): boolean {
+  return !!layer.geojson?.features?.some((feature) => feature?.geometry);
+}
+
+function dominantKind(counts: Record<GeometryKind, number>): GeometryKind | null {
+  const kinds = (Object.keys(counts) as GeometryKind[]).filter((k) => counts[k] > 0);
+  if (kinds.length === 0) return null;
+  return kinds.sort((a, b) => counts[b] - counts[a])[0];
+}
+
+const KIND_NAMES: Record<GeometryKind, string> = {
+  point: "point",
+  line: "line",
+  polygon: "polygon",
+};
+
+/**
+ * Plan a publish: classify every layer, convert what can be converted and
+ * assign keys. Pure; the result also feeds the dialog's layer list.
+ */
+export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPlan {
+  const newKey = input.newKey ?? randomGeoLensKey;
+  const serverUrl = normalizeBaseUrl(input.serverUrl);
+  // Keys belong to the server that issued them.
+  const sameServer = input.state.serverUrl === serverUrl;
+  const savedLayerKeys = sameServer ? input.state.layerKeys : {};
+  const mapKey = (sameServer && input.state.mapKey) || newKey("geolibre-map");
+  const groups = new Map(input.layerGroups.map((g) => [g.id, g]));
+  const takenLayerKeys = new Set<string>();
+  const usedDatasetKeys = new Set<string>();
+
+  const entries: GeoLensPublishEntry[] = [];
+  // GeoLens lists a map's layers top first; the store holds them bottom first.
+  for (const layer of [...input.layers].reverse()) {
+    const losses: GeoLensPublishLoss[] = [];
+    const base = { layerId: layer.id, name: layer.name };
+    const datasetKeyFor = (): string => {
+      const saved = savedLayerKeys[layer.id];
+      const key =
+        saved && KEY_RE.test(saved) && !usedDatasetKeys.has(saved) ? saved : newKey("geolibre");
+      usedDatasetKeys.add(key);
+      return key;
+    };
+    const finish = (
+      source: GeoLensPublishSource,
+      converted: ConvertedStyle,
+      datasetKey: string | null,
+    ): void => {
+      const mapLayer = { key: mapLayerKey(layer.id, takenLayerKeys), ...converted.mapLayer };
+      losses.push(...converted.losses);
+      applyGroups(mapLayer, groupChain(layer.groupId, groups), losses);
+      entries.push({
+        ...base,
+        status: losses.length ? "lossy" : "publishable",
+        losses,
+        source,
+        datasetKey,
+        mapLayer,
+      });
+    };
+    const skip = (status: "unsupported" | "external", loss: GeoLensPublishLoss): void => {
+      entries.push({
+        ...base,
+        status,
+        losses: [loss],
+        source: null,
+        datasetKey: null,
+        mapLayer: null,
+      });
+    };
+
+    // A layer that came from this server references its dataset, no upload.
+    const originServer = layer.metadata.geolensBaseUrl;
+    const originDataset = layer.metadata.geolensDatasetId;
+    if (
+      typeof originServer === "string" &&
+      normalizeBaseUrl(originServer) === serverUrl &&
+      typeof originDataset === "string" &&
+      originDataset
+    ) {
+      const isRaster = layer.metadata.sourceKind === "geolens-raster-tiles";
+      const declared = layer.metadata.geometryType;
+      const kind: GeometryKind | null = hasFeatures(layer)
+        ? dominantKind(geometryCounts(layer.geojson!))
+        : declared === "point" || declared === "line" || declared === "polygon"
+          ? declared
+          : null;
+      const converted = isRaster
+        ? rasterStyle(layer)
+        : convertVectorStyle(layer, kind ?? "polygon", layer.geojson ?? null);
+      finish({ kind: "dataset", datasetId: originDataset }, converted, null);
+      continue;
+    }
+
+    if (hasFeatures(layer)) {
+      const collection = layer.geojson!;
+      const counts = geometryCounts(collection);
+      const kind = dominantKind(counts)!;
+      const present = (Object.keys(counts) as GeometryKind[]).filter((k) => counts[k] > 0);
+      if (present.length > 1) {
+        losses.push({
+          kind: "mixed_geometry",
+          detail: `mixed ${present.map((k) => KIND_NAMES[k]).join("/")} features; only the ${KIND_NAMES[kind]} styling is published`,
+        });
+      }
+      const computed: string[] = [];
+      if (layer.joins?.some((j) => j.enabled !== false)) computed.push("joined fields");
+      if (layer.virtualFields?.some((f) => f.enabled !== false)) computed.push("virtual fields");
+      if (computed.length) {
+        losses.push({
+          kind: "computed_fields",
+          detail: `${computed.join(" and ")} are uploaded as their current values`,
+        });
+      }
+      finish({ kind: "upload" }, convertVectorStyle(layer, kind, collection), datasetKeyFor());
+      continue;
+    }
+
+    if (layer.type === "cog") {
+      const url = isRecord(layer.source) ? layer.source.url : undefined;
+      if (isHttpUrl(url) && layer.metadata.rasterSource !== "file") {
+        finish({ kind: "url", url }, rasterStyle(layer), datasetKeyFor());
+      } else {
+        skip("unsupported", {
+          kind: "local_raster",
+          detail: "a local raster can't be fetched by the server; add it from an http(s) URL",
+        });
+      }
+      continue;
+    }
+
+    if (EXTERNAL_TYPES.has(layer.type)) {
+      skip("external", {
+        kind: "external_layer",
+        detail: `${layer.type} layers read tiles or a service GeoLens doesn't host`,
+      });
+      continue;
+    }
+    if (UNSUPPORTED_TYPES.has(layer.type)) {
+      skip("unsupported", {
+        kind: "unsupported_layer",
+        detail: `GeoLens maps can't show ${layer.type} layers`,
+      });
+      continue;
+    }
+    skip("unsupported", {
+      kind: "no_features",
+      detail: "the layer has no features loaded in the project to upload",
+    });
+  }
+
+  const basemap = matchBasemap(input.basemapStyleUrl, input.basemapVisible, input.serverBasemaps);
+  const view = input.mapView;
+  const center: [number, number] = [
+    Math.min(180, Math.max(-180, view.center[0])),
+    Math.min(90, Math.max(-90, view.center[1])),
+  ];
+  return {
+    serverUrl,
+    mapKey,
+    entries,
+    view: {
+      center,
+      zoom: Math.min(24, Math.max(0, view.zoom)),
+      bearing: (((((view.bearing ?? 0) + 180) % 360) + 360) % 360) - 180,
+      pitch: Math.min(85, Math.max(0, view.pitch ?? 0)),
+    },
+    basemapStyle: basemap.id,
+    mapLosses: basemap.loss ? [basemap.loss] : [],
+    previous: sameServer ? input.state : null,
+  };
+}
+
+/** Entries that publish a layer. */
+export function publishedEntries(plan: GeoLensPublishPlan): GeoLensPublishEntry[] {
+  return plan.entries.filter((entry) => entry.mapLayer !== null);
+}
+
+/** The loss report written at the top of the map's notes. */
+export function lossReport(
+  plan: GeoLensPublishPlan,
+  extra: GeoLensLossItem[] = [],
+): { items: GeoLensLossItem[]; summary: Record<string, number> } {
+  const items: GeoLensLossItem[] = [
+    ...plan.mapLosses.map((loss) => ({ path: "map", kind: loss.kind, detail: loss.detail })),
+    ...plan.entries.flatMap((entry) =>
+      entry.losses.map((loss) => ({
+        path: `layers/${entry.name}`,
+        kind: loss.kind,
+        detail: loss.detail,
+      })),
+    ),
+    ...extra,
+  ];
+  const summary: Record<string, number> = {};
+  for (const item of items) summary[item.kind] = (summary[item.kind] ?? 0) + 1;
+  return { items, summary };
+}
+
+export interface GeoLensManifestOptions {
+  mapName: string;
+  visibility: "private" | "internal" | "public";
+  /** Publication intent, from the server's `status_order`. */
+  intent: string;
+  dryRun: boolean;
+  /** Source per dataset key; a dry run may pass placeholders. */
+  sources: Record<string, GeoLensManifestSource>;
+  /** Only these layers go in the map (all published entries when omitted). */
+  layerIds?: ReadonlySet<string>;
+  /** Extra loss-report lines (layers that failed to upload). */
+  extraLosses?: GeoLensLossItem[];
+  /** Leave the datasets out (the second send, once their jobs finish). */
+  mapOnly?: boolean;
+  clientVersion: string;
+}
+
+/** Assemble the manifest request for a plan. */
+export function buildGeoLensManifest(
+  plan: GeoLensPublishPlan,
+  options: GeoLensManifestOptions,
+): GeoLensManifestRequest {
+  const included = publishedEntries(plan).filter(
+    (entry) =>
+      (!options.layerIds || options.layerIds.has(entry.layerId)) &&
+      (entry.source?.kind === "dataset" ||
+        (entry.datasetKey !== null && options.sources[entry.datasetKey] !== undefined)),
+  );
+  const datasets: GeoLensManifestDataset[] = options.mapOnly
+    ? []
+    : included.flatMap((entry) =>
+        entry.datasetKey && entry.source?.kind !== "dataset"
+          ? [
+              {
+                key: entry.datasetKey,
+                title: entry.name.slice(0, 500) || "Layer",
+                sources: [options.sources[entry.datasetKey]] as [GeoLensManifestSource],
+                publication: { intent: options.intent },
+                visibility: options.visibility,
+              },
+            ]
+          : [],
+      );
+  const layers: GeoLensManifestMapLayer[] = included.map((entry) => ({
+    ...entry.mapLayer!,
+    ...(entry.source?.kind === "dataset"
+      ? { dataset_id: entry.source.datasetId }
+      : { dataset_key: entry.datasetKey! }),
+  }));
+  const name = options.mapName.trim().slice(0, 255) || "GeoLibre map";
+  return {
+    manifest_version: GEOLENS_MANIFEST_VERSION,
+    dry_run: options.dryRun,
+    client: { id: "geolibre", version: options.clientVersion, app: "GeoLibre" },
+    catalog: { title: name.slice(0, 500) },
+    datasets,
+    // A map needs at least one layer; with none there is only datasets to send.
+    ...(layers.length
+      ? {
+          maps: [
+            {
+              key: plan.mapKey,
+              name,
+              view: plan.view,
+              ...(plan.basemapStyle ? { basemap_style: plan.basemapStyle } : {}),
+              visibility: options.visibility,
+              loss_report: lossReport(plan, options.extraLosses),
+              layers,
+            },
+          ],
+        }
+      : {}),
+  };
+}
+
+/** The intent to publish with: the last workflow status, or draft when metadata is required. */
+export function publicationIntent(
+  statusOrder: readonly string[],
+  requireMetadata: boolean,
+): string {
+  if (statusOrder.length === 0) return "published";
+  return requireMetadata ? statusOrder[0] : statusOrder[statusOrder.length - 1];
+}
+
+// ---------------------------------------------------------------------------
+// Running a publish.
+// ---------------------------------------------------------------------------
+
+/** Progress the publish reports while it runs. */
+export type GeoLensPublishProgress =
+  | { phase: "upload"; done: number; total: number }
+  | { phase: "apply" }
+  | { phase: "process"; done: number; total: number }
+  | { phase: "map" };
+
+export interface GeoLensPublishResult {
+  dryRun: boolean;
+  datasets: GeoLensManifestDatasetResult[];
+  map: GeoLensManifestMapResult | null;
+  /** Layers that failed to upload or ingest, by layer id, with the reason. */
+  failed: { layerId: string; name: string; reason: string }[];
+  /** The state to keep: the server, the map key and each published layer's dataset key. */
+  state: GeoLensProjectState;
+}
+
+export interface GeoLensPublishRunOptions {
+  mapName: string;
+  visibility: "private" | "internal" | "public";
+  intent: string;
+  dryRun: boolean;
+  clientVersion: string;
+  /** Upload size cap from the server's capabilities. */
+  maxFileSizeBytes?: number | null;
+  fetchImpl?: GeoLensFetch;
+  signal?: AbortSignal;
+  onProgress?: (progress: GeoLensPublishProgress) => void;
+  /** Delay between job polls; injectable for tests. */
+  pollMs?: number;
+  /** Give up waiting on ingest jobs after this long. */
+  timeoutMs?: number;
+  /** Layer features by id, for the uploads (the planned layers' current data). */
+  layers: ReadonlyMap<string, GeoLibreLayer>;
+}
+
+/** Hex SHA-256 of some bytes, via Web Crypto. */
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes as BufferSource);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(new DOMException("Aborted", "AbortError"));
+      },
+      { once: true },
+    );
+  });
+}
+
+function onlyWaitingOnJobs(messages: readonly GeoLensManifestMessage[]): boolean {
+  const errors = messages.filter((m) => m.severity === "error");
+  return errors.length > 0 && errors.every((m) => m.code === "A052");
+}
+
+/**
+ * Publish a plan: upload each vector layer, apply the manifest, wait for the
+ * ingest jobs and send the map again once its datasets exist. A dry run sends
+ * the manifest with placeholder sources and uploads nothing.
+ */
+export async function runGeoLensPublish(
+  client: GeoLensClientOptions,
+  plan: GeoLensPublishPlan,
+  options: GeoLensPublishRunOptions,
+): Promise<GeoLensPublishResult> {
+  const { fetchImpl, signal, onProgress } = options;
+  const entries = publishedEntries(plan);
+  const failed: GeoLensPublishResult["failed"] = [];
+  const sources: Record<string, GeoLensManifestSource> = {};
+  const uploadJobs = new Map<string, string>(); // dataset key → our upload job
+
+  const uploads = entries.filter((e) => e.source?.kind === "upload" && e.datasetKey);
+  let done = 0;
+  for (const entry of entries) {
+    if (!entry.datasetKey) continue;
+    if (entry.source?.kind === "url") {
+      sources[entry.datasetKey] = { type: "raster_cog", uri: entry.source.url };
+      continue;
+    }
+    if (entry.source?.kind !== "upload") continue;
+    if (options.dryRun) {
+      // Validated by the server like a real source, without staging a file.
+      sources[entry.datasetKey] = {
+        type: "vector",
+        uri: `${entry.datasetKey}.geojson`,
+        format: "geojson",
+      };
+      continue;
+    }
+    onProgress?.({ phase: "upload", done, total: uploads.length });
+    const layer = options.layers.get(entry.layerId);
+    try {
+      if (!layer?.geojson) throw new Error("the layer's features are no longer loaded");
+      const bytes = new TextEncoder().encode(JSON.stringify(geoJsonForUpload(layer)));
+      if (options.maxFileSizeBytes && bytes.byteLength > options.maxFileSizeBytes) {
+        throw new Error(
+          `the layer is ${(bytes.byteLength / 1e6).toFixed(1)} MB, over the server's ` +
+            `${(options.maxFileSizeBytes / 1e6).toFixed(0)} MB upload limit`,
+        );
+      }
+      const checksum = `sha256:${await sha256Hex(bytes)}`;
+      const jobId = await uploadFile(
+        client,
+        new Blob([bytes as BlobPart], { type: "application/geo+json" }),
+        `${entry.datasetKey}.geojson`,
+        fetchImpl,
+        signal,
+      );
+      uploadJobs.set(entry.datasetKey, jobId);
+      sources[entry.datasetKey] = {
+        type: "vector",
+        uri: `upload:${jobId}`,
+        format: "geojson",
+        checksum,
+      };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      failed.push({ layerId: entry.layerId, name: entry.name, reason: messageOf(error) });
+    }
+    done++;
+  }
+  if (uploads.length && !options.dryRun) {
+    onProgress?.({ phase: "upload", done, total: uploads.length });
+  }
+
+  const failedLosses = (): GeoLensLossItem[] =>
+    failed.map((f) => ({ path: `layers/${f.name}`, kind: "upload_failed", detail: f.reason }));
+  const base = {
+    mapName: options.mapName,
+    visibility: options.visibility,
+    intent: options.intent,
+    clientVersion: options.clientVersion,
+    sources,
+  };
+
+  onProgress?.({ phase: "apply" });
+  const first = await applyManifest(
+    client,
+    buildGeoLensManifest(plan, { ...base, dryRun: options.dryRun, extraLosses: failedLosses() }),
+    fetchImpl,
+    signal,
+  );
+  const datasets = [...first.datasets];
+  let map = first.maps[0] ?? null;
+
+  const byKey = new Map(entries.filter((e) => e.datasetKey).map((e) => [e.datasetKey!, e]));
+  const markFailed = (key: string, reason: string): void => {
+    const entry = byKey.get(key);
+    if (entry && !failed.some((f) => f.layerId === entry.layerId)) {
+      failed.push({ layerId: entry.layerId, name: entry.name, reason });
+    }
+  };
+
+  if (!options.dryRun) {
+    // Free uploads the server didn't need (an unchanged dataset, a refused entry).
+    for (const result of datasets) {
+      const ours = uploadJobs.get(result.datasetKey);
+      if (ours && result.jobId !== ours) void cancelJob(client, ours, fetchImpl);
+      if (result.action === "error" || result.action === "blocked") {
+        markFailed(
+          result.datasetKey,
+          result.errors[0] ??
+            result.messages.find((m) => m.severity === "error")?.message ??
+            result.message,
+        );
+      }
+    }
+
+    // Wait for the datasets the apply created or replaced.
+    const pending = datasets.filter(
+      (r) => (r.action === "create" || r.action === "update") && r.jobId,
+    );
+    const deadline = Date.now() + (options.timeoutMs ?? 15 * 60_000);
+    let finished = 0;
+    const open = new Map(pending.map((r) => [r.jobId!, r]));
+    while (open.size > 0) {
+      onProgress?.({ phase: "process", done: finished, total: pending.length });
+      for (const [jobId, result] of [...open]) {
+        const job = await fetchJobStatus(client, jobId, fetchImpl, signal);
+        if (job.status === "complete") {
+          result.datasetId = job.datasetId ?? result.datasetId;
+          open.delete(jobId);
+          finished++;
+        } else if (job.status === "failed" || job.status === "cancelled") {
+          markFailed(result.datasetKey, job.errorMessage ?? `the ingest job ${job.status}`);
+          open.delete(jobId);
+          finished++;
+        }
+      }
+      if (open.size === 0) break;
+      if (Date.now() > deadline) {
+        for (const result of open.values()) {
+          markFailed(result.datasetKey, "the server is still processing it; publish again later");
+        }
+        break;
+      }
+      await sleep(options.pollMs ?? 2000, signal);
+    }
+    if (pending.length) onProgress?.({ phase: "process", done: finished, total: pending.length });
+
+    // The first send wrote no map while its datasets were still ingesting.
+    if (map && map.action === "error" && onlyWaitingOnJobs(map.messages)) {
+      const failedIds = new Set(failed.map((f) => f.layerId));
+      const layerIds = new Set(
+        entries.filter((e) => !failedIds.has(e.layerId)).map((e) => e.layerId),
+      );
+      if (layerIds.size > 0) {
+        onProgress?.({ phase: "map" });
+        const second = await applyManifest(
+          client,
+          buildGeoLensManifest(plan, {
+            ...base,
+            dryRun: false,
+            mapOnly: true,
+            layerIds,
+            extraLosses: failedLosses(),
+          }),
+          fetchImpl,
+          signal,
+        );
+        map = second.maps[0] ?? map;
+      }
+    }
+  }
+
+  return {
+    dryRun: options.dryRun,
+    datasets,
+    map,
+    failed,
+    state: options.dryRun
+      ? (plan.previous ?? emptyState(plan.serverUrl))
+      : nextState(plan, datasets, map, failed),
+  };
+}
+
+function emptyState(serverUrl: string): GeoLensProjectState {
+  return { serverUrl, mapKey: null, layerKeys: {} };
+}
+
+/**
+ * The state after a publish. A key is kept once its dataset exists on the
+ * server: this publish created or kept it, or an earlier one did. A layer whose
+ * first publish failed has no dataset yet and gets a new key next time.
+ */
+function nextState(
+  plan: GeoLensPublishPlan,
+  datasets: readonly GeoLensManifestDatasetResult[],
+  map: GeoLensManifestMapResult | null,
+  failed: GeoLensPublishResult["failed"],
+): GeoLensProjectState {
+  const okKeys = new Set(
+    datasets.filter((r) => r.action !== "error" && r.action !== "blocked").map((r) => r.datasetKey),
+  );
+  const failedIds = new Set(failed.map((f) => f.layerId));
+  const previousKeys = plan.previous?.layerKeys ?? {};
+  const layerKeys: Record<string, string> = {};
+  for (const entry of plan.entries) {
+    const key = entry.datasetKey;
+    if (!key) continue;
+    const existed = previousKeys[entry.layerId] === key;
+    if (existed || (okKeys.has(key) && !failedIds.has(entry.layerId))) {
+      layerKeys[entry.layerId] = key;
+    }
+  }
+  const mapWritten = map !== null && map.action !== "error" && map.mapId !== null;
+  return {
+    serverUrl: plan.serverUrl,
+    mapKey: mapWritten || plan.previous?.mapKey === plan.mapKey ? plan.mapKey : null,
+    layerKeys,
+  };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
