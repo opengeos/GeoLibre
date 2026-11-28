@@ -619,15 +619,21 @@ function reconcileStore(control: OvertureMapsControl, pushPaint = true): void {
       }
       // The control's colour and size, merged over the row's own style so a
       // Style panel setting (3D extrusion) survives a recolour. Pushed only
-      // when the row is adopted or the control's colour or size changed, so
-      // a Style panel paint edit is not reverted by an unrelated event.
-      // A row with no recorded control values is being adopted: a legacy row
-      // (no drape flag) takes the control's paint once, while a row that
-      // carries its own paint (restored from a project, possibly after the
-      // control was attached) keeps it.
-      const paintChanged = last
-        ? pushPaint && (color !== last.color || size !== last.size)
-        : existing.metadata?.[DRAPE_AS_VECTOR_TILES] !== true;
+      // when it should win over the row's paint, so a Style panel paint edit
+      // is not reverted by an unrelated event:
+      // - a legacy row (saved before rows carried paint, no drape flag) takes
+      //   the control's paint, whatever the control did before;
+      // - a row that carries its own paint and has no recorded control values
+      //   (restored from a project) keeps it;
+      // - a control colour or size change is pushed when it is a control
+      //   edit, and during a project restore only into a row whose paint
+      //   still follows the control (matches its previous paint).
+      const changed = !!last && (color !== last.color || size !== last.size);
+      const paintChanged =
+        existing.metadata?.[DRAPE_AS_VECTOR_TILES] !== true ||
+        (changed &&
+          (pushPaint ||
+            stylePaintMatches(existing.style, overtureStylePaint(unit, last.color, last.size))));
       const paint = overtureStylePaint(unit, color, size);
       if (paintChanged && !stylePaintMatches(existing.style, paint)) {
         store.updateLayer(id, { style: { ...existing.style, ...paint } });

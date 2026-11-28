@@ -702,6 +702,40 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     maplibreOvertureMapsPlugin.deactivate(app);
   });
 
+  it("fills a legacy row a project loads into an active Overture with the saved paint", async () => {
+    const map = fakeMapboxMap(document);
+    const { app } = mapboxOnlyHost(map, document);
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({ Popup: class {} });
+    assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
+    const deadline = Date.now() + 5000;
+    while (!map.getSource("overture-buildings") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const id = "overture-maps-buildings-building";
+    const row = () => useAppStore.getState().layers.find((layer) => layer.id === id)!;
+    // The control already recorded this source layer. The project brings a
+    // legacy row (no drape flag, default style) and other control settings.
+    const legacyMetadata = { ...row().metadata };
+    delete legacyMetadata[DRAPE_AS_VECTOR_TILES];
+    const legacy = { ...row(), style: { ...DEFAULT_LAYER_STYLE }, metadata: legacyMetadata };
+    useAppStore.setState({
+      layers: useAppStore.getState().layers.map((layer) => (layer.id === id ? legacy : layer)),
+    });
+    assert.equal(
+      maplibreOvertureMapsPlugin.applyProjectState?.(app, {
+        themes: { buildings: { layers: { building: { color: "#00aa00", size: 5 } } } },
+      }),
+      true,
+    );
+    assert.equal(row().style.fillColor, "#00aa00", "the saved control colour");
+    assert.equal(row().style.strokeWidth, 5, "the saved control size");
+    assert.equal(row().metadata[DRAPE_AS_VECTOR_TILES], true);
+    useAppStore.getState().updateLayer(id, { style: { ...row().style, fillColor: "#13579b" } });
+    useAppStore.getState().updateLayer(id, { opacity: 0.4 });
+    assert.equal(row().style.fillColor, "#13579b", "a later Style panel edit persists");
+    maplibreOvertureMapsPlugin.deactivate(app);
+  });
+
   it("fills a legacy restored Overture row with the control's paint once", async () => {
     // A row saved before the rows carried paint has only the default style
     // (no drape flag), so it adopts the control's colour on restore.
