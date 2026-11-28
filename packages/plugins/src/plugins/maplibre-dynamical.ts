@@ -1382,9 +1382,15 @@ function buildPanel(container: HTMLElement): () => void {
         }
       }
       const projected = projectedDimensions(dataset);
+      const storeProj4 = projected ? await readProjection(store) : null;
+      // The renderer can change during the reads above; the globe may refuse this dataset now.
+      if (globeBlock(dataset)) {
+        setStatus(null);
+        return;
+      }
       // A latitude/longitude grid on renamed axes needs no CRS, and the globe refuses any proj4.
-      const proj4 =
-        projected && !(onGlobe() && isGeographicGrid(dataset)) ? await readProjection(store) : null;
+      // Decided after the last read, for the renderer the layer is added to.
+      const proj4 = onGlobe() && isGeographicGrid(dataset) ? null : storeProj4;
       const bounds = projected ? projectedBounds(dataset) : null;
       const name = layerName(dataset, variable, sliceAxes, indices);
       const minZoom = needsRegionalView(dataset, variable)
@@ -1757,6 +1763,8 @@ function buildPanel(container: HTMLElement): () => void {
     stopPicking();
     renderRegionalHint();
     renderGlobeBlock();
+    // The picked point's marker went with the replaced map.
+    if (state.point && appRef) showPointMarker(appRef, state.point.lng, state.point.lat);
   });
 
   renderDatasets();
