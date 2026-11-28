@@ -231,7 +231,19 @@ function geometryKindOf(type: string | undefined): GeometryKind | null {
 }
 
 /** Feature counts per geometry family; a GeometryCollection counts its parts. */
+// Plans rerun while the publish section is open; store objects are replaced,
+// not mutated, so per-object caches stay valid until the object changes.
+const countsCache = new WeakMap<FeatureCollection, Record<GeometryKind, number>>();
+
 function geometryCounts(collection: FeatureCollection): Record<GeometryKind, number> {
+  const cached = countsCache.get(collection);
+  if (cached) return cached;
+  const counts = countGeometries(collection);
+  countsCache.set(collection, counts);
+  return counts;
+}
+
+function countGeometries(collection: FeatureCollection): Record<GeometryKind, number> {
   const counts: Record<GeometryKind, number> = { point: 0, line: 0, polygon: 0 };
   for (const feature of collection.features) {
     const geometry = feature?.geometry;
@@ -626,6 +638,30 @@ export function convertVectorStyle(
   kind: GeometryKind,
   collection: FeatureCollection | null,
   options: { mixed?: boolean } = {},
+): ConvertedStyle {
+  // Compiling a style walks the layer's features, and the open publish
+  // section replans on every layer change; a layer object is replaced, never
+  // mutated, when it changes, so its conversion can be reused until then.
+  const cacheKey = `${kind}|${options.mixed === true}|${collection === null ? "none" : collection === original.geojson ? "own" : "other"}`;
+  let perLayer = conversionCache.get(original);
+  const cached = perLayer?.get(cacheKey);
+  if (cached && cached.collection === collection) return cached.result;
+  const result = convertVectorStyleUncached(original, kind, collection, options);
+  if (!perLayer) conversionCache.set(original, (perLayer = new Map()));
+  perLayer.set(cacheKey, { collection, result });
+  return result;
+}
+
+const conversionCache = new WeakMap<
+  GeoLibreLayer,
+  Map<string, { collection: FeatureCollection | null; result: ConvertedStyle }>
+>();
+
+function convertVectorStyleUncached(
+  original: GeoLibreLayer,
+  kind: GeometryKind,
+  collection: FeatureCollection | null,
+  options: { mixed?: boolean },
 ): ConvertedStyle {
   const losses: GeoLensPublishLoss[] = [];
   const excluded = excludedFields(original);
@@ -1467,6 +1503,9 @@ function timeoutSignal(
   };
 }
 
+/** Consecutive failed status requests after which a job is left as pending. */
+const MAX_POLL_FAILURES = 5;
+
 function onlyWaitingOnJobs(messages: readonly GeoLensManifestMessage[]): boolean {
   const errors = messages.filter((m) => m.severity === "error");
   return errors.length > 0 && errors.every((m) => m.code === "A052");
@@ -1684,6 +1723,12 @@ export async function runGeoLensPublish(
 
   if (!options.dryRun) {
     // Free uploads the server didn't need (an unchanged dataset, a refused entry).
+    // An upload no result claims (a refused or unaccepted manifest) is
+    // dropped too.
+    const answered = new Set(datasets.map((r) => r.datasetKey));
+    for (const [key, jobId] of uploadJobs) {
+      if (!answered.has(key)) void cancelJob(client, jobId, fetchImpl);
+    }
     for (const result of datasets) {
       const ours = uploadJobs.get(result.datasetKey);
       if (ours && result.jobId !== ours) void cancelJob(client, ours, fetchImpl);
@@ -1708,6 +1753,7 @@ export async function runGeoLensPublish(
       const deadline = Date.now() + (options.timeoutMs ?? 15 * 60_000);
       let finished = 0;
       const open = new Map(waiting.map((r) => [r.jobId!, r]));
+      const pollFailures = new Map<string, number>();
       while (open.size > 0) {
         onProgress?.({ phase: "process", done: finished, total: waiting.length });
         for (const [jobId, result] of [...open]) {
@@ -1721,9 +1767,18 @@ export async function runGeoLensPublish(
           try {
             job = await fetchJobStatus(client, jobId, fetchImpl, bounded.signal);
           } catch (error) {
-            // A stalled status request is retried on the next round, until the deadline.
-            if (bounded.timedOut()) continue;
-            throw error;
+            if (signal?.aborted) throw error;
+            // A stalled or failed status request is retried on the next round,
+            // until the deadline; a job that keeps failing to answer is given up
+            // as pending (its key is kept) instead of stopping the other jobs.
+            const failures = (pollFailures.get(jobId) ?? 0) + 1;
+            pollFailures.set(jobId, failures);
+            if (!bounded.timedOut() && failures >= MAX_POLL_FAILURES) {
+              open.delete(jobId);
+              const entry = byKey.get(result.datasetKey);
+              if (entry) pending.push({ layerId: entry.layerId, name: entry.name });
+            }
+            continue;
           } finally {
             bounded.dispose();
           }

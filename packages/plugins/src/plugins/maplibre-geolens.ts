@@ -2814,8 +2814,9 @@ function buildPanel(
     renderEdits();
     // Publishing reads its own capabilities document; a server too old to have
     // one leaves the section explaining why it can't publish.
-    if (attempt !== connectAttempt) return; // a newer connect owns the panel
-    const publishClient = connected ? state.client : null;
+    // A newer connect owns the publish section; only its publish update is
+    // skipped, the raster-key registration below still runs as before.
+    const publishClient = connected && attempt === connectAttempt ? state.client : null;
     let publishCapabilities: GeoLensPublishCapabilities | null = null;
     let capabilitiesError: string | null = null;
     if (publishClient) {
@@ -2828,8 +2829,9 @@ function buildPanel(
         capabilitiesError = status === "404" ? null : messageOf(error);
       }
     }
-    if (attempt !== connectAttempt) return;
-    publish.setConnection(publishClient, publishCapabilities, capabilitiesError);
+    if (attempt === connectAttempt) {
+      publish.setConnection(publishClient, publishCapabilities, capabilitiesError);
+    }
     // Restored private rasters (project reopen, plugin reactivation) are in the
     // store but hold no registered key — and their Add button is disabled, so
     // re-adding is not a path back. The key entered here is the one credential

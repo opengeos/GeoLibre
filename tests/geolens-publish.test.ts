@@ -914,22 +914,25 @@ describe("review fixes", () => {
   it("returns the keys it already created when a later step fails", async () => {
     const plan = planGeoLensPublish(input());
     const key = plan.entries[0].datasetKey!;
+    let applies = 0;
     const { fetchImpl } = fakeServer({
       "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
-      "POST /api/ingest/manifest/apply": () => ({
-        accepted: true,
-        results: [{ dataset_key: key, action: "create", job_id: "job-1", message: "" }],
-        maps: [
-          {
-            map_key: plan.mapKey,
-            action: "error",
-            messages: [{ code: "A052", severity: "error", message: "wait" }],
-          },
-        ],
-      }),
-      "GET /api/jobs/job-1": () => {
-        throw new Error("network down");
+      "POST /api/ingest/manifest/apply": () => {
+        // The map resend, after the dataset exists, fails outright.
+        if (++applies === 2) throw new Error("network down");
+        return {
+          accepted: true,
+          results: [{ dataset_key: key, action: "create", job_id: "job-1", message: "" }],
+          maps: [
+            {
+              map_key: plan.mapKey,
+              action: "error",
+              messages: [{ code: "A052", severity: "error", message: "wait" }],
+            },
+          ],
+        };
       },
+      "GET /api/jobs/job-1": () => ({ status: "complete", dataset_id: "d" }),
     });
     const result = await runGeoLensPublish(
       { baseUrl: SERVER, apiKey: "k" },
@@ -1476,5 +1479,93 @@ describe("review fixes, round 4", () => {
     );
     assert.deepEqual(result.pending, []);
     assert.equal(result.failed.length, 1);
+  });
+});
+
+describe("review fixes, round 5", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
+  const opts = (fetchImpl: GeoLensFetch, layers: GeoLibreLayer[], extra = {}) => ({
+    mapName: "Map",
+    visibility: "private" as const,
+    intent: "published",
+    dryRun: false,
+    clientVersion: "test",
+    fetchImpl,
+    pollMs: 1,
+    layers: new Map(layers.map((l) => [l.id, l])),
+    ...extra,
+  });
+
+  it("keeps polling the other jobs when one status request fails", async () => {
+    const plan = planGeoLensPublish(input({ layers: [layer({ id: "a" }), layer({ id: "b" })] }));
+    const keyA = plan.entries.find((e) => e.layerId === "a")!.datasetKey!;
+    const keyB = plan.entries.find((e) => e.layerId === "b")!.datasetKey!;
+    let applies = 0;
+    let uploads = 0;
+    const jobToKey = new Map<string, string>();
+    const fetchImpl: GeoLensFetch = async (url, init) => {
+      const path = new URL(url).pathname;
+      const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+      if (path === "/api/ingest/upload") return ok({ job_id: `job-${++uploads}` });
+      if (path === "/api/ingest/manifest/apply") {
+        applies++;
+        const body = JSON.parse(init!.body as string) as {
+          datasets: { key: string; sources: { uri: string }[] }[];
+        };
+        if (applies === 1) {
+          for (const d of body.datasets) jobToKey.set(d.sources[0].uri.slice(7), d.key);
+          return ok({
+            accepted: true,
+            results: body.datasets.map((d) => ({
+              dataset_key: d.key,
+              action: "create",
+              job_id: d.sources[0].uri.slice(7),
+              message: "",
+            })),
+            maps: [
+              {
+                map_key: plan.mapKey,
+                action: "error",
+                messages: [{ code: "A052", severity: "error", message: "wait" }],
+              },
+            ],
+          });
+        }
+        return ok({
+          accepted: true,
+          results: [],
+          maps: [{ map_key: plan.mapKey, action: "create", map_id: "m", messages: [] }],
+        });
+      }
+      // One job's status endpoint is down; the other completes.
+      const jobKey = jobToKey.get(path.split("/").pop()!);
+      if (jobKey === keyA) return { ok: false, status: 503, json: async () => ({}) };
+      return ok({ status: "complete", dataset_id: "d" });
+    };
+    const result = await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      opts(fetchImpl, [layer({ id: "a" }), layer({ id: "b" })]),
+    );
+    assert.equal(result.error, null);
+    assert.deepEqual(
+      result.pending.map((p) => p.layerId),
+      ["a"],
+    );
+    assert.equal(result.state.layerKeys.b, keyB);
+    assert.equal(result.state.layerKeys.a, keyA);
+  });
+
+  it("cancels uploads that no result claims", async () => {
+    const plan = planGeoLensPublish(input());
+    const { fetchImpl, calls } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
+      "POST /api/ingest/manifest/apply": () => ({ accepted: false, results: [], maps: [] }),
+      "POST /api/jobs/job-1/cancel": () => ({}),
+    });
+    await runGeoLensPublish({ baseUrl: SERVER, apiKey: "k" }, plan, opts(fetchImpl, [layer()]));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(calls.some((c) => c.path === "/api/jobs/job-1/cancel"));
   });
 });
