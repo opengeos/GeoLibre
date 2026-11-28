@@ -7,6 +7,8 @@ import {
   bboxContains,
   chunkBytes,
   chunkFootprint,
+  datasetGlobeUnsupported,
+  isGeographicGrid,
   datasetMapSupport,
   defaultSliceIndex,
   defaultVariableStyle,
@@ -305,6 +307,73 @@ describe("datasetMapSupport", () => {
     });
     assert.ok(chunkBytes(dataset.variables[0]) > MAX_REGIONAL_CHUNK_BYTES);
     assert.equal(datasetMapSupport(dataset), "time-series");
+  });
+});
+
+describe("datasetGlobeUnsupported", () => {
+  it("draws a map-ready latitude/longitude grid on the globe", () => {
+    assert.equal(datasetGlobeUnsupported(parsed(gfsForecast)), null);
+    assert.equal(datasetGlobeUnsupported(parsed(gfsVirtual)), null);
+  });
+
+  it("refuses a projected grid, which zarr-cesium cannot place", () => {
+    assert.equal(datasetMapSupport(parsed(hrrr)), "supported");
+    assert.equal(datasetGlobeUnsupported(parsed(hrrr)), "projected");
+  });
+
+  /** GFS's grid on `x`/`y` names, with longitudes running `from`..`to`. */
+  const renamedGrid = (from: number, to: number, xUnit = "degree_east") =>
+    parsed({
+      ...gfsForecast,
+      "cube:dimensions": {
+        init_time: gfsForecast["cube:dimensions"].init_time,
+        lead_time: gfsForecast["cube:dimensions"].lead_time,
+        y: { ...gfsForecast["cube:dimensions"].latitude },
+        x: { ...gfsForecast["cube:dimensions"].longitude, extent: [from, to], unit: xUnit },
+      },
+      "cube:variables": {
+        temperature_2m: {
+          ...gfsForecast["cube:variables"].temperature_2m,
+          dimensions: ["init_time", "lead_time", "y", "x"],
+        },
+      },
+    });
+
+  it("draws a latitude/longitude grid whatever its dimensions are named", () => {
+    const dataset = renamedGrid(-180, 179.75);
+    // The 2D renderer still needs the names spelled out for it.
+    assert.deepEqual(projectedDimensions(dataset), { lat: "y", lon: "x" });
+    assert.equal(isGeographicGrid(dataset), true);
+    assert.equal(datasetGlobeUnsupported(dataset), null);
+  });
+
+  it("refuses a 0-360 longitude grid, which zarr-cesium draws blank", () => {
+    // Google WeatherNext's layout.
+    assert.equal(datasetGlobeUnsupported(renamedGrid(0, 359.75)), "wrapped");
+  });
+
+  it("refuses a rotated-pole grid counted in bare degrees", () => {
+    // ECCC HRDPS's axes.
+    const dataset = renamedGrid(-14.8, 42.3, "degrees");
+    assert.equal(isGeographicGrid(dataset), false);
+    assert.equal(datasetGlobeUnsupported(dataset), "projected");
+  });
+
+  it("refuses a regional dataset, which the globe cannot hold to a minimum zoom", () => {
+    assert.equal(datasetGlobeUnsupported(parsed(gfsAnalysis)), "regional");
+  });
+
+  it("reports a layout neither map draws as the 2D answer", () => {
+    const dataset = parsed({
+      ...gfsAnalysis,
+      "cube:variables": {
+        temperature_2m: {
+          ...gfsAnalysis["cube:variables"].temperature_2m,
+          chunks: [24000, 50, 50],
+        },
+      },
+    });
+    assert.equal(datasetGlobeUnsupported(dataset), "time-series");
   });
 });
 
