@@ -587,6 +587,17 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     assert.equal(recoloured.style.strokeColor, "#1e88e5");
     assert.equal(recoloured.style.strokeWidth, 2);
     assert.equal(recoloured.style.extrusionEnabled, true);
+    // A Style panel paint edit sticks: ordinary store changes (this edit, a
+    // later opacity change) do not snap the row back to the control's paint.
+    useAppStore.getState().updateLayer("overture-maps-buildings-building", {
+      style: { ...recoloured.style, fillColor: "#123456", strokeWidth: 4 },
+    });
+    useAppStore.getState().updateLayer("overture-maps-buildings-building", { opacity: 0.5 });
+    const edited = useAppStore
+      .getState()
+      .layers.find((layer) => layer.id === "overture-maps-buildings-building")!;
+    assert.equal(edited.style.fillColor, "#123456");
+    assert.equal(edited.style.strokeWidth, 4);
     // A click on a rendered feature opens mapbox-gl's popup, not MapLibre's.
     map.queryRenderedFeatures = () =>
       [{ sourceLayer: "building", properties: { height: 10 } }] as never;

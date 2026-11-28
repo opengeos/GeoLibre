@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { Credit, Event, Rectangle, WebMercatorTilingScheme } from "@cesium/engine";
 import { describe, it } from "node:test";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "../packages/core/src/types";
 import {
+  DEFAULT_LAYER_STYLE,
   DRAPE_AS_VECTOR_TILES,
+  type GeoLibreLayer,
+} from "../packages/core/src/types";
+import {
   drapeRecord,
   drapeSignature,
   isDrapedLayer,

@@ -1,4 +1,4 @@
-import type { GeoLibreLayer } from "@geolibre/core";
+import { DRAPE_AS_VECTOR_TILES, type GeoLibreLayer } from "@geolibre/core";
 import { Map as MapLibreMap } from "maplibre-gl";
 import {
   CESIUM_IMAGE_BITMAP_OPTIONS,
@@ -85,17 +85,6 @@ export function isDrapedLayer(layer: GeoLibreLayer): boolean {
   if (layer.type === "pmtiles") return Boolean(str(layer.source?.url) ?? str(layer.sourcePath));
   return Array.isArray(layer.source?.tiles) && layer.source.tiles.length > 0;
 }
-
-/**
- * `metadata` flag of a control-rendered `vector-tiles` record (an external
- * native layer, painted on the 2D map by its plugin control) whose own
- * `style` and `source.sourceLayer` describe that paint well enough for the
- * globe to draw it as a plain vector tile layer. The Overture Maps plugin sets
- * it: its control adds the PMTiles layers to MapLibre directly, which the
- * globe's control facade only records, so without this the drape's 2D sync
- * would see an ordering-only row and draw nothing.
- */
-export const DRAPE_AS_VECTOR_TILES = "drapeAsVectorTiles";
 
 /** Metadata the 2D sync reads as "a control owns this layer's native layers". */
 const CONTROL_OWNED_METADATA = [

@@ -1,6 +1,7 @@
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import {
   DEFAULT_LAYER_STYLE,
+  DRAPE_AS_VECTOR_TILES,
   useAppStore,
   type GeoLibreLayer,
   type LayerStyle,
@@ -457,7 +458,10 @@ let syncing = false;
 // Last visibility/opacity observed on the control per source layer. Doubles as
 // the record of source layers this sync manages, so a panel deletion can be
 // told apart from a source layer that was never mirrored.
-const lastControlValues = new Map<string, { visible: boolean; opacity: number }>();
+const lastControlValues = new Map<
+  string,
+  { visible: boolean; opacity: number; color: string; size: number }
+>();
 
 const OVERTURE_UNITS: OvertureUnit[] = THEME_IDS.flatMap((theme) =>
   THEMES[theme].layers.map((layer) => ({
@@ -542,14 +546,14 @@ function reconcileStore(control: OvertureMapsControl): void {
   for (const unit of OVERTURE_UNITS) {
     const layerState = state.themes[unit.theme]?.layers[unit.sourceLayer];
     if (!layerState) continue;
-    const { visible, opacity } = layerState;
+    const { visible, opacity, color, size } = layerState;
     const id = storeLayerId(unit);
     const existing = store.layers.find((layer) => layer.id === id);
     const last = lastControlValues.get(unitKey(unit));
 
     // A source layer that has never been shown is not mirrored until it appears.
     if (!visible && !existing) {
-      lastControlValues.set(unitKey(unit), { visible, opacity });
+      lastControlValues.set(unitKey(unit), { visible, opacity, color, size });
       continue;
     }
 
@@ -557,8 +561,8 @@ function reconcileStore(control: OvertureMapsControl): void {
       visible,
       opacity,
       release: state.release,
-      color: layerState.color,
-      size: layerState.size,
+      color,
+      size,
     });
 
     if (!existing) {
@@ -574,9 +578,12 @@ function reconcileStore(control: OvertureMapsControl): void {
         });
       }
       // The control's colour and size, merged over the row's own style so a
-      // Style panel setting (3D extrusion) survives a recolour.
-      const paint = overtureStylePaint(unit, layerState.color, layerState.size);
-      if (!stylePaintMatches(existing.style, paint)) {
+      // Style panel setting (3D extrusion) survives a recolour. Pushed only
+      // when the row is adopted or the control's colour or size changed, so
+      // a Style panel paint edit is not reverted by an unrelated event.
+      const paintChanged = !last || color !== last.color || size !== last.size;
+      const paint = overtureStylePaint(unit, color, size);
+      if (paintChanged && !stylePaintMatches(existing.style, paint)) {
         store.updateLayer(id, { style: { ...existing.style, ...paint } });
       }
       // Push opacity/visibility only when the control changed them, so a value
@@ -588,7 +595,7 @@ function reconcileStore(control: OvertureMapsControl): void {
         store.updateLayer(id, { visible });
       }
     }
-    lastControlValues.set(unitKey(unit), { visible, opacity });
+    lastControlValues.set(unitKey(unit), { visible, opacity, color, size });
   }
 }
 
@@ -623,9 +630,6 @@ function reverseSync(control: OvertureMapsControl): void {
     }
   }
 }
-
-/** `metadata` flag that lets the globe drape draw a control-rendered row (cesium-drape.ts). */
-const DRAPE_AS_VECTOR_TILES = "drapeAsVectorTiles";
 
 /** Fill opacity of the control's translucent "x-ray" polygon fill, relative to the layer's. */
 const XRAY_FILL_OPACITY = 0.3;
