@@ -1569,3 +1569,54 @@ describe("review fixes, round 5", () => {
     assert.ok(calls.some((c) => c.path === "/api/jobs/job-1/cancel"));
   });
 });
+
+describe("review fixes, round 6", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
+  it("counts only consecutive failed polls", async () => {
+    const plan = planGeoLensPublish(input());
+    const key = plan.entries[0].datasetKey!;
+    let polls = 0;
+    let applies = 0;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
+      "POST /api/ingest/manifest/apply": () =>
+        ++applies === 1
+          ? {
+              accepted: true,
+              results: [{ dataset_key: key, action: "create", job_id: "job-1", message: "" }],
+              maps: [
+                {
+                  map_key: plan.mapKey,
+                  action: "error",
+                  messages: [{ code: "A052", severity: "error", message: "wait" }],
+                },
+              ],
+            }
+          : {
+              accepted: true,
+              results: [],
+              maps: [{ map_key: plan.mapKey, action: "create", map_id: "m", messages: [] }],
+            },
+      // Alternate failures and "running" answers well past five failures, then complete.
+      "GET /api/jobs/job-1": () => {
+        polls++;
+        if (polls > 16) return { status: "complete", dataset_id: "d" };
+        if (polls % 2) throw new Error("blip");
+        return { status: "running" };
+      },
+    });
+    const result = await runGeoLensPublish({ baseUrl: SERVER, apiKey: "k" }, plan, {
+      mapName: "Map",
+      visibility: "private",
+      intent: "published",
+      dryRun: false,
+      clientVersion: "test",
+      fetchImpl,
+      pollMs: 1,
+      layers: new Map([["layer-1", layer()]]),
+    });
+    assert.deepEqual(result.pending, []);
+    assert.equal(result.map?.action, "create");
+  });
+});

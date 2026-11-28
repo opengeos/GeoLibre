@@ -1742,6 +1742,12 @@ export async function runGeoLensPublish(
       } else if (result.action === "skip") {
         settled.add(result.datasetKey);
         confirmed.add(result.datasetKey);
+      } else if (!result.jobId) {
+        // GeoLens queues an ingest job for every create and update; without
+        // one there is nothing to wait for and no proof the data landed. A
+        // dataset id means it exists, so the map may still name it.
+        if (result.datasetId) settled.add(result.datasetKey);
+        else markFailed(result.datasetKey, "the server queued no ingest job for it");
       }
     }
 
@@ -1782,6 +1788,7 @@ export async function runGeoLensPublish(
           } finally {
             bounded.dispose();
           }
+          pollFailures.delete(jobId); // the count is of consecutive failures
           if (job.status === "complete") {
             result.datasetId = job.datasetId ?? result.datasetId;
             settled.add(result.datasetKey);
