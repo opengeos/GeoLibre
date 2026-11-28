@@ -173,8 +173,13 @@ export const maplibreUsgsLidarPlugin: GeoLibrePlugin = {
         let disposed = false;
         // Defer the heavy deck.gl/loaders.gl dependency tree until the user
         // first enables the viewer, so it stays out of the startup bundle.
-        void import("maplibre-gl-usgs-lidar")
-          .then(({ UsgsLidarControl: UsgsLidarControlClass, UsgsLidarLayerAdapter }) => {
+        // On the globe, also load the check for which rows it draws itself.
+        // The map package's root entry is heavy, so it is fetched only here.
+        void Promise.all([
+          import("maplibre-gl-usgs-lidar"),
+          onGlobe(app) ? import("@geolibre/map") : null,
+        ])
+          .then(([{ UsgsLidarControl: UsgsLidarControlClass, UsgsLidarLayerAdapter }, map]) => {
             if (disposed || !pluginActive) return;
             const control = new UsgsLidarControlClass(USGS_LIDAR_OPTIONS);
             const mounted = mountMapControlInPanel(app, control, container, () =>
@@ -187,7 +192,7 @@ export const maplibreUsgsLidarPlugin: GeoLibrePlugin = {
             // On the globe the rows are what draws: it decodes each row's
             // COPC/EPT URL as a point cloud of its own.
             stopLayerSync = bindUsgsLidarLayerSync(control, new UsgsLidarLayerAdapter(control), {
-              storeRowsDraw: onGlobe(app),
+              drawsRow: map?.isCesiumSupportedLayerType,
             });
             control.expand();
           })

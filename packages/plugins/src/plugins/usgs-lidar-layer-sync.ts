@@ -82,13 +82,16 @@ export function createUsgsLidarLayer(itemId: string, info: LoadedItemInfo): GeoL
 /** Options for {@link bindUsgsLidarLayerSync}. */
 export interface UsgsLidarLayerSyncOptions {
   /**
-   * The store rows are what draws the clouds (the Cesium globe decodes each
-   * row's COPC/EPT URL itself), so the control's own level-of-detail streaming,
-   * which feeds a deck.gl overlay with no map to draw on, is paused once a
-   * cloud has loaded instead of downloading every node a second time.
+   * Whether the active map draws a row itself (the Cesium globe decodes a
+   * row's COPC/EPT URL). For such a row the control's own level-of-detail
+   * streaming, which feeds a deck.gl overlay with no map to draw on, is paused
+   * once the cloud has loaded instead of downloading every node a second time.
+   * A row the map cannot draw (no URL, say) keeps the control streaming.
    */
-  storeRowsDraw?: boolean;
+  drawsRow?: (layer: GeoLibreLayer) => boolean;
 }
+
+let warnedMissingLidarControl = false;
 
 /**
  * Mirror the USGS LiDAR control's loaded point clouds into the store so they
@@ -109,10 +112,11 @@ export function bindUsgsLidarLayerSync(
   const addRow = (itemId: string) => {
     const info = control.getState().loadedItems.get(itemId);
     if (!info) return;
-    if (options.storeRowsDraw) control.getLidarControl()?.pauseStreaming(info.id);
+    const row = createUsgsLidarLayer(itemId, info);
+    if (options.drawsRow?.(row)) pauseControlStreaming(control, info.id);
     const store = useAppStore.getState();
-    if (store.layers.some((layer) => layer.id === usgsLidarLayerId(itemId))) return;
-    store.addLayer(createUsgsLidarLayer(itemId, info));
+    if (store.layers.some((layer) => layer.id === row.id)) return;
+    store.addLayer(row);
   };
 
   const stopAdapter = adapter.onLayerChange((event, itemId) => {
@@ -163,4 +167,25 @@ export function bindUsgsLidarLayerSync(
     const store = useAppStore.getState();
     for (const layer of store.layers.filter(isUsgsLidarLayer)) store.removeLayer(layer.id);
   };
+}
+
+/**
+ * Stop the control's internal LidarControl streaming one cloud. A loaded cloud
+ * implies an initialized LidarControl, so a missing one is unexpected; it is
+ * reported once rather than per cloud, and the cloud keeps streaming.
+ *
+ * @param control - The mounted USGS LiDAR control.
+ * @param pointCloudId - The LidarControl's id for the cloud.
+ */
+function pauseControlStreaming(control: UsgsLidarControl, pointCloudId: string): void {
+  const lidarControl = control.getLidarControl();
+  if (lidarControl) {
+    lidarControl.pauseStreaming(pointCloudId);
+    return;
+  }
+  if (warnedMissingLidarControl) return;
+  warnedMissingLidarControl = true;
+  console.warn(
+    "[maplibre-usgs-lidar] no internal LidarControl to pause; the cloud keeps streaming",
+  );
 }

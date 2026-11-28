@@ -78,7 +78,10 @@ declare module "maplibre-gl-usgs-lidar" {
     getState(): UsgsLidarState;
     /** Unloads one loaded item's point cloud. */
     unloadItem(itemId: string): void;
-    /** The internal LidarControl that loads and renders the point clouds. */
-    getLidarControl(): LidarControl | null;
+    /**
+     * The internal LidarControl that loads and renders the point clouds;
+     * `undefined` until the control has initialized on a map.
+     */
+    getLidarControl(): LidarControl | undefined;
   }
 }

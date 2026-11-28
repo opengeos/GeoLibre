@@ -229,16 +229,32 @@ describe("USGS LiDAR layer sync", () => {
   it("pauses the control's streaming when the rows draw the clouds (Cesium)", () => {
     const usgs = fakeUsgs();
     usgs.load("early", pointCloud("pc-early", "Early"));
-    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, { storeRowsDraw: true });
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, {
+      drawsRow: isCesiumSupportedLayerType,
+    });
     usgs.load("item-a", pointCloud("pc-a", "A"));
     // Keyed by the internal LidarControl's point-cloud id, not the USGS item id.
     assert.deepEqual(usgs.paused, ["pc-early", "pc-a"]);
     stop();
   });
 
+  it("keeps a cloud the globe cannot draw streaming in the control", () => {
+    const usgs = fakeUsgs();
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, {
+      drawsRow: isCesiumSupportedLayerType,
+    });
+    // An empty source leaves the row without a URL for the globe to decode.
+    usgs.load("no-url", pointCloud("pc-none", "No URL", ""));
+    assert.ok(storeLayer(usgsLidarLayerId("no-url")), "the row is still listed");
+    assert.deepEqual(usgs.paused, []);
+    stop();
+  });
+
   it("mirrors COPC and EPT clouds as rows the globe decodes itself", () => {
     const usgs = fakeUsgs();
-    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, { storeRowsDraw: true });
+    const stop = bindUsgsLidarLayerSync(usgs.control, usgs.adapter, {
+      drawsRow: isCesiumSupportedLayerType,
+    });
     // Planetary Computer hands out signed COPC links; AWS Open Data serves EPT.
     usgs.load("copc-item", pointCloud("pc-1", "COPC"));
     usgs.load(
