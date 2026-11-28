@@ -1,5 +1,11 @@
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
-import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  DRAPE_AS_VECTOR_TILES,
+  useAppStore,
+  type GeoLibreLayer,
+  type LayerStyle,
+} from "@geolibre/core";
 import {
   DEFAULT_TILES_BASE_URL,
   defaultSizeForGeometry,
@@ -403,7 +409,16 @@ export const maplibreOvertureMapsPlugin: GeoLibrePlugin = {
   applyProjectState: (_app: GeoLibreAppAPI, state: unknown) => {
     if (!isOvertureMapsState(state)) return false;
     if (overtureControl) {
-      if (!applyOvertureMapsState(overtureControl, state)) return false;
+      // A project restore into the live control is not a control edit: the
+      // rows the project brought keep their saved paint (see reconcileStore).
+      restoringState = true;
+      let applied: boolean;
+      try {
+        applied = applyOvertureMapsState(overtureControl, state);
+      } finally {
+        restoringState = false;
+      }
+      if (!applied) return false;
       pendingState = restorableOvertureState(overtureControl.getState());
     } else {
       const base = pendingState
@@ -449,10 +464,15 @@ interface OvertureUnit {
 let storeUnsubscribe: (() => void) | null = null;
 let controlEventHandler: OvertureMapsEventHandler | null = null;
 let syncing = false;
+// True while applyProjectState pushes saved settings into the live control.
+let restoringState = false;
 // Last visibility/opacity observed on the control per source layer. Doubles as
 // the record of source layers this sync manages, so a panel deletion can be
 // told apart from a source layer that was never mirrored.
-const lastControlValues = new Map<string, { visible: boolean; opacity: number }>();
+const lastControlValues = new Map<
+  string,
+  { visible: boolean; opacity: number; color: string; size: number }
+>();
 
 const OVERTURE_UNITS: OvertureUnit[] = THEME_IDS.flatMap((theme) =>
   THEMES[theme].layers.map((layer) => ({
@@ -492,9 +512,31 @@ function attachStoreSync(control: OvertureMapsControl): void {
     if (state.layers === prev.layers) return;
     handleStoreChange(control);
   });
+  seedRestoredRows(control);
   // Mirror the control's current source layers and adopt any layers restored
   // from a project, pushing their state back into the control.
   handleStoreChange(control);
+}
+
+/**
+ * Record the control's current values for rows already in the store (restored
+ * from a project) that carry their own paint, so attaching does not read as a
+ * control recolour and overwrite a Style panel paint the project saved. Rows
+ * saved before they carried paint (no drape flag) are left unseeded and adopt
+ * the control's paint, and source layers with no row are not seeded at all,
+ * since a seeded value without a row reads as a Layers-panel deletion.
+ */
+function seedRestoredRows(control: OvertureMapsControl): void {
+  const state = control.getState();
+  const layers = useAppStore.getState().layers;
+  for (const unit of OVERTURE_UNITS) {
+    const layerState = state.themes[unit.theme]?.layers[unit.sourceLayer];
+    if (!layerState) continue;
+    const row = layers.find((layer) => layer.id === storeLayerId(unit));
+    if (row?.metadata?.[DRAPE_AS_VECTOR_TILES] !== true) continue;
+    const { visible, opacity, color, size } = layerState;
+    lastControlValues.set(unitKey(unit), { visible, opacity, color, size });
+  }
 }
 
 function detachStoreSync(): void {
@@ -512,7 +554,7 @@ function handleControlEvent(control: OvertureMapsControl): void {
   if (syncing) return;
   syncing = true;
   try {
-    reconcileStore(control);
+    reconcileStore(control, !restoringState);
   } finally {
     syncing = false;
   }
@@ -529,22 +571,29 @@ function handleStoreChange(control: OvertureMapsControl): void {
   }
 }
 
-/** Mirrors the control's source-layer state into the store (control -> store). */
-function reconcileStore(control: OvertureMapsControl): void {
+/**
+ * Mirrors the control's source-layer state into the store (control -> store).
+ *
+ * @param control - The live control.
+ * @param pushPaint - Whether a change to the control's colour or size is a
+ *   control edit to push into the rows' style; false while a project restore
+ *   applies saved control settings, whose rows carry their own saved paint.
+ */
+function reconcileStore(control: OvertureMapsControl, pushPaint = true): void {
   const state = control.getState();
   const store = useAppStore.getState();
 
   for (const unit of OVERTURE_UNITS) {
     const layerState = state.themes[unit.theme]?.layers[unit.sourceLayer];
     if (!layerState) continue;
-    const { visible, opacity } = layerState;
+    const { visible, opacity, color, size } = layerState;
     const id = storeLayerId(unit);
     const existing = store.layers.find((layer) => layer.id === id);
     const last = lastControlValues.get(unitKey(unit));
 
     // A source layer that has never been shown is not mirrored until it appears.
     if (!visible && !existing) {
-      lastControlValues.set(unitKey(unit), { visible, opacity });
+      lastControlValues.set(unitKey(unit), { visible, opacity, color, size });
       continue;
     }
 
@@ -552,6 +601,8 @@ function reconcileStore(control: OvertureMapsControl): void {
       visible,
       opacity,
       release: state.release,
+      color,
+      size,
     });
 
     if (!existing) {
@@ -566,6 +617,27 @@ function reconcileStore(control: OvertureMapsControl): void {
           metadata: nextLayer.metadata,
         });
       }
+      // The control's colour and size, merged over the row's own style so a
+      // Style panel setting (3D extrusion) survives a recolour. Pushed only
+      // when it should win over the row's paint, so a Style panel paint edit
+      // is not reverted by an unrelated event:
+      // - a legacy row (saved before rows carried paint, no drape flag) takes
+      //   the control's paint, whatever the control did before;
+      // - a row that carries its own paint and has no recorded control values
+      //   (restored from a project) keeps it;
+      // - a control colour or size change is pushed when it is a control
+      //   edit, and during a project restore only into a row whose paint
+      //   still follows the control (matches its previous paint).
+      const changed = !!last && (color !== last.color || size !== last.size);
+      const paintChanged =
+        existing.metadata?.[DRAPE_AS_VECTOR_TILES] !== true ||
+        (changed &&
+          (pushPaint ||
+            stylePaintMatches(existing.style, overtureStylePaint(unit, last.color, last.size))));
+      const paint = overtureStylePaint(unit, color, size);
+      if (paintChanged && !stylePaintMatches(existing.style, paint)) {
+        store.updateLayer(id, { style: { ...existing.style, ...paint } });
+      }
       // Push opacity/visibility only when the control changed them, so a value
       // set through the Layers panel is not reverted by an unrelated event.
       if (last && opacity !== last.opacity && opacity !== existing.opacity) {
@@ -575,7 +647,7 @@ function reconcileStore(control: OvertureMapsControl): void {
         store.updateLayer(id, { visible });
       }
     }
-    lastControlValues.set(unitKey(unit), { visible, opacity });
+    lastControlValues.set(unitKey(unit), { visible, opacity, color, size });
   }
 }
 
@@ -611,9 +683,53 @@ function reverseSync(control: OvertureMapsControl): void {
   }
 }
 
+/** Fill opacity of the control's translucent "x-ray" polygon fill, relative to the layer's. */
+const XRAY_FILL_OPACITY = 0.3;
+
+/**
+ * The control's paint for one source layer, as GeoLibre style keys: a
+ * translucent fill plus an outline for polygons, a line for lines, and a
+ * white-ringed circle for points (upstream `buildSourceLayerSpecs`). MapLibre
+ * and Mapbox ignore it, since the control paints those maps itself; the
+ * Cesium globe, whose control facade only records the control's layers, drapes
+ * the row from this style instead.
+ *
+ * @param unit - The source layer.
+ * @param color - The control's colour for it.
+ * @param size - The control's line width or circle radius, in pixels.
+ * @returns The style keys to merge over the row's style.
+ */
+export function overtureStylePaint(
+  unit: { geometry: OvertureGeometry },
+  color: string,
+  size: number,
+): Partial<LayerStyle> {
+  if (unit.geometry === "point") {
+    return {
+      fillColor: color,
+      fillOpacity: 1,
+      circleRadius: size,
+      strokeColor: "#ffffff",
+      strokeWidth: 0.5,
+      strokeOpacity: 1,
+    };
+  }
+  return {
+    fillColor: color,
+    fillOpacity: unit.geometry === "polygon" ? XRAY_FILL_OPACITY : 0,
+    strokeColor: color,
+    strokeWidth: size,
+    strokeOpacity: 1,
+  };
+}
+
+function stylePaintMatches(style: LayerStyle, paint: Partial<LayerStyle>): boolean {
+  return (Object.keys(paint) as Array<keyof LayerStyle>).every((key) => style[key] === paint[key]);
+}
+
 function createOvertureStoreLayer(
   unit: OvertureUnit,
-  options: { visible: boolean; opacity: number; release: string },
+  options: { visible: boolean; opacity: number; release: string; color: string; size: number },
 ): GeoLibreLayer {
   const sourceId = sourceIdForTheme(unit.theme);
   const tileUrl = options.release
@@ -626,11 +742,14 @@ function createOvertureStoreLayer(
     source: {
       type: "vector",
       sourceId,
+      // The tile layer the row draws, for the globe drape (see
+      // DRAPE_AS_VECTOR_TILES); the 2D control knows it already.
+      sourceLayer: unit.sourceLayer,
       ...(tileUrl ? { url: tileUrl } : {}),
     },
     visible: options.visible,
     opacity: options.opacity,
-    style: { ...DEFAULT_LAYER_STYLE },
+    style: { ...DEFAULT_LAYER_STYLE, ...overtureStylePaint(unit, options.color, options.size) },
     metadata: {
       // The control renders and styles these layers; GeoLibre only tracks and
       // reorders them. customLayerType opts into that control-managed path.
@@ -643,6 +762,9 @@ function createOvertureStoreLayer(
       sourceId,
       sourceIds: [sourceId],
       sourceKind: SOURCE_KIND,
+      // The globe draws the row from its style and source layer; MapLibre and
+      // Mapbox keep the control-managed path above.
+      [DRAPE_AS_VECTOR_TILES]: true,
       // The control has no extrusion concept, so polygon themes hand 3D
       // extrusion back to GeoLibre's layer sync, which re-renders the control's
       // native fill as a fill-extrusion. Without this the Style panel's 3D mode

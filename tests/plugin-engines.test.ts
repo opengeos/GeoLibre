@@ -31,6 +31,7 @@ import { maplibreUsgsNldiPlugin } from "../packages/plugins/src/plugins/maplibre
 import { maplibreDynamicalPlugin } from "../packages/plugins/src/plugins/maplibre-dynamical";
 import { maplibreTimelapsePlugin } from "../packages/plugins/src/plugins/maplibre-timelapse";
 import { cartoLightPlugin } from "../packages/plugins/src/plugins/carto-light";
+import { maplibreOvertureMapsPlugin } from "../packages/plugins/src/plugins/maplibre-overture-maps";
 import {
   isExternalPluginManifest,
   isPluginEngineList,
@@ -161,6 +162,14 @@ describe("Tier 1 built-in plugin engine support audit", () => {
   // its hover popup goes through `createMapPopup`.
   it("declares every engine on USGS NLDI", () => {
     assert.deepEqual(maplibreUsgsNldiPlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
+  });
+
+  // Overture's control paints PMTiles layers the globe's control facade only
+  // records; its Layers-panel rows carry their style and source layer, so the
+  // globe drapes them (`drapeAsVectorTiles`). Not ArcGIS: nothing there draws
+  // a control-rendered vector tile row.
+  it("declares Cesium on Overture Maps", () => {
+    assert.deepEqual(maplibreOvertureMapsPlugin.engines, ["maplibre", "cesium", "mapbox"]);
   });
 
   // Dynamical's layers are store `zarr` records zarr-cesium draws on the globe,
