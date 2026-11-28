@@ -403,8 +403,10 @@ export function withSubsettingCrsAxes(description: WcsDescription): WcsDescripti
 /**
  * Whether a GetCoverage failure is the server refusing the request.
  *
- * An exception report or non-raster body, or an HTTP 4xx, is a refusal; size,
- * timeout, network and conversion failures are not.
+ * An exception report or non-raster body, or an HTTP 4xx other than 429, is a
+ * refusal; rate limiting, size, timeout, network and conversion failures are
+ * not. This is about one GetCoverage, unlike the status list `discoverWcs`
+ * uses to decide whether to try another protocol version.
  *
  * @param error - The download failure
  * @returns True for a refusal
@@ -412,7 +414,9 @@ export function withSubsettingCrsAxes(description: WcsDescription): WcsDescripti
 export function isWcsRefusal(error: unknown): boolean {
   return (
     (error instanceof WcsError && error.code === "response") ||
-    (error instanceof Error && /^WCS HTTP 4\d\d$/.test(error.message))
+    (error instanceof Error &&
+      /^WCS HTTP 4\d\d$/.test(error.message) &&
+      error.message !== "WCS HTTP 429")
   );
 }
 
