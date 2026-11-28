@@ -1,5 +1,10 @@
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
-import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  useAppStore,
+  type GeoLibreLayer,
+  type LayerStyle,
+} from "@geolibre/core";
 import {
   DEFAULT_TILES_BASE_URL,
   defaultSizeForGeometry,
@@ -552,6 +557,8 @@ function reconcileStore(control: OvertureMapsControl): void {
       visible,
       opacity,
       release: state.release,
+      color: layerState.color,
+      size: layerState.size,
     });
 
     if (!existing) {
@@ -565,6 +572,12 @@ function reconcileStore(control: OvertureMapsControl): void {
           sourcePath: nextLayer.sourcePath,
           metadata: nextLayer.metadata,
         });
+      }
+      // The control's colour and size, merged over the row's own style so a
+      // Style panel setting (3D extrusion) survives a recolour.
+      const paint = overtureStylePaint(unit, layerState.color, layerState.size);
+      if (!stylePaintMatches(existing.style, paint)) {
+        store.updateLayer(id, { style: { ...existing.style, ...paint } });
       }
       // Push opacity/visibility only when the control changed them, so a value
       // set through the Layers panel is not reverted by an unrelated event.
@@ -611,9 +624,56 @@ function reverseSync(control: OvertureMapsControl): void {
   }
 }
 
+/** `metadata` flag that lets the globe drape draw a control-rendered row (cesium-drape.ts). */
+const DRAPE_AS_VECTOR_TILES = "drapeAsVectorTiles";
+
+/** Fill opacity of the control's translucent "x-ray" polygon fill, relative to the layer's. */
+const XRAY_FILL_OPACITY = 0.3;
+
+/**
+ * The control's paint for one source layer, as GeoLibre style keys: a
+ * translucent fill plus an outline for polygons, a line for lines, and a
+ * white-ringed circle for points (upstream `buildSourceLayerSpecs`). MapLibre
+ * and Mapbox ignore it, since the control paints those maps itself; the
+ * Cesium globe, whose control facade only records the control's layers, drapes
+ * the row from this style instead.
+ *
+ * @param unit - The source layer.
+ * @param color - The control's colour for it.
+ * @param size - The control's line width or circle radius, in pixels.
+ * @returns The style keys to merge over the row's style.
+ */
+export function overtureStylePaint(
+  unit: { geometry: OvertureGeometry },
+  color: string,
+  size: number,
+): Partial<LayerStyle> {
+  if (unit.geometry === "point") {
+    return {
+      fillColor: color,
+      fillOpacity: 1,
+      circleRadius: size,
+      strokeColor: "#ffffff",
+      strokeWidth: 0.5,
+      strokeOpacity: 1,
+    };
+  }
+  return {
+    fillColor: color,
+    fillOpacity: unit.geometry === "polygon" ? XRAY_FILL_OPACITY : 0,
+    strokeColor: color,
+    strokeWidth: size,
+    strokeOpacity: 1,
+  };
+}
+
+function stylePaintMatches(style: LayerStyle, paint: Partial<LayerStyle>): boolean {
+  return (Object.keys(paint) as Array<keyof LayerStyle>).every((key) => style[key] === paint[key]);
+}
+
 function createOvertureStoreLayer(
   unit: OvertureUnit,
-  options: { visible: boolean; opacity: number; release: string },
+  options: { visible: boolean; opacity: number; release: string; color: string; size: number },
 ): GeoLibreLayer {
   const sourceId = sourceIdForTheme(unit.theme);
   const tileUrl = options.release
@@ -626,11 +686,14 @@ function createOvertureStoreLayer(
     source: {
       type: "vector",
       sourceId,
+      // The tile layer the row draws, for the globe drape (see
+      // DRAPE_AS_VECTOR_TILES); the 2D control knows it already.
+      sourceLayer: unit.sourceLayer,
       ...(tileUrl ? { url: tileUrl } : {}),
     },
     visible: options.visible,
     opacity: options.opacity,
-    style: { ...DEFAULT_LAYER_STYLE },
+    style: { ...DEFAULT_LAYER_STYLE, ...overtureStylePaint(unit, options.color, options.size) },
     metadata: {
       // The control renders and styles these layers; GeoLibre only tracks and
       // reorders them. customLayerType opts into that control-managed path.
@@ -643,6 +706,9 @@ function createOvertureStoreLayer(
       sourceId,
       sourceIds: [sourceId],
       sourceKind: SOURCE_KIND,
+      // The globe draws the row from its style and source layer; MapLibre and
+      // Mapbox keep the control-managed path above.
+      [DRAPE_AS_VECTOR_TILES]: true,
       // The control has no extrusion concept, so polygon themes hand 3D
       // extrusion back to GeoLibre's layer sync, which re-renders the control's
       // native fill as a fill-extrusion. Without this the Style panel's 3D mode

@@ -3,6 +3,8 @@ import { Credit, Event, Rectangle, WebMercatorTilingScheme } from "@cesium/engin
 import { describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "../packages/core/src/types";
 import {
+  DRAPE_AS_VECTOR_TILES,
+  drapeRecord,
   drapeSignature,
   isDrapedLayer,
   MapLibreDrape,
@@ -208,6 +210,64 @@ describe("isDrapedLayer", () => {
     nested.fillColor = "#123456";
     assert.equal(drapeSignature([a]), first);
     assert.notEqual(drapeSignature([{ ...a }]), first, "a new record is serialised afresh");
+  });
+});
+
+describe("drapeRecord", () => {
+  // A control-rendered row (Overture Maps) is an ordering-only external native
+  // layer on the 2D map; the drape's hidden map has no control, so the flagged
+  // row is handed over as a plain vector tile layer drawn from its own style.
+  const overture = () =>
+    vectorTiles({
+      id: "overture-maps-buildings-building",
+      source: {
+        type: "vector",
+        url: "pmtiles://https://tiles.example/buildings.pmtiles",
+        sourceLayer: "building",
+      },
+      metadata: {
+        customLayerType: "overture-maps",
+        externalNativeLayer: true,
+        nativeLayerIds: ["overture-buildings-building-fill", "overture-buildings-building-line"],
+        nativeFillExtrusion: true,
+        sourceKind: "overture-maps",
+        overtureTheme: "buildings",
+        [DRAPE_AS_VECTOR_TILES]: true,
+      },
+    });
+
+  it("strips the control-owned markers from a flagged row and keeps the rest", () => {
+    const layer = overture();
+    assert.equal(isDrapedLayer(layer), true, "the row's archive URL makes it draped");
+    const record = drapeRecord(layer);
+    assert.notEqual(record, layer);
+    assert.deepEqual(record.metadata, { sourceKind: "overture-maps", overtureTheme: "buildings" });
+    assert.equal(record.source, layer.source, "the source layer and URL carry over");
+    assert.equal(record.style, layer.style);
+    assert.equal(layer.metadata.externalNativeLayer, true, "the store record is not mutated");
+    assert.equal(drapeRecord(layer), record, "an unchanged row keeps its draped identity");
+  });
+
+  it("leaves unflagged rows, and non vector tile kinds, alone", () => {
+    const plain = vectorTiles();
+    assert.equal(drapeRecord(plain), plain);
+    const external = vectorTiles({ metadata: { externalNativeLayer: true } });
+    assert.equal(drapeRecord(external), external);
+    const archive = vectorTiles({ type: "pmtiles", metadata: { [DRAPE_AS_VECTOR_TILES]: true } });
+    assert.equal(drapeRecord(archive), archive);
+  });
+
+  it("is what the hidden map's layer sync receives", async () => {
+    const { host, synced } = makeHost();
+    const drape = new MapLibreDrape(host, async () => fakeTile("tile"));
+    const plain = vectorTiles();
+    drape.sync([plain, overture()]);
+    await Promise.resolve();
+    assert.equal(synced.length, 1);
+    assert.equal(synced[0][0], plain);
+    assert.equal(synced[0][1].metadata.externalNativeLayer, undefined);
+    assert.equal(synced[0][1].metadata.customLayerType, undefined);
+    drape.destroy();
   });
 });
 

@@ -595,7 +595,7 @@ export const BUILT_IN_PLUGIN_METADATA = [
     id: "maplibre-gl-overture-maps",
     name: "Overture Maps",
     version: "0.2.0",
-    engines: ["maplibre", "mapbox"],
+    engines: ["maplibre", "cesium", "mapbox"],
     hooks: ["getProjectState", "applyProjectState"],
     category: "tools",
   },

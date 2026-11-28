@@ -34,7 +34,11 @@ import {
   maplibreSourceCoopPlugin,
 } from "../packages/plugins/src/plugins/maplibre-source-coop";
 import { maplibreStreetViewPlugin } from "../packages/plugins/src/plugins/maplibre-streetview";
-import { maplibreOvertureMapsPlugin } from "../packages/plugins/src/plugins/maplibre-overture-maps";
+import {
+  maplibreOvertureMapsPlugin,
+  overtureStylePaint,
+} from "../packages/plugins/src/plugins/maplibre-overture-maps";
+import { THEMES } from "maplibre-gl-overture-maps";
 import { isMapboxPluginLayer } from "../packages/map/src/mapbox-layers";
 
 // The Web Services and service-browser plugins used to reach the primary map
@@ -559,7 +563,30 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     for (const layer of stored) {
       assert.equal(isMapboxPluginLayer(layer), true, `${layer.id} is plugin-owned on Mapbox`);
       assert.doesNotMatch(layer.sourcePath ?? "", /^pmtiles:\/\//, layer.id);
+      // What the globe drape draws the row from (cesium-drape.ts).
+      assert.equal(layer.metadata.drapeAsVectorTiles, true, layer.id);
+      assert.equal(layer.source.sourceLayer, layer.metadata.overtureSourceLayer, layer.id);
+      assert.equal(layer.style.fillColor, THEMES.buildings.color, layer.id);
+      assert.equal(layer.style.fillOpacity, 0.3, `${layer.id} keeps the x-ray fill`);
     }
+    // A recolour in the control reaches the row's style without dropping a
+    // Style panel setting such as 3D extrusion.
+    useAppStore.getState().updateLayer("overture-maps-buildings-building", {
+      style: { ...stored[0].style, extrusionEnabled: true },
+    });
+    assert.equal(
+      maplibreOvertureMapsPlugin.applyProjectState?.(app, {
+        themes: { buildings: { layers: { building: { color: "#1e88e5", size: 2 } } } },
+      }),
+      true,
+    );
+    const recoloured = useAppStore
+      .getState()
+      .layers.find((layer) => layer.id === "overture-maps-buildings-building")!;
+    assert.equal(recoloured.style.fillColor, "#1e88e5");
+    assert.equal(recoloured.style.strokeColor, "#1e88e5");
+    assert.equal(recoloured.style.strokeWidth, 2);
+    assert.equal(recoloured.style.extrusionEnabled, true);
     // A click on a rendered feature opens mapbox-gl's popup, not MapLibre's.
     map.queryRenderedFeatures = () =>
       [{ sourceLayer: "building", properties: { height: 10 } }] as never;
@@ -579,6 +606,25 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
       useAppStore.getState().layers.filter((layer) => layer.id.startsWith("overture-maps-")).length,
       0,
     );
+  });
+
+  it("describes the Overture control's paint per geometry as GeoLibre style keys", () => {
+    assert.deepEqual(overtureStylePaint({ geometry: "polygon" }, "#ff0000", 0.8), {
+      fillColor: "#ff0000",
+      fillOpacity: 0.3,
+      strokeColor: "#ff0000",
+      strokeWidth: 0.8,
+      strokeOpacity: 1,
+    });
+    assert.equal(overtureStylePaint({ geometry: "line" }, "#00ff00", 1).fillOpacity, 0);
+    assert.deepEqual(overtureStylePaint({ geometry: "point" }, "#0000ff", 3), {
+      fillColor: "#0000ff",
+      fillOpacity: 1,
+      circleRadius: 3,
+      strokeColor: "#ffffff",
+      strokeWidth: 0.5,
+      strokeOpacity: 1,
+    });
   });
 
   it("refuses Overture Maps on a Mapbox host that hides the mapbox-gl namespace", () => {

@@ -94,6 +94,18 @@ map and otherwise places the same markup through `project()` on every frame
 drops the `click` that ends a drag, as MapLibre's click tolerance does, so
 panning the globe does not trigger a click-driven control.
 
+Overture Maps runs on the globe through the vector tile drape. Its control
+adds the Overture PMTiles layers to the map itself, which the facade only
+records, but each visible source layer is also a Layers-panel row carrying the
+control's colour and size as its style, its tile layer as
+`source.sourceLayer`, and the `drapeAsVectorTiles` metadata flag. The drape
+(`drapeRecord` in `cesium-drape.ts`) drops that row's control-owned markers
+and draws it as a plain vector tile layer, so toggling, recolouring and
+resizing in the panel, and Layers-panel visibility and opacity, reach the
+globe. Draped content is flat, so the Style panel's 3D extrusion does not
+apply there, and the panel's "Inspect features on click" opens no popup on
+the globe (picking draped content is not implemented yet).
+
 ## Scene and camera
 
 The globe provides 3D, 2D, and Columbus scene modes, terrain, native globe

@@ -1992,3 +1992,29 @@ describe("PluginManager restore onto a replaced map", () => {
     }
   });
 });
+
+describe("PluginManager before-activate listeners", () => {
+  it("runs them for a plugin a project restore activates, as for an interactive activation", () => {
+    // The host loads a plugin's lazy stylesheet from this hook. A project
+    // opened on an engine whose map is ready at once (the globe) activates its
+    // plugins through the restore path, which used to skip it and left the
+    // plugin's panel unstyled.
+    const manager = new PluginManager();
+    const order: string[] = [];
+    manager.onBeforeActivate((id) => order.push(`before:${id}`));
+    for (const id of ["restored", "clicked"]) {
+      manager.register(testPlugin({ id, activate: () => void order.push(`activate:${id}`) }));
+    }
+    manager.restoreProjectState(
+      { manifestUrls: [], activePluginIds: ["restored"], mapControlPositions: {}, settings: {} },
+      app,
+    );
+    manager.activate("clicked", app);
+    assert.deepEqual(order, [
+      "before:restored",
+      "activate:restored",
+      "before:clicked",
+      "activate:clicked",
+    ]);
+  });
+});

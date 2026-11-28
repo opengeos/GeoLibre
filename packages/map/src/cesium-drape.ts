@@ -87,6 +87,49 @@ export function isDrapedLayer(layer: GeoLibreLayer): boolean {
 }
 
 /**
+ * `metadata` flag of a control-rendered `vector-tiles` record (an external
+ * native layer, painted on the 2D map by its plugin control) whose own
+ * `style` and `source.sourceLayer` describe that paint well enough for the
+ * globe to draw it as a plain vector tile layer. The Overture Maps plugin sets
+ * it: its control adds the PMTiles layers to MapLibre directly, which the
+ * globe's control facade only records, so without this the drape's 2D sync
+ * would see an ordering-only row and draw nothing.
+ */
+export const DRAPE_AS_VECTOR_TILES = "drapeAsVectorTiles";
+
+/** Metadata the 2D sync reads as "a control owns this layer's native layers". */
+const CONTROL_OWNED_METADATA = [
+  "externalNativeLayer",
+  "customLayerType",
+  "nativeLayerIds",
+  "nativeFillExtrusion",
+  "controlOwnsPaint",
+] as const;
+
+/**
+ * The record the drape's hidden map syncs for `layer`: the layer itself, or,
+ * for a {@link DRAPE_AS_VECTOR_TILES} row, a copy without the control-owned
+ * markers so the 2D sync builds its fill, line and circle layers from the
+ * record's style. Records are memoised so an unchanged layer keeps its
+ * identity across syncs, which the hidden map's diff relies on.
+ */
+export function drapeRecord(layer: GeoLibreLayer): GeoLibreLayer {
+  if (layer.type !== "vector-tiles" || layer.metadata?.[DRAPE_AS_VECTOR_TILES] !== true)
+    return layer;
+  let record = drapeRecords.get(layer);
+  if (!record) {
+    const metadata = { ...layer.metadata };
+    for (const key of CONTROL_OWNED_METADATA) delete metadata[key];
+    delete metadata[DRAPE_AS_VECTOR_TILES];
+    record = { ...layer, metadata };
+    drapeRecords.set(layer, record);
+  }
+  return record;
+}
+
+const drapeRecords = new WeakMap<GeoLibreLayer, GeoLibreLayer>();
+
+/**
  * What a change has to touch to re-render the drape: the layers' identity,
  * order, visibility, opacity, style, source, and the metadata the 2D sync
  * reads (source layers, native ids). Cesium caches the tiles it has, so any
@@ -282,7 +325,7 @@ export class MapLibreDrape {
       () => {
         if (this.destroyed || generation !== this.generation) return;
         try {
-          this.host.layerSync.sync(layers);
+          this.host.layerSync.sync(layers.map(drapeRecord));
         } catch (error) {
           // A layer MapLibre rejects (a bad filter or paint expression from a
           // hand-authored project) is reported like any other layer error
