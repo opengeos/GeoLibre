@@ -235,6 +235,11 @@ export interface GeoLensLabels {
   publishDatasetAction: (name: string, action: string, dryRun: boolean) => string;
   publishMapAction: (action: string, dryRun: boolean) => string;
   publishLayerFailed: (name: string, reason: string) => string;
+  publishLayerPending: (name: string) => string;
+  publishNothing: string;
+  publishPartial: (message: string) => string;
+  publishProjectChanged: string;
+  publishConnectionChanged: string;
   publishOpenMap: string;
   publishCancelled: string;
 }
@@ -366,25 +371,46 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishMapFailed: "The datasets were published, but the map wasn't saved.",
   publishError: (message) => `Could not publish: ${message}`,
   publishDatasetAction: (name, action, dryRun) =>
-    `${name}: ${dryRun ? "would " : ""}${
-      {
-        create: dryRun ? "create a dataset" : "dataset created",
-        update: dryRun ? "update its dataset" : "dataset updated",
-        skip: dryRun ? "keep its dataset" : "unchanged",
-        blocked: "held for review on the server",
-        error: "failed",
-      }[action] ?? action
+    `${name}: ${
+      (dryRun
+        ? {
+            create: "would create a dataset",
+            update: "would update its dataset",
+            skip: "would keep its dataset",
+            blocked: "would be held for review on the server",
+            error: "would fail",
+          }
+        : {
+            create: "dataset created",
+            update: "dataset updated",
+            skip: "unchanged",
+            blocked: "held for review on the server",
+            error: "failed",
+          })[action] ?? action
     }`,
   publishMapAction: (action, dryRun) =>
-    `Map: ${dryRun ? "would " : ""}${
-      {
-        create: dryRun ? "be created" : "created",
-        update: dryRun ? "be updated" : "updated",
-        skip: dryRun ? "stay unchanged" : "unchanged",
-        error: "has errors",
-      }[action] ?? action
+    `Map: ${
+      (dryRun
+        ? {
+            create: "would be created",
+            update: "would be updated",
+            skip: "would stay unchanged",
+            error: "would have errors",
+          }
+        : { create: "created", update: "updated", skip: "unchanged", error: "has errors" })[
+        action
+      ] ?? action
     }`,
   publishLayerFailed: (name, reason) => `${name}: not published (${reason})`,
+  publishLayerPending: (name) =>
+    `${name}: GeoLens is still processing it; publish again later to add it to the map`,
+  publishNothing: "Nothing was published.",
+  publishPartial: (message) =>
+    `Publishing stopped partway (${message}). What was already published is remembered, so publishing again continues it.`,
+  publishProjectChanged:
+    "Another project was opened while publishing, so the publish keys were not saved to it.",
+  publishConnectionChanged:
+    "The connection changed while publishing; reconnect and publish again to see the current state.",
   publishOpenMap: "Open map in GeoLens",
   publishCancelled: "Publishing was cancelled.",
 };
@@ -1807,6 +1833,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       basemapVisible: store.basemapVisible,
       serverBasemaps: capabilities?.basemaps ?? [],
       state: getGeoLensProjectState(),
+      hasPendingEdits: (layer) => {
+        const editable = editableLayersForServer(client!.baseUrl).find((l) => l.id === layer.id);
+        const counts = editable ? pendingCountsFor(editable) : null;
+        return counts !== null && counts.added + counts.changed + counts.deleted > 0;
+      },
     });
   };
 
@@ -1886,8 +1917,10 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       }
       if (result.dryRun) for (const error of dataset.errors) line(`${name}: ${error}`, true);
     }
-    for (const failure of result.failed)
+    for (const failure of result.failed) {
       line(labels.publishLayerFailed(failure.name, failure.reason), true);
+    }
+    for (const waiting of result.pending) line(labels.publishLayerPending(waiting.name));
     if (result.map) {
       line(
         labels.publishMapAction(result.map.action, result.dryRun),
@@ -1925,8 +1958,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     results.replaceChildren();
     status.textContent = labels.publishApplying;
     const store = useAppStore.getState();
+    // The keys belong to the project and connection that started the run.
+    const runClient = client;
+    const projectLoad = store.projectLoadCount;
     try {
-      const result = await runGeoLensPublish(client, plan, {
+      const result = await runGeoLensPublish(runClient, plan, {
         mapName: nameInput.value.trim() || store.projectName,
         visibility: visibilitySelect.value as "private" | "internal" | "public",
         intent: publicationIntent(
@@ -1950,20 +1986,47 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
                   : labels.publishApplying;
         },
       });
-      if (!dryRun) {
-        const before = JSON.stringify(getGeoLensProjectState());
-        setGeoLensProjectState(result.state);
-        // The keys are project data: saving the project is what keeps the
-        // next publish from creating copies.
-        if (JSON.stringify(getGeoLensProjectState()) !== before) {
-          useAppStore.setState({ isDirty: true });
+      const projectChanged = useAppStore.getState().projectLoadCount !== projectLoad;
+      if (!dryRun && !projectChanged) {
+        const current = getGeoLensProjectState();
+        const hasIdentity =
+          result.state.mapKey !== null || Object.keys(result.state.layerKeys).length > 0;
+        // A run on another server that left nothing there must not wipe the
+        // keys of the server this project was published to before.
+        if (result.state.serverUrl === current.serverUrl || hasIdentity) {
+          const before = JSON.stringify(current);
+          setGeoLensProjectState(result.state);
+          // The keys are project data: saving the project is what keeps the
+          // next publish from creating copies.
+          if (JSON.stringify(getGeoLensProjectState()) !== before) {
+            useAppStore.setState({ isDirty: true });
+          }
         }
       }
+      if (projectChanged && !dryRun) {
+        status.textContent = labels.publishProjectChanged;
+        return;
+      }
+      if (client !== runClient) {
+        status.textContent = labels.publishConnectionChanged;
+        return;
+      }
+      const failedIds = new Set(result.failed.map((f) => f.layerId));
+      const anyDataset =
+        result.datasets.some((d) => d.action !== "error" && d.action !== "blocked") &&
+        plan.entries.some((e) => e.datasetKey && !failedIds.has(e.layerId));
       status.textContent = dryRun
         ? labels.publishDryRunDone
         : result.map && result.map.action !== "error"
           ? labels.publishDone
-          : labels.publishMapFailed;
+          : anyDataset
+            ? labels.publishMapFailed
+            : labels.publishNothing;
+      if (result.error) {
+        errorLine.textContent = result.cancelled
+          ? labels.publishCancelled
+          : labels.publishPartial(result.error);
+      }
       showResult(plan, result);
     } catch (error) {
       status.textContent = "";
@@ -1993,17 +2056,20 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   let lastLayers: unknown = null;
   let lastGroups: unknown = null;
   let lastBasemap: unknown = null;
+  let lastBasemapVisible: unknown = null;
   const unsubscribe = useAppStore.subscribe((store) => {
     if (
       store.layers === lastLayers &&
       store.layerGroups === lastGroups &&
-      store.basemapStyleUrl === lastBasemap
+      store.basemapStyleUrl === lastBasemap &&
+      store.basemapVisible === lastBasemapVisible
     ) {
       return;
     }
     lastLayers = store.layers;
     lastGroups = store.layerGroups;
     lastBasemap = store.basemapStyleUrl;
+    lastBasemapVisible = store.basemapVisible;
     if (open && client && busy === null) renderPlan();
   });
 
@@ -2601,6 +2667,9 @@ function buildPanel(
   const connect = async (): Promise<void> => {
     const baseUrl = normalizeBaseUrl(baseUrlInput.value);
     if (!baseUrl) return;
+    // Until this attempt's capabilities arrive, Publish must not target the
+    // server the panel was connected to before.
+    publish.setConnection(null, null);
     state.client = { baseUrl, apiKey: apiKeyInput.value.trim() || undefined };
     // Drop the outgoing server's catalog before the new one is queried. Those
     // cards belong to a server this panel is no longer pointed at: their Add

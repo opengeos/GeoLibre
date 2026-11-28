@@ -1346,6 +1346,13 @@ export interface GeoLensPublishCapabilities {
   canUpload: boolean;
 }
 
+/** A number, or a numeric string, as a finite number; anything else is null. */
+function finiteNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && /^\s*\d+(\.\d+)?\s*$/.test(value)) return Number(value);
+  return null;
+}
+
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
@@ -1381,12 +1388,12 @@ export async function fetchPublishCapabilities(
           : [];
       })
     : [];
-  const contract = Number(root.publish_contract);
-  const maxBytes = Number(upload.max_file_size_bytes);
+  const contract = finiteNumber(root.publish_contract);
+  const maxBytes = finiteNumber(upload.max_file_size_bytes);
   return {
-    publishContract: Number.isFinite(contract) ? contract : 0,
+    publishContract: contract ?? 0,
     basemaps,
-    maxFileSizeBytes: Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : null,
+    maxFileSizeBytes: maxBytes !== null && maxBytes > 0 ? maxBytes : null,
     statusOrder: stringList(root.status_order),
     requireMetadataForPublish: flags.require_metadata_for_publish === true,
     restrictPublicVisibility: flags.restrict_public_visibility === true,
@@ -1516,6 +1523,18 @@ function str(value: unknown): string | null {
   return typeof value === "string" && value ? value : null;
 }
 
+/** An absolute http(s) URL from a server answer, or null: only these become links. */
+function httpUrl(value: unknown): string | null {
+  const text = str(value);
+  if (!text) return null;
+  try {
+    const parsed = new URL(text);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Normalize a manifest apply answer, trusting none of its shape. */
 export function parseManifestResponse(body: unknown): GeoLensManifestResponse {
   const root = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
@@ -1541,7 +1560,7 @@ export function parseManifestResponse(body: unknown): GeoLensManifestResponse {
             message: typeof item.message === "string" ? item.message : "",
             errors: stringList(item.errors),
             messages: parseMessages(item.messages),
-            pageUrl: str(links.page),
+            pageUrl: httpUrl(links.page),
           },
         ];
       })
@@ -1565,7 +1584,7 @@ export function parseManifestResponse(body: unknown): GeoLensManifestResponse {
             action,
             mapId: str(item.map_id),
             messages: parseMessages(item.messages),
-            viewerUrl: str(links.viewer),
+            viewerUrl: httpUrl(links.viewer),
           },
         ];
       })

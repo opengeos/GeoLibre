@@ -85,6 +85,8 @@ export type GeoLensLossKind =
   | "nested_group"
   | "raster_style"
   | "basemap"
+  | "excluded_field"
+  | "server_dataset"
   | "upload_failed"
   | "publish_failed";
 
@@ -149,6 +151,12 @@ export interface GeoLensPublishInput {
   state: GeoLensProjectState;
   /** Key factory, injectable so tests get stable keys. */
   newKey?: (prefix: string) => string;
+  /**
+   * Whether a GeoJSON layer loaded from this server holds edits not yet saved
+   * back to it. Such a layer is published by reference to its dataset, so the
+   * edits would not show on the map.
+   */
+  hasPendingEdits?: (layer: GeoLibreLayer) => boolean;
 }
 
 // Layer types that hold data GeoLens has no dataset kind for.
@@ -469,6 +477,98 @@ function symbolLosses(style: LayerStyle, kind: GeometryKind, losses: GeoLensPubl
   if (dropped.length) losses.push({ kind: "symbol_style", detail: dropped.join(", ") });
 }
 
+/** The layer's fields marked excluded: they never leave the project. */
+function excludedFields(layer: GeoLibreLayer): Set<string> {
+  return new Set(
+    Object.entries(layer.fieldVisibility ?? {})
+      .filter(([, visibility]) => visibility === "excluded")
+      .map(([field]) => field),
+  );
+}
+
+/** Field names an expression reads through `get` or `has`. */
+function expressionFields(value: unknown, out: Set<string> = new Set()): Set<string> {
+  if (!Array.isArray(value)) return out;
+  if ((value[0] === "get" || value[0] === "has") && typeof value[1] === "string") {
+    out.add(value[1]);
+  }
+  for (const item of value) expressionFields(item, out);
+  return out;
+}
+
+function referencesAny(value: unknown, fields: ReadonlySet<string>): boolean {
+  for (const field of expressionFields(value)) if (fields.has(field)) return true;
+  return false;
+}
+
+/**
+ * The layer with every style setting and filter that reads an excluded field
+ * turned off, so neither the field's name in a class nor its values (category
+ * values, class breaks, filter literals) reach GeoLens. Each change is a loss.
+ */
+function withoutExcludedFields(
+  layer: GeoLibreLayer,
+  excluded: ReadonlySet<string>,
+  losses: GeoLensPublishLoss[],
+): GeoLibreLayer {
+  if (excluded.size === 0) return layer;
+  const style: LayerStyle = { ...layer.style };
+  const dropped: string[] = [];
+  const mode = styleValue(style, "vectorStyleMode");
+  const classified =
+    ((mode === "categorized" || mode === "graduated") &&
+      excluded.has(styleValue(style, "vectorStyleProperty").trim())) ||
+    (mode === "rule-based" &&
+      effectiveVectorRules(style).rules.some((rule) => referencesAny(rule.filter, excluded))) ||
+    (mode === "expression" &&
+      referencesAny(parseJsonExpressionSafe(styleValue(style, "vectorStyleExpression")), excluded));
+  if (classified) {
+    style.vectorStyleMode = "single";
+    dropped.push("color classes");
+  }
+  if (
+    styleValue(style, "proportionalSizeEnabled") &&
+    excluded.has(styleValue(style, "proportionalSizeProperty").trim())
+  ) {
+    style.proportionalSizeEnabled = false;
+    dropped.push("proportional size");
+  }
+  if (excluded.has(styleValue(style, "heatmapWeightProperty").trim())) {
+    style.heatmapWeightProperty = "";
+    dropped.push("heatmap weight");
+  }
+  const labels = styleValue(style, "labels");
+  if (labels?.enabled && excluded.has(labels.field?.trim())) {
+    style.labels = { ...labels, enabled: false };
+    dropped.push("labels");
+  }
+  let next: GeoLibreLayer = { ...layer, style };
+  if (referencesAny(compileLayerFilters(layer), excluded)) {
+    next = {
+      ...next,
+      filterExpression: undefined,
+      quickFilters: undefined,
+      levelFilter: undefined,
+    };
+    dropped.push("filter");
+  }
+  if (dropped.length) {
+    losses.push({
+      kind: "excluded_field",
+      detail: `${dropped.join(", ")} read an excluded field, so ${dropped.length === 1 ? "it is" : "they are"} left out`,
+    });
+  }
+  return next;
+}
+
+function parseJsonExpressionSafe(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 interface ConvertedStyle {
   mapLayer: Omit<GeoLensManifestMapLayer, "dataset_key" | "dataset_id" | "key">;
   losses: GeoLensPublishLoss[];
@@ -486,8 +586,12 @@ export function convertVectorStyle(
   layer: GeoLibreLayer,
   kind: GeometryKind,
   collection: FeatureCollection | null,
+  options: { mixed?: boolean } = {},
 ): ConvertedStyle {
   const losses: GeoLensPublishLoss[] = [];
+  const excluded = excludedFields(layer);
+  const sanitized = withoutExcludedFields(layer, excluded, losses);
+  layer = sanitized;
   const style = layer.style;
   // Opacity and visibility travel as GeoLens's own layer fields, and GeoLens
   // has no extrusion here, so compile the flat 2D paint at full opacity.
@@ -502,8 +606,17 @@ export function convertVectorStyle(
   ).style.layers as { type: string; paint?: unknown }[];
   const paintOf = (type: string) => cleanPaint(compiled.find((l) => l.type === type)?.paint);
 
-  const pointOnly = kind === "point";
-  const renderer = pointOnly ? styleValue(style, "pointRenderer") : "single";
+  // GeoLibre draws heatmaps and clusters only for point-only layers, and so
+  // does the compiled style; a mixed layer falls back to plain circles.
+  const pointOnly = kind === "point" && !options.mixed;
+  const chosenRenderer = styleValue(style, "pointRenderer");
+  const renderer = pointOnly ? chosenRenderer : "single";
+  if (kind === "point" && options.mixed && chosenRenderer !== "single") {
+    losses.push({
+      kind: "symbol_style",
+      detail: `${chosenRenderer} rendering needs a point-only layer; points are drawn as circles`,
+    });
+  }
   let paint: Record<string, unknown>;
   let config = classificationConfig(style, losses);
 
@@ -544,6 +657,15 @@ export function convertVectorStyle(
     const outline = paintOf("line");
     const color = outline["line-color"];
     const width = outline["line-width"];
+    if (typeof width !== "number") {
+      losses.push({
+        kind: "symbol_style",
+        detail:
+          styleValue(style, "strokeWidthUnit") === "meters"
+            ? "the outline width in meters is published as a fixed pixel width"
+            : "a data-driven outline width is published as a fixed width",
+      });
+    }
     config = mergeStyleConfig(config, {
       builder: {
         outline_color: typeof color === "string" ? color : styleValue(style, "strokeColor"),
@@ -565,6 +687,19 @@ export function convertVectorStyle(
   const maxZoom = styleValue(style, "maxZoom");
   const labels = labelConfig(style, kind, losses);
   const popup = popupConfig(layer);
+  if (excluded.size > 0) {
+    // Anything the sanitizing above could not rewrite (a simplestyle or
+    // extrusion expression, say) is dropped rather than sent: a field marked
+    // excluded never leaves the project, not even as a style's class values.
+    const dropped = Object.keys(paint).filter((key) => referencesAny(paint[key], excluded));
+    for (const key of dropped) delete paint[key];
+    if (dropped.length) {
+      losses.push({
+        kind: "excluded_field",
+        detail: `styling that reads an excluded field is left out (${dropped.join(", ")})`,
+      });
+    }
+  }
 
   return {
     mapLayer: {
@@ -679,15 +814,26 @@ export function matchBasemap(
   basemapVisible: boolean,
   serverBasemaps: readonly { id: string }[],
 ): { id: string | null; loss: GeoLensPublishLoss | null } {
-  if (!basemapVisible || !basemapStyleUrl) return { id: null, loss: null };
+  if (!basemapStyleUrl) return { id: null, loss: null };
+  if (!basemapVisible) {
+    // GeoLens maps always draw a basemap; a manifest can't turn it off.
+    return {
+      id: null,
+      loss: {
+        kind: "basemap",
+        detail:
+          "the project's basemap is hidden, but GeoLens maps always show one; the map uses the server's default",
+      },
+    };
+  }
   const ids = new Set(serverBasemaps.map((b) => b.id));
   const url = basemapStyleUrl.toLowerCase();
   const openFreeMap = /tiles\.openfreemap\.org\/styles\/([a-z0-9-]+)/.exec(url)?.[1];
+  // Only exact counterparts: a basemap that merely sounds similar (another
+  // provider's dark style) is reported, not swapped for a different one.
   const candidates = [
     ...(openFreeMap ? [`openfreemap-${openFreeMap}`] : []),
-    ...(url.includes("openstreetmap") || /\bosm\b/.test(url) ? ["openstreetmap"] : []),
-    ...(url.includes("dark") ? ["openfreemap-dark"] : []),
-    ...(url.includes("positron") || url.includes("light") ? ["openfreemap-positron"] : []),
+    ...(/^https?:\/\/([a-z0-9-]+\.)*openstreetmap\.(org|fr)\//.test(url) ? ["openstreetmap"] : []),
   ];
   const id = candidates.find((candidate) => ids.has(candidate)) ?? null;
   return {
@@ -814,17 +960,34 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
         : declared === "point" || declared === "line" || declared === "polygon"
           ? declared
           : null;
+      const counts = hasFeatures(layer) ? geometryCounts(layer.geojson!) : null;
+      const mixed = counts ? Object.values(counts).filter((n) => n > 0).length > 1 : false;
       const converted = isRaster
         ? rasterStyle(layer)
-        : convertVectorStyle(layer, kind ?? "polygon", layer.geojson ?? null);
+        : convertVectorStyle(layer, kind ?? "polygon", layer.geojson ?? null, { mixed });
+      // A GeoJSON copy of the dataset may be a subset (one view) or carry
+      // unsaved edits; the map shows the dataset as it is on the server.
+      if (layer.metadata.geolensBbox) {
+        losses.push({
+          kind: "server_dataset",
+          detail:
+            "only the features in one view were loaded; the map shows the whole GeoLens dataset",
+        });
+      }
+      if (input.hasPendingEdits?.(layer)) {
+        losses.push({
+          kind: "server_dataset",
+          detail: "unsaved edits are not published; save them to GeoLens first",
+        });
+      }
       finish({ kind: "dataset", datasetId: originDataset }, converted, null);
       continue;
     }
 
-    if (hasFeatures(layer)) {
+    const counts = hasFeatures(layer) ? geometryCounts(layer.geojson!) : null;
+    const kind = counts ? dominantKind(counts) : null;
+    if (counts && kind) {
       const collection = layer.geojson!;
-      const counts = geometryCounts(collection);
-      const kind = dominantKind(counts)!;
       const present = (Object.keys(counts) as GeometryKind[]).filter((k) => counts[k] > 0);
       if (present.length > 1) {
         losses.push({
@@ -841,7 +1004,11 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
           detail: `${computed.join(" and ")} are uploaded as their current values`,
         });
       }
-      finish({ kind: "upload" }, convertVectorStyle(layer, kind, collection), datasetKeyFor());
+      finish(
+        { kind: "upload" },
+        convertVectorStyle(layer, kind, collection, { mixed: present.length > 1 }),
+        datasetKeyFor(),
+      );
       continue;
     }
 
@@ -940,6 +1107,12 @@ export interface GeoLensManifestOptions {
   extraLosses?: GeoLensLossItem[];
   /** Leave the datasets out (the second send, once their jobs finish). */
   mapOnly?: boolean;
+  /**
+   * Dataset keys that already exist on the server: their layers go in the map
+   * by key even without a source in this request (an unchanged or failed
+   * re-upload must not drop the layer from the map).
+   */
+  referenceKeys?: ReadonlySet<string>;
   clientVersion: string;
 }
 
@@ -952,12 +1125,16 @@ export function buildGeoLensManifest(
     (entry) =>
       (!options.layerIds || options.layerIds.has(entry.layerId)) &&
       (entry.source?.kind === "dataset" ||
-        (entry.datasetKey !== null && options.sources[entry.datasetKey] !== undefined)),
+        (entry.datasetKey !== null &&
+          (options.sources[entry.datasetKey] !== undefined ||
+            options.referenceKeys?.has(entry.datasetKey) === true))),
   );
   const datasets: GeoLensManifestDataset[] = options.mapOnly
     ? []
     : included.flatMap((entry) =>
-        entry.datasetKey && entry.source?.kind !== "dataset"
+        entry.datasetKey &&
+        entry.source?.kind !== "dataset" &&
+        options.sources[entry.datasetKey] !== undefined
           ? [
               {
                 key: entry.datasetKey,
@@ -1027,6 +1204,15 @@ export interface GeoLensPublishResult {
   map: GeoLensManifestMapResult | null;
   /** Layers that failed to upload or ingest, by layer id, with the reason. */
   failed: { layerId: string; name: string; reason: string }[];
+  /** Layers whose ingest was still running when the wait ended. */
+  pending: { layerId: string; name: string }[];
+  /**
+   * What stopped the run after the server accepted the manifest (a network
+   * error, a cancel), or null. The result is then partial, but its state still
+   * holds every key the server already knows, so the caller must keep it.
+   */
+  error: string | null;
+  cancelled: boolean;
   /** The state to keep: the server, the map key and each published layer's dataset key. */
   state: GeoLensProjectState;
 }
@@ -1046,6 +1232,8 @@ export interface GeoLensPublishRunOptions {
   pollMs?: number;
   /** Give up waiting on ingest jobs after this long. */
   timeoutMs?: number;
+  /** Longest a single job-status request may take. */
+  requestTimeoutMs?: number;
   /** Layer features by id, for the uploads (the planned layers' current data). */
   layers: ReadonlyMap<string, GeoLibreLayer>;
 }
@@ -1054,6 +1242,21 @@ export interface GeoLensPublishRunOptions {
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes as BufferSource);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * What each dataset was last published from in this session, by server and
+ * key: the upload's checksum plus the entry fields that change its
+ * fingerprint. A layer that still matches is not uploaded again; the map
+ * references its dataset by key. GeoLens needs the bytes to verify a checksum,
+ * so without this every republish would upload every layer only for the
+ * server to answer `skip`.
+ */
+const publishedFingerprints = new Map<string, string>();
+
+/** Forget the session's publish fingerprints (tests, or after a server change). */
+export function resetGeoLensPublishCache(): void {
+  publishedFingerprints.clear();
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -1074,6 +1277,36 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * A signal that aborts when `parent` does or after `ms`, telling the two
+ * apart: a timeout is not the user cancelling.
+ */
+function timeoutSignal(
+  parent: AbortSignal | undefined,
+  ms: number,
+): { signal: AbortSignal; timedOut: () => boolean; dispose: () => void } {
+  const controller = new AbortController();
+  let fired = false;
+  const timer = setTimeout(
+    () => {
+      fired = true;
+      controller.abort();
+    },
+    Math.max(0, ms),
+  );
+  const onAbort = () => controller.abort();
+  if (parent?.aborted) controller.abort();
+  else parent?.addEventListener("abort", onAbort, { once: true });
+  return {
+    signal: controller.signal,
+    timedOut: () => fired && !parent?.aborted,
+    dispose: () => {
+      clearTimeout(timer);
+      parent?.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
 function onlyWaitingOnJobs(messages: readonly GeoLensManifestMessage[]): boolean {
   const errors = messages.filter((m) => m.severity === "error");
   return errors.length > 0 && errors.every((m) => m.code === "A052");
@@ -1083,6 +1316,11 @@ function onlyWaitingOnJobs(messages: readonly GeoLensManifestMessage[]): boolean
  * Publish a plan: upload each vector layer, apply the manifest, wait for the
  * ingest jobs and send the map again once its datasets exist. A dry run sends
  * the manifest with placeholder sources and uploads nothing.
+ *
+ * Throws only when nothing reached the server's catalog (an upload-phase
+ * cancel, a refused first apply). Once the manifest is accepted, a later
+ * failure returns a partial result with `error` set, so the caller still
+ * saves the keys of the datasets the server created.
  */
 export async function runGeoLensPublish(
   client: GeoLensClientOptions,
@@ -1092,8 +1330,20 @@ export async function runGeoLensPublish(
   const { fetchImpl, signal, onProgress } = options;
   const entries = publishedEntries(plan);
   const failed: GeoLensPublishResult["failed"] = [];
+  const pending: GeoLensPublishResult["pending"] = [];
   const sources: Record<string, GeoLensManifestSource> = {};
   const uploadJobs = new Map<string, string>(); // dataset key → our upload job
+  const fingerprints = new Map<string, string>(); // dataset key → this run's fingerprint
+  const reused = new Set<string>(); // dataset keys unchanged since this session's last publish
+  const previousKeys = plan.previous?.layerKeys ?? {};
+  // Datasets that already exist on the server, so the map may name them by key
+  // even when this request carries no entry for them.
+  const existingKeys = new Set(
+    entries
+      .filter((e) => e.datasetKey && previousKeys[e.layerId] === e.datasetKey)
+      .map((e) => e.datasetKey!),
+  );
+  const cacheKey = (datasetKey: string) => `${plan.serverUrl}|${datasetKey}`;
 
   const uploads = entries.filter((e) => e.source?.kind === "upload" && e.datasetKey);
   let done = 0;
@@ -1125,6 +1375,16 @@ export async function runGeoLensPublish(
         );
       }
       const checksum = `sha256:${await sha256Hex(bytes)}`;
+      const fingerprint = [checksum, entry.name, options.visibility, options.intent].join("|");
+      fingerprints.set(entry.datasetKey, fingerprint);
+      if (
+        existingKeys.has(entry.datasetKey) &&
+        publishedFingerprints.get(cacheKey(entry.datasetKey)) === fingerprint
+      ) {
+        reused.add(entry.datasetKey);
+        done++;
+        continue;
+      }
       const jobId = await uploadFile(
         client,
         new Blob([bytes as BlobPart], { type: "application/geo+json" }),
@@ -1140,7 +1400,10 @@ export async function runGeoLensPublish(
         checksum,
       };
     } catch (error) {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted) {
+        for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
+        throw error;
+      }
       failed.push({ layerId: entry.layerId, name: entry.name, reason: messageOf(error) });
     }
     done++;
@@ -1160,14 +1423,40 @@ export async function runGeoLensPublish(
   };
 
   onProgress?.({ phase: "apply" });
-  const first = await applyManifest(
-    client,
-    buildGeoLensManifest(plan, { ...base, dryRun: options.dryRun, extraLosses: failedLosses() }),
-    fetchImpl,
-    signal,
-  );
+  let first: Awaited<ReturnType<typeof applyManifest>>;
+  try {
+    first = await applyManifest(
+      client,
+      buildGeoLensManifest(plan, {
+        ...base,
+        dryRun: options.dryRun,
+        referenceKeys: options.dryRun ? undefined : existingKeys,
+        extraLosses: failedLosses(),
+      }),
+      fetchImpl,
+      signal,
+    );
+  } catch (error) {
+    // Nothing claimed the staged uploads; let the server drop them now.
+    for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
+    throw error;
+  }
   const datasets = [...first.datasets];
+  for (const key of reused) {
+    datasets.push({
+      datasetKey: key,
+      action: "skip",
+      jobId: null,
+      datasetId: null,
+      message: "unchanged since the last publish, so it was not uploaded again",
+      errors: [],
+      messages: [],
+      pageUrl: null,
+    });
+  }
   let map = first.maps[0] ?? null;
+  let runError: string | null = null;
+  let cancelled = false;
 
   const byKey = new Map(entries.filter((e) => e.datasetKey).map((e) => [e.datasetKey!, e]));
   const markFailed = (key: string, reason: string): void => {
@@ -1176,6 +1465,8 @@ export async function runGeoLensPublish(
       failed.push({ layerId: entry.layerId, name: entry.name, reason });
     }
   };
+  // Dataset keys whose data is final on the server after this run.
+  const settled = new Set<string>([...existingKeys]);
 
   if (!options.dryRun) {
     // Free uploads the server didn't need (an unchanged dataset, a refused entry).
@@ -1189,62 +1480,125 @@ export async function runGeoLensPublish(
             result.messages.find((m) => m.severity === "error")?.message ??
             result.message,
         );
+      } else if (result.action === "skip") {
+        settled.add(result.datasetKey);
       }
     }
 
-    // Wait for the datasets the apply created or replaced.
-    const pending = datasets.filter(
-      (r) => (r.action === "create" || r.action === "update") && r.jobId,
-    );
-    const deadline = Date.now() + (options.timeoutMs ?? 15 * 60_000);
-    let finished = 0;
-    const open = new Map(pending.map((r) => [r.jobId!, r]));
-    while (open.size > 0) {
-      onProgress?.({ phase: "process", done: finished, total: pending.length });
-      for (const [jobId, result] of [...open]) {
-        const job = await fetchJobStatus(client, jobId, fetchImpl, signal);
-        if (job.status === "complete") {
-          result.datasetId = job.datasetId ?? result.datasetId;
-          open.delete(jobId);
-          finished++;
-        } else if (job.status === "failed" || job.status === "cancelled") {
-          markFailed(result.datasetKey, job.errorMessage ?? `the ingest job ${job.status}`);
-          open.delete(jobId);
-          finished++;
-        }
-      }
-      if (open.size === 0) break;
-      if (Date.now() > deadline) {
-        for (const result of open.values()) {
-          markFailed(result.datasetKey, "the server is still processing it; publish again later");
-        }
-        break;
-      }
-      await sleep(options.pollMs ?? 2000, signal);
-    }
-    if (pending.length) onProgress?.({ phase: "process", done: finished, total: pending.length });
-
-    // The first send wrote no map while its datasets were still ingesting.
-    if (map && map.action === "error" && onlyWaitingOnJobs(map.messages)) {
-      const failedIds = new Set(failed.map((f) => f.layerId));
-      const layerIds = new Set(
-        entries.filter((e) => !failedIds.has(e.layerId)).map((e) => e.layerId),
+    try {
+      // Wait for the datasets the apply created or replaced.
+      const waiting = datasets.filter(
+        (r) => (r.action === "create" || r.action === "update") && r.jobId,
       );
-      if (layerIds.size > 0) {
-        onProgress?.({ phase: "map" });
-        const second = await applyManifest(
-          client,
-          buildGeoLensManifest(plan, {
-            ...base,
-            dryRun: false,
-            mapOnly: true,
-            layerIds,
-            extraLosses: failedLosses(),
-          }),
-          fetchImpl,
-          signal,
+      const deadline = Date.now() + (options.timeoutMs ?? 15 * 60_000);
+      let finished = 0;
+      const open = new Map(waiting.map((r) => [r.jobId!, r]));
+      while (open.size > 0) {
+        onProgress?.({ phase: "process", done: finished, total: waiting.length });
+        for (const [jobId, result] of [...open]) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          const bounded = timeoutSignal(
+            signal,
+            Math.min(remaining, options.requestTimeoutMs ?? 30_000),
+          );
+          let job;
+          try {
+            job = await fetchJobStatus(client, jobId, fetchImpl, bounded.signal);
+          } catch (error) {
+            // A stalled status request is retried on the next round, until the deadline.
+            if (bounded.timedOut()) continue;
+            throw error;
+          } finally {
+            bounded.dispose();
+          }
+          if (job.status === "complete") {
+            result.datasetId = job.datasetId ?? result.datasetId;
+            settled.add(result.datasetKey);
+            open.delete(jobId);
+            finished++;
+          } else if (job.status === "failed" || job.status === "cancelled") {
+            markFailed(result.datasetKey, job.errorMessage ?? `the ingest job ${job.status}`);
+            open.delete(jobId);
+            finished++;
+          }
+        }
+        if (open.size === 0) break;
+        if (Date.now() >= deadline) {
+          // The server may still finish these; their keys stay so a later
+          // publish updates the same datasets.
+          for (const result of open.values()) {
+            const entry = byKey.get(result.datasetKey);
+            if (entry) pending.push({ layerId: entry.layerId, name: entry.name });
+          }
+          break;
+        }
+        await sleep(options.pollMs ?? 2000, signal);
+      }
+      if (waiting.length) onProgress?.({ phase: "process", done: finished, total: waiting.length });
+
+      // The first send wrote no map while its datasets were still ingesting.
+      // With a job still running the map can't be written yet (and leaving its
+      // layer out would remove it from an existing map), so wait for the next
+      // publish instead.
+      if (
+        map &&
+        map.action === "error" &&
+        onlyWaitingOnJobs(map.messages) &&
+        pending.length === 0
+      ) {
+        const layerIds = new Set(
+          entries
+            .filter(
+              (e) =>
+                e.source?.kind === "dataset" ||
+                (e.datasetKey !== null && settled.has(e.datasetKey)),
+            )
+            .map((e) => e.layerId),
         );
-        map = second.maps[0] ?? map;
+        if (layerIds.size > 0) {
+          onProgress?.({ phase: "map" });
+          const second = await applyManifest(
+            client,
+            buildGeoLensManifest(plan, {
+              ...base,
+              dryRun: false,
+              mapOnly: true,
+              layerIds,
+              referenceKeys: settled,
+              extraLosses: failedLosses(),
+            }),
+            fetchImpl,
+            signal,
+          );
+          map = second.maps[0] ?? map;
+        }
+      }
+    } catch (error) {
+      cancelled = signal?.aborted === true;
+      runError = cancelled ? "cancelled" : messageOf(error);
+    }
+
+    // Remember what each settled dataset was published from, and forget a
+    // reused one the map could not find (deleted on the server), so the next
+    // publish uploads it again.
+    const missing = new Set(
+      (map?.action === "error" ? map.messages : [])
+        .filter((m) => m.code === "A052" && m.layer)
+        .map((m) => m.layer!),
+    );
+    for (const entry of entries) {
+      const key = entry.datasetKey;
+      if (!key) continue;
+      const fingerprint = fingerprints.get(key);
+      if (reused.has(key) && entry.mapLayer && missing.has(entry.mapLayer.key)) {
+        publishedFingerprints.delete(cacheKey(key));
+      } else if (
+        fingerprint &&
+        settled.has(key) &&
+        !failed.some((f) => f.layerId === entry.layerId)
+      ) {
+        publishedFingerprints.set(cacheKey(key), fingerprint);
       }
     }
   }
@@ -1254,6 +1608,9 @@ export async function runGeoLensPublish(
     datasets,
     map,
     failed,
+    pending,
+    error: runError,
+    cancelled,
     state: options.dryRun
       ? (plan.previous ?? emptyState(plan.serverUrl))
       : nextState(plan, datasets, map, failed),
@@ -1266,7 +1623,9 @@ function emptyState(serverUrl: string): GeoLensProjectState {
 
 /**
  * The state after a publish. A key is kept once its dataset exists on the
- * server: this publish created or kept it, or an earlier one did. A layer whose
+ * server (or is still being written by an accepted job): this publish created
+ * or kept it, or an earlier one did. A layer this run could not publish at all
+ * (no features loaded right now) keeps its earlier key too. A layer whose
  * first publish failed has no dataset yet and gets a new key next time.
  */
 function nextState(
@@ -1283,7 +1642,11 @@ function nextState(
   const layerKeys: Record<string, string> = {};
   for (const entry of plan.entries) {
     const key = entry.datasetKey;
-    if (!key) continue;
+    if (!key) {
+      const earlier = previousKeys[entry.layerId];
+      if (earlier && entry.source?.kind !== "dataset") layerKeys[entry.layerId] = earlier;
+      continue;
+    }
     const existed = previousKeys[entry.layerId] === key;
     if (existed || (okKeys.has(key) && !failedIds.has(entry.layerId))) {
       layerKeys[entry.layerId] = key;

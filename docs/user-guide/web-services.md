@@ -444,7 +444,8 @@ The plugin also goes the other way: **Publish…** in the panel turns the open p
 
 - The section lists every layer and what will happen to it: **publishes**, **with losses** (each loss is named), **not publishable** or **external**. Pick the map name and its visibility, which defaults to private.
 - **Dry run** asks the server what publishing would do without uploading anything. **Publish** uploads each publishable layer as a GeoLens dataset, saves the map with the layer order, visibility, opacity, view and one level of folders, and links to the result.
-- The project remembers the server, the map and which dataset each layer became (identifiers only, never the key). Save the project afterwards: publishing again then updates the same datasets and map instead of creating copies, and unchanged layers are not re-imported.
+- The project remembers the server, the map and which dataset each layer became (identifiers only, never the key). Save the project afterwards: publishing again then updates the same datasets and map instead of creating copies. GeoLens doesn't re-import an unchanged layer, and within one session GeoLibre doesn't upload it again either.
+- A layer added from this server as GeoJSON is published as its GeoLens dataset, so the map shows the whole dataset as it is on the server; save edits to GeoLens first.
 - Whatever doesn't carry over is listed in the panel and written at the top of the map's notes in GeoLens.
 
 | GeoLibre layer | Result |
@@ -456,7 +457,7 @@ The plugin also goes the other way: **Publish…** in the panel turns the open p
 | Vector tiles, PMTiles, MBTiles, XYZ, WMS, WMTS, ArcGIS services | External: not published |
 | 3D Tiles, point clouds, Zarr, splats, video, images, deck.gl layers | Not publishable |
 
-Single, categorized and graduated styles, proportional size, heatmaps, clusters, arrow line decorations, polygon outlines, field labels, popups, layer filters and zoom ranges convert directly. Rule-based styles whose rules each match one value of the same field become categories; other rules are published as a color expression. Fill patterns, custom markers, diagrams, geometry generators, extrusion and label options GeoLens lacks (rotation, letter case, number format, data-defined overrides) are reported. GeoLens offers its own short list of basemaps; an OpenFreeMap or OpenStreetMap basemap is matched to it, and any other basemap is reported and replaced by the server's default.
+Single, categorized and graduated styles, proportional size, heatmaps, clusters, arrow line decorations, polygon outlines, field labels, popups, layer filters and zoom ranges convert directly. Rule-based styles become categories when every rule is a plain equality test on the same field, with no per-rule zoom range or symbol override; any other rules are published as a color expression. Fill patterns, custom markers, diagrams, geometry generators, extrusion and label options GeoLens lacks (rotation, letter case, number format, data-defined overrides) are reported. GeoLens offers its own short list of basemaps; an OpenFreeMap or OpenStreetMap basemap is matched to it, and any other basemap, or a hidden one, is reported and replaced by the server's default. Styling, filters and labels that read a field marked *excluded* are left out and reported, so neither the field nor its values leave the project.
 
 ## Related pages
 

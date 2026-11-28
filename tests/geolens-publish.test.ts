@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, type LayerStyle } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import {
@@ -16,6 +16,7 @@ import {
   matchBasemap,
   planGeoLensPublish,
   publicationIntent,
+  resetGeoLensPublishCache,
   runGeoLensPublish,
   type GeoLensPublishInput,
 } from "../packages/plugins/src/plugins/geolens-publish";
@@ -510,13 +511,23 @@ function fakeServer(handlers: Record<string, (body: unknown, url: string) => unk
 }
 
 describe("runGeoLensPublish", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
   it("uploads, waits for the job and sends the map again", async () => {
     const plan = planGeoLensPublish(input());
     const key = plan.entries[0].datasetKey!;
     let applies = 0;
     let polls = 0;
     const { fetchImpl, calls } = fakeServer({
-      "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
+      "POST /api/ingest/upload": (body) => {
+        // The client sends multipart form data and leaves the boundary header
+        // to the transport.
+        assert.ok(body instanceof FormData);
+        const file = body.get("file");
+        assert.ok(file instanceof Blob);
+        assert.equal((file as File).name, `${key}.geojson`);
+        return { job_id: "job-1" };
+      },
       "POST /api/ingest/manifest/apply": (body) => {
         applies++;
         const manifest = body as { datasets: unknown[] };
@@ -535,6 +546,13 @@ describe("runGeoLensPublish", () => {
           };
         }
         assert.equal(manifest.datasets.length, 0);
+        const resent = (body as { maps: { key: string; layers: { dataset_key?: string }[] }[] })
+          .maps[0];
+        assert.equal(resent.key, plan.mapKey);
+        assert.deepEqual(
+          resent.layers.map((l) => l.dataset_key),
+          [key],
+        );
         return {
           accepted: true,
           results: [],
@@ -694,9 +712,13 @@ describe("runGeoLensPublish", () => {
         ["b", layer({ id: "b" })],
       ]),
     });
-    // Both failed, so there is nothing left to send as a map.
-    assert.equal(applies, 1);
-    assert.equal(secondLayers.length, 0);
+    // "a" still exists on the server (its replacement failed), so the map is
+    // sent with it; "b" never got a dataset and is left out.
+    assert.equal(applies, 2);
+    assert.deepEqual(
+      (secondLayers as { dataset_key?: string }[]).map((l) => l.dataset_key),
+      ["geolibre-a"],
+    );
     assert.equal(result.failed.length, 2);
     // "a" existed before, so its key survives; "b" never got a dataset.
     assert.deepEqual(result.state.layerKeys, { a: "geolibre-a" });
@@ -729,7 +751,7 @@ describe("GeoLens publish API parsing", () => {
     const parsed = parseManifestResponse({
       accepted: true,
       results: [
-        { dataset_key: "k", action: "weird", job_id: 5, links: { page: "p" } },
+        { dataset_key: "k", action: "weird", job_id: 5, links: { page: "https://x.org/p" } },
         { nope: true },
       ],
       maps: [
@@ -743,7 +765,296 @@ describe("GeoLens publish API parsing", () => {
     assert.equal(parsed.datasets.length, 1);
     assert.equal(parsed.datasets[0].action, "error");
     assert.equal(parsed.datasets[0].jobId, null);
-    assert.equal(parsed.datasets[0].pageUrl, "p");
+    assert.equal(parsed.datasets[0].pageUrl, "https://x.org/p");
     assert.equal(parsed.maps[0].messages[0].severity, "info");
+  });
+});
+
+describe("review fixes", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
+  const runOptions = (fetchImpl: GeoLensFetch, layers: GeoLibreLayer[], extra = {}) => ({
+    mapName: "Map",
+    visibility: "private" as const,
+    intent: "published",
+    dryRun: false,
+    clientVersion: "test",
+    fetchImpl,
+    pollMs: 1,
+    layers: new Map(layers.map((l) => [l.id, l])),
+    ...extra,
+  });
+
+  it("keeps the values of an excluded field out of styles and filters", () => {
+    const plan = planGeoLensPublish(
+      input({
+        layers: [
+          layer({
+            fieldVisibility: { kind: "excluded" },
+            filterExpression: ["==", ["get", "kind"], "x"],
+            style: style({
+              vectorStyleMode: "categorized",
+              vectorStyleProperty: "kind",
+              vectorStyleStops: [{ value: "x", color: "#ff0000" }],
+              labels: { ...DEFAULT_LAYER_STYLE.labels, enabled: true, field: "kind" },
+            }),
+          }),
+        ],
+      }),
+    );
+    const entry = plan.entries[0];
+    const sent = JSON.stringify(entry.mapLayer);
+    assert.ok(!sent.includes('"kind"'), sent);
+    assert.equal(entry.mapLayer!.paint!["circle-color"], DEFAULT_LAYER_STYLE.fillColor);
+    assert.equal(entry.mapLayer!.filter, undefined);
+    assert.equal(entry.mapLayer!.label_config, undefined);
+    assert.ok(entry.losses.some((l) => l.kind === "excluded_field"));
+  });
+
+  it("matches only exact basemap counterparts and reports a hidden basemap", () => {
+    const basemaps = [{ id: "openfreemap-dark" }, { id: "openfreemap-positron" }];
+    const carto = matchBasemap(
+      "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+      true,
+      basemaps,
+    );
+    assert.equal(carto.id, null);
+    assert.equal(carto.loss?.kind, "basemap");
+    const hidden = matchBasemap("https://tiles.openfreemap.org/styles/dark", false, basemaps);
+    assert.equal(hidden.id, null);
+    assert.equal(hidden.loss?.kind, "basemap");
+  });
+
+  it("draws mixed-geometry heatmaps as circles and reports it", () => {
+    const mixed: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        ...points.features,
+        {
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [0, 0],
+              [1, 1],
+            ],
+          },
+        },
+      ],
+    };
+    const plan = planGeoLensPublish(
+      input({ layers: [layer({ geojson: mixed, style: style({ pointRenderer: "heatmap" }) })] }),
+    );
+    const entry = plan.entries[0];
+    assert.ok("circle-color" in entry.mapLayer!.paint!);
+    assert.notEqual(entry.mapLayer!.style_config?.render_mode, "heatmap");
+    assert.ok(entry.losses.some((l) => l.detail.includes("point-only")));
+  });
+
+  it("reports a layer with no supported geometry as not publishable", () => {
+    const plan = planGeoLensPublish(
+      input({
+        layers: [
+          layer({
+            geojson: {
+              type: "FeatureCollection",
+              features: [
+                {
+                  type: "Feature",
+                  properties: {},
+                  geometry: { type: "GeometryCollection", geometries: [] },
+                },
+              ],
+            },
+          }),
+        ],
+      }),
+    );
+    assert.equal(plan.entries[0].status, "unsupported");
+  });
+
+  it("reports a meters outline width published as pixels", () => {
+    const plan = planGeoLensPublish(
+      input({
+        layers: [
+          layer({
+            geojson: polygons,
+            style: style({ strokeWidthUnit: "meters", strokeWidth: 50 }),
+          }),
+        ],
+      }),
+    );
+    assert.ok(plan.entries[0].losses.some((l) => l.detail.includes("meters")));
+  });
+
+  it("flags a view-limited GeoLens GeoJSON layer and unsaved edits", () => {
+    const plan = planGeoLensPublish(
+      input({
+        hasPendingEdits: () => true,
+        layers: [
+          layer({
+            metadata: {
+              sourceKind: "geolens-features",
+              geolensBaseUrl: SERVER,
+              geolensDatasetId: "d-1",
+              geolensBbox: [0, 0, 1, 1],
+            },
+          }),
+        ],
+      }),
+    );
+    const kinds = plan.entries[0].losses.filter((l) => l.kind === "server_dataset");
+    assert.equal(kinds.length, 2);
+  });
+
+  it("returns the keys it already created when a later step fails", async () => {
+    const plan = planGeoLensPublish(input());
+    const key = plan.entries[0].datasetKey!;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
+      "POST /api/ingest/manifest/apply": () => ({
+        accepted: true,
+        results: [{ dataset_key: key, action: "create", job_id: "job-1", message: "" }],
+        maps: [
+          {
+            map_key: plan.mapKey,
+            action: "error",
+            messages: [{ code: "A052", severity: "error", message: "wait" }],
+          },
+        ],
+      }),
+      "GET /api/jobs/job-1": () => {
+        throw new Error("network down");
+      },
+    });
+    const result = await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      runOptions(fetchImpl, [layer()]),
+    );
+    assert.equal(result.error, "network down");
+    assert.deepEqual(result.state.layerKeys, { "layer-1": key });
+  });
+
+  it("keeps the key of a job still running at the deadline and skips the map", async () => {
+    const plan = planGeoLensPublish(input());
+    const key = plan.entries[0].datasetKey!;
+    let applies = 0;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
+      "POST /api/ingest/manifest/apply": () => {
+        applies++;
+        return {
+          accepted: true,
+          results: [{ dataset_key: key, action: "create", job_id: "job-1", message: "" }],
+          maps: [
+            {
+              map_key: plan.mapKey,
+              action: "error",
+              messages: [{ code: "A052", severity: "error", message: "wait" }],
+            },
+          ],
+        };
+      },
+      "GET /api/jobs/job-1": () => ({ status: "running" }),
+    });
+    const result = await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      runOptions(fetchImpl, [layer()], { timeoutMs: 20 }),
+    );
+    assert.equal(applies, 1);
+    assert.deepEqual(
+      result.pending.map((p) => p.layerId),
+      ["layer-1"],
+    );
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.state.layerKeys["layer-1"], key);
+  });
+
+  it("does not upload a layer again when it is unchanged since the last publish", async () => {
+    const state: GeoLensProjectState = {
+      serverUrl: SERVER,
+      mapKey: "geolibre-map-x",
+      layerKeys: { "layer-1": "geolibre-x" },
+    };
+    const plan = planGeoLensPublish(input({ state }));
+    let uploads = 0;
+    let lastManifest: {
+      datasets: unknown[];
+      maps?: { layers: { dataset_key?: string }[] }[];
+    } | null = null;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: `job-${++uploads}` }),
+      "POST /api/ingest/manifest/apply": (body) => {
+        lastManifest = body as typeof lastManifest;
+        return {
+          accepted: true,
+          results: lastManifest!.datasets.length
+            ? [{ dataset_key: "geolibre-x", action: "skip", job_id: "job-old", message: "" }]
+            : [],
+          maps: [{ map_key: "geolibre-map-x", action: "update", map_id: "m", messages: [] }],
+        };
+      },
+      "POST /api/jobs/job-1/cancel": () => ({}),
+    });
+    await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      runOptions(fetchImpl, [layer()]),
+    );
+    assert.equal(uploads, 1);
+    const second = await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      runOptions(fetchImpl, [layer()]),
+    );
+    assert.equal(uploads, 1);
+    assert.equal(lastManifest!.datasets.length, 0);
+    assert.equal(lastManifest!.maps![0].layers[0].dataset_key, "geolibre-x");
+    assert.equal(second.datasets[0].action, "skip");
+  });
+
+  it("keeps the key of a layer that has no features loaded this time", async () => {
+    const state: GeoLensProjectState = {
+      serverUrl: SERVER,
+      mapKey: "geolibre-map-x",
+      layerKeys: { a: "geolibre-a", empty: "geolibre-e" },
+    };
+    const emptyLayer = layer({ id: "empty", geojson: undefined });
+    const plan = planGeoLensPublish(input({ state, layers: [layer({ id: "a" }), emptyLayer] }));
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
+      "POST /api/ingest/manifest/apply": () => ({
+        accepted: true,
+        results: [{ dataset_key: "geolibre-a", action: "skip", job_id: "j", message: "" }],
+        maps: [{ map_key: "geolibre-map-x", action: "update", map_id: "m", messages: [] }],
+      }),
+      "POST /api/jobs/job-1/cancel": () => ({}),
+    });
+    const result = await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      runOptions(fetchImpl, [layer({ id: "a" }), emptyLayer]),
+    );
+    assert.deepEqual(result.state.layerKeys, { a: "geolibre-a", empty: "geolibre-e" });
+  });
+
+  it("accepts only typed capability values and http(s) links", async () => {
+    const fetchImpl: GeoLensFetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ publish_contract: [2], upload: { max_file_size_bytes: true } }),
+    });
+    const caps = await fetchPublishCapabilities({ baseUrl: SERVER }, fetchImpl);
+    assert.equal(caps.publishContract, 0);
+    assert.equal(caps.maxFileSizeBytes, null);
+    const parsed = parseManifestResponse({
+      maps: [{ map_key: "m", action: "create", links: { viewer: "javascript:alert(1)" } }],
+      results: [{ dataset_key: "k", action: "create", links: { page: "https://x.org/d/1" } }],
+    });
+    assert.equal(parsed.maps[0].viewerUrl, null);
+    assert.equal(parsed.datasets[0].pageUrl, "https://x.org/d/1");
   });
 });
