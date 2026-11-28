@@ -28,6 +28,7 @@ import { maplibreEarthaccessPlugin } from "../packages/plugins/src/plugins/mapli
 import { maplibreUsgsDemPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-dem";
 import { maplibreUsgsLidarPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-lidar";
 import { maplibreUsgsNldiPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-nldi";
+import { maplibreDynamicalPlugin } from "../packages/plugins/src/plugins/maplibre-dynamical";
 import { maplibreTimelapsePlugin } from "../packages/plugins/src/plugins/maplibre-timelapse";
 import { cartoLightPlugin } from "../packages/plugins/src/plugins/carto-light";
 import { maplibreOvertureMapsPlugin } from "../packages/plugins/src/plugins/maplibre-overture-maps";
@@ -169,6 +170,12 @@ describe("Tier 1 built-in plugin engine support audit", () => {
   // a control-rendered vector tile row.
   it("declares Cesium on Overture Maps", () => {
     assert.deepEqual(maplibreOvertureMapsPlugin.engines, ["maplibre", "cesium", "mapbox"]);
+  });
+
+  // Dynamical's layers are store `zarr` records zarr-cesium draws on the globe,
+  // and its point marker is a GeoJSON overlay the control map records.
+  it("declares the globe on Dynamical", () => {
+    assert.deepEqual(maplibreDynamicalPlugin.engines, ["maplibre", "mapbox", "cesium"]);
   });
 
   // USGS LiDAR's clouds are store `lidar` rows the globe decodes from their
