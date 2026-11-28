@@ -2662,7 +2662,7 @@ describe("CesiumLayerSync", () => {
         }
       };
     };
-    const quietly = async (run: () => void) => {
+    const quietly = (run: () => void) => {
       const warn = console.warn;
       console.warn = () => {};
       try {
@@ -2697,7 +2697,7 @@ describe("CesiumLayerSync", () => {
       // At zoom 15 the first polygon takes 15 m, then the second's write throws.
       failConstantProperty((value) => value === 30);
       zoom = 15;
-      await quietly(settle);
+      quietly(settle);
       assert.deepEqual(heights(ds), [15, 28]);
 
       // Back at zoom 14 the layer is not skipped as already done at 14.
@@ -2730,7 +2730,7 @@ describe("CesiumLayerSync", () => {
       // At zoom 15 the roof (15 m) is written, then the base (2 m) write throws.
       failConstantProperty((value) => value === 2);
       zoom = 15;
-      await quietly(settle);
+      quietly(settle);
       assert.deepEqual(heights(ds), [15]);
 
       // Back at zoom 14 its old record no longer matches, so the roof returns to 14 m.

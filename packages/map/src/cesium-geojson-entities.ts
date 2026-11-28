@@ -286,7 +286,14 @@ function offsetHierarchy(
       const c = fromCartesian(p);
       return fromRadians(c.longitude, c.latitude, c.height + offset);
     });
-    const holes = (h.holes ?? []).map(lift).filter((x): x is HierarchyLike => x !== null);
+    // A hole that cannot be lifted fails the whole hierarchy: dropping it
+    // would fill the hole and still record the base as applied.
+    const holes: HierarchyLike[] = [];
+    for (const hole of h.holes ?? []) {
+      const lifted = lift(hole);
+      if (!lifted) return null;
+      holes.push(lifted);
+    }
     return new PolygonHierarchy(positions, holes);
   };
   return lift(hierarchy);

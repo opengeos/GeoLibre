@@ -174,7 +174,9 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
             this.viewer,
             dataSource,
             style,
-            entry.extrusionFeatures ?? entry.layer.geojson?.features ?? [],
+            // Always set with zoomExtrusion; never fall back to the untransformed
+            // features, which would be wrong for a Z or elevated layer.
+            entry.extrusionFeatures ?? [],
             extOpacity,
             entityHeightWriters(this.Cesium, this.viewer),
             zoom,
