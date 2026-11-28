@@ -334,6 +334,27 @@ export function datasetMapSupport(dataset: DynamicalDataset): DynamicalMapSuppor
   return largest > 0 && largest <= MAX_REGIONAL_CHUNK_BYTES ? "regional" : "time-series";
 }
 
+/**
+ * Why the 3D globe cannot draw a dataset the 2D map can, or null when it can.
+ *
+ * The globe draws Zarr through zarr-cesium, which places a grid in EPSG:4326 or EPSG:3857 only
+ * and has no minimum zoom: a projected grid (HRRR's Lambert, HRDPS's rotated pole, a 0-360
+ * WeatherNext grid on `x`/`y`) cannot be placed, and a regional dataset would read every chunk of
+ * the globe at once. So only a map-ready latitude/longitude grid draws there.
+ *
+ * Returns:
+ *   `"projected"` or `"regional"` for a dataset the 2D map draws but the globe cannot, the 2D
+ *   answer `"time-series"` for one neither can, and null for one both draw.
+ */
+export function datasetGlobeUnsupported(
+  dataset: DynamicalDataset,
+): "projected" | "regional" | "time-series" | null {
+  const support = datasetMapSupport(dataset);
+  if (support === "time-series") return "time-series";
+  if (projectedDimensions(dataset)) return "projected";
+  return support === "regional" ? "regional" : null;
+}
+
 /** Whether a variable's chunks hold more slices than a whole-world view can afford. */
 export function needsRegionalView(dataset: DynamicalDataset, variable: DynamicalVariable): boolean {
   return slicesPerChunk(dataset, variable) > MAX_SLICES_PER_CHUNK;

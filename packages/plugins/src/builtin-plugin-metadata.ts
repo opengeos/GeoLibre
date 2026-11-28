@@ -444,7 +444,7 @@ export const BUILT_IN_PLUGIN_METADATA = [
     id: DYNAMICAL_PLUGIN_ID,
     name: "Dynamical",
     version: "0.1.0",
-    engines: ["maplibre", "mapbox"],
+    engines: ["maplibre", "mapbox", "cesium"],
     hooks: [],
     category: "web-services",
     categoryOrder: 32,

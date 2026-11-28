@@ -27,6 +27,7 @@ import { maplibreVantorPlugin } from "../packages/plugins/src/plugins/maplibre-v
 import { maplibreEarthaccessPlugin } from "../packages/plugins/src/plugins/maplibre-earthaccess";
 import { maplibreUsgsDemPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-dem";
 import { maplibreUsgsNldiPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-nldi";
+import { maplibreDynamicalPlugin } from "../packages/plugins/src/plugins/maplibre-dynamical";
 import { cartoLightPlugin } from "../packages/plugins/src/plugins/carto-light";
 import {
   isExternalPluginManifest,
@@ -158,6 +159,12 @@ describe("Tier 1 built-in plugin engine support audit", () => {
   // its hover popup goes through `createMapPopup`.
   it("declares every engine on USGS NLDI", () => {
     assert.deepEqual(maplibreUsgsNldiPlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
+  });
+
+  // Dynamical's layers are store `zarr` records zarr-cesium draws on the globe,
+  // and its point marker is a GeoJSON overlay the control map records.
+  it("declares the globe on Dynamical", () => {
+    assert.deepEqual(maplibreDynamicalPlugin.engines, ["maplibre", "mapbox", "cesium"]);
   });
 
   it("defaults MapLibre-only plugins without explicit engines to maplibre", () => {

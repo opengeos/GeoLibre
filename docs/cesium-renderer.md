@@ -93,6 +93,16 @@ map and otherwise places the same markup through `project()` on every frame
 (the facade fires `render` from the scene's `postRender`). The facade also
 drops the `click` that ends a drag, as MapLibre's click tolerance does, so
 panning the globe does not trigger a click-driven control.
+Dynamical runs on the globe too: its weather layers go through
+`addZarrRasterLayer`, which on the globe adds a store `zarr` record with the
+Icechunk repository registered as the layer's store, so zarr-cesium draws it
+and the panel's sliders re-slice it through the record. zarr-cesium places
+EPSG:4326 and EPSG:3857 grids only and has no minimum zoom, so on the globe the
+panel refuses to add a projected dataset (HRRR, RTMA, RRFS, HRDPS, WeatherNext)
+or a regional one (analyses and ensembles that draw a region at a time) and
+asks for a 2D map instead. Point time series read the repository directly, so
+they work for every dataset; the picked point is a GeoJSON circle the globe
+draws as an entity.
 
 ## Scene and camera
 

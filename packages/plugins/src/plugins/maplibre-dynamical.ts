@@ -11,6 +11,7 @@ import {
   DYNAMICAL_HOME_URL,
   type DynamicalDataset,
   type DynamicalVariable,
+  datasetGlobeUnsupported,
   datasetMapSupport,
   defaultSliceIndex,
   defaultVariableStyle,
@@ -44,7 +45,7 @@ import {
 } from "./dynamical-api";
 import { renderSeriesChart } from "./dynamical-series-chart";
 import { registerGribberishCodec } from "./grib2-codec";
-import { getStyleMap } from "./style-map";
+import { getControlMap } from "./style-map";
 import {
   DEFAULT_ICECHUNK_BRANCH,
   icechunkLayerUrl,
@@ -413,7 +414,7 @@ function liveLayerExists(live: LiveLayer | null): live is LiveLayer {
 
 /** The map's size in CSS pixels, which decides how many chunks a view holds. */
 function viewportSize(app: GeoLibreAppAPI): { width: number; height: number } {
-  const container = getStyleMap(app)?.getContainer();
+  const container = getControlMap(app)?.getContainer();
   return {
     width: container?.clientWidth || window.innerWidth,
     height: container?.clientHeight || window.innerHeight,
@@ -433,7 +434,7 @@ function zoomInForRegionalLayer(
   dataset: DynamicalDataset,
   minZoom: number,
 ): (() => void) | null {
-  const map = getStyleMap(app);
+  const map = getControlMap(app);
   if (!map) return null;
   const center = map.getCenter();
   const zoom = map.getZoom();
@@ -456,7 +457,7 @@ function zoomInForRegionalLayer(
  * field, for a view zoomed out while the layer's metadata loads.
  */
 function applyRegionalZoomRange(app: GeoLibreAppAPI, layerId: string, minZoom: number): void {
-  const map = getStyleMap(app);
+  const map = getControlMap(app);
   const layer = useAppStore.getState().layers.find((entry) => entry.id === layerId);
   if (!map || !layer) return;
   // A zoom animation can settle a hair short of a whole level (3.9999 shows as "4.00"), which
@@ -627,7 +628,7 @@ function stopMarkerHeal(): void {
 
 /** Mark the point a series was read at, and keep it marked across style changes. */
 function showPointMarker(app: GeoLibreAppAPI, lng: number, lat: number): void {
-  const map = getStyleMap(app);
+  const map = getControlMap(app);
   if (!map) return;
   stopMarkerHeal();
   const listener = () => {
@@ -641,7 +642,7 @@ function showPointMarker(app: GeoLibreAppAPI, lng: number, lat: number): void {
 }
 
 function addPointMarker(
-  map: NonNullable<ReturnType<typeof getStyleMap>>,
+  map: NonNullable<ReturnType<typeof getControlMap>>,
   lng: number,
   lat: number,
 ) {
@@ -678,7 +679,7 @@ function addPointMarker(
 
 function removePointMarker(app: GeoLibreAppAPI | null): void {
   stopMarkerHeal();
-  const map = getStyleMap(app);
+  const map = getControlMap(app);
   if (!map) return;
   if (map.getLayer(POINT_LAYER_ID)) map.removeLayer(POINT_LAYER_ID);
   if (map.getSource(POINT_SOURCE_ID)) map.removeSource(POINT_SOURCE_ID);
@@ -728,7 +729,7 @@ function watchRegionalLayer(
   variable: DynamicalVariable,
 ): void {
   regionalLayers.set(layerId, { dataset, variable });
-  const map = getStyleMap(app);
+  const map = getControlMap(app);
   if (!map || resizeWatch?.map === map) return;
   stopResizeWatch();
   const listener = () => refreshRegionalZoomRanges(app);
@@ -809,6 +810,8 @@ function buildPanel(container: HTMLElement): () => void {
   const slidersBox = element("div", "display:flex;flex-direction:column;gap:8px;");
   const validLine = element("div", CSS.hint);
   const regionalLine = element("p", CSS.hint);
+  const globeLine = element("p", CSS.hint);
+  globeLine.style.display = "none";
 
   const colormapSelect = element("select", CSS.input);
   for (const ramp of VECTOR_COLOR_RAMPS) {
@@ -839,6 +842,7 @@ function buildPanel(container: HTMLElement): () => void {
     validLine,
     styleBox,
     regionalLine,
+    globeLine,
     addButton,
     attribution,
   );
@@ -899,6 +903,42 @@ function buildPanel(container: HTMLElement): () => void {
     catalog.find((dataset) => dataset.id === state.datasetId);
   const currentVariable = (): DynamicalVariable | undefined =>
     currentDataset()?.variables.find((variable) => variable.name === state.variable);
+
+  /**
+   * Why the dataset cannot be added to the 3D globe that is drawing now, or null when it can (or
+   * the map is 2D). The globe still reads point series from it: only the layer is refused.
+   */
+  const globeBlock = (dataset: DynamicalDataset | undefined): string | null => {
+    // zarr-cesium's own limits (EPSG:4326/3857 grids only, no minimum zoom); no engine
+    // capability describes them.
+    // eslint-disable-next-line local/no-renderer-kind-checks -- see above
+    if (!dataset || useAppStore.getState().primaryRenderer !== "cesium") return null;
+    const reason = datasetGlobeUnsupported(dataset);
+    if (reason === "projected")
+      return tr(
+        "globeProjected",
+        "The 3D globe cannot place this dataset's projected grid. Switch to a 2D map to add it as a layer; point time series still work here.",
+      );
+    if (reason === "regional")
+      return tr(
+        "globeRegional",
+        "This dataset draws a region at a time, which the 3D globe cannot limit. Switch to a 2D map to add it as a layer; point time series still work here.",
+      );
+    return null;
+  };
+
+  /** Show or clear the globe notice, and keep Add off while it applies. */
+  const renderGlobeBlock = (): void => {
+    const reason = globeBlock(currentDataset());
+    globeLine.textContent = reason ?? "";
+    globeLine.style.display = reason ? "" : "none";
+    // The regional hint describes a zoom gate the globe does not have.
+    if (reason) regionalLine.style.display = "none";
+    addButton.disabled = Boolean(reason) || busy || !axesReady;
+    // The button has no disabled look of its own, and this refusal lasts.
+    addButton.style.opacity = reason ? "0.5" : "";
+    addButton.style.cursor = reason ? "not-allowed" : "pointer";
+  };
 
   const unsupportedReason = (dataset: DynamicalDataset): string | null =>
     datasetMapSupport(dataset) === "time-series"
@@ -1194,6 +1234,7 @@ function buildPanel(container: HTMLElement): () => void {
       axesReady = true;
       renderSliders();
       addButton.disabled = busy;
+      renderGlobeBlock();
       renderSeriesHint();
       // A picked point carries over to the new variable or dataset.
       if (state.point) void readSeries();
@@ -1227,6 +1268,7 @@ function buildPanel(container: HTMLElement): () => void {
     const previousVariable = state.variable;
     renderVariables(dataset);
     renderRegionalHint();
+    renderGlobeBlock();
     const variable = currentVariable();
     if (variable && (changed || previousVariable !== state.variable || !state.colormap)) {
       applyStyleDefaults(variable);
@@ -1300,6 +1342,10 @@ function buildPanel(container: HTMLElement): () => void {
     const dataset = currentDataset();
     const variable = currentVariable();
     if (!app || !dataset || !variable || busy || !axesReady) return;
+    if (globeBlock(dataset)) {
+      renderGlobeBlock();
+      return;
+    }
     busy = true;
     addButton.disabled = true;
     // The slice as it was clicked: changing the selection mid-add reloads the shared axes.
@@ -1398,7 +1444,10 @@ function buildPanel(container: HTMLElement): () => void {
       );
     } finally {
       busy = false;
-      if (!disposed) addButton.disabled = !axesReady;
+      if (!disposed) {
+        addButton.disabled = !axesReady;
+        renderGlobeBlock();
+      }
     }
   };
 
@@ -1633,7 +1682,7 @@ function buildPanel(container: HTMLElement): () => void {
   };
 
   const startPicking = (): void => {
-    const map = getStyleMap(appRef);
+    const map = getControlMap(appRef);
     if (!map) return;
     if (cancelPick) {
       stopPicking();
@@ -1679,6 +1728,7 @@ function buildPanel(container: HTMLElement): () => void {
     const variable = currentVariable();
     if (variable) applyStyleDefaults(variable);
     renderRegionalHint();
+    renderGlobeBlock();
     void loadAxes();
   });
   colormapSelect.addEventListener("change", () => {
@@ -1691,6 +1741,12 @@ function buildPanel(container: HTMLElement): () => void {
     state.max = maxInput.value;
   });
   addButton.addEventListener("click", () => void addLayer());
+  // A renderer swap with the panel open moves the dataset onto or off the globe.
+  const unsubscribeRenderer = useAppStore.subscribe((next, previous) => {
+    if (next.primaryRenderer === previous.primaryRenderer) return;
+    renderRegionalHint();
+    renderGlobeBlock();
+  });
 
   renderDatasets();
   loadCatalog()
@@ -1712,6 +1768,7 @@ function buildPanel(container: HTMLElement): () => void {
 
   return () => {
     disposed = true;
+    unsubscribeRenderer();
     if (sliceTimer) clearTimeout(sliceTimer);
     if (seriesTimer) clearTimeout(seriesTimer);
     cancelPick?.();

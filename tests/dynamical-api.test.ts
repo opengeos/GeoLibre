@@ -7,6 +7,7 @@ import {
   bboxContains,
   chunkBytes,
   chunkFootprint,
+  datasetGlobeUnsupported,
   datasetMapSupport,
   defaultSliceIndex,
   defaultVariableStyle,
@@ -305,6 +306,35 @@ describe("datasetMapSupport", () => {
     });
     assert.ok(chunkBytes(dataset.variables[0]) > MAX_REGIONAL_CHUNK_BYTES);
     assert.equal(datasetMapSupport(dataset), "time-series");
+  });
+});
+
+describe("datasetGlobeUnsupported", () => {
+  it("draws a map-ready latitude/longitude grid on the globe", () => {
+    assert.equal(datasetGlobeUnsupported(parsed(gfsForecast)), null);
+    assert.equal(datasetGlobeUnsupported(parsed(gfsVirtual)), null);
+  });
+
+  it("refuses a projected grid, which zarr-cesium cannot place", () => {
+    assert.equal(datasetMapSupport(parsed(hrrr)), "supported");
+    assert.equal(datasetGlobeUnsupported(parsed(hrrr)), "projected");
+  });
+
+  it("refuses a regional dataset, which the globe cannot hold to a minimum zoom", () => {
+    assert.equal(datasetGlobeUnsupported(parsed(gfsAnalysis)), "regional");
+  });
+
+  it("reports a layout neither map draws as the 2D answer", () => {
+    const dataset = parsed({
+      ...gfsAnalysis,
+      "cube:variables": {
+        temperature_2m: {
+          ...gfsAnalysis["cube:variables"].temperature_2m,
+          chunks: [24000, 50, 50],
+        },
+      },
+    });
+    assert.equal(datasetGlobeUnsupported(dataset), "time-series");
   });
 });
 
