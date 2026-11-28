@@ -372,6 +372,34 @@ export function defaultWcsCrs(crses: readonly string[]): WcsCrs {
   return WCS_CRSES.find((value) => crses.includes(value)) ?? "EPSG:4326";
 }
 
+/** Axis abbreviations each request CRS carries in the EPSG registry. */
+const WCS_CRS_AXES: Record<WcsCrs, { x: string; y: string }> = {
+  "EPSG:4326": { x: "Long", y: "Lat" },
+  "EPSG:3857": { x: "X", y: "Y" },
+};
+
+/**
+ * Returns the description with subset axes named for the subsetting CRS.
+ *
+ * WCS 2.0.1 servers disagree on which labels a SUBSET takes once
+ * SUBSETTINGCRS differs from the coverage's native CRS: ArcGIS Server and
+ * MapServer accept only the coverage's own labels, while GeoServer accepts
+ * only the subsetting CRS's (`Long`/`Lat`, `X`/`Y`) and rejects the native
+ * ones with InvalidAxisLabel. The request goes out with the native labels
+ * first; this alternative is the one retry after a refusal.
+ *
+ * @param description - The described coverage, with the request CRS chosen
+ * @returns The description with CRS axis labels, or undefined when the
+ *   request already uses the native CRS or those labels
+ */
+export function wcsSubsettingCrsAxes(description: WcsDescription): WcsDescription | undefined {
+  const { axes, crs, crsExtension, nativeCrs, version } = description;
+  if (version !== "2.0.1" || !crsExtension || !axes || nativeCrs === crs) return undefined;
+  const labels = WCS_CRS_AXES[crs];
+  if (!labels || (labels.x === axes.x && labels.y === axes.y)) return undefined;
+  return { ...description, axes: labels };
+}
+
 const MERCATOR_RADIUS = 6378137;
 const MERCATOR_MAX_LATITUDE = 85.0511287798066;
 
