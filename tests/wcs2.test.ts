@@ -363,6 +363,9 @@ test("retries a refusal once with the CRS labels and reports the first refusal (
   assert.equal(isWcsRefusal(exception), true);
   assert.equal(isWcsRefusal(new Error("WCS HTTP 500")), false);
   assert.equal(isWcsRefusal(new Error("WCS HTTP 429")), false);
+  assert.equal(isWcsRefusal(new Error("WCS HTTP 401")), false);
+  assert.equal(isWcsRefusal(new Error("WCS HTTP 403")), false);
+  assert.equal(isWcsRefusal(new Error("WCS HTTP 400")), true);
   assert.equal(isWcsRefusal(new WcsError("size")), false);
   const signal = new AbortController().signal;
   const stub = (results: Record<string, unknown>) => {
