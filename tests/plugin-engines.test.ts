@@ -26,6 +26,7 @@ import { maplibreSatelliteEmbeddingsPlugin } from "../packages/plugins/src/plugi
 import { maplibreVantorPlugin } from "../packages/plugins/src/plugins/maplibre-vantor";
 import { maplibreEarthaccessPlugin } from "../packages/plugins/src/plugins/maplibre-earthaccess";
 import { maplibreUsgsDemPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-dem";
+import { maplibreUsgsLidarPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-lidar";
 import { maplibreUsgsNldiPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-nldi";
 import { maplibreTimelapsePlugin } from "../packages/plugins/src/plugins/maplibre-timelapse";
 import { cartoLightPlugin } from "../packages/plugins/src/plugins/carto-light";
@@ -168,6 +169,12 @@ describe("Tier 1 built-in plugin engine support audit", () => {
   // a control-rendered vector tile row.
   it("declares Cesium on Overture Maps", () => {
     assert.deepEqual(maplibreOvertureMapsPlugin.engines, ["maplibre", "cesium", "mapbox"]);
+  });
+
+  // USGS LiDAR's clouds are store `lidar` rows the globe decodes from their
+  // COPC/EPT URLs; its deck.gl overlay stays on the 2D engines.
+  it("declares the globe on USGS LiDAR", () => {
+    assert.deepEqual(maplibreUsgsLidarPlugin.engines, ["maplibre", "mapbox", "cesium"]);
   });
 
   // Timelapse animates native raster layers on a style map; on the globe and

@@ -197,7 +197,7 @@ export const BUILT_IN_PLUGIN_METADATA = [
     id: "maplibre-gl-usgs-lidar",
     name: "USGS LiDAR",
     version: "0.12.0",
-    engines: ["maplibre", "mapbox"],
+    engines: ["maplibre", "mapbox", "cesium"],
     hooks: [],
     category: "web-services",
     categoryOrder: 35,
