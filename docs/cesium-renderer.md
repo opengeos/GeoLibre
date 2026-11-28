@@ -87,6 +87,13 @@ grids run on the globe this way. Street View runs too: its location marker is a 
 globe positions over the canvas each frame (`cesium-dom-marker.ts` in the
 plugins package), in place of MapLibre's `Marker`, which reads a map
 transform the facade does not have.
+The Sentinel-2 explorer runs on the globe too, with two differences. The
+globe draws its MGRS grid as one ground entity per cell, and the whole grid
+(about 35,000 cells) would stall it, so the explorer hands the globe only the
+cells in view and draws none, with a "zoom in" hint, while the view holds
+more than 1,000. Scenes added as true color or single bands are COG store
+layers and draw as on MapLibre; the band composites and indices are tiles of
+a MapLibre protocol and stay MapLibre-only.
 USGS NLDI and Reverse Geocode run as well: their popups go through
 `createMapPopup` (`map-popup.ts`), which keeps MapLibre's `Popup` on a MapLibre
 map and otherwise places the same markup through `project()` on every frame
