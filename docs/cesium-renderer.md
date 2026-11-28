@@ -26,7 +26,12 @@ can alternatively set `CESIUM_TOKEN` or `VITE_CESIUM_TOKEN` at build time. See
   rendering. Labels follow their anchor, offset, maximum width, and
   data-defined size, colour, opacity, and visibility; they are not rotated,
   not drawn along a line's path, and not thinned by collision. Points and
-  labels on the far side of the Earth are hidden.
+  labels on the far side of the Earth are hidden. Extrusion height, base
+  and colour expressions that read `["zoom"]` are evaluated at the camera's
+  fractional zoom and refresh when the camera stops moving, not on every
+  frame. A polygon whose coordinates carry Z keeps its vertex heights as the
+  floor, raised by the extrusion base, so stacked floors with Z values no
+  longer all start at their vertex heights.
 - XYZ, WMS, WMTS, COG, raster PMTiles, local MBTiles, image overlays, and other
   tile sources connected through GeoLibre's protocol bridge. COGs whose JPEG
   tiles omit their own tables (Maxar/Vantor open data) decode through
@@ -99,6 +104,12 @@ a store `lidar` row whose COPC or EPT URL the globe decodes and streams as a
 point cloud of its own; the control's own streaming is paused once such a row
 exists. The plugin leaves the projection alone on the globe, where Mercator
 would morph the scene into 2D.
+
+Timelapse has no native frame stack to add on the globe. Its one store layer
+carries the active year's tile template instead, so a year step is a store
+update the layer sync redraws as a new imagery layer (ArcGIS draws it the same
+way). Playback, the provider picker and the year badge work; recording needs
+the 2D map canvas, so Record is disabled there.
 
 ## Scene and camera
 

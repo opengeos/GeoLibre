@@ -28,6 +28,7 @@ import { maplibreEarthaccessPlugin } from "../packages/plugins/src/plugins/mapli
 import { maplibreUsgsDemPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-dem";
 import { maplibreUsgsLidarPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-lidar";
 import { maplibreUsgsNldiPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-nldi";
+import { maplibreTimelapsePlugin } from "../packages/plugins/src/plugins/maplibre-timelapse";
 import { cartoLightPlugin } from "../packages/plugins/src/plugins/carto-light";
 import {
   isExternalPluginManifest,
@@ -165,6 +166,12 @@ describe("Tier 1 built-in plugin engine support audit", () => {
   // COPC/EPT URLs; its deck.gl overlay stays on the 2D engines.
   it("declares the globe on USGS LiDAR", () => {
     assert.deepEqual(maplibreUsgsLidarPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+  });
+
+  // Timelapse animates native raster layers on a style map; on the globe and
+  // ArcGIS its store layer carries the active year's tile template instead.
+  it("declares every engine on Timelapse", () => {
+    assert.deepEqual(maplibreTimelapsePlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
   });
 
   it("defaults MapLibre-only plugins without explicit engines to maplibre", () => {
