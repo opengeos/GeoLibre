@@ -430,6 +430,10 @@ export function applyGeoJsonExtrusion(
       continue;
     }
 
+    // Drop the old record before writing: if a write below throws, a later
+    // pass (even back at the previous values) must not match a record the
+    // entity no longer reflects.
+    appliedExtrusions.delete(entity);
     entity.polygon.extrudedHeight = makeProp(extrudedHeight) as never;
     let appliedBase = base;
     if (perPosition) {
