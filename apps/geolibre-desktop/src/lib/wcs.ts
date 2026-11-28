@@ -409,8 +409,9 @@ export function withSubsettingCrsAxes(description: WcsDescription): WcsDescripti
  * An exception report or non-raster body, or an HTTP 4xx, is a refusal of the
  * request itself. Authentication (401, 403) and rate limiting (429) are not,
  * so they neither earn the axis-label retry nor the CRS hint; nor do size,
- * timeout, network and conversion failures. This is about one GetCoverage, unlike the status list `discoverWcs`
- * uses to decide whether to try another protocol version.
+ * timeout, network and conversion failures. This is about one GetCoverage,
+ * unlike the status list `discoverWcs` uses to decide whether to try another
+ * protocol version.
  *
  * @param error - The download failure
  * @returns True for a refusal
