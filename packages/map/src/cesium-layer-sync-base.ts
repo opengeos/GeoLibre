@@ -123,6 +123,19 @@ export class CesiumLayerSyncBase {
     }
   }
 
+  /**
+   * The camera's fractional MapLibre zoom, as `fill-extrusion-*` expressions
+   * evaluate on the 2D map (an interpolation between stops is continuous).
+   */
+  protected cameraZoomExact(): number {
+    try {
+      const zoom = this.readZoom();
+      return Number.isFinite(zoom) ? zoom : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   /** Whether the globe draws a terrain surface rather than the bare ellipsoid. */
   protected globeHasTerrain(): boolean {
     const Ellipsoid = this.Cesium.EllipsoidTerrainProvider;

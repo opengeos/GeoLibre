@@ -43,7 +43,11 @@ import {
   applyI3sBuildingVisibility,
 } from "./cesium-layer-entry";
 import { styleSignature } from "./cesium-layer-rebuild";
-import { FEATURE_INDEX_KEY } from "./cesium-geojson-entities";
+import {
+  FEATURE_INDEX_KEY,
+  applyGeoJsonExtrusion,
+  entityHeightWriters,
+} from "./cesium-geojson-entities";
 import { CesiumLayerSyncSelection } from "./cesium-layer-sync-selection";
 
 type CesiumNs = typeof import("@cesium/engine");
@@ -71,12 +75,14 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
    * `["zoom"]`. MapLibre evaluates such a filter live; on the globe the filter
    * is re-run when the camera settles (`moveEnd`) or moves far enough to fire
    * `changed`, and {@link applyGeoJsonFilter} skips the work unless the integer
-   * zoom actually crossed a level.
+   * zoom actually crossed a level. A zoom-dependent extrusion is re-run only
+   * when the camera settles, at the fractional zoom (see
+   * {@link reapplyZoomExtrusions}).
    */
   protected watchCameraZoom(): void {
     let wanted = false;
     for (const entry of this.entries.values()) {
-      if (entry.zoomFilter || entry.zoomStyle || entry.zoomCluster) {
+      if (entry.zoomFilter || entry.zoomStyle || entry.zoomCluster || entry.zoomExtrusion) {
         wanted = true;
         break;
       }
@@ -90,13 +96,64 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
     const camera = this.viewer.camera as
       | { moveEnd?: CameraEvent; changed?: CameraEvent }
       | undefined;
-    const events = [camera?.moveEnd, camera?.changed].filter((e): e is CameraEvent => Boolean(e));
-    if (events.length === 0) return;
+    const moveEnd = camera?.moveEnd;
+    const changed = camera?.changed;
+    if (!moveEnd && !changed) return;
     const onMove = () => this.reapplyZoomFilters();
-    for (const event of events) event.addEventListener(onMove);
-    this.unwatchCamera = () => {
-      for (const event of events) event.removeEventListener(onMove);
+    const onSettle = () => {
+      this.reapplyZoomFilters();
+      this.reapplyZoomExtrusions();
     };
+    changed?.addEventListener(onMove);
+    moveEnd?.addEventListener(onSettle);
+    this.unwatchCamera = () => {
+      changed?.removeEventListener(onMove);
+      moveEnd?.removeEventListener(onSettle);
+    };
+  }
+
+  /**
+   * Re-evaluate every zoom-dependent extrusion at the camera's fractional
+   * zoom, as MapLibre evaluates `fill-extrusion-*` (#3346). It runs when the
+   * camera settles rather than per frame, since every changed height rebuilds
+   * that polygon's geometry; {@link applyGeoJsonExtrusion} only writes the
+   * entities whose height, base or colour actually changed, so a step
+   * expression rebuilds nothing until the zoom crosses a stop.
+   */
+  private reapplyZoomExtrusions(): void {
+    const zoom = this.cameraZoomExact();
+    let changed = false;
+    for (const entry of this.entries.values()) {
+      if (entry.kind !== "geojson" || !entry.zoomExtrusion || !entry.handle) continue;
+      if (entry.extrusionZoom === zoom) continue;
+      entry.extrusionZoom = zoom;
+      const dataSource = entry.handle as DataSource;
+      const style = entry.layer.style ?? {};
+      const extOpacity =
+        (Number.isFinite(style.extrusionOpacity) ? (style.extrusionOpacity as number) : 0.8) *
+        this.effectiveOpacity(entry);
+      // One definition-change event for the whole pass (#2311).
+      (dataSource.entities as { suspendEvents?: () => void }).suspendEvents?.();
+      try {
+        if (
+          applyGeoJsonExtrusion(
+            this.Cesium,
+            this.viewer,
+            dataSource,
+            style,
+            entry.extrusionFeatures ?? entry.layer.geojson?.features ?? [],
+            extOpacity,
+            entityHeightWriters(this.Cesium, this.viewer),
+            zoom,
+          )
+        ) {
+          changed = true;
+        }
+      } finally {
+        (dataSource.entities as { resumeEvents?: () => void }).resumeEvents?.();
+      }
+    }
+    if (changed) this.viewer.scene?.requestRender?.();
   }
 
   /**

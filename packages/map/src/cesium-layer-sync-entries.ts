@@ -54,6 +54,7 @@ import {
   entityFeatureIndex,
   entityHeightWriters,
   applyGeoJsonExtrusion,
+  extrusionIsZoomDependent,
   applyElevationHeightReferences,
 } from "./cesium-geojson-entities";
 import { CesiumLayerSyncImagery } from "./cesium-layer-sync-imagery";
@@ -568,6 +569,11 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
 
         const writers = entityHeightWriters(Cesium, viewer);
         if (style.extrusionEnabled) {
+          // A zoom-dependent height, base or colour is evaluated at the
+          // camera's zoom now and re-run when the camera settles (#3346).
+          entry.zoomExtrusion = extrusionIsZoomDependent(style);
+          entry.extrusionFeatures = sourceGeoJson.features;
+          entry.extrusionZoom = entry.zoomExtrusion ? this.cameraZoomExact() : 0;
           applyGeoJsonExtrusion(
             Cesium,
             viewer,
@@ -576,6 +582,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
             sourceGeoJson.features,
             extOpacity,
             writers,
+            entry.extrusionZoom,
           );
         }
         // Runs alongside extrusion too: a collection mixing extruded buildings
@@ -601,6 +608,9 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         return;
       }
       entry.added = true;
+      // sync() installed the camera listeners before this async load knew
+      // whether its extrusion reads ["zoom"].
+      if (entry.zoomExtrusion) this.watchCameraZoom();
 
       this.restoreHighlight();
       this.applyHighlight();

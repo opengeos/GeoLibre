@@ -2318,6 +2318,202 @@ describe("CesiumLayerSync", () => {
     assert.equal(ext.extrudedHeightReference, undefined);
   });
 
+  it("lifts the vertices of a Z polygon by the extrusion base (#3346)", async () => {
+    // A "cartesian" here is the (lon, lat, height) it came from, and the fake
+    // GeoJsonDataSource gives the polygon its ring as that hierarchy.
+    const cesium = f.Cesium as unknown as Record<string, unknown>;
+    cesium.Cartographic = {
+      fromCartesian: (p: { x: number; y: number; z: number }) => ({
+        longitude: p.x,
+        latitude: p.y,
+        height: p.z,
+      }),
+    };
+    cesium.PolygonHierarchy = class {
+      constructor(
+        public positions: unknown[],
+        public holes: unknown[] = [],
+      ) {}
+    };
+    const load = f.Cesium.GeoJsonDataSource.load;
+    f.Cesium.GeoJsonDataSource.load = async (data, options) => {
+      const ds = await load(data, options);
+      for (const entity of ds.entities.values as Array<{ polygon?: Record<string, unknown> }>) {
+        if (entity.polygon?.perPositionHeight) {
+          entity.polygon.hierarchy = {
+            getValue: () => ({
+              positions: [
+                { x: 0, y: 0, z: 100 },
+                { x: 1, y: 0, z: 100 },
+                { x: 1, y: 1, z: 100 },
+              ],
+              holes: [],
+            }),
+          };
+        }
+      }
+      return ds;
+    };
+    const sync = newSync(f);
+    const zRing = [
+      [0, 0, 100],
+      [1, 0, 100],
+      [1, 1, 100],
+      [0, 0, 100],
+    ];
+    sync.sync([
+      mkLayer({
+        id: "floor-z",
+        type: "geojson",
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: { level: 2, top: 10 },
+              geometry: { type: "Polygon", coordinates: [zRing] },
+            },
+          ],
+        },
+        style: {
+          extrusionEnabled: true,
+          extrusionHeightProperty: "top",
+          extrusionBaseProperty: "level",
+          extrusionBaseScale: 3,
+        },
+      }),
+    ]);
+    await f.flush();
+    const ds = f.calls.dataSourcesAdded[0] as {
+      entities: {
+        values: Array<{
+          polygon?: {
+            hierarchy?: { value: { positions: Array<{ z: number }> } };
+            extrudedHeight?: { value: number };
+          };
+        }>;
+      };
+    };
+    const polygon = ds.entities.values.find((e) => e.polygon)?.polygon;
+    assert.ok(polygon);
+    // The floor moves from the vertices' 100 m up by the 6 m base, as the 2D
+    // map starts the floor at its base; the roof stays at ring top + 10 m.
+    assert.deepEqual(
+      polygon.hierarchy?.value.positions.map((p) => p.z),
+      [106, 106, 106],
+    );
+    assert.equal(polygon.extrudedHeight?.value, 110);
+  });
+
+  it("evaluates zoom-dependent extrusion heights at the fractional camera zoom (#3346)", async () => {
+    let zoom = 5.25;
+    const sync = newSync(f, () => zoom);
+    const ramp = '["interpolate", ["linear"], ["zoom"], 0, 10, 10, 30]';
+    sync.sync([
+      mkLayer({
+        id: "ramp",
+        type: "geojson",
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: {},
+              geometry: {
+                type: "Polygon",
+                coordinates: [
+                  [
+                    [0, 0],
+                    [1, 0],
+                    [1, 1],
+                    [0, 0],
+                  ],
+                ],
+              },
+            },
+          ],
+        },
+        style: {
+          extrusionEnabled: true,
+          extrusionAdvancedStyleEnabled: true,
+          extrusionHeightExpression: ramp,
+        },
+      }),
+    ]);
+    await f.flush();
+    const ds = f.calls.dataSourcesAdded[0] as {
+      entities: {
+        values: Array<{ polygon?: { extrudedHeight?: { value: number } } }>;
+      };
+    };
+    const polygon = () => ds.entities.values.find((e) => e.polygon)?.polygon;
+    // Not floored to zoom 5 (20 m), nor evaluated at zoom 0 (10 m).
+    assert.equal(polygon()?.extrudedHeight?.value, 20.5);
+
+    // The camera settles at a new zoom: the moveEnd listener re-runs it.
+    zoom = 5.75;
+    const written = polygon()?.extrudedHeight;
+    for (const listener of [...f.calls.cameraListeners]) listener();
+    assert.equal(polygon()?.extrudedHeight?.value, 21.5);
+    assert.notEqual(polygon()?.extrudedHeight, written);
+
+    // Settling again at the same zoom writes nothing.
+    const settled = polygon()?.extrudedHeight;
+    for (const listener of [...f.calls.cameraListeners]) listener();
+    assert.equal(polygon()?.extrudedHeight, settled);
+  });
+
+  it("does not rebuild a step-zoom extrusion until the zoom crosses a stop (#3346)", async () => {
+    let zoom = 14.2;
+    const sync = newSync(f, () => zoom);
+    sync.sync([
+      mkLayer({
+        id: "step",
+        type: "geojson",
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: {},
+              geometry: {
+                type: "Polygon",
+                coordinates: [
+                  [
+                    [0, 0],
+                    [1, 0],
+                    [1, 1],
+                    [0, 0],
+                  ],
+                ],
+              },
+            },
+          ],
+        },
+        style: {
+          extrusionEnabled: true,
+          extrusionAdvancedStyleEnabled: true,
+          extrusionHeightExpression: '["step", ["zoom"], 0, 15, 40]',
+        },
+      }),
+    ]);
+    await f.flush();
+    const ds = f.calls.dataSourcesAdded[0] as {
+      entities: {
+        values: Array<{ polygon?: { extrudedHeight?: { value: number } } }>;
+      };
+    };
+    const polygon = () => ds.entities.values.find((e) => e.polygon)?.polygon;
+    assert.equal(polygon()?.extrudedHeight?.value, 0);
+    const first = polygon()?.extrudedHeight;
+    zoom = 14.8;
+    for (const listener of [...f.calls.cameraListeners]) listener();
+    assert.equal(polygon()?.extrudedHeight, first);
+    zoom = 15.1;
+    for (const listener of [...f.calls.cameraListeners]) listener();
+    assert.equal(polygon()?.extrudedHeight?.value, 40);
+  });
+
   it("re-alphas an expression-coloured extrusion through the material's colour Property", async () => {
     const sync = newSync(f);
     const layer = mkLayer({
