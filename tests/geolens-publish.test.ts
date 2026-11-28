@@ -1206,7 +1206,7 @@ describe("review fixes, round 2", () => {
     const redactedLayer = layer({ fieldVisibility: { secret: "excluded" } });
     const plan = planGeoLensPublish(input({ state, layers: [redactedLayer] }));
     let applies = 0;
-    const { fetchImpl } = fakeServer({
+    const { fetchImpl, calls } = fakeServer({
       "POST /api/ingest/manifest/apply": () => {
         applies++;
         return { accepted: true, results: [], maps: [] };
@@ -1221,6 +1221,8 @@ describe("review fixes, round 2", () => {
     assert.equal(result.failed.length, 1);
     // Nothing is left to send as a map, and the old dataset isn't referenced.
     assert.equal(applies, 1);
+    const sent = calls.find((c) => c.path === "/api/ingest/manifest/apply")!.body;
+    assert.ok(!JSON.stringify(sent).includes("geolibre-x"), JSON.stringify(sent));
   });
 
   it("keeps the planned keys when the first apply gets no answer", async () => {
@@ -1274,6 +1276,106 @@ describe("review fixes, round 2", () => {
       plan,
       runOptions(fetchImpl, [layer()], { timeoutMs: 10 }),
     );
+    assert.equal(uploads, 2);
+  });
+});
+
+describe("review fixes, round 3", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
+  it("publishes no guessed paint for a same-server layer of unknown geometry", () => {
+    const plan = planGeoLensPublish(
+      input({
+        layers: [
+          layer({
+            type: "vector-tiles",
+            geojson: undefined,
+            metadata: { geolensBaseUrl: SERVER, geolensDatasetId: "d" },
+          }),
+        ],
+      }),
+    );
+    const entry = plan.entries[0];
+    assert.equal(entry.mapLayer!.paint, undefined);
+    assert.ok(entry.losses.some((l) => l.detail.includes("geometry type is unknown")));
+  });
+
+  it("uploads a reused dataset again in the same run when the server lost it", async () => {
+    const state: GeoLensProjectState = {
+      serverUrl: SERVER,
+      mapKey: "geolibre-map-x",
+      layerKeys: { "layer-1": "geolibre-x" },
+    };
+    const plan = planGeoLensPublish(input({ state }));
+    let uploads = 0;
+    let deleted = false;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: `job-${++uploads}` }),
+      "POST /api/ingest/manifest/apply": (body) => {
+        const manifest = body as { datasets: unknown[] };
+        if (manifest.datasets.length) {
+          return {
+            accepted: true,
+            results: [
+              {
+                dataset_key: "geolibre-x",
+                action: deleted ? "create" : "skip",
+                job_id: deleted ? `job-${uploads}` : "old",
+                message: "",
+              },
+            ],
+            maps: deleted
+              ? [
+                  {
+                    map_key: "geolibre-map-x",
+                    action: "error",
+                    messages: [
+                      { code: "A052", severity: "error", message: "wait", layer: "layer-1" },
+                    ],
+                  },
+                ]
+              : [{ map_key: "geolibre-map-x", action: "update", map_id: "m", messages: [] }],
+          };
+        }
+        // A map naming only the (deleted) dataset by key.
+        return deleted
+          ? {
+              accepted: true,
+              results: [],
+              maps: [
+                {
+                  map_key: "geolibre-map-x",
+                  action: "error",
+                  messages: [
+                    { code: "A052", severity: "error", message: "gone", layer: "layer-1" },
+                  ],
+                },
+              ],
+            }
+          : {
+              accepted: true,
+              results: [],
+              maps: [{ map_key: "geolibre-map-x", action: "update", map_id: "m", messages: [] }],
+            };
+      },
+      "GET /api/jobs/*": () => ({ status: "complete", dataset_id: "d2" }),
+      "POST /api/jobs/*": () => ({}),
+    });
+    const options = {
+      mapName: "Map",
+      visibility: "private" as const,
+      intent: "published",
+      dryRun: false,
+      clientVersion: "test",
+      fetchImpl,
+      pollMs: 1,
+      layers: new Map([["layer-1", layer()]]),
+    };
+    await runGeoLensPublish({ baseUrl: SERVER, apiKey: "k" }, plan, options);
+    assert.equal(uploads, 1);
+    deleted = true;
+    await runGeoLensPublish({ baseUrl: SERVER, apiKey: "k" }, plan, options);
+    // The reused publish found the dataset gone and uploaded it again at once.
     assert.equal(uploads, 2);
   });
 });

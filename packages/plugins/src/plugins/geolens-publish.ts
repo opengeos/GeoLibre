@@ -1009,9 +1009,28 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
           : null;
       const counts = hasFeatures(layer) ? geometryCounts(layer.geojson!) : null;
       const mixed = counts ? Object.values(counts).filter((n) => n > 0).length > 1 : false;
-      const converted = isRaster
+      let converted = isRaster
         ? rasterStyle(layer)
         : convertVectorStyle(layer, kind ?? "polygon", layer.geojson ?? null, { mixed });
+      if (!isRaster && kind === null) {
+        // Without features or a declared geometry type, any paint would be a
+        // guess (fill paint draws nothing on points); GeoLens styles it itself.
+        const {
+          paint: _paint,
+          style_config: _config,
+          label_config: _labels,
+          ...rest
+        } = converted.mapLayer;
+        converted = {
+          mapLayer: rest,
+          losses: [
+            {
+              kind: "symbol_style",
+              detail: "the layer's geometry type is unknown, so GeoLens applies its default style",
+            },
+          ],
+        };
+      }
       // A GeoJSON copy of the dataset may be a subset (one view) or carry
       // unsaved edits; the map shows the dataset as it is on the server.
       if (layer.metadata.geolensBbox) {
@@ -1299,6 +1318,8 @@ export interface GeoLensPublishRunOptions {
   timeoutMs?: number;
   /** Longest a single job-status request may take. */
   requestTimeoutMs?: number;
+  /** Set on the one automatic retry after a reused dataset turned out deleted. */
+  retriedMissing?: boolean;
   /** Layer features by id, for the uploads (the planned layers' current data). */
   layers: ReadonlyMap<string, GeoLibreLayer>;
 }
@@ -1401,15 +1422,17 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
       reject(new DOMException("Aborted", "AbortError"));
       return;
     }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(new DOMException("Aborted", "AbortError"));
-      },
-      { once: true },
-    );
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    // Remove the listener once the timer fires, so a long ingest wait doesn't
+    // pile one listener per poll onto the caller's signal.
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -1776,11 +1799,13 @@ export async function runGeoLensPublish(
         .filter((m) => m.code === "A052" && m.layer)
         .map((m) => m.layer!),
     );
+    let reusedMissing = false;
     for (const entry of entries) {
       const key = entry.datasetKey;
       if (!key) continue;
       const fingerprint = fingerprints.get(key);
       if (reused.has(key) && entry.mapLayer && missing.has(entry.mapLayer.key)) {
+        reusedMissing = true;
         publishedFingerprints.delete(cacheKey(key));
       } else if (
         fingerprint &&
@@ -1793,6 +1818,12 @@ export async function runGeoLensPublish(
         // server's copy is not known to match, so upload next time.
         publishedFingerprints.delete(cacheKey(key));
       }
+    }
+    // A dataset this session skipped as unchanged is gone from the server
+    // (deleted since): its cache entry is cleared above, so publish once more
+    // now, uploading it again, rather than leaving the map broken.
+    if (reusedMissing && !runError && pending.length === 0 && !options.retriedMissing) {
+      return runGeoLensPublish(client, plan, { ...options, retriedMissing: true });
     }
   }
 

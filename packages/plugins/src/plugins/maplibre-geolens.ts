@@ -1923,12 +1923,17 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       results.append(el("div", error ? CSS.error : CSS.hint, text));
     // One final outcome per dataset: a failed or still-running ingest
     // overrides the action the first apply reported.
-    const failedNames = new Set(result.failed.map((f) => f.name));
-    const pendingNames = new Set(result.pending.map((p) => p.name));
+    // Matched by layer id: two layers may share a name.
+    const layerByDatasetKey = new Map(
+      plan.entries.filter((e) => e.datasetKey).map((e) => [e.datasetKey!, e.layerId]),
+    );
+    const failedIds = new Set(result.failed.map((f) => f.layerId));
+    const pendingIds = new Set(result.pending.map((p) => p.layerId));
     for (const dataset of result.datasets) {
       const name = nameByDatasetKey.get(dataset.datasetKey) ?? dataset.datasetKey;
-      if (!result.dryRun && failedNames.has(name)) continue; // listed below with its reason
-      if (!result.dryRun && pendingNames.has(name)) {
+      const layerId = layerByDatasetKey.get(dataset.datasetKey);
+      if (!result.dryRun && layerId && failedIds.has(layerId)) continue; // listed below with its reason
+      if (!result.dryRun && layerId && pendingIds.has(layerId)) {
         line(labels.publishDatasetPending(name));
         continue;
       }
@@ -1945,7 +1950,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       line(labels.publishLayerFailed(failure.name, failure.reason), true);
     }
     for (const waiting of result.pending) {
-      if (!result.datasets.some((d) => nameByDatasetKey.get(d.datasetKey) === waiting.name)) {
+      if (!result.datasets.some((d) => layerByDatasetKey.get(d.datasetKey) === waiting.layerId)) {
         line(labels.publishLayerPending(waiting.name));
       }
     }
