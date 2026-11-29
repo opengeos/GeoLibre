@@ -1211,13 +1211,20 @@ export function lossReport(
   return { items, summary };
 }
 
+/** A visibility level GeoLens accepts on a published dataset or map. */
+export type GeoLensPublishVisibility = "private" | "internal" | "public";
+
 export interface GeoLensManifestOptions {
   mapName: string;
-  visibility: "private" | "internal" | "public";
+  /**
+   * Visibility for the datasets and the map. Omitted, GeoLens keeps the
+   * current level of what exists and creates new ones private.
+   */
+  visibility?: GeoLensPublishVisibility;
   /** Publication intent, from the server's `status_order`. */
   intent: string;
   dryRun: boolean;
-  /** Source per dataset key; a dry run may pass placeholders. */
+  /** Source per dataset key. */
   sources: Record<string, GeoLensManifestSource>;
   /** Only these layers go in the map (all published entries when omitted). */
   layerIds?: ReadonlySet<string>;
@@ -1259,7 +1266,7 @@ export function buildGeoLensManifest(
                 title: entry.name.slice(0, 500) || "Layer",
                 sources: [options.sources[entry.datasetKey]] as [GeoLensManifestSource],
                 publication: { intent: options.intent },
-                visibility: options.visibility,
+                ...(options.visibility ? { visibility: options.visibility } : {}),
               },
             ]
           : [],
@@ -1289,7 +1296,7 @@ export function buildGeoLensManifest(
               name,
               view: plan.view,
               ...(plan.basemapStyle ? { basemap_style: plan.basemapStyle } : {}),
-              visibility: options.visibility,
+              ...(options.visibility ? { visibility: options.visibility } : {}),
               loss_report: lossReport(plan, options.extraLosses),
               layers,
             },
@@ -1340,7 +1347,8 @@ export interface GeoLensPublishResult {
 
 export interface GeoLensPublishRunOptions {
   mapName: string;
-  visibility: "private" | "internal" | "public";
+  /** Omitted to keep the current level on the server (new items start private). */
+  visibility?: GeoLensPublishVisibility;
   intent: string;
   dryRun: boolean;
   clientVersion: string;
@@ -1530,8 +1538,9 @@ export class GeoLensPublishUnknownOutcomeError extends Error {
 
 /**
  * Publish a plan: upload each vector layer, apply the manifest, wait for the
- * ingest jobs and send the map again once its datasets exist. A dry run sends
- * the manifest with placeholder sources and uploads nothing.
+ * ingest jobs and send the map again once its datasets exist. A dry run uploads
+ * each changed layer for validation, sends the manifest with `upload:` sources,
+ * then cancels those uploads; nothing is claimed or published.
  *
  * Throws only when nothing reached the server's catalog (an upload-phase
  * cancel, a refused first apply). Once the manifest is accepted, a later
@@ -1581,15 +1590,10 @@ export async function runGeoLensPublish(
       continue;
     }
     if (entry.source?.kind !== "upload") continue;
-    if (options.dryRun) {
-      // Validated by the server like a real source, without staging a file.
-      sources[entry.datasetKey] = {
-        type: "vector",
-        uri: `${entry.datasetKey}.geojson`,
-        format: "geojson",
-      };
-      continue;
-    }
+    // A dry run uploads too: GeoLens reads a bare relative path as a local
+    // staging path, which only admins may use, while `upload:<job>` works for
+    // every caller. The dry run doesn't claim the upload, so it is cancelled
+    // once the server has answered.
     onProgress?.({ phase: "upload", done, total: uploads.length });
     const layer = options.layers.get(entry.layerId);
     try {
@@ -1602,7 +1606,9 @@ export async function runGeoLensPublish(
         );
       }
       const checksum = `sha256:${await sha256Hex(bytes)}`;
-      const fingerprint = [checksum, entry.name, options.visibility, options.intent].join("|");
+      const fingerprint = [checksum, entry.name, options.visibility ?? "", options.intent].join(
+        "|",
+      );
       fingerprints.set(entry.datasetKey, fingerprint);
       if (
         existingKeys.has(entry.datasetKey) &&
@@ -1635,9 +1641,7 @@ export async function runGeoLensPublish(
     }
     done++;
   }
-  if (uploads.length && !options.dryRun) {
-    onProgress?.({ phase: "upload", done, total: uploads.length });
-  }
+  if (uploads.length) onProgress?.({ phase: "upload", done, total: uploads.length });
 
   // A redacted layer whose upload failed must not fall back to the older copy.
   for (const failure of failed) {
@@ -1663,7 +1667,7 @@ export async function runGeoLensPublish(
       buildGeoLensManifest(plan, {
         ...base,
         dryRun: options.dryRun,
-        referenceKeys: options.dryRun ? undefined : existingKeys,
+        referenceKeys: existingKeys,
         extraLosses: failedLosses(),
       }),
       fetchImpl,
@@ -1688,6 +1692,12 @@ export async function runGeoLensPublish(
     // Refused: nothing claimed the staged uploads; let the server drop them now.
     for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
     throw error;
+  }
+  // A dry run claims nothing: drop the uploads it staged for validation. Best
+  // effort and not awaited (a cancel request has no timeout, and the server
+  // expires unclaimed uploads anyway), like the publish path's cleanup.
+  if (options.dryRun) {
+    for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
   }
   const datasets = [...first.datasets];
   for (const key of reused) {
