@@ -5569,7 +5569,8 @@
     "recording": "Recording",
     "recordingFailed": "Recording failed.",
     "recordingUnsupported": "Canvas recording is not supported in this browser.",
-    "loadingTiles": "Loading tiles…"
+    "loadingTiles": "Loading tiles…",
+    "recordingNeedsMap": "Recording needs the 2D map. Switch the rendering engine to record."
   },
   "mapillary": {
     "title": "Mapillary",
@@ -12549,6 +12550,9 @@
       "groupRegional": "Regional: draws when zoomed in",
       "groupUnsupported": "Not available in the browser",
       "regionalHint": "This dataset stores a long time series in every chunk, so it draws a region at a time: from zoom {{zoom}} in. Adding it zooms the map in if needed.",
+      "globeProjected": "The 3D globe cannot place this dataset's projected grid. Switch to a 2D map to add it as a layer; point time series still work here.",
+      "globeWrapped": "The 3D globe cannot draw this dataset's 0 to 360 degree longitudes. Switch to a 2D map to add it as a layer; point time series still work here.",
+      "globeRegional": "This dataset draws a region at a time, which the 3D globe cannot limit. Switch to a 2D map to add it as a layer; point time series still work here.",
       "docs": "Documentation",
       "zoom": "Zoom to extent",
       "validTime": "Valid {{time}}",

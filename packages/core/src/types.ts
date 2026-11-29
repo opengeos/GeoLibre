@@ -724,6 +724,17 @@ export interface LayerStyle {
   blendMode?: BlendMode;
 }
 
+/**
+ * `metadata` flag of a control-rendered `vector-tiles` record (an external
+ * native layer, painted on the 2D map by its plugin control) whose own
+ * `style` and `source.sourceLayer` describe that paint well enough for the
+ * globe to draw it as a plain vector tile layer. The Overture Maps plugin sets
+ * it: its control adds the PMTiles layers to MapLibre directly, which the
+ * globe's control facade only records, so without this the drape's 2D sync
+ * would see an ordering-only row and draw nothing.
+ */
+export const DRAPE_AS_VECTOR_TILES = "drapeAsVectorTiles";
+
 export const DEFAULT_LAYER_STYLE: LayerStyle = projectConstants.DEFAULT_LAYER_STYLE as LayerStyle;
 
 /**

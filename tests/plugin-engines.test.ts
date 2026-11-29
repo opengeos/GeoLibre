@@ -27,8 +27,12 @@ import { maplibreSatelliteEmbeddingsPlugin } from "../packages/plugins/src/plugi
 import { maplibreVantorPlugin } from "../packages/plugins/src/plugins/maplibre-vantor";
 import { maplibreEarthaccessPlugin } from "../packages/plugins/src/plugins/maplibre-earthaccess";
 import { maplibreUsgsDemPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-dem";
+import { maplibreUsgsLidarPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-lidar";
 import { maplibreUsgsNldiPlugin } from "../packages/plugins/src/plugins/maplibre-usgs-nldi";
+import { maplibreDynamicalPlugin } from "../packages/plugins/src/plugins/maplibre-dynamical";
+import { maplibreTimelapsePlugin } from "../packages/plugins/src/plugins/maplibre-timelapse";
 import { cartoLightPlugin } from "../packages/plugins/src/plugins/carto-light";
+import { maplibreOvertureMapsPlugin } from "../packages/plugins/src/plugins/maplibre-overture-maps";
 import {
   isExternalPluginManifest,
   isPluginEngineList,
@@ -166,6 +170,32 @@ describe("Tier 1 built-in plugin engine support audit", () => {
   // Composites are a MapLibre protocol and stay hidden off MapLibre.
   it("declares Cesium on the Sentinel-2 explorer", () => {
     assert.deepEqual(maplibreSentinel2ExplorerPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+  });
+
+  // Overture's control paints PMTiles layers the globe's control facade only
+  // records; its Layers-panel rows carry their style and source layer, so the
+  // globe drapes them (`drapeAsVectorTiles`). Not ArcGIS: nothing there draws
+  // a control-rendered vector tile row.
+  it("declares Cesium on Overture Maps", () => {
+    assert.deepEqual(maplibreOvertureMapsPlugin.engines, ["maplibre", "cesium", "mapbox"]);
+  });
+
+  // Dynamical's layers are store `zarr` records zarr-cesium draws on the globe,
+  // and its point marker is a GeoJSON overlay the control map records.
+  it("declares the globe on Dynamical", () => {
+    assert.deepEqual(maplibreDynamicalPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+  });
+
+  // USGS LiDAR's clouds are store `lidar` rows the globe decodes from their
+  // COPC/EPT URLs; its deck.gl overlay stays on the 2D engines.
+  it("declares the globe on USGS LiDAR", () => {
+    assert.deepEqual(maplibreUsgsLidarPlugin.engines, ["maplibre", "mapbox", "cesium"]);
+  });
+
+  // Timelapse animates native raster layers on a style map; on the globe and
+  // ArcGIS its store layer carries the active year's tile template instead.
+  it("declares every engine on Timelapse", () => {
+    assert.deepEqual(maplibreTimelapsePlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
   });
 
   it("defaults MapLibre-only plugins without explicit engines to maplibre", () => {

@@ -426,12 +426,8 @@ export class PluginManager {
     return () => this.beforeActivateListeners.delete(listener);
   }
 
-  activate(id: string, app: GeoLibreAppAPI): boolean | Promise<boolean> {
-    const plugin = this.plugins.get(id);
-    if (!plugin || !this.supportsEngine(id, app) || this.activating.has(id)) return false;
-    const pendingResult = this.activationResults.get(id);
-    if (pendingResult) return pendingResult;
-    if (this.active.has(id)) return true;
+  /** Run the {@link onBeforeActivate} listeners for `id`; a throwing one is logged, not fatal. */
+  private notifyBeforeActivate(id: string): void {
     for (const listener of this.beforeActivateListeners) {
       try {
         listener(id);
@@ -439,6 +435,15 @@ export class PluginManager {
         console.warn(`[GeoLibre] onBeforeActivate listener failed for "${id}"`, error);
       }
     }
+  }
+
+  activate(id: string, app: GeoLibreAppAPI): boolean | Promise<boolean> {
+    const plugin = this.plugins.get(id);
+    if (!plugin || !this.supportsEngine(id, app) || this.activating.has(id)) return false;
+    const pendingResult = this.activationResults.get(id);
+    if (pendingResult) return pendingResult;
+    if (this.active.has(id)) return true;
+    this.notifyBeforeActivate(id);
     const displaced = this.deactivateExclusiveSiblings(id, plugin, app);
     const restoreDisplaced = () => {
       for (const displacedId of displaced) this.activate(displacedId, app);
@@ -887,6 +892,10 @@ export class PluginManager {
       if (this.active.has(id)) continue;
       const plugin = this.plugins.get(id);
       if (!plugin || this.activating.has(id)) continue;
+      // As `activate` does: a plugin restored straight into an active state
+      // (a project opened on an engine whose map is ready at once, such as
+      // the globe) still needs its lazily loaded stylesheet.
+      this.notifyBeforeActivate(id);
       const generation = this.nextActivationGeneration(id);
       const scopedApp = scopeForRestore(id, true);
       this.activating.add(id);

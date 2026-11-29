@@ -26,7 +26,12 @@ can alternatively set `CESIUM_TOKEN` or `VITE_CESIUM_TOKEN` at build time. See
   rendering. Labels follow their anchor, offset, maximum width, and
   data-defined size, colour, opacity, and visibility; they are not rotated,
   not drawn along a line's path, and not thinned by collision. Points and
-  labels on the far side of the Earth are hidden.
+  labels on the far side of the Earth are hidden. Extrusion height, base
+  and colour expressions that read `["zoom"]` are evaluated at the camera's
+  fractional zoom and refresh when the camera stops moving, not on every
+  frame. A polygon whose coordinates carry Z keeps its vertex heights as the
+  floor, raised by the extrusion base, so stacked floors with Z values no
+  longer all start at their vertex heights.
 - XYZ, WMS, WMTS, COG, raster PMTiles, local MBTiles, image overlays, and other
   tile sources connected through GeoLibre's protocol bridge. COGs whose JPEG
   tiles omit their own tables (Maxar/Vantor open data) decode through
@@ -100,6 +105,51 @@ map and otherwise places the same markup through `project()` on every frame
 (the facade fires `render` from the scene's `postRender`). The facade also
 drops the `click` that ends a drag, as MapLibre's click tolerance does, so
 panning the globe does not trigger a click-driven control.
+
+Overture Maps runs on the globe through the vector tile drape. Its control
+adds the Overture PMTiles layers to the map itself, which the facade only
+records, but each visible source layer is also a Layers-panel row carrying the
+control's colour and size as its style, its tile layer as
+`source.sourceLayer`, and the `drapeAsVectorTiles` metadata flag. The drape
+(`drapeRecord` in `cesium-drape.ts`) drops that row's control-owned markers
+and draws it as a plain vector tile layer, so toggling, recolouring and
+resizing in the panel, and Layers-panel visibility and opacity, reach the
+globe. Style panel colour and size edits on these rows also apply on the globe,
+while on the 2D maps the Overture control's own colour and size controls set
+the paint. Draped content is flat, so the Style panel's 3D extrusion does not
+apply there, and the panel's "Inspect features on click" opens no popup on
+the globe (picking draped content is not implemented yet).
+
+Dynamical runs on the globe too: its weather layers go through
+`addZarrRasterLayer`, which on the globe adds a store `zarr` record with the
+Icechunk repository registered as the layer's store, so zarr-cesium draws it
+and the panel's sliders re-slice it through the record. zarr-cesium places
+EPSG:4326 and EPSG:3857 grids only, draws nothing for 0 to 360 degree
+longitudes, and has no minimum zoom, so on the globe the panel refuses to add
+a projected or rotated dataset (HRRR, RTMA, RRFS, HRDPS), a 0 to 360 one
+(WeatherNext), or a regional one (analyses and ensembles that draw a region at
+a time) and asks for a 2D map instead. A latitude/longitude grid is recognised
+by the CF units of its axes, not their names. Point time series read the
+repository directly, so they work for every dataset; the picked point is a
+GeoJSON circle the globe draws as an entity. A renderer swap restarts the
+panel, so a picked point does not carry over.
+
+USGS LiDAR searches and draws its footprints through the facade too. Its
+deck.gl overlay has nothing to draw into, so each cloud it loads is listed as
+a store `lidar` row. A row with a COPC, LAS or EPT URL is decoded and streamed
+by the globe as a point cloud of its own, and the control's own streaming is
+paused for it, resuming if the row goes while the cloud stays loaded. A row
+the globe cannot draw (no such URL) keeps the control's stream, though on the
+globe that stream's overlay has no map to draw on. A cloud the globe accepts
+but then fails to load does not fall back to the control's stream. The panel's
+opacity slider is forwarded to the drawn rows. The plugin leaves the
+projection alone on the globe, where Mercator would morph the scene into 2D.
+
+Timelapse has no native frame stack to add on the globe. Its one store layer
+carries the active year's tile template instead, so a year step is a store
+update the layer sync redraws as a new imagery layer (ArcGIS draws it the same
+way). Playback, the provider picker and the year badge work; recording needs
+the 2D map canvas, so Record is disabled there.
 
 ## Scene and camera
 
