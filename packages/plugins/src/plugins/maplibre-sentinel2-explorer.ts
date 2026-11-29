@@ -330,7 +330,11 @@ function onGlobe(): boolean {
 function gridData(map: MapLibreMap): FeatureCollection {
   if (!grid) return emptyCollection();
   if (!onGlobe()) {
-    globeGridHidden = false;
+    // Back on a 2D map after a zoomed-out globe: drop the globe's hint.
+    if (globeGridHidden) {
+      globeGridHidden = false;
+      refreshPanel?.();
+    }
     return grid as FeatureCollection;
   }
   const bounds = map.getBounds();
