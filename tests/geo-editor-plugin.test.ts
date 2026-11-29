@@ -259,6 +259,12 @@ describe("maplibreGeoEditorPlugin", () => {
   });
 });
 
+describe("geo-editor edit tools", () => {
+  it("offers Delete Ring for removing polygon holes (#3756)", () => {
+    assert.ok(getGeoEditorOptions(null).editModes?.includes("delete_ring"));
+  });
+});
+
 describe("geo-editor file tools", () => {
   it("shows the Open/Save buttons by default and drops them when switched off", () => {
     assert.deepEqual(getGeoEditorOptions(null).fileModes, ["open", "save"]);
