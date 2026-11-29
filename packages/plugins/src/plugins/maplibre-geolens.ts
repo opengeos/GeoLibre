@@ -2114,7 +2114,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         : labels.publishError(messageOf(error));
     } finally {
       setBusy(null);
-      // A project opened during the run keeps its published visibility, under its own name;
+      // A project opened during the run goes back to "Keep current", under its own name;
       // the store subscription left the controls alone while the run was busy.
       if (useAppStore.getState().projectLoadCount !== projectLoad) resetForProject(false);
     }
@@ -2140,7 +2140,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   let lastBasemap: unknown = null;
   let lastBasemapVisible: unknown = null;
   let lastProjectLoad = useAppStore.getState().projectLoadCount;
-  /** Defaults for a newly opened project: keep its visibility, under its own name. */
+  /** Defaults for a newly opened project: "Keep current" visibility, under its own name. */
   function resetForProject(clearMessages: boolean): void {
     visibilitySelect.value = "";
     nameInput.value = useAppStore.getState().projectName;
@@ -2162,7 +2162,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   };
   const unsubscribe = useAppStore.subscribe((store) => {
     if (store.projectLoadCount !== lastProjectLoad) {
-      // A newly opened project keeps its visibility, under its own name. During a
+      // A newly opened project goes back to "Keep current", under its own name. During a
       // run, the run's own cleanup does this when it ends.
       lastProjectLoad = store.projectLoadCount;
       if (busy === null) resetForProject(true);

@@ -502,6 +502,21 @@ describe("buildGeoLensManifest", () => {
     assert.ok(!("visibility" in manifest.maps![0]));
     assert.ok(!("public_fallback" in manifest));
   });
+
+  it("still sends a visibility the user picks", () => {
+    const plan = planGeoLensPublish(input());
+    const key = plan.entries.find((e) => e.layerId === "layer-1")!.datasetKey!;
+    const manifest = buildGeoLensManifest(plan, {
+      mapName: "My map",
+      visibility: "internal",
+      intent: "published",
+      dryRun: false,
+      clientVersion: "1.0.0",
+      sources: { [key]: { type: "vector", uri: "upload:job-1", format: "geojson" } },
+    });
+    assert.equal(manifest.datasets[0].visibility, "internal");
+    assert.equal(manifest.maps![0].visibility, "internal");
+  });
 });
 
 // A scripted GeoLens: answers by method + path from a table of handlers.

@@ -1695,7 +1695,7 @@ export async function runGeoLensPublish(
   }
   // A dry run claims nothing: drop the uploads it staged for validation.
   if (options.dryRun) {
-    for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
+    await Promise.all([...uploadJobs.values()].map((jobId) => cancelJob(client, jobId, fetchImpl)));
   }
   const datasets = [...first.datasets];
   for (const key of reused) {
