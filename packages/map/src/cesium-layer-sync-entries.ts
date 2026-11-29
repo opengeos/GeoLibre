@@ -16,7 +16,9 @@ import {
 import { bindDocumentOpacity } from "./cesium-document-opacity";
 import { DECK_VIZ_GLOBE_METADATA_KEY } from "./cesium-deck-viz";
 import { PointCloudStreamer } from "./cesium-point-cloud-stream";
-import { createCesiumLabeler, pickLabelPart } from "./cesium-labels";
+import { createCesiumLabeler, labelBaseColors, pickLabelPart } from "./cesium-labels";
+import { horizonDepthDistance } from "./cesium-horizon";
+import { GEOMAN_TEXT_PROPERTY, isTextMarkerFeature } from "./label-style";
 import { horizonDepthDistance } from "./cesium-horizon";
 import {
   buildPointCloudCollection,
@@ -634,11 +636,54 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     // when the layer has no labels, so an unlabelled boundary set pays nothing.
     const labelsEnabled = Boolean({ ...DEFAULT_LAYER_STYLE.labels, ...style.labels }.enabled);
     const labelEntity = labelsEnabled ? createCesiumLabeler(Cesium, viewer, layer) : null;
+    const features = layer.geojson?.features;
     const parts = new Map<number, Entity[]>();
+    let horizon: ReturnType<typeof horizonDepthDistance> | null = null;
     for (const entity of dataSource.entities.values) {
       const index = entityFeatureIndex(viewer, entity);
       if (Number.isInteger(index)) {
         this.featureRefs.set(entity, { layerId: layer.id, index });
+        const feature = features?.[index];
+        if (feature && isTextMarkerFeature(feature)) {
+          const props = feature.properties ?? {};
+          const rawText = props[GEOMAN_TEXT_PROPERTY] ?? props.text ?? "";
+          const text = typeof rawText === "string" ? rawText : String(rawText ?? "");
+          if (text.length > 0 && Cesium.LabelGraphics) {
+            const fillCss =
+              typeof props["text-color"] === "string" && props["text-color"].trim()
+                ? props["text-color"]
+                : (style.textColor ?? DEFAULT_LAYER_STYLE.textColor);
+            const haloCss = style.textHaloColor ?? DEFAULT_LAYER_STYLE.textHaloColor;
+            const textSize =
+              typeof style.textSize === "number" && Number.isFinite(style.textSize)
+                ? style.textSize
+                : DEFAULT_LAYER_STYLE.textSize;
+            const haloWidth =
+              typeof style.textHaloWidth === "number" && Number.isFinite(style.textHaloWidth)
+                ? style.textHaloWidth
+                : DEFAULT_LAYER_STYLE.textHaloWidth;
+            const fill = Cesium.Color.fromCssColorString(fillCss);
+            const outline = Cesium.Color.fromCssColorString(haloCss);
+            horizon ??= horizonDepthDistance(Cesium, viewer);
+            entity.label = new Cesium.LabelGraphics({
+              text,
+              font: `bold ${textSize}px sans-serif`,
+              fillColor: fill,
+              outlineColor: outline,
+              outlineWidth: haloWidth,
+              style:
+                haloWidth > 0
+                  ? (Cesium.LabelStyle?.FILL_AND_OUTLINE ?? 2)
+                  : (Cesium.LabelStyle?.FILL ?? 0),
+              horizontalOrigin: Cesium.HorizontalOrigin?.CENTER ?? 0,
+              verticalOrigin: Cesium.VerticalOrigin?.CENTER ?? 0,
+              heightReference: Cesium.HeightReference?.CLAMP_TO_GROUND ?? 1,
+              disableDepthTestDistance: horizon.property,
+            } as never);
+            labelBaseColors.set(entity, { fill, outline });
+          }
+          continue;
+        }
         if (!labelEntity) continue;
         const group = parts.get(index);
         if (group) group.push(entity);

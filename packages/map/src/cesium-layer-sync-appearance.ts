@@ -25,6 +25,7 @@ import {
 } from "./cesium-tileset-style";
 import { renderFillPatternCanvas } from "./fill-patterns";
 import { getLayerBounds } from "./geojson-loader";
+import { isTextMarkerFeature } from "./label-style";
 import { renderMarkerCanvas } from "./markers";
 import type { Cartesian2, Cartographic, Color, DistanceDisplayCondition } from "@cesium/core";
 import type {
@@ -370,6 +371,7 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
     const { Cesium, viewer } = this;
     const style = { ...DEFAULT_LAYER_STYLE, ...entry.layer.style };
     if (style.markerEnabled && entry.markerImages?.size) return;
+    const features = entry.layer.geojson?.features;
     const heightReference = (
       clampToGround
         ? (Cesium.HeightReference?.CLAMP_TO_GROUND ?? 1)
@@ -377,6 +379,13 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
     ) as number;
     for (const entity of dataSource.entities.values) {
       if (!entity.billboard || entity.point) continue;
+      const ref = this.featureRefs.get(entity);
+      const feature = ref && features ? features[ref.index] : undefined;
+      if (feature && isTextMarkerFeature(feature)) {
+        // Text markers render via `entity.label` (or a DOM marker when text is empty).
+        entity.billboard = undefined;
+        continue;
+      }
       const graphics = {
         pixelSize: style.circleRadius * 2,
         color: Cesium.Color.fromCssColorString(style.fillColor),
@@ -612,12 +621,16 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
   protected applyAppearance(entry: LayerEntry): void {
     const { handle, layer } = entry;
     if (!handle) return;
+    const visible = this.isLayerVisibleOnGlobe(layer);
     const moving = this.movingPointLayers.get(layer.id);
-    if (moving) moving.collection.show = layer.visible;
+    if (moving) moving.collection.show = visible;
     if (entry.kind === "imagery") {
       const imagery = handle as ImageryLayer;
-      imagery.show = layer.visible;
+      imagery.show = visible;
       imagery.alpha = this.effectiveOpacity(entry);
+      if ("splitDirection" in imagery || this.splitDirections.size > 0) {
+        imagery.splitDirection = this.cesiumSplitDirection(layer.id) as never;
+      }
       // The raster symbology (Style panel → brightness, contrast, saturation,
       // hue) maps onto ImageryLayer's own adjustments; applied on every sync
       // since the four assignments are cheaper than a change key.
@@ -627,29 +640,29 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
       imagery.saturation = colour.saturation;
       imagery.hue = colour.hue;
     } else if (entry.kind === "geojson") {
-      (handle as DataSource).show = layer.visible;
+      (handle as DataSource).show = visible;
       this.applyGeoJsonStyle(entry);
       this.applyGeoJsonFilter(entry);
     } else if (entry.kind === "czml" || entry.kind === "kml") {
-      (handle as DataSource).show = layer.visible;
+      (handle as DataSource).show = visible;
       if (entry.overlayContainer) {
-        entry.overlayContainer.style.display = layer.visible ? "" : "none";
+        entry.overlayContainer.style.display = visible ? "" : "none";
         entry.overlayContainer.style.opacity = String(this.effectiveOpacity(entry));
       }
     } else if (entry.kind === "video") {
-      (handle as DataSource).show = layer.visible;
+      (handle as DataSource).show = visible;
       const opacity = this.effectiveOpacity(entry);
       const polygonMat = entry.videoEntity?.polygon?.material as { color?: unknown } | undefined;
       if (polygonMat && "color" in polygonMat) {
         polygonMat.color = this.Cesium.Color.WHITE.withAlpha(opacity);
       }
       if (entry.videoElement) {
-        if (layer.visible) void Promise.resolve(entry.videoElement.play?.()).catch(() => {});
+        if (visible) void Promise.resolve(entry.videoElement.play?.()).catch(() => {});
         else entry.videoElement.pause?.();
       }
     } else if (entry.kind === "pointcloud") {
       const collection = handle as PointPrimitiveCollection;
-      collection.show = layer.visible;
+      collection.show = visible;
       const opacity = this.effectiveOpacity(entry);
       const key = String(opacity);
       if (entry.appliedAlpha !== key) {
@@ -658,11 +671,17 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
       }
       this.applyPointCloudGround(entry);
     } else if (entry.kind === "points") {
-      (handle as PointPrimitiveCollection).show = layer.visible;
+      (handle as PointPrimitiveCollection).show = visible;
       this.applyPointBatchStyle(entry);
       this.applyGeoJsonFilter(entry);
     } else {
-      (handle as Cesium3DTileset | I3SDataProvider).show = layer.visible;
+      (handle as Cesium3DTileset | I3SDataProvider).show = visible;
+      if (this.splitDirections.size > 0) {
+        const dir = this.cesiumSplitDirection(layer.id);
+        for (const tileset of this.entryTilesets(entry)) {
+          (tileset as { splitDirection?: number }).splitDirection = dir;
+        }
+      }
       if (isI3sLayer(layer)) applyI3sBuildingVisibility(handle as I3SDataProvider, layer);
       this.applyTilesetAltitude(entry);
       this.applyTilesetStyle(entry);

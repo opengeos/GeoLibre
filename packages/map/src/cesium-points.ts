@@ -11,6 +11,7 @@ import type {
 import type { Feature } from "geojson";
 import type { FeatureStyleResolver } from "./feature-style";
 import type { HorizonDepthDistance } from "./cesium-horizon";
+import { isTextMarkerFeature } from "./label-style";
 
 // Point layers on the globe beyond one entity per feature (issue #2282).
 //
@@ -131,6 +132,7 @@ export function planPointRendering(layer: GeoLibreLayer): PointRenderPlan {
     !cluster &&
     !style.markerEnabled &&
     !style.elevation3dEnabled &&
+    !features.some(isTextMarkerFeature) &&
     features.length > MAX_ENTITY_POINT_FEATURES;
   return {
     pointsOnly,

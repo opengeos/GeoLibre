@@ -206,6 +206,12 @@ export interface CesiumSceneHandle {
    * a plugin can seed from the current view without the camera maths.
    */
   readView(): MapViewState;
+  /** Apply a MapView directly to the Cesium camera without writing the store (for 60 fps follow). */
+  setCameraView?(view: MapViewState): void;
+  /** Assign per-layer Cesium split directions for Layer Swipe (`null` resets all to NONE). */
+  setLayerSplitDirections?(sides: ReadonlyMap<string, "left" | "right" | "none"> | null): void;
+  /** Transiently hide/show a store layer on the globe without mutating store visibility. */
+  setLayerSuppressed?(layerId: string, suppressed: boolean): void;
 }
 
 export interface CesiumEngineOptions {
@@ -1523,6 +1529,14 @@ export class CesiumEngine implements MapEngine {
       registerMovingPointLayer: (layerId, collection, descriptions) =>
         this.layerSync.registerMovingPointLayer(layerId, collection, descriptions),
       readView: () => this.readView(),
+      setCameraView: (view) => {
+        if (viewer.isDestroyed()) return;
+        applyMapViewToCamera(this.Cesium, viewer, view);
+        viewer.scene.requestRender();
+      },
+      setLayerSplitDirections: (sides) => this.layerSync.setLayerSplitDirections(sides),
+      setLayerSuppressed: (layerId, suppressed) =>
+        this.layerSync.setLayerSuppressed(layerId, suppressed),
     };
   }
 

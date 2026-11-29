@@ -121,7 +121,19 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
   }
 
   protected reorderImagery(): void {
+    // Raster basemap layers added by the Basemaps plugin stack just above the
+    // base imagery and below all regular user data layers, matching MapLibre's
+    // beforeId placement.
+    const basemapLayers: GeoLibreLayer[] = [];
+    const dataLayers: GeoLibreLayer[] = [];
     for (const layer of this.currentLayers) {
+      if (layer.metadata?.sourceKind === "maplibre-basemap-control") {
+        basemapLayers.push(layer);
+      } else {
+        dataLayers.push(layer);
+      }
+    }
+    for (const layer of [...basemapLayers, ...dataLayers]) {
       const entry = this.entries.get(layer.id);
       if (entry?.kind === "imagery" && entry.handle) {
         this.viewer.imageryLayers.raiseToTop(entry.handle as ImageryLayer);

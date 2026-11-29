@@ -293,6 +293,34 @@ export function shadowOverlayGraphics(
   return graphics;
 }
 
+/** Parse a pixel CSS dimension like `"24px"` or a bare number, else 0. */
+function parsePx(value: unknown): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (typeof value === "string") {
+    const n = Number.parseFloat(value);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
+/** Per-graphic hit tolerance in degrees when `degreesPerPixel` is known. */
+function graphicTolerance(
+  symbol: Record<string, unknown>,
+  baseTolerance: number,
+  degreesPerPixel?: number,
+): number {
+  if (!(degreesPerPixel && degreesPerPixel > 0)) return baseTolerance;
+  if (symbol.type === "simple-marker") {
+    const radiusPx = parsePx(symbol.size) / 2;
+    return Math.max(baseTolerance, radiusPx * degreesPerPixel);
+  }
+  if (symbol.type === "simple-line") {
+    const halfWidthPx = parsePx(symbol.width) / 2;
+    return Math.max(baseTolerance, halfWidthPx * degreesPerPixel);
+  }
+  return baseTolerance;
+}
+
 /**
  * The overlay graphics a click at `lngLat` lands on for one style layer,
  * topmost first, in the engine's identify shape.
@@ -302,13 +330,99 @@ export function pickOverlayGraphics(
   lngLat: [number, number],
   layerId: string,
   tolerance: number,
+  degreesPerPixel?: number,
 ): IdentifiedFeature[] {
   const hits: IdentifiedFeature[] = [];
   const seen = new Set<string>();
   for (let index = graphics.length - 1; index >= 0; index--) {
     const graphic = graphics[index];
     if (graphic.layerId !== layerId || seen.has(graphic.featureId)) continue;
-    if (!geometryContainsPoint(graphic.geometry, lngLat, tolerance)) continue;
+    const hitTolerance = graphicTolerance(graphic.symbol, tolerance, degreesPerPixel);
+    if (!geometryContainsPoint(graphic.geometry, lngLat, hitTolerance)) continue;
+    seen.add(graphic.featureId);
+    hits.push({
+      layerId,
+      featureId: graphic.featureId,
+      properties: graphic.properties,
+      geometry: graphic.featureGeometry,
+    });
+  }
+  return hits;
+}
+
+/** Collect every coordinate pair `[lng, lat]` in a GeoJSON geometry. */
+function visitGeometryPositions(geometry: Geometry, visit: (pos: Position) => boolean): boolean {
+  switch (geometry.type) {
+    case "Point":
+      return visit(geometry.coordinates);
+    case "MultiPoint":
+    case "LineString":
+      return geometry.coordinates.some(visit);
+    case "MultiLineString":
+    case "Polygon":
+      return geometry.coordinates.some((ring) => ring.some(visit));
+    case "MultiPolygon":
+      return geometry.coordinates.some((poly) => poly.some((ring) => ring.some(visit)));
+    case "GeometryCollection":
+      return geometry.geometries.some((child) => visitGeometryPositions(child, visit));
+    default:
+      return false;
+  }
+}
+
+/**
+ * Overlay graphics whose projected geometry intersects a screen-space box
+ * `[minX, maxX] x [minY, maxY]` (or whose polygon contains the box center),
+ * topmost first.
+ */
+export function pickOverlayGraphicsInScreenBox(
+  graphics: readonly OverlayGraphic[],
+  project: (lngLat: [number, number]) => { x: number; y: number },
+  box: { minX: number; minY: number; maxX: number; maxY: number },
+  centerLngLat: [number, number] | null,
+  layerId: string,
+): IdentifiedFeature[] {
+  const hits: IdentifiedFeature[] = [];
+  const seen = new Set<string>();
+  const { minX, minY, maxX, maxY } = box;
+  for (let index = graphics.length - 1; index >= 0; index--) {
+    const graphic = graphics[index];
+    if (graphic.layerId !== layerId || seen.has(graphic.featureId)) continue;
+    const pad =
+      graphic.symbol.type === "simple-marker"
+        ? parsePx(graphic.symbol.size) / 2
+        : graphic.symbol.type === "simple-line"
+          ? parsePx(graphic.symbol.width) / 2
+          : 0;
+    let minGx = Number.POSITIVE_INFINITY;
+    let minGy = Number.POSITIVE_INFINITY;
+    let maxGx = Number.NEGATIVE_INFINITY;
+    let maxGy = Number.NEGATIVE_INFINITY;
+    const anyInside = visitGeometryPositions(graphic.geometry, (pos) => {
+      const p = project([pos[0], pos[1]]);
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x <= -1e5 || p.y <= -1e5) {
+        return false;
+      }
+      if (p.x < minGx) minGx = p.x;
+      if (p.y < minGy) minGy = p.y;
+      if (p.x > maxGx) maxGx = p.x;
+      if (p.y > maxGy) maxGy = p.y;
+      return p.x >= minX - pad && p.x <= maxX + pad && p.y >= minY - pad && p.y <= maxY + pad;
+    });
+    const bboxOverlaps =
+      Number.isFinite(minGx) &&
+      maxGx + pad >= minX &&
+      minGx - pad <= maxX &&
+      maxGy + pad >= minY &&
+      minGy - pad <= maxY;
+    const matched =
+      anyInside ||
+      (bboxOverlaps &&
+        (graphic.geometry.type === "LineString" ||
+          graphic.geometry.type === "MultiLineString" ||
+          (centerLngLat !== null && geometryContainsPoint(graphic.geometry, centerLngLat, 0)))) ||
+      (centerLngLat !== null && geometryContainsPoint(graphic.geometry, centerLngLat, 0));
+    if (!matched) continue;
     seen.add(graphic.featureId);
     hits.push({
       layerId,

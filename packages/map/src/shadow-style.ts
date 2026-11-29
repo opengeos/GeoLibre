@@ -1,3 +1,5 @@
+import { createStyleLayerEvaluator, type StyleGeometryKind } from "@geolibre/core";
+import type { Feature, Geometry } from "geojson";
 import type {
   AddLayerObject,
   CustomLayerInterface,
@@ -51,6 +53,17 @@ export interface ShadowStyleMethods {
   getFilter: (layerId: string) => FilterSpecification | undefined;
   getStyle: () => StyleSpecification;
   isStyleLoaded: () => boolean;
+  querySourceFeatures: (
+    sourceId: string,
+    params?: { sourceLayer?: string; filter?: FilterSpecification },
+  ) => Array<{
+    type: "Feature";
+    id: string | number | undefined;
+    properties: Record<string, unknown>;
+    geometry: Geometry;
+    source: string;
+    state: Record<string, never>;
+  }>;
 }
 
 /**
@@ -260,6 +273,62 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
         layers,
       }),
     isStyleLoaded: () => true,
+    querySourceFeatures: (sourceId, params) => {
+      const spec = sources.get(sourceId);
+      if (!spec || spec.type !== "geojson") return [];
+      const raw = spec.data as { type?: string; features?: Feature[] } | undefined;
+      if (!raw || typeof raw !== "object") return [];
+      const list: Feature[] =
+        raw.type === "FeatureCollection"
+          ? (raw.features ?? []).filter(Boolean)
+          : raw.type === "Feature"
+            ? [raw as Feature]
+            : typeof raw.type === "string"
+              ? [{ type: "Feature", properties: {}, geometry: raw as Geometry }]
+              : [];
+      const evaluator = params?.filter
+        ? createStyleLayerEvaluator({
+            id: "__query__",
+            type: "fill",
+            source: sourceId,
+            filter: params.filter,
+          } as never)
+        : null;
+      const results: Array<{
+        type: "Feature";
+        id: string | number | undefined;
+        properties: Record<string, unknown>;
+        geometry: Geometry;
+        source: string;
+        state: Record<string, never>;
+      }> = [];
+      for (const feature of list) {
+        if (!feature.geometry) continue;
+        if (evaluator) {
+          const kind: StyleGeometryKind | null =
+            feature.geometry.type === "Point" || feature.geometry.type === "MultiPoint"
+              ? "Point"
+              : feature.geometry.type === "LineString" ||
+                  feature.geometry.type === "MultiLineString"
+                ? "LineString"
+                : feature.geometry.type === "Polygon" || feature.geometry.type === "MultiPolygon"
+                  ? "Polygon"
+                  : null;
+          if (!kind) continue;
+          if (!evaluator.passes(0, { id: feature.id, properties: feature.properties, kind }))
+            continue;
+        }
+        results.push({
+          type: "Feature",
+          id: feature.id,
+          properties: (feature.properties ?? {}) as Record<string, unknown>,
+          geometry: feature.geometry,
+          source: sourceId,
+          state: {},
+        });
+      }
+      return results;
+    },
     peek: () => ({ sources: Object.fromEntries(sources), layers }),
   };
 }
@@ -283,6 +352,7 @@ export function controlLayerMirrors<L extends { id: string; metadata: Record<str
   sourceId: string | undefined,
 ): L[] {
   return layers.filter((layer) => {
+    if (layer.metadata.renderViaControlOverlay === true) return false;
     const { nativeLayerIds, sourceIds } = layer.metadata as {
       nativeLayerIds?: unknown;
       sourceIds?: unknown;

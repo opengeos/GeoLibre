@@ -6,7 +6,12 @@ import {
   type LayerEventDispatch,
   type PointerSource,
 } from "./control-layer-events";
-import { pickOverlayGraphics, shadowOverlayGraphics, type OverlayGraphic } from "./shadow-overlay";
+import {
+  pickOverlayGraphics,
+  pickOverlayGraphicsInScreenBox,
+  shadowOverlayGraphics,
+  type OverlayGraphic,
+} from "./shadow-overlay";
 import { groundHeightAt, pickGlobeHit } from "./cesium-camera";
 import {
   applyHorizonVisibility,
@@ -47,6 +52,7 @@ export function mirrorSignature(
       metadata.nativeLayerIds ?? null,
       metadata.sourceId ?? null,
       metadata.sourceIds ?? null,
+      metadata.renderViaControlOverlay ?? null,
     ]),
   );
 }
@@ -140,21 +146,56 @@ class CesiumMapFacade extends maplibregl.Evented {
       manualPointer: true,
       facade: this as unknown as maplibregl.Evented & Record<string, unknown>,
       pick: (lngLat, layerId, sourceId) => host.pickControlLayer(lngLat, layerId, sourceId),
+      pickBox: (box, layerId, sourceId) => host.pickControlLayerBox(box, layerId, sourceId),
       layerSource: (layerId) => {
         const layer = getLayer(layerId);
         return layer && "source" in layer && typeof layer.source === "string"
           ? layer.source
           : undefined;
       },
-      layerIds: () => shadow.getLayersOrder(),
+      // Top-to-bottom order matches MapLibre's queryRenderedFeatures contract.
+      layerIds: () => [...shadow.getLayersOrder()].reverse(),
       unproject: (point) => this.pickLngLat(point),
     });
+    let lastZoom = this.getZoom();
+    let lastBearing = this.getBearing();
+    let lastPitch = this.getPitch();
+    let lastHeading = viewer.camera?.heading;
+    let lastCameraPitch = viewer.camera?.pitch;
+    const emitCameraChannels = () => {
+      const zoom = this.getZoom();
+      const bearing = this.getBearing();
+      const pitch = this.getPitch();
+      const heading = viewer.camera?.heading;
+      const cameraPitch = viewer.camera?.pitch;
+      if (zoom !== lastZoom) {
+        lastZoom = zoom;
+        if (this.listens("zoom")) this.fire("zoom");
+      }
+      if (bearing !== lastBearing || heading !== lastHeading) {
+        lastBearing = bearing;
+        lastHeading = heading;
+        if (this.listens("rotate")) this.fire("rotate");
+      }
+      if (pitch !== lastPitch || cameraPitch !== lastCameraPitch) {
+        lastPitch = pitch;
+        lastCameraPitch = cameraPitch;
+        if (this.listens("pitch")) this.fire("pitch");
+      }
+    };
     for (const [event, name] of [
       [viewer.camera.moveStart, "movestart"],
       [viewer.camera.changed, "move"],
       [viewer.camera.moveEnd, "moveend"],
     ] as const) {
-      if (event) this.cleanups.push(event.addEventListener(() => this.fire(name)));
+      if (event) {
+        this.cleanups.push(
+          event.addEventListener(() => {
+            this.fire(name);
+            if (name === "move" || name === "moveend") emitCameraChannels();
+          }),
+        );
+      }
     }
     // MapLibre fires `render` every frame; the camera's `changed` above only
     // fires past a movement threshold, so an element pinned to the map (a
@@ -287,6 +328,68 @@ class CesiumMapFacade extends maplibregl.Evented {
     if (!this.viewer.isDestroyed?.()) this.viewer.scene?.requestRender?.();
   }
 
+  resize() {
+    if (!this.viewer.isDestroyed?.()) {
+      this.viewer.resize?.();
+      this.viewer.scene?.requestRender?.();
+    }
+    return this;
+  }
+
+  resetNorth() {
+    return this.jumpTo({ bearing: 0 });
+  }
+
+  setCenter(center: maplibregl.LngLatLike) {
+    return this.jumpTo({ center });
+  }
+
+  setZoom(zoom: number) {
+    return this.jumpTo({ zoom });
+  }
+
+  setBearing(bearing: number) {
+    return this.jumpTo({ bearing });
+  }
+
+  setPitch(pitch: number) {
+    return this.jumpTo({ pitch });
+  }
+
+  setProjection(projection: string | { type?: string; name?: string }) {
+    const scene = this.scene();
+    if (!scene) return this;
+    const raw =
+      typeof projection === "string" ? projection : (projection?.type ?? projection?.name ?? "");
+    const normalized = raw.toLowerCase();
+    if (normalized === "mercator") {
+      scene.morphTo2D?.(0);
+    } else if (normalized === "globe") {
+      scene.morphTo3D?.(0);
+    }
+    scene.requestRender?.();
+    return this;
+  }
+
+  setTerrain(terrain: { exaggeration?: number } | null | undefined) {
+    const state = useAppStore.getState();
+    const enabled = Boolean(terrain);
+    state.setTerrainEnabled(enabled);
+    if (
+      enabled &&
+      terrain &&
+      typeof terrain.exaggeration === "number" &&
+      Number.isFinite(terrain.exaggeration)
+    ) {
+      state.setTerrainExaggeration(terrain.exaggeration);
+    }
+    return this;
+  }
+
+  async loadImage(_url: string): Promise<{ data: null }> {
+    return { data: null };
+  }
+
   fitBounds(bounds: maplibregl.LngLatBoundsLike) {
     const b = maplibregl.LngLatBounds.convert(bounds);
     this.host.fitBounds([b.getWest(), b.getSouth(), b.getEast(), b.getNorth()]);
@@ -368,6 +471,19 @@ class CesiumMapFacade extends maplibregl.Evented {
     if (!C || !scene) return new maplibregl.Point(OFF_SCREEN_PX, OFF_SCREEN_PX);
     const height = groundHeightAt(C, this.viewer, lng, lat);
     const world = C.Cartesian3.fromDegrees(lng, lat, height);
+    // Past the horizon in 3D, worldToWindowCoordinates still lands on the disc.
+    if (
+      C.SceneMode &&
+      scene.mode === C.SceneMode.SCENE3D &&
+      this.viewer.camera?.positionWC &&
+      typeof C.Cartesian3?.subtract === "function" &&
+      typeof C.Cartesian3?.dot === "function"
+    ) {
+      const toEye = C.Cartesian3.subtract(this.viewer.camera.positionWC, world, new C.Cartesian3());
+      if (C.Cartesian3.dot(world, toEye) < 0) {
+        return new maplibregl.Point(OFF_SCREEN_PX, OFF_SCREEN_PX);
+      }
+    }
     const point = C.SceneTransforms.worldToWindowCoordinates(scene, world);
     return point && Number.isFinite(point.x) && Number.isFinite(point.y)
       ? new maplibregl.Point(point.x, point.y)
@@ -480,24 +596,41 @@ export function restoreCompatibilityMouseEvents(canvas: HTMLCanvasElement): () =
   let pressed: number | null = null;
   const mirror = (type: string, event: PointerEvent) => {
     const target = event.target instanceof view.Node ? event.target : canvas;
-    target.dispatchEvent(
-      new view.MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-        view,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        screenX: event.screenX,
-        screenY: event.screenY,
-        button: event.button,
-        buttons: event.buttons,
-        ctrlKey: event.ctrlKey,
-        shiftKey: event.shiftKey,
-        altKey: event.altKey,
-        metaKey: event.metaKey,
-      }),
-    );
+    const button = type === "mousemove" && (event.buttons & 1) !== 0 ? 0 : event.button;
+    const which =
+      (event.buttons & 1) !== 0
+        ? 1
+        : (event.buttons & 4) !== 0
+          ? 2
+          : (event.buttons & 2) !== 0
+            ? 3
+            : event.button >= 0
+              ? event.button + 1
+              : 0;
+    const synthetic = new view.MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      screenX: event.screenX,
+      screenY: event.screenY,
+      button,
+      buttons: event.buttons,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey,
+    });
+    if (which > 0 && synthetic.which !== which) {
+      try {
+        Object.defineProperty(synthetic, "which", { value: which, configurable: true });
+      } catch {
+        // Non-configurable in some exotic DOM shims.
+      }
+    }
+    target.dispatchEvent(synthetic);
   };
   const onDown = (event: PointerEvent) => {
     if (event.pointerType !== "mouse" || event.target !== canvas || !event.defaultPrevented) return;
@@ -692,15 +825,52 @@ export class CesiumControlHost {
       return mirrors.flatMap((layer) =>
         this.hooks.identify(lngLat, layer.id).map((hit) => ({ ...hit, layerId: layer.id })),
       );
-    return pickOverlayGraphics(this.overlayGraphics, lngLat, layerId, this.tolerance(lngLat));
+    const dpp = this.degreesPerPixel(lngLat);
+    return pickOverlayGraphics(
+      this.overlayGraphics,
+      lngLat,
+      layerId,
+      HIT_TOLERANCE_PX * dpp,
+      dpp,
+    );
+  }
+
+  /**
+   * Features a control's style layer has inside a screen-space box, for
+   * `queryRenderedFeatures([[x1, y1], [x2, y2]])`.
+   */
+  pickControlLayerBox(
+    box: [{ x: number; y: number }, { x: number; y: number }],
+    layerId: string,
+    sourceId: string | undefined,
+  ): IdentifiedFeature[] {
+    const minX = Math.min(box[0].x, box[1].x);
+    const maxX = Math.max(box[0].x, box[1].x);
+    const minY = Math.min(box[0].y, box[1].y);
+    const maxY = Math.max(box[0].y, box[1].y);
+    const centerLngLat = this.facade.pickLngLat({ x: (minX + maxX) / 2, y: (minY + maxY) / 2 });
+    const mirrors = this.mirrorsOf(layerId, sourceId);
+    if (mirrors.length) {
+      if (!centerLngLat) return [];
+      return mirrors.flatMap((layer) =>
+        this.hooks.identify(centerLngLat, layer.id).map((hit) => ({ ...hit, layerId: layer.id })),
+      );
+    }
+    return pickOverlayGraphicsInScreenBox(
+      this.overlayGraphics,
+      (ll) => this.facade.project(ll),
+      { minX, minY, maxX, maxY },
+      centerLngLat,
+      layerId,
+    );
   }
 
   private mirrorsOf(layerId: string, sourceId: string | undefined) {
     return controlLayerMirrors(useAppStore.getState().layers, layerId, sourceId);
   }
 
-  /** {@link HIT_TOLERANCE_PX} in degrees of longitude at `lngLat`. */
-  private tolerance(lngLat: [number, number]): number {
+  /** Degrees of longitude per CSS pixel at `lngLat`. */
+  private degreesPerPixel(lngLat: [number, number]): number {
     const at = this.facade.project(lngLat);
     // Probe both sides: next to the limb one of them is off the globe, and a
     // zero tolerance would leave points and lines there unclickable.
@@ -709,7 +879,7 @@ export class CesiumControlHost {
       if (!beside) continue;
       const span = Math.abs(beside[0] - lngLat[0]);
       // Across the antimeridian the short way round is 360 minus the gap.
-      if (Number.isFinite(span)) return Math.min(span, 360 - span);
+      if (Number.isFinite(span)) return Math.min(span, 360 - span) / Math.abs(dx);
     }
     return 0;
   }
@@ -738,7 +908,10 @@ export class CesiumControlHost {
       (layerId, sourceId) => this.mirrorsOf(layerId, sourceId).length > 0,
     );
     this.overlayGraphics = graphics;
-    if (!graphics.length && !this.overlay) return;
+    if (!graphics.length && !this.overlay) {
+      if (this.facade.listens("idle")) this.facade.fire("idle");
+      return;
+    }
     if (!this.overlay) {
       this.overlay = new C.CustomDataSource("geolibre-plugin-overlays");
       void this.viewer.dataSources.add(this.overlay);
@@ -746,6 +919,7 @@ export class CesiumControlHost {
     this.anchored = drawCesiumOverlayGraphics(C, this.overlay, graphics);
     this.updateHorizon();
     this.viewer.scene?.requestRender?.();
+    if (this.facade.listens("idle")) this.facade.fire("idle");
   }
 
   /** Re-run the overlay's horizon pass (see `applyHorizonVisibility`). */

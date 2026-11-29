@@ -12,6 +12,11 @@ import type { Cartesian2 } from "@cesium/core";
 import type { CesiumWidget } from "@cesium/engine";
 import type { CesiumEngine } from "./cesium-engine";
 import { createHoverTooltipElement, createIdentifyPopupElement } from "./feature-popup";
+import {
+  isPixelIdentifyLayer,
+  pixelIdentifyProperties,
+  timeSliderBridge,
+} from "./identify-sources";
 
 /** Globe input uses the same popup field, expression and sanitization path as 2D. */
 export function installCesiumInteractions(
@@ -29,6 +34,7 @@ export function installCesiumInteractions(
   let hover: HTMLElement | null = null;
   // Layer the hover tooltip shows, so hiding it clears the tooltip too.
   let hoverLayerId: string | null = null;
+  let pixelAbort: AbortController | null = null;
   let pending: Cartesian2 | null = null;
   // Where the cursor last rested over the canvas. Outlives `pending`, which a
   // camera move clears, so the readout can be restored once the move settles.
@@ -56,6 +62,8 @@ export function installCesiumInteractions(
     hoverLayerId = null;
   };
   const clearPopup = () => {
+    pixelAbort?.abort();
+    pixelAbort = null;
     popupResizeObserver?.disconnect();
     popupResizeObserver = null;
     popup?.remove();
@@ -225,8 +233,56 @@ export function installCesiumInteractions(
       }
       if (target !== IDENTIFY_ALL_LAYERS_ID) break;
     }
-    if (content.childElementCount) popup = place(content, event.position, false, widest);
-    else state.selectFeature(null);
+    if (content.childElementCount) {
+      popup = place(content, event.position, false, widest);
+    } else {
+      state.selectFeature(null);
+      const pointer = engine.readPointerAtScreen(event.position);
+      const identifyPixelAt = timeSliderBridge()?.identifyPixelAt;
+      if (pointer && identifyPixelAt) {
+        const candidates =
+          target === IDENTIFY_ALL_LAYERS_ID
+            ? [...state.layers]
+                .reverse()
+                .filter(
+                  (l) =>
+                    effectiveLayerRenderState(l, state.layerGroups).visible &&
+                    isPopupClickEnabled(l.popup) &&
+                    identifyAllIncludes(l.id, state.identifyLayerIds) &&
+                    isPixelIdentifyLayer(l),
+                )
+            : state.layers.filter(
+                (l) =>
+                  l.id === target &&
+                  isPopupClickEnabled(l.popup) &&
+                  isPixelIdentifyLayer(l),
+              );
+        const pixelLayer = candidates[0];
+        if (pixelLayer) {
+          pixelAbort?.abort();
+          const controller = new AbortController();
+          pixelAbort = controller;
+          const pos = { x: event.position.x, y: event.position.y } as Cartesian2;
+          const maxWidth = resolvePopupMaxWidth(pixelLayer.popup);
+          popupLayerIds.push(pixelLayer.id);
+          void identifyPixelAt(pixelLayer.id, pointer.coordinates, { signal: controller.signal })
+            .then((result) => {
+              if (controller.signal.aborted) return;
+              pixelAbort = null;
+              if (!result) return;
+              clearPopup();
+              popupLayerIds.push(pixelLayer.id);
+              popup = place(
+                createIdentifyPopupElement(pixelLayer.name, pixelIdentifyProperties(result)),
+                pos,
+                false,
+                maxWidth,
+              );
+            })
+            .catch(() => {});
+        }
+      }
+    }
   }, C.ScreenSpaceEventType.LEFT_CLICK);
   // Highlight only: CesiumCanvas owns the zoom-to-selection fit, including
   // suppressing it when an Identify restore reselects a feature.

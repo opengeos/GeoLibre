@@ -530,6 +530,58 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
   }
 
   /**
+   * Assign per-layer Cesium split directions for Layer Swipe (`left` / `right` / `none`).
+   * Passing `null` clears all split assignments and resets every layer to `SplitDirection.NONE`.
+   */
+  setLayerSplitDirections(sides: ReadonlyMap<string, "left" | "right" | "none"> | null): void {
+    this.splitDirections.clear();
+    if (sides) {
+      for (const [id, side] of sides) {
+        if (side !== "none") this.splitDirections.set(id, side);
+      }
+    }
+    const none = this.Cesium.SplitDirection?.NONE ?? 0;
+    for (const entry of this.entries.values()) {
+      if (!entry.handle) continue;
+      if (entry.kind === "imagery") {
+        (entry.handle as ImageryLayer).splitDirection = this.cesiumSplitDirection(
+          entry.layer.id,
+        ) as never;
+      } else if (entry.kind === "3dtiles") {
+        const dir = this.cesiumSplitDirection(entry.layer.id);
+        const provider = entry.handle as Partial<I3SDataProvider>;
+        const tilesets = Array.isArray(provider.layers)
+          ? (provider.layers
+              .map((l) => (l as { tileset?: Cesium3DTileset }).tileset)
+              .filter(Boolean) as Cesium3DTileset[])
+          : [entry.handle as Cesium3DTileset];
+        for (const tileset of tilesets) {
+          (tileset as { splitDirection?: number }).splitDirection = dir;
+        }
+      }
+    }
+    if (this.drapeLayer) {
+      const dir = this.drapeTopId ? this.cesiumSplitDirection(this.drapeTopId) : none;
+      this.drapeLayer.splitDirection = dir as never;
+    }
+    this.viewer.scene?.requestRender?.();
+  }
+
+  /**
+   * Transiently suppress (hide) a store layer on the globe without modifying
+   * `layer.visible` in the project store (used by GeoEditor while editing).
+   */
+  setLayerSuppressed(layerId: string, suppressed: boolean): void {
+    if (suppressed) this.suppressedLayers.add(layerId);
+    else this.suppressedLayers.delete(layerId);
+    const entry = this.entries.get(layerId);
+    if (entry?.handle) {
+      this.applyAppearance(entry);
+      this.viewer.scene?.requestRender?.();
+    }
+  }
+
+  /**
    * Revert all temporary story opacities applied by {@link setStoryLayerOpacity}
    * back to the stored layer opacity.
    */
