@@ -650,7 +650,7 @@ function stubWrites(responses: Array<{ ok?: boolean; status?: number; body?: unk
     calls.push({
       url,
       method: init?.method,
-      body: init?.body === undefined ? undefined : JSON.parse(init.body),
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : init?.body,
       headers: init?.headers,
     });
     const scripted = responses[index++] ?? {};
