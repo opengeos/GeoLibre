@@ -501,6 +501,20 @@ describe("maplibre-gl-raster", () => {
   });
 });
 
+describe("maplibre-gl-geo-editor", () => {
+  // The package imports MapLibre and its CSS at load, so this reads the published text.
+  it("still registers the delete_ring edit mode GeoLibre enables", () => {
+    assert.ok(
+      /case\s*"delete_ring"/.test(readPublishedText("maplibre-gl-geo-editor")),
+      contractMessage(
+        "maplibre-gl-geo-editor",
+        "`maplibre-gl-geo-editor` — edit mode names",
+        "the published bundle no longer handles the `delete_ring` edit mode",
+      ),
+    );
+  });
+});
+
 describe("@geoman-io/maplibre-geoman-free", () => {
   const section =
     "`@geoman-io/maplibre-geoman-free` (`packages/plugins/package.json`) — change-mode and shape-marker internals";

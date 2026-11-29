@@ -147,6 +147,7 @@ const GEO_EDITOR_OPTIONS = {
     "union",
     "difference",
     "simplify",
+    "delete_ring",
     "lasso",
   ],
   fileModes: ["open", "save"],

@@ -106,6 +106,10 @@ GeoLibre registers 72 built-in plugins.
 | **Components** | Controls (Search, Legend, Measure, …) | `components` | The component panels; each is toggled from the Controls menu rather than as one plugin. See [Components](map-controls.md#component-tools). |
 <!-- plugin-reference:end -->
 
+### GeoEditor Delete Ring
+
+To remove a hole from a polygon, pick **Delete Ring** in the GeoEditor toolbar and click inside the hole (or on its edge). The tool stays active so several holes can be removed in a row, works on polygons and multipolygons, and each removal can be undone. Clicking the polygon's filled area does nothing.
+
 ### GeoEditor snapping, COGO and trace
 
 **Snapping tolerance.** **Settings → Geo editor → Snapping tolerance (px)** sets how close, in screen pixels, the pointer must be to a vertex or a segment before it snaps (default 18). A vertex in range always wins over a segment. The value is saved with the project and applies immediately to the GeoEditor's drawing tools and to COGO and trace picking.
