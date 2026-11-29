@@ -405,6 +405,8 @@ function ensureOverlays(map: MapLibreMap): void {
       // Polygons are coarse already (z0 of the archive); skip re-simplifying.
       tolerance: 0,
     });
+    // The new source holds the cells in view now; forget what the old one held.
+    globeGridKey = "";
   }
   const visibility = state.showGrid ? "visible" : "none";
   if (!map.getLayer(GRID_FILL_LAYER_ID)) {
