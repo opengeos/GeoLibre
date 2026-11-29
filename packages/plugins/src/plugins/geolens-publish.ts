@@ -1224,7 +1224,7 @@ export interface GeoLensManifestOptions {
   /** Publication intent, from the server's `status_order`. */
   intent: string;
   dryRun: boolean;
-  /** Source per dataset key; a dry run may pass placeholders. */
+  /** Source per dataset key. */
   sources: Record<string, GeoLensManifestSource>;
   /** Only these layers go in the map (all published entries when omitted). */
   layerIds?: ReadonlySet<string>;
@@ -1538,8 +1538,9 @@ export class GeoLensPublishUnknownOutcomeError extends Error {
 
 /**
  * Publish a plan: upload each vector layer, apply the manifest, wait for the
- * ingest jobs and send the map again once its datasets exist. A dry run sends
- * the manifest with placeholder sources and uploads nothing.
+ * ingest jobs and send the map again once its datasets exist. A dry run uploads
+ * each changed layer for validation, sends the manifest with `upload:` sources,
+ * then cancels those uploads; nothing is claimed or published.
  *
  * Throws only when nothing reached the server's catalog (an upload-phase
  * cancel, a refused first apply). Once the manifest is accepted, a later
@@ -1610,7 +1611,6 @@ export async function runGeoLensPublish(
       );
       fingerprints.set(entry.datasetKey, fingerprint);
       if (
-        !options.dryRun &&
         existingKeys.has(entry.datasetKey) &&
         publishedFingerprints.get(cacheKey(entry.datasetKey)) === fingerprint
       ) {

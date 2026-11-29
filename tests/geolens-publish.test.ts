@@ -1049,6 +1049,50 @@ describe("review fixes", () => {
     assert.equal(second.datasets[0].action, "skip");
   });
 
+  it("dry-runs an unchanged layer by reference without uploading it again", async () => {
+    const state: GeoLensProjectState = {
+      serverUrl: SERVER,
+      mapKey: "geolibre-map-x",
+      layerKeys: { "layer-1": "geolibre-x" },
+    };
+    const plan = planGeoLensPublish(input({ state }));
+    let uploads = 0;
+    let lastManifest: {
+      dry_run: boolean;
+      datasets: unknown[];
+      maps?: { layers: { dataset_key?: string }[] }[];
+    } | null = null;
+    const { fetchImpl } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: `job-${++uploads}` }),
+      "POST /api/ingest/manifest/apply": (body) => {
+        lastManifest = body as typeof lastManifest;
+        return {
+          accepted: true,
+          results: lastManifest!.datasets.length
+            ? [{ dataset_key: "geolibre-x", action: "skip", job_id: "job-old", message: "" }]
+            : [],
+          maps: [{ map_key: "geolibre-map-x", action: "update", map_id: "m", messages: [] }],
+        };
+      },
+      "POST /api/jobs/job-1/cancel": () => ({}),
+    });
+    await runGeoLensPublish(
+      { baseUrl: SERVER, apiKey: "k" },
+      plan,
+      runOptions(fetchImpl, [layer()]),
+    );
+    assert.equal(uploads, 1);
+    const dry = await runGeoLensPublish({ baseUrl: SERVER, apiKey: "k" }, plan, {
+      ...runOptions(fetchImpl, [layer()]),
+      dryRun: true,
+    });
+    assert.equal(uploads, 1);
+    assert.equal(lastManifest!.dry_run, true);
+    assert.equal(lastManifest!.datasets.length, 0);
+    assert.equal(lastManifest!.maps![0].layers[0].dataset_key, "geolibre-x");
+    assert.equal(dry.datasets[0].action, "skip");
+  });
+
   it("keeps the key of a layer that has no features loaded this time", async () => {
     const state: GeoLensProjectState = {
       serverUrl: SERVER,
