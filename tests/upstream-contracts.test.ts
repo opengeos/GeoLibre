@@ -505,7 +505,7 @@ describe("maplibre-gl-geo-editor", () => {
   // The package imports MapLibre and its CSS at load, so this reads the published text.
   it("still registers the delete_ring edit mode GeoLibre enables", () => {
     assert.ok(
-      readPublishedText("maplibre-gl-geo-editor").includes('case "delete_ring"'),
+      /case\s*"delete_ring"/.test(readPublishedText("maplibre-gl-geo-editor")),
       contractMessage(
         "maplibre-gl-geo-editor",
         "`maplibre-gl-geo-editor` — edit mode names",
