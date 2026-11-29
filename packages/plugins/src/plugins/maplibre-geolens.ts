@@ -1735,13 +1735,10 @@ declare const __GEOLIBRE_VERSION__: string | undefined;
 
 /** The host app version sent as the manifest's client version. */
 function clientVersion(): string {
-  try {
-    return typeof __GEOLIBRE_VERSION__ === "string" && __GEOLIBRE_VERSION__
-      ? __GEOLIBRE_VERSION__
-      : "dev";
-  } catch {
-    return "dev";
-  }
+  // `typeof` doesn't throw for an identifier the build didn't define.
+  return typeof __GEOLIBRE_VERSION__ === "string" && __GEOLIBRE_VERSION__
+    ? __GEOLIBRE_VERSION__
+    : "dev";
 }
 
 interface PublishSection {
@@ -1754,8 +1751,8 @@ interface PublishSection {
   ) => void;
   /** Repaint the open plan (an edit save changed what it reports). */
   refresh: () => void;
-  /** The server the section publishes to, or null. */
-  baseUrl: () => string | null;
+  /** The connection the section publishes with, or null. */
+  client: () => GeoLensClientOptions | null;
   dispose: () => void;
 }
 
@@ -2194,7 +2191,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       if (open) renderPlan();
     },
     refresh: scheduleRender,
-    baseUrl: () => client?.baseUrl ?? null,
+    client: () => client,
     dispose: () => {
       unsubscribe();
       if (renderTimer) clearTimeout(renderTimer);
@@ -2790,8 +2787,14 @@ function buildPanel(
     const attempt = ++connectAttempt;
     // Until this attempt's capabilities arrive, Publish must not target the
     // server the panel was connected to before. Reconnecting to the same
-    // server leaves a publish in progress alone.
-    if (publish.baseUrl() !== baseUrl) publish.setConnection(null, null);
+    // server with the same key leaves a publish in progress alone.
+    const publishing = publish.client();
+    if (
+      publishing?.baseUrl !== baseUrl ||
+      publishing?.apiKey !== (apiKeyInput.value.trim() || undefined)
+    ) {
+      publish.setConnection(null, null);
+    }
     state.client = { baseUrl, apiKey: apiKeyInput.value.trim() || undefined };
     // Drop the outgoing server's catalog before the new one is queried. Those
     // cards belong to a server this panel is no longer pointed at: their Add

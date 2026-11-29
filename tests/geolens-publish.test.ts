@@ -1620,3 +1620,17 @@ describe("review fixes, round 6", () => {
     assert.equal(result.map?.action, "create");
   });
 });
+
+describe("review fixes, round 8", () => {
+  it("fails fast on a job status the client doesn't know", async () => {
+    const { fetchJobStatus } = await import("../packages/plugins/src/plugins/geolens-api");
+    const answer =
+      (body: unknown): GeoLensFetch =>
+      async () => ({ ok: true, status: 200, json: async () => body });
+    const unknown = await fetchJobStatus({ baseUrl: SERVER }, "j", answer({ status: "canceled" }));
+    assert.equal(unknown.status, "failed");
+    assert.match(unknown.errorMessage ?? "", /canceled/);
+    const missing = await fetchJobStatus({ baseUrl: SERVER }, "j", answer({}));
+    assert.equal(missing.status, "running");
+  });
+});

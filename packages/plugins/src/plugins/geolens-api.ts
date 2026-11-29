@@ -1666,14 +1666,21 @@ export async function fetchJobStatus(
     signal,
   )) as Record<string, unknown> | null;
   const status = str(body?.status);
+  const known = ["pending", "running", "complete", "failed", "cancelled", "fanned_out"];
+  // No status yet reads as still running; a status this client doesn't know
+  // (a new server state) fails fast with its name rather than being polled
+  // until the deadline.
+  const unknown = status !== null && !known.includes(status);
   return {
-    status: (["pending", "running", "complete", "failed", "cancelled", "fanned_out"].includes(
-      status ?? "",
-    )
-      ? status
-      : "running") as GeoLensJobStatus["status"],
+    status: (status === null
+      ? "running"
+      : unknown
+        ? "failed"
+        : status) as GeoLensJobStatus["status"],
     datasetId: str(body?.dataset_id),
-    errorMessage: str(body?.error_message),
+    errorMessage: unknown
+      ? `the server reported an unknown job status "${status}"`
+      : str(body?.error_message),
   };
 }
 

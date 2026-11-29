@@ -230,11 +230,11 @@ function geometryKindOf(type: string | undefined): GeometryKind | null {
   }
 }
 
-/** Feature counts per geometry family; a GeometryCollection counts its parts. */
 // Plans rerun while the publish section is open; store objects are replaced,
 // not mutated, so per-object caches stay valid until the object changes.
 const countsCache = new WeakMap<FeatureCollection, Record<GeometryKind, number>>();
 
+/** Feature counts per geometry family; a GeometryCollection counts its parts. */
 function geometryCounts(collection: FeatureCollection): Record<GeometryKind, number> {
   const cached = countsCache.get(collection);
   if (cached) return cached;
