@@ -426,7 +426,7 @@ export const BUILT_IN_PLUGIN_METADATA = [
     id: SENTINEL2_EXPLORER_PLUGIN_ID,
     name: "Sentinel-2 Explorer",
     version: "0.1.0",
-    engines: ["maplibre", "mapbox"],
+    engines: ["maplibre", "mapbox", "cesium"],
     hooks: [],
     category: "web-services",
     categoryOrder: 30,

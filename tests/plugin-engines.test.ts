@@ -20,6 +20,7 @@ import {
   maplibreSourceCoopPlugin,
 } from "../packages/plugins/src/plugins/maplibre-source-coop";
 import { osmBasemapPlugin } from "../packages/plugins/src/plugins/osm-basemap";
+import { maplibreSentinel2ExplorerPlugin } from "../packages/plugins/src/plugins/maplibre-sentinel2-explorer";
 import { maplibreFieldsOfTheWorldPlugin } from "../packages/plugins/src/plugins/maplibre-fields-of-the-world";
 import { maplibreOpenAerialMapPlugin } from "../packages/plugins/src/plugins/maplibre-openaerialmap";
 import { maplibreSatelliteEmbeddingsPlugin } from "../packages/plugins/src/plugins/maplibre-satellite-embeddings";
@@ -162,6 +163,13 @@ describe("Tier 1 built-in plugin engine support audit", () => {
   // its hover popup goes through `createMapPopup`.
   it("declares every engine on USGS NLDI", () => {
     assert.deepEqual(maplibreUsgsNldiPlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
+  });
+
+  // The explorer's grid and outlines are GeoJSON overlays the globe's control
+  // map draws (only the cells in view), and its scenes are COG store layers.
+  // Composites are a MapLibre protocol and stay hidden off MapLibre.
+  it("declares Cesium on the Sentinel-2 explorer", () => {
+    assert.deepEqual(maplibreSentinel2ExplorerPlugin.engines, ["maplibre", "mapbox", "cesium"]);
   });
 
   // Overture's control paints PMTiles layers the globe's control facade only

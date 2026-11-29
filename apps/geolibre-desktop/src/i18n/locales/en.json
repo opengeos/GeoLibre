@@ -12305,6 +12305,7 @@
       "to": "To",
       "colorBy": "Color tiles by",
       "showGrid": "Show the tile grid",
+      "globeZoomIn": "Zoom in to draw the tile grid on the globe.",
       "timeSlider": "Time slider",
       "timeSliderTitle": "Step through the selected tile's scenes in time order, one layer at a time",
       "timeSliderEmpty": "No scenes of this tile match the filters.",
