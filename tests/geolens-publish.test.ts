@@ -487,6 +487,21 @@ describe("buildGeoLensManifest", () => {
     assert.deepEqual(kinds, ["basemap", "external_layer"]);
     assert.equal(map.loss_report!.summary.external_layer, 1);
   });
+
+  it("leaves visibility out when none is chosen, so GeoLens keeps the current level", () => {
+    const plan = planGeoLensPublish(input());
+    const key = plan.entries.find((e) => e.layerId === "layer-1")!.datasetKey!;
+    const manifest = buildGeoLensManifest(plan, {
+      mapName: "My map",
+      intent: "published",
+      dryRun: false,
+      clientVersion: "1.0.0",
+      sources: { [key]: { type: "vector", uri: "upload:job-1", format: "geojson" } },
+    });
+    assert.ok(!("visibility" in manifest.datasets[0]));
+    assert.ok(!("visibility" in manifest.maps![0]));
+    assert.ok(!("public_fallback" in manifest));
+  });
 });
 
 // A scripted GeoLens: answers by method + path from a table of handlers.
@@ -637,13 +652,21 @@ describe("runGeoLensPublish", () => {
     assert.equal(result.state.layerKeys["layer-1"], "geolibre-x");
   });
 
-  it("dry-runs without uploading and keeps the saved state", async () => {
+  it("dry-runs against a staged upload, then cancels it and keeps the saved state", async () => {
+    // A bare relative uri is a local staging path, which GeoLens allows only
+    // admins, so the dry run validates an `upload:` source like a real publish.
     const plan = planGeoLensPublish(input());
     const { fetchImpl, calls } = fakeServer({
+      "POST /api/ingest/upload": () => ({ job_id: "job-dry" }),
+      "POST /api/jobs/job-dry/cancel": () => ({}),
       "POST /api/ingest/manifest/apply": (body) => {
-        const manifest = body as { dry_run: boolean; datasets: { sources: { uri: string }[] }[] };
+        const manifest = body as {
+          dry_run: boolean;
+          datasets: { sources: { uri: string; checksum?: string }[] }[];
+        };
         assert.equal(manifest.dry_run, true);
-        assert.match(manifest.datasets[0].sources[0].uri, /\.geojson$/);
+        assert.equal(manifest.datasets[0].sources[0].uri, "upload:job-dry");
+        assert.match(manifest.datasets[0].sources[0].checksum ?? "", /^sha256:[0-9a-f]{64}$/);
         return { accepted: true, dry_run: true, results: [], maps: [] };
       },
     });
@@ -656,7 +679,11 @@ describe("runGeoLensPublish", () => {
       fetchImpl,
       layers: new Map([["layer-1", layer()]]),
     });
-    assert.ok(!calls.some((c) => c.path === "/api/ingest/upload"));
+    const applyAt = calls.findIndex((c) => c.path === "/api/ingest/manifest/apply");
+    const uploadAt = calls.findIndex((c) => c.path === "/api/ingest/upload");
+    const cancelAt = calls.findIndex((c) => c.path === "/api/jobs/job-dry/cancel");
+    assert.ok(uploadAt >= 0 && uploadAt < applyAt, "uploads before the dry run");
+    assert.ok(cancelAt > applyAt, "cancels the staged upload after the dry run");
     assert.deepEqual(result.state, { serverUrl: SERVER, mapKey: null, layerKeys: {} });
   });
 

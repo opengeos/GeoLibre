@@ -90,6 +90,7 @@ import {
   type GeoLensPublishPlan,
   type GeoLensPublishResult,
   type GeoLensPublishStatus,
+  type GeoLensPublishVisibility,
 } from "./geolens-publish";
 
 /**
@@ -210,6 +211,7 @@ export interface GeoLensLabels {
   publishNoPermission: string;
   publishMapName: string;
   publishVisibility: string;
+  publishVisibilityKeep: string;
   publishVisibilityPrivate: string;
   publishVisibilityInternal: string;
   publishVisibilityPublic: string;
@@ -354,6 +356,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishNoPermission: "This API key's account isn't allowed to upload datasets.",
   publishMapName: "Map name",
   publishVisibility: "Visibility",
+  publishVisibilityKeep: "Keep current (new items start private)",
   publishVisibilityPrivate: "Private (only you)",
   publishVisibilityInternal: "Internal (signed-in users)",
   publishVisibilityPublic: "Public (anyone)",
@@ -365,7 +368,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishStatusExternal: "external",
   publishBasemap: (detail) => `Basemap: ${detail}`,
   publishDryRun: "Dry run",
-  publishDryRunTitle: "Ask the server what publishing would do, without uploading anything",
+  publishDryRunTitle: "Ask the server what publishing would do, without changing anything",
   publishRun: "Publish",
   publishRunTitle: "Upload the publishable layers and save the map on the GeoLens server",
   publishCancel: "Cancel",
@@ -373,7 +376,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishApplying: "Sending the map to GeoLens…",
   publishProcessing: (done, total) => `GeoLens is processing datasets (${done} of ${total} done)…`,
   publishSavingMap: "Saving the map…",
-  publishDryRunDone: "Dry run complete. Nothing was uploaded or changed.",
+  publishDryRunDone: "Dry run complete. Nothing was published or changed.",
   publishDone: "Published.",
   publishDonePartly: "The map was saved, but not everything was published; see below.",
   publishMapFailed: "The datasets were published, but the map wasn't saved.",
@@ -1793,7 +1796,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     "select",
     `${CSS.input}display:block;margin-top:3px;`,
   ) as HTMLSelectElement;
+  // "Keep current" sends no visibility, so GeoLens keeps the level of what
+  // was published before (and creates new datasets and maps private) instead
+  // of a republish quietly moving everything back to private.
   for (const [value, text] of [
+    ["", labels.publishVisibilityKeep],
     ["private", labels.publishVisibilityPrivate],
     ["internal", labels.publishVisibilityInternal],
     ["public", labels.publishVisibilityPublic],
@@ -1802,7 +1809,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     option.value = value;
     visibilitySelect.append(option);
   }
-  visibilitySelect.value = "private";
+  visibilitySelect.value = "";
   visibilityLabel.append(visibilitySelect);
 
   const layersHeading = el("div", CSS.editsHeading, "");
@@ -2011,7 +2018,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     try {
       const result = await runGeoLensPublish(runClient, plan, {
         mapName: nameInput.value.trim() || store.projectName,
-        visibility: visibilitySelect.value as "private" | "internal" | "public",
+        visibility: (visibilitySelect.value || undefined) as GeoLensPublishVisibility | undefined,
         intent: publicationIntent(
           capabilities?.statusOrder ?? [],
           capabilities?.requireMetadataForPublish ?? false,
@@ -2107,7 +2114,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         : labels.publishError(messageOf(error));
     } finally {
       setBusy(null);
-      // A project opened during the run starts private, under its own name;
+      // A project opened during the run keeps its published visibility, under its own name;
       // the store subscription left the controls alone while the run was busy.
       if (useAppStore.getState().projectLoadCount !== projectLoad) resetForProject(false);
     }
@@ -2133,9 +2140,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   let lastBasemap: unknown = null;
   let lastBasemapVisible: unknown = null;
   let lastProjectLoad = useAppStore.getState().projectLoadCount;
-  /** Defaults for a newly opened project: private, under its own name. */
+  /** Defaults for a newly opened project: keep its visibility, under its own name. */
   function resetForProject(clearMessages: boolean): void {
-    visibilitySelect.value = "private";
+    visibilitySelect.value = "";
     nameInput.value = useAppStore.getState().projectName;
     if (clearMessages) {
       results.replaceChildren();
@@ -2155,7 +2162,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   };
   const unsubscribe = useAppStore.subscribe((store) => {
     if (store.projectLoadCount !== lastProjectLoad) {
-      // A newly opened project starts private, under its own name. During a
+      // A newly opened project keeps its visibility, under its own name. During a
       // run, the run's own cleanup does this when it ends.
       lastProjectLoad = store.projectLoadCount;
       if (busy === null) resetForProject(true);
