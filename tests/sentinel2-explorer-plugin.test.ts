@@ -13,7 +13,7 @@ describe("Sentinel-2 explorer on the Cesium globe", () => {
     globalThis.fetch = realFetch;
   });
 
-  it("draws its overlays on the control map and re-picks cells as the view moves", () => {
+  it("draws its overlays on the control map and binds the view-change re-pick", () => {
     const sources = new Map<string, unknown>();
     const layers = new Set<string>();
     const bound = new Map<string, unknown>();
@@ -47,6 +47,7 @@ describe("Sentinel-2 explorer on the Cesium globe", () => {
     assert.ok(layers.has("geolibre-s2x-grid-fill"));
     assert.ok(bound.has("click:geolibre-s2x-grid-fill"), "a tile click selects it");
     assert.ok(bound.has("moveend"), "the globe re-picks its cells after a move");
+    assert.ok(bound.has("resize"), "and after the canvas resizes");
     maplibreSentinel2ExplorerPlugin.deactivate?.(app);
     assert.equal(bound.size, 0, "deactivate unbinds from the map it bound to");
     assert.equal(sources.size, 0, "deactivate removes the overlays");

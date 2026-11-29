@@ -655,14 +655,17 @@ function attachMap(map: MapLibreMap): () => void {
   map.on("click", GRID_FILL_LAYER_ID, onClick);
   map.on("mouseenter", GRID_FILL_LAYER_ID, onEnter);
   map.on("mouseleave", GRID_FILL_LAYER_ID, onLeave);
-  // The globe draws only the cells in view; re-pick them as the view moves.
+  // The globe draws only the cells in view; re-pick them as the view moves
+  // or the canvas resizes.
   const onMove = () => {
     if (onGlobe()) pushGrid(map);
   };
   map.on("styledata", onStyle);
   map.on("moveend", onMove);
+  map.on("resize", onMove);
   return () => {
     map.off("moveend", onMove);
+    map.off("resize", onMove);
     map.off("click", GRID_FILL_LAYER_ID, onClick);
     map.off("mouseenter", GRID_FILL_LAYER_ID, onEnter);
     map.off("mouseleave", GRID_FILL_LAYER_ID, onLeave);
