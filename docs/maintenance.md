@@ -599,6 +599,17 @@ only for a restore out of sight. The compiler checks all of it;
 `tests/splatting-restore.test.ts` drives a fake with that API. After a bump,
 load a splat, save and reopen the project, and check it comes back in place.
 
+### `maplibre-gl-geo-editor` — edit mode names
+
+`GEO_EDITOR_OPTIONS.editModes` in
+`packages/plugins/src/plugins/maplibre-geo-editor.ts` lists the toolbar's edit
+tools by the package's mode names, including `delete_ring` (Delete Ring, #3756,
+added in 0.12.0). The control skips a name it does not know, so a bump that
+renames or drops a mode just loses that button with no error.
+`tests/upstream-contracts.test.ts` checks the published bundle for
+`delete_ring`. If it fails, find the mode's new name in the package's
+`EditMode` type and update the list.
+
 ### `@geoman-io/maplibre-geoman-free` (`packages/plugins/package.json`) — change-mode and shape-marker internals
 
 Geoman's change mode removes a vertex on right-click, but only for LineString,
