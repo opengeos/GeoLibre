@@ -1693,9 +1693,11 @@ export async function runGeoLensPublish(
     for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
     throw error;
   }
-  // A dry run claims nothing: drop the uploads it staged for validation.
+  // A dry run claims nothing: drop the uploads it staged for validation. Best
+  // effort and not awaited (a cancel request has no timeout, and the server
+  // expires unclaimed uploads anyway), like the publish path's cleanup.
   if (options.dryRun) {
-    await Promise.all([...uploadJobs.values()].map((jobId) => cancelJob(client, jobId, fetchImpl)));
+    for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
   }
   const datasets = [...first.datasets];
   for (const key of reused) {
