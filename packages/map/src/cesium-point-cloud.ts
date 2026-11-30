@@ -1206,8 +1206,7 @@ function decodeView(view: LasPointView, project: LasProjector, wkt?: string): De
             count === view.pointCount ? classifications : classifications.subarray(0, count),
         }
       : {}),
-    sourceOffsets:
-      count === view.pointCount ? sourceOffsets : sourceOffsets.subarray(0, count),
+    sourceOffsets: count === view.pointCount ? sourceOffsets : sourceOffsets.subarray(0, count),
     ...(wkt ? { wkt } : {}),
     ...(project.verticalScale !== undefined ? { verticalScale: project.verticalScale } : {}),
     count,

@@ -103,8 +103,7 @@ function isValidGeoJson(value: unknown): boolean {
   const record = value as { type?: unknown; features?: unknown };
   if (record.type === "FeatureCollection") {
     return (
-      Array.isArray(record.features) &&
-      record.features.every((item) => isValidGeoJsonFeature(item))
+      Array.isArray(record.features) && record.features.every((item) => isValidGeoJsonFeature(item))
     );
   }
   if (record.type === "Feature") return isValidGeoJsonFeature(value);

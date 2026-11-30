@@ -477,11 +477,7 @@ type BoxDrawOutcome = "added" | "empty" | "antimeridian";
  * interval strictly contains an odd multiple of 180 deg so wide 2D drags such
  * as -100 to +100 remain valid.
  */
-function crossesAntimeridian(
-  startLng: number,
-  endLng: number,
-  wrappedLongitudes = false,
-): boolean {
+function crossesAntimeridian(startLng: number, endLng: number, wrappedLongitudes = false): boolean {
   if (!Number.isFinite(startLng) || !Number.isFinite(endLng)) return false;
   if (wrappedLongitudes && Math.abs(endLng - startLng) > 180) return true;
   const minLng = Math.min(startLng, endLng);

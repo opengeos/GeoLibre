@@ -529,7 +529,10 @@ describe("Cesium SamGeo plugin (#3749)", () => {
   it("allows wide -100 to +100 box drags on 2D while still rejecting 170 to 190 on 2D", () => {
     const canvas2d = dom.document.createElement("canvas");
     const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
-    const sources = new Map<string, { data: FeatureCollection; setData: (d: FeatureCollection) => void }>();
+    const sources = new Map<
+      string,
+      { data: FeatureCollection; setData: (d: FeatureCollection) => void }
+    >();
     const layers = new Set<string>();
     const toggle = () => {
       let enabled = true;
