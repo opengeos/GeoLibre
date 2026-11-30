@@ -154,9 +154,7 @@ class _BrokerHttpClient(httpx.Client):
         start = time.perf_counter()
 
         if not isinstance(request.stream, SyncByteStream):
-            raise RuntimeError(
-                "Attempted to send an async request with a sync Client instance."
-            )
+            raise RuntimeError("Attempted to send an async request with a sync Client instance.")
 
         with request_context(request=request):
             response = transport.handle_request(request)
@@ -620,9 +618,7 @@ def _connection_nominated_headers(header_values: list[str]) -> set[str]:
     return nominated
 
 
-async def _read_bounded_request_body(
-    request: Request, max_bytes: int
-) -> tuple[bytes | None, bool]:
+async def _read_bounded_request_body(request: Request, max_bytes: int) -> tuple[bytes | None, bool]:
     """Stream-read a POST body up to *max_bytes*, returning ``(bytes, too_large)``."""
     raw_len = request.headers.get("content-length")
     if raw_len is not None:

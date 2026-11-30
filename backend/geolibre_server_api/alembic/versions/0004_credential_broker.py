@@ -69,9 +69,7 @@ def upgrade() -> None:
         existing_indexes: set[str] = set()
     else:
         existing_indexes = {
-            idx["name"]
-            for idx in inspector.get_indexes("broker_credentials")
-            if idx.get("name")
+            idx["name"] for idx in inspector.get_indexes("broker_credentials") if idx.get("name")
         }
 
     if "ix_broker_credentials_owner_id" not in existing_indexes:
