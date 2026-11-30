@@ -840,7 +840,8 @@ transformation for that code (within 2 m; 15 m for the NAD27 mean). Re-check
 any entry you add the same way. S-JTSK (EPSG:4156, 5514) spans Czechia and
 Slovakia, which have different 1 m operations, and a proj4 definition holds one
 shift: it uses Czechia's EPSG:5239, which is within 3 m of Slovakia's EPSG:4836
-across Slovakia (the test checks Kosice).
+at the Slovak points checked (Bratislava, Zilina, Kosice, Humenne; the test
+asserts Kosice).
 
 One definition is replaced whole, not only shifted: EPSG:31300 (Belge Lambert
 72) uses Lambert Conic Conformal (2SP Belgium), which proj4 lacks and the tables

@@ -92,8 +92,8 @@ const SHIFTS: DatumShift[] = [
     // EPSG:5239 (S-JTSK to WGS 84 (5), 1 m, Czechia), written in the position
     // vector convention +towgs84 expects (its coordinate-frame rotations negated).
     // The datum also covers Slovakia, where it stays within 3 m of Slovakia's own
-    // EPSG:4836. The Czechoslovakia-wide EPSG:15965 (589,76,480) is 4 to 17 m
-    // from each country's own operation (about 10 m in Prague, 17 m in Cheb).
+    // EPSG:4836. The Czechoslovakia-wide EPSG:15965 (589,76,480) is 3 to 15 m
+    // from the national operation at the points checked (10 m in Prague, 15 m in Cheb).
     towgs84: "572.213,85.334,461.94,4.9732,1.529,5.2484,3.5378",
   },
   {
