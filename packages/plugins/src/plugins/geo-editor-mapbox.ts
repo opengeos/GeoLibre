@@ -6,7 +6,10 @@ import {
   type LngLatTuple,
 } from "@geoman-io/maplibre-geoman-free";
 import type { Feature, GeoJSON, Geometry } from "geojson";
-import type { GeoEditorPopup, GeoEditorPopupOptions } from "maplibre-gl-geo-editor";
+import type {
+  GeoEditorPopup,
+  GeoEditorPopupOptions,
+} from "maplibre-gl-geo-editor";
 import type * as mapboxgl from "mapbox-gl";
 
 /** The mapbox-gl namespace, as `app.getMapboxGl()` hands it out. */
@@ -22,7 +25,10 @@ export type MapboxGlLike = Pick<MapboxGl, "Marker" | "Popup" | "LngLatBounds">;
  * The mapbox-gl map members the swapped adapter methods touch, narrowed from
  * `mapboxgl.Map` for the same reason.
  */
-export type MapboxGeomanMap = Pick<mapboxgl.Map, "hasImage" | "addImage" | "getSource">;
+export type MapboxGeomanMap = Pick<
+  mapboxgl.Map,
+  "hasImage" | "addImage" | "getSource"
+>;
 
 /**
  * One entry of the diff Geoman hands its source wrapper: MapLibre's
@@ -33,7 +39,9 @@ export interface GeomanSourceDiff {
   removeAll?: boolean;
   remove?: Iterable<string | number>;
   add?: Map<string | number, Feature> | Iterable<Feature>;
-  update?: Map<string | number, GeomanFeatureDiff> | Iterable<GeomanFeatureDiff>;
+  update?:
+    | Map<string | number, GeomanFeatureDiff>
+    | Iterable<GeomanFeatureDiff>;
 }
 
 /** MapLibre's `GeoJSONFeatureDiff`: what changed on one existing feature. */
@@ -76,18 +84,31 @@ export interface GeomanFeatureDiff {
  * @param gl - The mapbox-gl namespace (`app.getMapboxGl()`).
  * @param map - The mapbox-gl map Geoman was built on (`app.getMapboxMap()`).
  */
-export function adaptGeomanToMapbox(geoman: Geoman, gl: MapboxGlLike, map: MapboxGeomanMap): void {
+export function adaptGeomanToMapbox(
+  geoman: Geoman,
+  gl: MapboxGlLike,
+  map: MapboxGeomanMap
+): void {
   const adapter = geoman.mapAdapter;
   const addSource = adapter.addSource.bind(adapter);
   adapter.addSource = (sourceId, geoJson) => {
     // Geoman keeps the wrapper this returns (`features.sources[name]`) and
     // routes every later `setData` / `updateData` through it.
     const wrapper = addSource(sourceId, geoJson);
-    mirrorGeomanSource(wrapper, geoJson, () => map.getSource(sourceId) as MapboxGeoJSONSource);
+    mirrorGeomanSource(
+      wrapper,
+      geoJson,
+      () => map.getSource(sourceId) as GeomanSetDataSource
+    );
     return wrapper;
   };
   adapter.createDomMarker = (options, lngLat) =>
-    new MapboxDomMarker(gl, adapter.getMapInstance() as unknown as mapboxgl.Map, options, lngLat);
+    new MapboxDomMarker(
+      gl,
+      adapter.getMapInstance() as unknown as mapboxgl.Map,
+      options,
+      lngLat
+    );
   adapter.coordBoundsToScreenBounds = (bounds) => {
     const box = new gl.LngLatBounds(bounds);
     return [
@@ -113,33 +134,35 @@ export function adaptGeomanToMapbox(geoman: Geoman, gl: MapboxGlLike, map: Mapbo
  * @returns The factory to pass as `createPopup`.
  */
 export function mapboxGeoEditorPopupFactory(
-  gl: MapboxGlLike,
+  gl: MapboxGlLike
 ): (options: GeoEditorPopupOptions) => GeoEditorPopup {
   return (options) => new gl.Popup(options);
 }
 
-/** The one member of mapbox-gl's `GeoJSONSource` the mirror pushes through. */
-type MapboxGeoJSONSource = Pick<mapboxgl.GeoJSONSource, "setData"> | undefined;
+/** The one member of a GeoJSON source (`mapboxgl.GeoJSONSource` or `ShadowSource`) the mirror pushes through. */
+export type GeomanSetDataSource =
+  | { setData(data: GeoJSON): unknown }
+  | undefined;
 
 /** The two members of Geoman's source wrapper the mirror takes over. */
-interface GeomanSourceWrapper {
+export interface GeomanSourceWrapper {
   setData(data: GeoJSON): Promise<void>;
   updateData(diff: GeomanSourceDiff): Promise<void>;
 }
 
 /**
  * Keep a source wrapper's features here and replace the whole source on every
- * change, since mapbox-gl cannot take MapLibre's diffs. Geoman creates each
- * source empty and only ever changes it through the wrapper, so the mirror is
- * complete from the first call.
+ * change, since mapbox-gl and shadow sources cannot take MapLibre's diffs.
+ * Geoman creates each source empty and only ever changes it through the
+ * wrapper, so the mirror is complete from the first call.
  *
- * Exported for the unit test; the plugin reaches it through
- * {@link adaptGeomanToMapbox}.
+ * Exported for the Cesium adapter and unit tests; the Mapbox plugin path
+ * reaches it through {@link adaptGeomanToMapbox}.
  */
 export function mirrorGeomanSource(
   wrapper: GeomanSourceWrapper,
   initial: GeoJSON,
-  source: () => MapboxGeoJSONSource,
+  source: () => GeomanSetDataSource
 ): void {
   const features = new Map<string | number, Feature>();
   replaceFeatures(features, initial);
@@ -149,7 +172,10 @@ export function mirrorGeomanSource(
   };
   wrapper.updateData = async (diff) => {
     applyGeomanDiff(features, diff);
-    source()?.setData({ type: "FeatureCollection", features: [...features.values()] });
+    source()?.setData({
+      type: "FeatureCollection",
+      features: [...features.values()],
+    });
   };
 }
 
@@ -158,10 +184,17 @@ export function mirrorGeomanSource(
  * diff's additions: later diffs update the mirrored copies in place, and the
  * objects handed in here are Geoman's (or the caller's) own.
  */
-function replaceFeatures(features: Map<string | number, Feature>, data: GeoJSON): void {
+function replaceFeatures(
+  features: Map<string | number, Feature>,
+  data: GeoJSON
+): void {
   features.clear();
   const list: Feature[] =
-    data.type === "FeatureCollection" ? data.features : data.type === "Feature" ? [data] : [];
+    data.type === "FeatureCollection"
+      ? data.features
+      : data.type === "Feature"
+      ? [data]
+      : [];
   for (const feature of list) {
     const id = featureIdOf(feature);
     if (id !== undefined) features.set(id, structuredClone(feature));
@@ -176,27 +209,31 @@ function replaceFeatures(features: Map<string | number, Feature>, data: GeoJSON)
  */
 export function applyGeomanDiff(
   features: Map<string | number, Feature>,
-  diff: GeomanSourceDiff,
+  diff: GeomanSourceDiff
 ): void {
   if (diff.removeAll) features.clear();
   for (const id of diff.remove ?? []) features.delete(id);
-  const additions = diff.add instanceof Map ? diff.add.values() : (diff.add ?? []);
+  const additions =
+    diff.add instanceof Map ? diff.add.values() : diff.add ?? [];
   for (const feature of additions) {
     const id = featureIdOf(feature);
     if (id !== undefined) features.set(id, structuredClone(feature));
   }
-  const updates = diff.update instanceof Map ? diff.update.values() : (diff.update ?? []);
+  const updates =
+    diff.update instanceof Map ? diff.update.values() : diff.update ?? [];
   for (const update of updates) {
     const feature = features.get(update.id);
     if (!feature) continue;
-    if (update.newGeometry) feature.geometry = structuredClone(update.newGeometry);
+    if (update.newGeometry)
+      feature.geometry = structuredClone(update.newGeometry);
     if (update.removeAllProperties) feature.properties = {};
     else if (update.removeProperties?.length && feature.properties) {
       for (const key of update.removeProperties) delete feature.properties[key];
     }
     if (update.addOrUpdateProperties?.length) {
       feature.properties ??= {};
-      for (const { key, value } of update.addOrUpdateProperties) feature.properties[key] = value;
+      for (const { key, value } of update.addOrUpdateProperties)
+        feature.properties[key] = value;
     }
   }
 }
@@ -208,7 +245,8 @@ export function applyGeomanDiff(
  */
 function featureIdOf(feature: Feature): string | number | undefined {
   const promoted = feature.properties?.[FEATURE_ID_PROPERTY];
-  if (typeof promoted === "string" || typeof promoted === "number") return promoted;
+  if (typeof promoted === "string" || typeof promoted === "number")
+    return promoted;
   return feature.id;
 }
 
@@ -220,7 +258,7 @@ class MapboxDomMarker extends BaseDomMarker<mapboxgl.Marker> {
     gl: MapboxGlLike,
     map: mapboxgl.Map,
     options: BaseDomMarkerOptions,
-    lngLat: LngLatTuple,
+    lngLat: LngLatTuple
   ) {
     super();
     this.markerInstance = new gl.Marker(options).setLngLat(lngLat).addTo(map);
@@ -252,7 +290,8 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
     // WebGL texture `addImage` uploads and throw a security error.
     element.crossOrigin = "anonymous";
     element.onload = () => resolve(element);
-    element.onerror = () => reject(new Error(`Could not load the editor marker image: ${src}`));
+    element.onerror = () =>
+      reject(new Error(`Could not load the editor marker image: ${src}`));
     element.src = src;
   });
 }

@@ -6,6 +6,7 @@ import type MapLibreGlDirections from "@maplibre/maplibre-gl-directions";
 import type { MapLibreGlDirectionsRoutingData } from "@maplibre/maplibre-gl-directions";
 import type { IControl, Map as MapLibreMap } from "maplibre-gl";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
+import { getControlMap } from "./style-map";
 
 /**
  * Interactive routing via `@maplibre/maplibre-gl-directions`.
@@ -98,7 +99,9 @@ function notifyDirectionsState(): void {
  * @param listener Callback invoked on each change.
  * @returns An unsubscribe function.
  */
-export function subscribeDirectionsState(listener: DirectionsStateListener): () => void {
+export function subscribeDirectionsState(
+  listener: DirectionsStateListener
+): () => void {
   directionsStateListeners.add(listener);
   return () => {
     directionsStateListeners.delete(listener);
@@ -225,7 +228,7 @@ function clearRouteLoadingFallback(): void {
 }
 
 export function extractDirectionsRouteMetrics(
-  directions: MapLibreGlDirectionsRoutingData["directions"],
+  directions: MapLibreGlDirectionsRoutingData["directions"]
 ): DirectionsRouteMetrics | null {
   const route = directions?.routes[0] as OsrmRoute | undefined;
   if (!route) return null;
@@ -245,10 +248,14 @@ export function extractDirectionsRouteMetrics(
   const canUseLegTotals = rawLegs.length > 0 && legs.length === rawLegs.length;
   const totalDistanceMeters =
     routeDistanceMeters ??
-    (canUseLegTotals ? legs.reduce((sum, leg) => sum + leg.distanceMeters, 0) : null);
+    (canUseLegTotals
+      ? legs.reduce((sum, leg) => sum + leg.distanceMeters, 0)
+      : null);
   const totalDurationSeconds =
     routeDurationSeconds ??
-    (canUseLegTotals ? legs.reduce((sum, leg) => sum + leg.durationSeconds, 0) : null);
+    (canUseLegTotals
+      ? legs.reduce((sum, leg) => sum + leg.durationSeconds, 0)
+      : null);
 
   if (
     totalDistanceMeters == null ||
@@ -274,7 +281,9 @@ function handleDirectionsFetchStart(): void {
   notifyDirectionsState();
 }
 
-function handleDirectionsFetchEnd(event: { data: MapLibreGlDirectionsRoutingData }): void {
+function handleDirectionsFetchEnd(event: {
+  data: MapLibreGlDirectionsRoutingData;
+}): void {
   clearRouteLoadingFallback();
   routeLoading = false;
   routeMetrics = extractDirectionsRouteMetrics(event.data.directions);
@@ -292,7 +301,7 @@ function handleDirectionsWaypointChange(): void {
 }
 
 function attach(app: GeoLibreAppAPI): void {
-  const map = app.getMap?.();
+  const map = getControlMap(app);
   if (!map) return;
   const token = ++loadToken;
   void import("@maplibre/maplibre-gl-directions")
@@ -302,7 +311,7 @@ function attach(app: GeoLibreAppAPI): void {
       // every attach() bumps loadToken first, so a surviving token implies
       // directions is still null — but it guards against ever double-creating.
       if (token !== loadToken || directions) return;
-      const currentMap = app.getMap?.();
+      const currentMap = getControlMap(app);
       if (!currentMap) return;
       directions = new DirectionsClass(currentMap);
       // `interactive` is an instance setter, not a constructor config option in
@@ -324,7 +333,10 @@ function attach(app: GeoLibreAppAPI): void {
       notifyDirectionsState();
     })
     .catch((error) => {
-      console.error("Directions plugin failed to load; it stays toggled on but inactive.", error);
+      console.error(
+        "Directions plugin failed to load; it stays toggled on but inactive.",
+        error
+      );
     });
 }
 
@@ -369,7 +381,7 @@ export function restoreDirections(app: GeoLibreAppAPI, active: boolean): void {
     teardown(app);
     return;
   }
-  const map = app.getMap?.();
+  const map = getControlMap(app);
   if (directions && directionsMap === map) return; // already bound to this map
   teardown(app);
   attach(app);

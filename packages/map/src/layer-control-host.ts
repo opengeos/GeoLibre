@@ -22,15 +22,14 @@ import {
  *
  * The control itself only speaks the shared style API (`getLayer`, `getStyle`,
  * paint/layout getters and setters, `moveLayer`, `fitBounds`, a `styledata`
- * listener) plus `IControl`, all of which Mapbox GL JS implements too, so the
- * same control can sit on either 2D engine. What used to pin it to MapLibre was
- * GeoLibre's glue around it — the store-backed layer adapter, the rebuild-on-
+ * listener) plus `IControl`, which MapLibre, Mapbox GL JS, and Cesium's
+ * `CesiumControlHost` facade all satisfy. What used to pin it to MapLibre was
+ * GeoLibre's glue around it (the store-backed layer adapter, the rebuild-on-
  * structural-change signature, the in-place state mirroring, and the style-
- * editor round trip — which lived inside `MapController`. This module holds
- * that glue once; `MapController` and `MapboxEngine` each supply a
- * {@link LayerControlHostAdapter} describing their own map, native layer ids,
- * and basemap, and the host does the rest. Cesium has no style document and
- * therefore no host.
+ * editor round trip), which lived inside `MapController`. This module holds
+ * that glue once; `MapController`, `MapboxEngine`, and `CesiumEngine` each
+ * supply a {@link LayerControlHostAdapter} describing their own map, native
+ * layer ids, and basemap, and the host does the rest.
  *
  * The host never owns visibility bookkeeping: whether the control *should* be
  * on the map stays with the engine's built-in-control record, which calls
@@ -46,7 +45,10 @@ export const LAYER_CONTROL_SELECTOR = ".maplibregl-ctrl-layer-control";
  */
 export interface LayerControlStyleMap {
   getLayer(id: string): { type: string } | undefined | null;
-  getStyle(): { layers?: Array<{ id: string; metadata?: unknown }> } | undefined | null;
+  getStyle():
+    | { layers?: Array<{ id: string; metadata?: unknown }> }
+    | undefined
+    | null;
   getSource(id: string): unknown;
   getContainer(): HTMLElement;
   querySourceFeatures?: SourceFeatureQueryable["querySourceFeatures"];
@@ -57,7 +59,10 @@ export interface LayerControlHostAdapter {
   /** The live map, or `null` before init and after destroy. */
   getMap(): LayerControlStyleMap | null;
   /** Mount `control` at `position`; the engine wraps it however its map needs. */
-  addControl(control: maplibregl.IControl, position: maplibregl.ControlPosition): void;
+  addControl(
+    control: maplibregl.IControl,
+    position: maplibregl.ControlPosition
+  ): void;
   /** Unmount `control`; must tolerate a control that is already gone. */
   removeControl(control: maplibregl.IControl): void;
   /** The layers most recently handed to the engine's `syncLayers`, store order. */
@@ -85,6 +90,12 @@ export interface LayerControlHostAdapter {
   /** Style layer ids the engine treats as the basemap right now. */
   getBasemapLayerIds(): string[];
   getBasemapState(): { visible: boolean; opacity: number };
+  /**
+   * Whether to show the per-layer MapLibre style editor gear button and
+   * background style-layer legend button. Defaults to `true`; engines without
+   * a MapLibre style document (Cesium) pass `false`.
+   */
+  showStyleEditor?: boolean;
 }
 
 interface LayerControlConfig {
@@ -115,7 +126,7 @@ const HELPER_LAYER_PATTERNS = ["mlr-attribution-*"];
 export function restoreControlOrder(
   parent: Element | null,
   anchor: Element | null,
-  refreshed: Element | null,
+  refreshed: Element | null
 ): void {
   if (!parent) return;
   if (anchor !== null && anchor.parentElement !== parent) return;
@@ -138,7 +149,7 @@ export function restoreControlOrder(
  */
 export function layerControlReorderMove(
   previousOrder: readonly string[],
-  nextOrder: readonly string[],
+  nextOrder: readonly string[]
 ): { layerId: string; storeIndex: number } | null {
   if (previousOrder.length !== nextOrder.length) return null;
   if (previousOrder.every((id, index) => nextOrder[index] === id)) return null;
@@ -146,10 +157,16 @@ export function layerControlReorderMove(
   const layerId = previousOrder.find((candidate) => {
     const before = previousOrder.filter((id) => id !== candidate);
     const after = nextOrder.filter((id) => id !== candidate);
-    return before.length === after.length && before.every((id, index) => after[index] === id);
+    return (
+      before.length === after.length &&
+      before.every((id, index) => after[index] === id)
+    );
   });
   if (layerId === undefined) return null;
-  return { layerId, storeIndex: nextOrder.length - 1 - nextOrder.indexOf(layerId) };
+  return {
+    layerId,
+    storeIndex: nextOrder.length - 1 - nextOrder.indexOf(layerId),
+  };
 }
 
 /**
@@ -171,7 +188,7 @@ export function layerControlReorderMove(
  */
 export function layerControlPaintToStyle(
   property: string,
-  value: unknown,
+  value: unknown
 ): Partial<LayerStyle> | null {
   if (typeof value !== "number") return null;
 
@@ -191,7 +208,9 @@ export function layerControlPaintToStyle(
   }
 }
 
-export function normalizeLayerBounds(bounds: unknown): [number, number, number, number] | null {
+export function normalizeLayerBounds(
+  bounds: unknown
+): [number, number, number, number] | null {
   if (
     Array.isArray(bounds) &&
     bounds.length === 4 &&
@@ -226,7 +245,7 @@ export class LayerControlHost {
 
   constructor(
     private readonly adapter: LayerControlHostAdapter,
-    position: maplibregl.ControlPosition = "top-right",
+    position: maplibregl.ControlPosition = "top-right"
   ) {
     this.position = position;
   }
@@ -262,7 +281,8 @@ export class LayerControlHost {
     this.position = position;
     const map = this.adapter.getMap();
     if (!map || this.control) return false;
-    const config = this.createConfig(this.adapter.getLayers());
+    const layers = this.adapter.getLayers();
+    const config = this.createConfig(layers);
     this.signature = this.createSignature(config);
     const basemapStyleUrl = this.adapter.getBasemapStyleUrl();
     const collapsed = !this.mountExpanded;
@@ -274,8 +294,12 @@ export class LayerControlHost {
       // the Background toggle hide them. An empty list (a style whose basemap
       // lives in imports, such as Mapbox Standard) is honoured as such.
       basemapStyleUrl: basemapStyleUrl ?? undefined,
-      basemapLayerIds: basemapStyleUrl === null ? this.adapter.getBasemapLayerIds() : undefined,
+      basemapLayerIds:
+        basemapStyleUrl === null
+          ? this.adapter.getBasemapLayerIds()
+          : undefined,
       collapsed,
+      showStyleEditor: this.adapter.showStyleEditor ?? true,
       panelWidth: 340,
       panelMinWidth: 240,
       panelMaxWidth: 450,
@@ -315,6 +339,19 @@ export class LayerControlHost {
       return false;
     }
     this.control = control;
+    // When no store layer has a native style layer on the map (always true on
+    // Cesium, and true on 2D engines when every layer is hidden or custom),
+    // LayerControl falls back to adapter insertion order (bottom-to-top) unless
+    // given the top-most-first panel order explicitly.
+    if (
+      basemapStyleUrl === null &&
+      layers.length > 0 &&
+      layers.every(
+        (layer) => this.adapter.getNativeLayerIds(layer).length === 0
+      )
+    ) {
+      control.setLayerOrder(layers.map((layer) => layer.id).reverse());
+    }
     // Cleared only once mounted, so a mount that fails mid style load (and is
     // retried on style.load) still reopens the panel.
     this.mountExpanded = false;
@@ -359,7 +396,12 @@ export class LayerControlHost {
     // user enabled post-load), visibly reordering the stack on every
     // basemap/style change. Re-anchor it to its old sibling.
     const container = map.getContainer();
-    const previous = container.querySelector(LAYER_CONTROL_SELECTOR);
+    const root =
+      container.querySelector(LAYER_CONTROL_SELECTOR) ||
+      !container.parentElement
+        ? container
+        : container.parentElement;
+    const previous = root.querySelector(LAYER_CONTROL_SELECTOR);
     const anchor = previous?.nextElementSibling ?? null;
     const parent = previous?.parentElement ?? null;
 
@@ -367,7 +409,11 @@ export class LayerControlHost {
     this.remove();
     this.add();
 
-    restoreControlOrder(parent, anchor, container.querySelector(LAYER_CONTROL_SELECTOR));
+    restoreControlOrder(
+      parent,
+      anchor,
+      root.querySelector(LAYER_CONTROL_SELECTOR)
+    );
   }
 
   /**
@@ -423,7 +469,8 @@ export class LayerControlHost {
     // The control lists the top-most layer first; the store lists it last.
     const previousOrder = store.layers.map((layer) => layer.id).reverse();
     const move = layerControlReorderMove(previousOrder, nextOrder);
-    const moved = move && store.layers.find((layer) => layer.id === move.layerId);
+    const moved =
+      move && store.layers.find((layer) => layer.id === move.layerId);
     if (move && moved) {
       // The control keeps every move inside the layer's own group, but the
       // store asks for more: a group's own layers form one unbroken run, with
@@ -454,7 +501,11 @@ export class LayerControlHost {
    * {@link layerControlPaintToStyle}. Other properties (vector paint) are
    * ignored — see that helper for why.
    */
-  private applyStyleChange(layerId: string, property: string, value: unknown): void {
+  private applyStyleChange(
+    layerId: string,
+    property: string,
+    value: unknown
+  ): void {
     // Ignore callbacks that fire while we are pushing store values back into
     // the editor; otherwise a misbehaving refresh could create a sync loop.
     if (this.refreshingStyleEditor) return;
@@ -499,14 +550,18 @@ export class LayerControlHost {
     for (const id of this.symbolTypes.keys()) {
       if (!layerIds.has(id)) this.symbolTypes.delete(id);
     }
-    const nativeStyleLayerIds = layers.flatMap((layer) => this.candidateNativeLayerIds(layer));
+    const nativeStyleLayerIds = layers.flatMap((layer) =>
+      this.candidateNativeLayerIds(layer)
+    );
     // Hide style layers a plugin marks as internal chrome (e.g. selection
     // footprints, draw/highlight helpers) so they don't clutter the control.
     const internalStyleLayerIds = this.styleLayers()
       .filter((styleLayer) =>
         Boolean(
-          (styleLayer.metadata as Record<string, unknown> | undefined)?.["geolibre:internal"],
-        ),
+          (styleLayer.metadata as Record<string, unknown> | undefined)?.[
+            "geolibre:internal"
+          ]
+        )
       )
       .map((styleLayer) => styleLayer.id)
       // Sort so a plugin reordering an already-hidden internal layer (which
@@ -519,7 +574,7 @@ export class LayerControlHost {
         ...HELPER_LAYER_PATTERNS,
         ...nativeStyleLayerIds,
         ...internalStyleLayerIds,
-      ]),
+      ])
     );
     if (layers.length === 0) {
       return { excludeLayers };
@@ -556,10 +611,13 @@ export class LayerControlHost {
             symbol: adapter.getSymbolType?.(id),
             group: adapter.getLayerGroupId?.(id) ?? null,
           };
-        }),
+        })
       ),
       groups: config.customLayerAdapters?.flatMap((adapter) =>
-        (adapter.getGroups?.() ?? []).map((group) => [group.id, group.parentId ?? null]),
+        (adapter.getGroups?.() ?? []).map((group) => [
+          group.id,
+          group.parentId ?? null,
+        ])
       ),
     });
   }
@@ -581,7 +639,11 @@ export class LayerControlHost {
     const ownState = this.ownLayerStates();
     for (const layer of layers) {
       const { visible, opacity } = ownState(layer);
-      this.control.setLayerState(layer.id, { name: layer.name, visible, opacity });
+      this.control.setLayerState(layer.id, {
+        name: layer.name,
+        visible,
+        opacity,
+      });
     }
   }
 
@@ -596,7 +658,10 @@ export class LayerControlHost {
    * values; the group row carries the group's. Ungrouped layers are never
    * folded, so they keep the engine's state (and any pane override in it).
    */
-  private ownLayerStates(): (layer: GeoLibreLayer) => { visible: boolean; opacity: number } {
+  private ownLayerStates(): (layer: GeoLibreLayer) => {
+    visible: boolean;
+    opacity: number;
+  } {
     // Index the store's layers once per layers array: the adapter keeps this
     // reader until the next structural rebuild, so it must follow the store.
     let indexed: GeoLibreLayer[] | null = null;
@@ -615,11 +680,15 @@ export class LayerControlHost {
     };
   }
 
-  private createGeoLibreLayerAdapter(layers: GeoLibreLayer[]): CustomLayerAdapter {
+  private createGeoLibreLayerAdapter(
+    layers: GeoLibreLayer[]
+  ): CustomLayerAdapter {
     const layerById = new Map(layers.map((layer) => [layer.id, layer]));
     const ownState = this.ownLayerStates();
     const nativeIdsById = (layerId: string): string[] => {
-      const layer = this.adapter.getLayers().find((item) => item.id === layerId);
+      const layer = this.adapter
+        .getLayers()
+        .find((item) => item.id === layerId);
       return layer ? this.adapter.getNativeLayerIds(layer) : [];
     };
 
@@ -662,7 +731,7 @@ export class LayerControlHost {
               visible: group.visible,
               opacity: group.opacity,
               collapsed: group.collapsed,
-            }) satisfies LayerGroupState,
+            } satisfies LayerGroupState)
         ),
       getLayerGroupId: (layerId) => layerById.get(layerId)?.groupId,
       setGroupVisibility: (groupId, visible) => {
@@ -676,7 +745,8 @@ export class LayerControlHost {
       setGroupCollapsed: (groupId, collapsed) => {
         const store = useAppStore.getState();
         const group = store.layerGroups.find((item) => item.id === groupId);
-        if (group && group.collapsed !== collapsed) store.toggleLayerGroupCollapsed(groupId);
+        if (group && group.collapsed !== collapsed)
+          store.toggleLayerGroupCollapsed(groupId);
       },
       getSymbolType: (layerId) => {
         const layer = layerById.get(layerId);
@@ -696,7 +766,7 @@ export class LayerControlHost {
           loadedVectorTileFeatureBounds(
             this.adapter.getMap(),
             layer,
-            this.adapter.getSourceIds(layer),
+            this.adapter.getSourceIds(layer)
           )
         );
       },
@@ -724,11 +794,13 @@ export class LayerControlHost {
       this.symbolTypes.get(layer.id) ??
       (typeof layer.metadata.customLayerType === "string"
         ? layer.metadata.customLayerType
-        : "custom")
+        : inferLayerSymbolType(layer))
     );
   }
 
-  private getLayerSourceBounds(layer: GeoLibreLayer): [number, number, number, number] | null {
+  private getLayerSourceBounds(
+    layer: GeoLibreLayer
+  ): [number, number, number, number] | null {
     const map = this.adapter.getMap();
     for (const id of this.adapter.getSourceIds(layer)) {
       const source = map?.getSource(id) as
@@ -741,9 +813,47 @@ export class LayerControlHost {
   }
 }
 
+/** Fallback symbol type for layers without a native MapLibre style layer (e.g. Cesium). */
+function inferLayerSymbolType(layer: GeoLibreLayer): string {
+  switch (layer.type) {
+    case "cog":
+      return "cog";
+    case "zarr":
+      return "zarr";
+    case "raster":
+    case "wms":
+    case "wmts":
+    case "xyz":
+    case "image":
+    case "video":
+      return "raster";
+    default: {
+      const geomType = layer.geojson?.features?.find(
+        (feature) => feature?.geometry?.type
+      )?.geometry?.type;
+      switch (geomType) {
+        case "Polygon":
+        case "MultiPolygon":
+          return "fill";
+        case "LineString":
+        case "MultiLineString":
+          return "line";
+        case "Point":
+        case "MultiPoint":
+          return "circle";
+        default:
+          return "custom";
+      }
+    }
+  }
+}
+
 /** Bounds a layer advertises about itself, from its source or metadata. */
 export function getLayerMetadataBounds(
-  layer: GeoLibreLayer,
+  layer: GeoLibreLayer
 ): [number, number, number, number] | null {
-  return normalizeLayerBounds(layer.source.bounds) ?? normalizeLayerBounds(layer.metadata.bounds);
+  return (
+    normalizeLayerBounds(layer.source.bounds) ??
+    normalizeLayerBounds(layer.metadata.bounds)
+  );
 }

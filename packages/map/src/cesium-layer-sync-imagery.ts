@@ -8,14 +8,22 @@ import {
   getCesiumIonToken,
   type GeoLibreLayer,
 } from "@geolibre/core";
-import { cachingCogTiler, cogSourceUrl, createCogImageryProvider } from "./cesium-cog-imagery";
+import {
+  cachingCogTiler,
+  cogSourceUrl,
+  createCogImageryProvider,
+} from "./cesium-cog-imagery";
 import {
   applyZarrRender,
   createZarrImageryProvider,
   isZarrImageryProvider,
+  zarrGlobeMinimumTerrainLevel,
   type ZarrCesiumModule,
 } from "./cesium-zarr-imagery";
-import { ProtocolImageryProvider, webMercatorRectangle } from "./cesium-protocol-imagery";
+import {
+  ProtocolImageryProvider,
+  webMercatorRectangle,
+} from "./cesium-protocol-imagery";
 import { protocolScheme } from "./protocol-tiles";
 import { getPMTilesArchive } from "./pmtiles-archive";
 import { watchImageryTileHealth } from "./cesium-imagery-tile-health";
@@ -44,7 +52,9 @@ import {
 import type { PMTilesRasterHeader } from "./cesium-layer-sync-base";
 import { CesiumLayerSyncAppearance } from "./cesium-layer-sync-appearance";
 
-async function readSharedPMTilesHeader(url: string): Promise<PMTilesRasterHeader | undefined> {
+async function readSharedPMTilesHeader(
+  url: string
+): Promise<PMTilesRasterHeader | undefined> {
   const archive = getPMTilesArchive(url);
   return archive ? archive.getHeader() : undefined;
 }
@@ -61,7 +71,10 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
    */
   protected ionAccessToken(): string {
     const token = (this.deps.ionToken ?? getCesiumIonToken)();
-    if (!token) throw new Error("Cesium Ion token is not configured (Settings → Environment)");
+    if (!token)
+      throw new Error(
+        "Cesium Ion token is not configured (Settings → Environment)"
+      );
     return token;
   }
 
@@ -99,7 +112,12 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
     const url = cogSourceUrl(entry.layer);
     if (!url || !this.cogTiler) return;
     for (const other of this.entries.values()) {
-      if (other !== entry && isCogLayer(other.layer) && cogSourceUrl(other.layer) === url) return;
+      if (
+        other !== entry &&
+        isCogLayer(other.layer) &&
+        cogSourceUrl(other.layer) === url
+      )
+        return;
     }
     // A tiler that failed to load has nothing to forget; keep the rejection quiet.
     void this.cogTiler.then((tiler) => tiler.forget(url)).catch(() => {});
@@ -115,7 +133,8 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
     const generation = this.imageryReorderGeneration;
     queueMicrotask(() => {
       this.imageryReorderScheduled = false;
-      if (this.destroyed || this.imageryReorderGeneration !== generation) return;
+      if (this.destroyed || this.imageryReorderGeneration !== generation)
+        return;
       this.reorderImagery();
     });
   }
@@ -157,7 +176,9 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
       // Synchronous providers are attached in this same turn; only the
       // branches that fetch or import something await.
       const request = this.requestImageryProvider(entry);
-      const provider = request.isAsync ? await request.pending : request.provider;
+      const provider = request.isAsync
+        ? await request.pending
+        : request.provider;
       // The layer was removed while its PMTiles header was read, before any
       // provider existed.
       if (provider === null) return;
@@ -208,8 +229,13 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
     // A tile template wins over the capabilities metadata: it needs no
     // provider-side matrix-set negotiation.
     const wmtsCaps =
-      layer.type === "wmts" && !firstTile(layer) ? wmtsCapabilities(layer) : undefined;
-    const { requireSecure, makeResource } = imageryResourceFactory(Cesium, layer);
+      layer.type === "wmts" && !firstTile(layer)
+        ? wmtsCapabilities(layer)
+        : undefined;
+    const { requireSecure, makeResource } = imageryResourceFactory(
+      Cesium,
+      layer
+    );
 
     const ionAsset = cesiumIonAssetId(layer);
     if (ionAsset !== null) {
@@ -226,10 +252,18 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
     ) {
       return {
         isAsync: true,
-        pending: arcgisMapServerImageryProvider(Cesium, layer, makeResource, requireSecure),
+        pending: arcgisMapServerImageryProvider(
+          Cesium,
+          layer,
+          makeResource,
+          requireSecure
+        ),
       };
     } else if (layer.type === "image" && str(layer.source.url)) {
-      return { isAsync: true, pending: singleImageImageryProvider(Cesium, layer, makeResource) };
+      return {
+        isAsync: true,
+        pending: singleImageImageryProvider(Cesium, layer, makeResource),
+      };
     } else if (
       layer.type === "wms" &&
       str(layer.source.url) &&
@@ -248,7 +282,10 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
       // pointed at the url would request GetMap from a REST endpoint.
       !ARCGIS_REST_EXPORT.test(firstTile(layer) ?? "")
     ) {
-      return { isAsync: false, provider: wmsImageryProvider(Cesium, layer, makeResource) };
+      return {
+        isAsync: false,
+        provider: wmsImageryProvider(Cesium, layer, makeResource),
+      };
     } else if (wmtsCaps) {
       return {
         isAsync: false,
@@ -273,8 +310,14 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
    * request headers nor a Resource apply: the COG is range-read by the
    * tiler from the same URL the raster control opened it from.
    */
-  private async cogImageryProvider(layer: GeoLibreLayer): Promise<ImageryProvider> {
-    return createCogImageryProvider(this.Cesium, await this.loadCogTiler(), layer);
+  private async cogImageryProvider(
+    layer: GeoLibreLayer
+  ): Promise<ImageryProvider> {
+    return createCogImageryProvider(
+      this.Cesium,
+      await this.loadCogTiler(),
+      layer
+    );
   }
 
   /**
@@ -283,14 +326,16 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
    * carries its colormap tables and 3D providers, so it loads on the first
    * Zarr layer the globe draws rather than with the globe.
    */
-  private async zarrImageryProvider(layer: GeoLibreLayer): Promise<ImageryProvider> {
-    this.zarrCesium ??= (this.deps.loadZarrCesium ?? (() => import("zarr-cesium")))().catch(
-      (error: unknown) => {
-        // Let the next Zarr layer retry a failed chunk load.
-        this.zarrCesium = null;
-        throw error;
-      },
-    );
+  private async zarrImageryProvider(
+    layer: GeoLibreLayer
+  ): Promise<ImageryProvider> {
+    this.zarrCesium ??= (
+      this.deps.loadZarrCesium ?? (() => import("zarr-cesium"))
+    )().catch((error: unknown) => {
+      // Let the next Zarr layer retry a failed chunk load.
+      this.zarrCesium = null;
+      throw error;
+    });
     return createZarrImageryProvider(this.Cesium, await this.zarrCesium, layer);
   }
 
@@ -316,7 +361,11 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
     if (!isZarrImageryProvider(provider)) return;
     if (!applyZarrRender(this.Cesium, provider, previous, next)) return;
     const layers = this.viewer.imageryLayers;
-    const fresh = new this.Cesium.ImageryLayer(provider as unknown as ImageryProvider);
+    const minimumTerrainLevel = zarrGlobeMinimumTerrainLevel(next);
+    const fresh = new this.Cesium.ImageryLayer(
+      provider as unknown as ImageryProvider,
+      minimumTerrainLevel !== undefined ? { minimumTerrainLevel } : undefined
+    );
     layers.add(fresh, layers.indexOf(imagery));
     // Destroys the layer, not the provider, which the fresh layer now draws.
     layers.remove(imagery, true);
@@ -333,21 +382,37 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
    * @returns The provider, or null when the entry was cancelled while the
    *   header was read.
    */
-  private async pmtilesImageryProvider(entry: LayerEntry): Promise<ProtocolImageryProvider | null> {
+  private async pmtilesImageryProvider(
+    entry: LayerEntry
+  ): Promise<ProtocolImageryProvider | null> {
     const { Cesium } = this;
     const layer = entry.layer;
     const url = pmtilesArchiveUrl(layer)!;
-    const header = await (this.deps.readPMTilesHeader ?? readSharedPMTilesHeader)(url);
+    const header = await (
+      this.deps.readPMTilesHeader ?? readSharedPMTilesHeader
+    )(url);
     if (entry.cancelled) return null;
     const rectangle =
-      header && [header.minLon, header.minLat, header.maxLon, header.maxLat].every(Number.isFinite)
-        ? webMercatorRectangle(Cesium, [header.minLon, header.minLat, header.maxLon, header.maxLat])
+      header &&
+      [header.minLon, header.minLat, header.maxLon, header.maxLat].every(
+        Number.isFinite
+      )
+        ? webMercatorRectangle(Cesium, [
+            header.minLon,
+            header.minLat,
+            header.maxLon,
+            header.maxLat,
+          ])
         : undefined;
     return new ProtocolImageryProvider(Cesium, {
       template: `${url}/{z}/{x}/{y}`,
       rectangle,
-      minimumLevel: Number.isFinite(header?.minZoom) ? header?.minZoom : undefined,
-      maximumLevel: Number.isFinite(header?.maxZoom) ? header?.maxZoom : undefined,
+      minimumLevel: Number.isFinite(header?.minZoom)
+        ? header?.minZoom
+        : undefined,
+      maximumLevel: Number.isFinite(header?.maxZoom)
+        ? header?.maxZoom
+        : undefined,
       credit: layerCredit(layer),
     });
   }
@@ -359,7 +424,7 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
   private attachImageryProvider(
     entry: LayerEntry,
     provider: ImageryProvider | undefined,
-    isAsync: boolean,
+    isAsync: boolean
   ): void {
     const { viewer } = this;
     const layer = entry.layer;
@@ -385,10 +450,29 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
     }
     // The provider was built from the layer as it was when the entry started;
     // a Time Slider step or restyle in the meantime was recorded on the entry.
-    if (isZarrImageryProvider(provider)) applyZarrRender(this.Cesium, provider, undefined, layer);
+    if (isZarrImageryProvider(provider))
+      applyZarrRender(this.Cesium, provider, undefined, layer);
     // addImageryProvider appends above the base imagery (and earlier store
-    // layers), so store order maps to Cesium's bottom-to-top stacking.
-    const imageryLayer = viewer.imageryLayers.addImageryProvider(provider);
+    // layers), so store order maps to Cesium's bottom-to-top stacking. Regional
+    // Zarr layers carry a minimumTerrainLevel gate so zoomed-out views do not
+    // fetch chunks across the globe; construct ImageryLayer directly when one
+    // applies, falling back cleanly when a test mock omits the constructor.
+    const minimumTerrainLevel = isZarrLayer(layer)
+      ? zarrGlobeMinimumTerrainLevel(layer)
+      : undefined;
+    let imageryLayer: ImageryLayer;
+    if (
+      minimumTerrainLevel !== undefined &&
+      typeof this.Cesium.ImageryLayer === "function" &&
+      typeof viewer.imageryLayers.add === "function"
+    ) {
+      imageryLayer = new this.Cesium.ImageryLayer(provider, {
+        minimumTerrainLevel,
+      });
+      viewer.imageryLayers.add(imageryLayer);
+    } else {
+      imageryLayer = viewer.imageryLayers.addImageryProvider(provider);
+    }
     if (entry.cancelled) {
       // Unreachable today: nothing awaits between the check above and here,
       // so `cancelled` cannot flip. Kept as the guard it was written to be,

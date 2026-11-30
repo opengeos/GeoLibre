@@ -35,7 +35,9 @@ export type PointCloudSourceKind = "tileset" | "copc" | "las" | "ept" | null;
  * JSON too, but not a tileset, so it is matched by name before the tileset
  * rule rather than failing inside `Cesium3DTileset.fromUrl`.
  */
-export function pointCloudSourceKind(url: string | undefined): PointCloudSourceKind {
+export function pointCloudSourceKind(
+  url: string | undefined
+): PointCloudSourceKind {
   if (!url) return null;
   const path = url.split(/[?#]/)[0].toLowerCase();
   if (path.endsWith("/ept.json") || path === "ept.json") return "ept";
@@ -50,12 +52,28 @@ export function isSplatTilesetUrl(url: string | undefined): boolean {
   return pointCloudSourceKind(url) === "tileset";
 }
 
+/** Per-class color and visibility override for classification rendering. */
+export interface PointCloudClassStyle {
+  color: [number, number, number];
+  visible?: boolean;
+}
+
+/** Custom style overrides keyed by ASPRS / user classification code (0-255). */
+export type PointCloudClassStyleMap = Record<number, PointCloudClassStyle>;
+
+/** Rendering color scheme for decoded/streamed Cesium point clouds. */
+export type PointCloudColorScheme = "default" | "classification";
+
 /** A decoded, reprojected point cloud ready to become primitives. */
 export interface DecodedPointCloud {
   /** `[lng, lat, height, ...]` per point, WGS84 degrees and metres. */
   positions: Float64Array;
   /** `[r, g, b, ...]` per point, 0–255, or `null` when the cloud carries no colour. */
   colors: Uint8Array | null;
+  /** Per-point ASPRS classification code (0–255), when the source carries Classification. */
+  classifications?: Uint8Array;
+  /** The source CRS WKT, when present. */
+  wkt?: string;
   count: number;
   zMin: number;
   zMax: number;
@@ -79,19 +97,31 @@ export interface CopcModule {
     }>;
     loadHierarchyPage(
       source: string,
-      page: { pageOffset: number; pageLength: number },
+      page: { pageOffset: number; pageLength: number }
     ): Promise<{
       nodes: Record<
         string,
-        { pointCount: number; pointDataOffset: number; pointDataLength: number } | undefined
+        | {
+            pointCount: number;
+            pointDataOffset: number;
+            pointDataLength: number;
+          }
+        | undefined
       >;
-      pages: Record<string, { pageOffset: number; pageLength: number } | undefined>;
+      pages: Record<
+        string,
+        { pageOffset: number; pageLength: number } | undefined
+      >;
     }>;
     loadPointDataView(
       source: string,
       copc: unknown,
-      node: { pointCount: number; pointDataOffset: number; pointDataLength: number },
-      options?: { include?: string[]; lazPerf?: unknown },
+      node: {
+        pointCount: number;
+        pointDataOffset: number;
+        pointDataLength: number;
+      },
+      options?: { include?: string[]; lazPerf?: unknown }
     ): Promise<{
       pointCount: number;
       dimensions: Record<string, unknown>;
@@ -122,23 +152,77 @@ export interface OpenCopcOptions {
   projector?: (wkt: string | undefined) => Promise<PointCloudProjector | null>;
 }
 
-/** The dimensions every decoder reads; Classification only to drop noise. */
-const POINT_DIMENSIONS = ["X", "Y", "Z", "Red", "Green", "Blue", "Classification"];
+/** The dimensions every decoder reads, including Classification for noise filtering and annotation. */
+const POINT_DIMENSIONS = [
+  "X",
+  "Y",
+  "Z",
+  "Red",
+  "Green",
+  "Blue",
+  "Classification",
+];
 
 /** ASPRS low (7) and high (18) noise, which 2D viewers hide and which would stretch the height ramp. */
 const NOISE_CLASSES = new Set([7, 18]);
 
 /**
- * A per-point noise test for a decoded view, or null when the point format
- * carries no classification.
+ * ASPRS LAS 1.4 standard classification colours (0–18), matching
+ * `packages/plugins/src/plugins/point-cloud-annotation/classes.ts`.
  */
-function noiseTest(view: {
+const ASPRS_CLASS_COLORS: Readonly<
+  Record<number, readonly [number, number, number]>
+> = {
+  0: [128, 128, 128],
+  1: [128, 128, 128],
+  2: [165, 113, 78],
+  3: [144, 238, 144],
+  4: [34, 139, 34],
+  5: [0, 100, 0],
+  6: [255, 165, 0],
+  7: [255, 0, 0],
+  8: [128, 128, 128],
+  9: [0, 0, 255],
+  10: [139, 90, 43],
+  11: [128, 128, 128],
+  12: [128, 128, 128],
+  13: [255, 255, 0],
+  14: [255, 200, 0],
+  15: [200, 200, 0],
+  16: [100, 100, 100],
+  17: [0, 128, 255],
+  18: [255, 0, 255],
+};
+
+const DEFAULT_CLASS_COLOR: readonly [number, number, number] = [128, 128, 128];
+
+/**
+ * Resolve the 0–255 RGB colour for an ASPRS (or custom) classification code.
+ *
+ * @param code - Classification code (0–255).
+ * @param customStyles - Optional per-code style overrides (custom classes).
+ * @returns `[r, g, b]` in 0–255.
+ */
+export function classificationColor(
+  code: number,
+  customStyles?: PointCloudClassStyleMap
+): [number, number, number] {
+  const custom = customStyles?.[code]?.color;
+  if (custom) return [custom[0], custom[1], custom[2]];
+  const standard = ASPRS_CLASS_COLORS[code] ?? DEFAULT_CLASS_COLOR;
+  return [standard[0], standard[1], standard[2]];
+}
+
+/**
+ * Per-point Classification reader for a decoded view, or null when the point
+ * format carries no Classification dimension.
+ */
+function classificationGetter(view: {
   dimensions: Record<string, unknown>;
   getter(name: string): (index: number) => number;
-}): ((index: number) => boolean) | null {
+}): ((index: number) => number) | null {
   if (!("Classification" in view.dimensions)) return null;
-  const classification = view.getter("Classification");
-  return (index) => NOISE_CLASSES.has(classification(index));
+  return view.getter("Classification");
 }
 
 /** Heights sampled at most when estimating a cloud's height range. */
@@ -156,7 +240,7 @@ const HEIGHT_RANGE_SAMPLE = 20_000;
  */
 export function heightRange(
   positions: Float64Array,
-  count: number,
+  count: number
 ): { zMin: number; zMax: number } {
   if (count <= 0) return { zMin: 0, zMax: 0 };
   const step = Math.max(1, Math.floor(count / HEIGHT_RANGE_SAMPLE));
@@ -180,8 +264,12 @@ export function heightRange(
  * @param terrain - Whether the globe draws a terrain surface.
  * @returns The vertical shift in metres (0 when there is nothing to do).
  */
-export function pointCloudGroundOffset(baseHeight: number | undefined, terrain: boolean): number {
-  if (terrain || typeof baseHeight !== "number" || !Number.isFinite(baseHeight)) return 0;
+export function pointCloudGroundOffset(
+  baseHeight: number | undefined,
+  terrain: boolean
+): number {
+  if (terrain || typeof baseHeight !== "number" || !Number.isFinite(baseHeight))
+    return 0;
   return baseHeight === 0 ? 0 : -baseHeight;
 }
 
@@ -208,7 +296,9 @@ const ANGULAR_UNIT = /^(degree|radian|grad|gon|arc)/i;
 export function wktHeightScale(wkt: string | undefined): number {
   if (!wkt) return 1;
   const unitFactor = (block: string): number | undefined => {
-    const units = [...block.matchAll(/(?:LENGTH)?UNIT\[\s*"([^"]*)"\s*,\s*([0-9.eE+-]+)/g)];
+    const units = [
+      ...block.matchAll(/(?:LENGTH)?UNIT\[\s*"([^"]*)"\s*,\s*([0-9.eE+-]+)/g),
+    ];
     const linear = units.filter((u) => !ANGULAR_UNIT.test(u[1]));
     const factor = Number(linear.at(-1)?.[2]);
     return Number.isFinite(factor) && factor > 0 ? factor : undefined;
@@ -241,7 +331,8 @@ export function horizontalWkt(wkt: string): string {
     const ch = trimmed[i];
     if (ch === '"') quoted = !quoted;
     else if (!quoted && ch === "[") depth++;
-    else if (!quoted && ch === "]" && --depth === 0) return trimmed.slice(match.index, i + 1);
+    else if (!quoted && ch === "]" && --depth === 0)
+      return trimmed.slice(match.index, i + 1);
   }
   return wkt;
 }
@@ -259,10 +350,11 @@ export function horizontalWkt(wkt: string): string {
  */
 export async function openCopcSource(
   url: string,
-  options: OpenCopcOptions = {},
+  options: OpenCopcOptions = {}
 ): Promise<PointCloudOctree> {
   const signal = options.signal;
-  const { Copc } = options.copc ?? ((await import("copc")) as unknown as CopcModule);
+  const { Copc } =
+    options.copc ?? ((await import("copc")) as unknown as CopcModule);
   const copc = await Copc.create(url);
   signal?.throwIfAborted();
   // An injected projector maps X/Y only (tests); the default one also maps
@@ -277,7 +369,9 @@ export async function openCopcSource(
         return [lng, lat, z * zScale];
       };
       // An injected projector may carry its own inverse, as the default does.
-      const extras = flat as Partial<Pick<LasProjector, "inverse" | "metresPerUnit">>;
+      const extras = flat as Partial<
+        Pick<LasProjector, "inverse" | "metresPerUnit">
+      >;
       projectFlat.inverse = extras.inverse;
       projectFlat.metresPerUnit = extras.metresPerUnit;
       project = projectFlat;
@@ -290,15 +384,22 @@ export async function openCopcSource(
   if (!project) {
     throw new Error(
       copc.wkt
-        ? `COPC archive has no usable CRS (could not parse its WKT: ${copc.wkt.slice(0, 80)})`
-        : "COPC archive has no usable CRS (no WKT in the header)",
+        ? `COPC archive has no usable CRS (could not parse its WKT: ${copc.wkt.slice(
+            0,
+            80
+          )})`
+        : "COPC archive has no usable CRS (no WKT in the header)"
     );
   }
   const projectPoint = project;
   const lazPerf = await (options.lazPerf ?? defaultLazPerf)();
   signal?.throwIfAborted();
 
-  type Node = { pointCount: number; pointDataOffset: number; pointDataLength: number };
+  type Node = {
+    pointCount: number;
+    pointDataOffset: number;
+    pointDataLength: number;
+  };
   type Page = { pageOffset: number; pageLength: number };
   const nodes = new Map<string, Node>();
   const pages = new Map<string, Page>();
@@ -326,7 +427,9 @@ export async function openCopcSource(
   const info = copc.info as { cube?: number[]; spacing?: number };
   const { min, max } = copc.header;
   const cube = (
-    Array.isArray(info.cube) && info.cube.length === 6 && info.cube.every(Number.isFinite)
+    Array.isArray(info.cube) &&
+    info.cube.length === 6 &&
+    info.cube.every(Number.isFinite)
       ? info.cube
       : [min[0], min[1], min[2], max[0], max[1], max[2]]
   ) as PointCloudOctree["cube"];
@@ -334,13 +437,16 @@ export async function openCopcSource(
   // across the cube, as EPT states it directly.
   const width = cube[3] - cube[0];
   const span =
-    info.spacing && info.spacing > 0 ? Math.max(1, Math.round(width / info.spacing)) : 128;
+    info.spacing && info.spacing > 0
+      ? Math.max(1, Math.round(width / info.spacing))
+      : 128;
 
   return {
     cube,
     span,
     project: projectPoint,
     counts,
+    wkt: copc.wkt,
     loadSubtree: (key, subtreeSignal) => {
       // Concurrent refreshes share one read of a page.
       const running = subtreeLoads.get(key);
@@ -369,13 +475,16 @@ export async function openCopcSource(
         lazPerf,
       });
       nodeSignal?.throwIfAborted();
-      return decodeView(view, projectPoint);
+      return decodeView(view, projectPoint, copc.wkt);
     },
   };
 }
 
 /** The hex colours of a ramp, sampled at `t` in [0, 1]. */
-export function rampColor(colors: readonly string[], t: number): [number, number, number] {
+export function rampColor(
+  colors: readonly string[],
+  t: number
+): [number, number, number] {
   if (colors.length === 0) return [128, 128, 128];
   const clamped = Math.min(1, Math.max(0, t));
   const position = clamped * (colors.length - 1);
@@ -384,7 +493,11 @@ export function rampColor(colors: readonly string[], t: number): [number, number
   const f = position - index;
   const parse = (hex: string): [number, number, number] => {
     const h = hex.replace("#", "");
-    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+    ];
   };
   const a = parse(colors[index]);
   const b = parse(colors[next]);
@@ -399,9 +512,14 @@ export function rampColor(colors: readonly string[], t: number): [number, number
 export function pointCloudColor(
   cloud: DecodedPointCloud,
   i: number,
-  ramp: readonly string[],
+  ramp: readonly string[]
 ): [number, number, number] {
-  if (cloud.colors) return [cloud.colors[i * 3], cloud.colors[i * 3 + 1], cloud.colors[i * 3 + 2]];
+  if (cloud.colors)
+    return [
+      cloud.colors[i * 3],
+      cloud.colors[i * 3 + 1],
+      cloud.colors[i * 3 + 2],
+    ];
   const span = cloud.zMax - cloud.zMin;
   const t = span > 0 ? (cloud.positions[i * 3 + 2] - cloud.zMin) / span : 0.5;
   return rampColor(ramp, t);
@@ -416,7 +534,7 @@ export function buildPointCloudCollection(
   Cesium: CesiumNs,
   cloud: DecodedPointCloud,
   opacity: number,
-  altitudeOffset = 0,
+  altitudeOffset = 0
 ): PointPrimitiveCollection {
   const collection = new Cesium.PointPrimitiveCollection();
   const ramp = getVectorColorRamp("viridis").colors;
@@ -429,7 +547,7 @@ export function buildPointCloudCollection(
       position: Cesium.Cartesian3.fromDegrees(
         cloud.positions[i * 3],
         cloud.positions[i * 3 + 1],
-        cloud.positions[i * 3 + 2] + lift,
+        cloud.positions[i * 3 + 2] + lift
       ),
       pixelSize: POINT_CLOUD_PIXEL_SIZE,
       color: new Cesium.Color(r / 255, g / 255, b / 255, alpha),
@@ -440,12 +558,70 @@ export function buildPointCloudCollection(
 }
 
 /** Re-apply the layer opacity to every primitive of a cloud in place. */
-export function setPointCloudOpacity(collection: PointPrimitiveCollection, opacity: number): void {
+export function setPointCloudOpacity(
+  collection: PointPrimitiveCollection,
+  opacity: number
+): void {
   const alpha = Math.min(1, Math.max(0, opacity));
   for (let i = 0; i < collection.length; i++) {
     const point = collection.get(i);
     const color = point.color;
     if (color.alpha !== alpha) point.color = color.withAlpha(alpha);
+  }
+}
+
+/**
+ * Re-colour every primitive in a `PointPrimitiveCollection` in place according
+ * to the chosen colour scheme (`"default"` = RGB or elevation ramp;
+ * `"classification"` = ASPRS class colours with optional custom overrides and
+ * per-class visibility).
+ */
+export function recolorPointCloudCollection(
+  collection: PointPrimitiveCollection,
+  cloud: DecodedPointCloud,
+  scheme: PointCloudColorScheme,
+  opacity: number,
+  customStyles?: PointCloudClassStyleMap,
+  Cesium?: Pick<CesiumNs, "Color">
+): void {
+  const alpha = Math.min(1, Math.max(0, opacity));
+  const ramp = getVectorColorRamp("viridis").colors;
+  const count = Math.min(collection.length, cloud.count);
+  for (let i = 0; i < count; i++) {
+    const point = collection.get(i);
+    let r: number;
+    let g: number;
+    let b: number;
+    let visible = true;
+    if (scheme === "classification") {
+      const code = cloud.classifications ? cloud.classifications[i] : 1;
+      visible = customStyles?.[code]?.visible !== false;
+      [r, g, b] = classificationColor(code, customStyles);
+    } else {
+      [r, g, b] = pointCloudColor(cloud, i, ramp);
+    }
+    if (point.show !== visible) point.show = visible;
+    const ColorCtor =
+      Cesium?.Color ??
+      (point.color &&
+      point.color.constructor &&
+      point.color.constructor !== Object
+        ? (point.color.constructor as new (
+            red: number,
+            green: number,
+            blue: number,
+            alpha: number
+          ) => typeof point.color)
+        : null);
+    point.color = ColorCtor
+      ? new ColorCtor(r / 255, g / 255, b / 255, alpha)
+      : ({
+          ...point.color,
+          red: r / 255,
+          green: g / 255,
+          blue: b / 255,
+          alpha,
+        } as never);
   }
 }
 
@@ -495,16 +671,18 @@ export interface LasModule {
     Vlr: {
       walk(
         get: (begin: number, end: number) => Promise<Uint8Array>,
-        header: LasHeader,
+        header: LasHeader
       ): Promise<LasVlr[]>;
     };
-    PointData: { decompressFile(file: Uint8Array, lazPerf?: unknown): Promise<Uint8Array> };
+    PointData: {
+      decompressFile(file: Uint8Array, lazPerf?: unknown): Promise<Uint8Array>;
+    };
     View: {
       create(
         buffer: Uint8Array,
         header: LasHeader,
         eb?: unknown[],
-        include?: string[],
+        include?: string[]
       ): LasPointView;
     };
   };
@@ -519,7 +697,11 @@ export interface LasCrs {
 }
 
 /** CRS → WGS84 degrees, with the height converted to metres. */
-export type LasProjector = ((x: number, y: number, z: number) => [number, number, number]) & {
+export type LasProjector = ((
+  x: number,
+  y: number,
+  z: number
+) => [number, number, number]) & {
   /** WGS84 degrees → source CRS X/Y, for finding which octree nodes a view covers. */
   inverse?: (lng: number, lat: number) => [number, number];
   /** Metres per horizontal source unit (≈111 320 for a geographic CRS). */
@@ -566,9 +748,13 @@ export function parseGeoKeyDirectory(
   directory: Uint8Array,
   doubles: Uint8Array | undefined,
   ascii: Uint8Array | undefined,
-  names: Record<number, string>,
+  names: Record<number, string>
 ): Record<string, unknown> {
-  const view = new DataView(directory.buffer, directory.byteOffset, directory.byteLength);
+  const view = new DataView(
+    directory.buffer,
+    directory.byteOffset,
+    directory.byteLength
+  );
   const short = (i: number) => view.getUint16(i * 2, true);
   if (directory.byteLength < 8) return {};
   const keyCount = short(3);
@@ -580,14 +766,23 @@ export function parseGeoKeyDirectory(
   for (let k = 0; k < keyCount; k++) {
     const at = 4 + k * 4;
     if ((at + 4) * 2 > directory.byteLength) break;
-    const [id, location, count, offset] = [short(at), short(at + 1), short(at + 2), short(at + 3)];
+    const [id, location, count, offset] = [
+      short(at),
+      short(at + 1),
+      short(at + 2),
+      short(at + 3),
+    ];
     const name = names[id];
     if (!name) continue;
     if (location === 0) {
       keys[name] = offset;
     } else if (location === GEOKEY_DOUBLES && doubleView) {
       const values: number[] = [];
-      for (let i = 0; i < count && (offset + i + 1) * 8 <= doubleView.byteLength; i++)
+      for (
+        let i = 0;
+        i < count && (offset + i + 1) * 8 <= doubleView.byteLength;
+        i++
+      )
         values.push(doubleView.getFloat64((offset + i) * 8, true));
       keys[name] = count === 1 ? values[0] : values;
     } else if (location === GEOKEY_ASCII) {
@@ -601,10 +796,11 @@ export function parseGeoKeyDirectory(
 async function defaultFetchBytes(
   url: string,
   signal?: AbortSignal,
-  maxBytes = MAX_LAS_FILE_BYTES,
+  maxBytes = MAX_LAS_FILE_BYTES
 ): Promise<Uint8Array> {
   const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error(`Point cloud download failed (HTTP ${response.status})`);
+  if (!response.ok)
+    throw new Error(`Point cloud download failed (HTTP ${response.status})`);
   const length = Number(response.headers.get("content-length"));
   if (Number.isFinite(length) && length > maxBytes) {
     // Cancel rather than read a body we are about to refuse.
@@ -638,8 +834,9 @@ async function defaultFetchBytes(
 
 function tooLargeError(bytes: number): Error {
   return new Error(
-    `Point cloud is too large to preview on the globe (${Math.round(bytes / 1024 / 1024)} MB); ` +
-      "convert it to COPC (.copc.laz) to stream it",
+    `Point cloud is too large to preview on the globe (${Math.round(
+      bytes / 1024 / 1024
+    )} MB); ` + "convert it to COPC (.copc.laz) to stream it"
   );
 }
 
@@ -670,7 +867,7 @@ async function lasProjector(crs: LasCrs): Promise<LasProjector | null> {
         // the EPSG tables must not swap them.
         const definition = withGeoKeysDatumShift(
           resolved.proj4.replace(/\+axis=\w+\s*/g, ""),
-          crs.geoKeys,
+          crs.geoKeys
         );
         const converter = proj4(definition, "EPSG:4326");
         // Without a vertical unit key the heights share the projected CRS's
@@ -743,24 +940,31 @@ async function lasProjector(crs: LasCrs): Promise<LasProjector | null> {
  */
 export async function loadLasPointCloud(
   url: string,
-  options: LoadLasOptions = {},
+  options: LoadLasOptions = {}
 ): Promise<DecodedPointCloud> {
   const budget = Number.isFinite(options.budget)
     ? Math.max(1, Math.floor(options.budget as number))
     : MAX_POINT_CLOUD_POINTS;
   const signal = options.signal;
-  const { Las } = options.las ?? ((await import("copc")) as unknown as LasModule);
+  const { Las } =
+    options.las ?? ((await import("copc")) as unknown as LasModule);
   const file = await (options.fetchBytes ?? defaultFetchBytes)(url, signal);
   signal?.throwIfAborted();
-  if (file.byteLength > MAX_LAS_FILE_BYTES) throw tooLargeError(file.byteLength);
+  if (file.byteLength > MAX_LAS_FILE_BYTES)
+    throw tooLargeError(file.byteLength);
   // Rejects anything but LAS 1.2 and 1.4, with a message naming the version.
   const header = Las.Header.parse(file);
   const decodedBytes = header.pointCount * header.pointDataRecordLength;
   if (decodedBytes > MAX_LAS_FILE_BYTES) throw tooLargeError(decodedBytes);
 
-  const vlrs = await Las.Vlr.walk(async (begin, end) => file.subarray(begin, end), header);
+  const vlrs = await Las.Vlr.walk(
+    async (begin, end) => file.subarray(begin, end),
+    header
+  );
   const record = (recordId: number) => {
-    const vlr = vlrs.find((v) => v.userId === "LASF_Projection" && v.recordId === recordId);
+    const vlr = vlrs.find(
+      (v) => v.userId === "LASF_Projection" && v.recordId === recordId
+    );
     return vlr
       ? file.subarray(vlr.contentOffset, vlr.contentOffset + vlr.contentLength)
       : undefined;
@@ -773,17 +977,19 @@ export async function loadLasPointCloud(
       directory,
       record(GEOKEY_DOUBLES),
       record(GEOKEY_ASCII),
-      globals.geoKeyNames as unknown as Record<number, string>,
+      globals.geoKeyNames as unknown as Record<number, string>
     );
   }
   const wkt = record(WKT_RECORD);
-  crs.wkt = wkt ? new TextDecoder().decode(wkt).replace(/\0+$/, "") : options.fallbackWkt;
+  crs.wkt = wkt
+    ? new TextDecoder().decode(wkt).replace(/\0+$/, "")
+    : options.fallbackWkt;
   const project = await (options.projector ?? lasProjector)(crs);
   if (!project) {
     throw new Error(
       crs.geoKeys || crs.wkt
         ? "Point cloud has no usable CRS (proj4 could not build its projection)"
-        : "Point cloud has no usable CRS (no GeoKeys or WKT in the file)",
+        : "Point cloud has no usable CRS (no GeoKeys or WKT in the file)"
     );
   }
   signal?.throwIfAborted();
@@ -792,11 +998,19 @@ export async function loadLasPointCloud(
   // record every LAZ writer adds decides whether the points need decoding.
   const compressed = vlrs.some((v) => v.userId === "laszip encoded");
   if (!compressed && header.pointDataOffset + decodedBytes > file.byteLength) {
-    throw new Error("Point cloud file is truncated (its point data runs past the end of the file)");
+    throw new Error(
+      "Point cloud file is truncated (its point data runs past the end of the file)"
+    );
   }
   const points = compressed
-    ? await Las.PointData.decompressFile(file, await (options.lazPerf ?? defaultLazPerf)())
-    : file.subarray(header.pointDataOffset, header.pointDataOffset + decodedBytes);
+    ? await Las.PointData.decompressFile(
+        file,
+        await (options.lazPerf ?? defaultLazPerf)()
+      )
+    : file.subarray(
+        header.pointDataOffset,
+        header.pointDataOffset + decodedBytes
+      );
   signal?.throwIfAborted();
   const view = Las.View.create(points, header, [], POINT_DIMENSIONS);
 
@@ -804,8 +1018,12 @@ export async function loadLasPointCloud(
   const planned = Math.ceil(view.pointCount / stride);
   const positions = new Float64Array(planned * 3);
   const hasColor =
-    "Red" in view.dimensions && "Green" in view.dimensions && "Blue" in view.dimensions;
+    "Red" in view.dimensions &&
+    "Green" in view.dimensions &&
+    "Blue" in view.dimensions;
   const colors = hasColor ? new Uint8Array(planned * 3) : null;
+  const getClass = classificationGetter(view);
+  const classifications = getClass ? new Uint8Array(planned) : undefined;
   const x = view.getter("X");
   const y = view.getter("Y");
   const z = view.getter("Z");
@@ -814,11 +1032,16 @@ export async function loadLasPointCloud(
   const b = colors ? view.getter("Blue") : null;
   const scale = (v: number) => (v > 255 ? v >> 8 : v);
   let count = 0;
-  const isNoise = noiseTest(view);
   for (let i = 0; i < view.pointCount; i += stride) {
-    if (isNoise?.(i)) continue;
+    const classCode = getClass ? getClass(i) : undefined;
+    if (classCode !== undefined && NOISE_CLASSES.has(classCode)) continue;
     const [lng, lat, height] = project(x(i), y(i), z(i));
-    if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(height)) continue;
+    if (
+      !Number.isFinite(lng) ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(height)
+    )
+      continue;
     positions[count * 3] = lng;
     positions[count * 3 + 1] = lat;
     positions[count * 3 + 2] = height;
@@ -827,11 +1050,27 @@ export async function loadLasPointCloud(
       colors[count * 3 + 1] = scale(g(i));
       colors[count * 3 + 2] = scale(b(i));
     }
+    if (classifications && classCode !== undefined) {
+      classifications[count] = classCode & 0xff;
+    }
     count++;
   }
   return {
     positions: count === planned ? positions : positions.subarray(0, count * 3),
-    colors: colors ? (count === planned ? colors : colors.subarray(0, count * 3)) : null,
+    colors: colors
+      ? count === planned
+        ? colors
+        : colors.subarray(0, count * 3)
+      : null,
+    ...(classifications
+      ? {
+          classifications:
+            count === planned
+              ? classifications
+              : classifications.subarray(0, count),
+        }
+      : {}),
+    ...(crs.wkt ? { wkt: crs.wkt } : {}),
     count,
     ...heightRange(positions, count),
     truncated: stride > 1,
@@ -846,7 +1085,12 @@ interface EptManifest {
   span?: number;
   dataType?: string;
   hierarchyType?: string;
-  srs?: { wkt?: string; authority?: string; horizontal?: string; vertical?: string };
+  srs?: {
+    wkt?: string;
+    authority?: string;
+    horizontal?: string;
+    vertical?: string;
+  };
 }
 
 /**
@@ -873,9 +1117,13 @@ export interface LoadEptOptions {
   projector?: (crs: LasCrs) => Promise<LasProjector | null>;
 }
 
-async function defaultFetchJson(url: string, signal?: AbortSignal): Promise<unknown> {
+async function defaultFetchJson(
+  url: string,
+  signal?: AbortSignal
+): Promise<unknown> {
   const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error(`EPT request failed (HTTP ${response.status}): ${url}`);
+  if (!response.ok)
+    throw new Error(`EPT request failed (HTTP ${response.status}): ${url}`);
   return response.json();
 }
 
@@ -886,7 +1134,11 @@ async function defaultFetchJson(url: string, signal?: AbortSignal): Promise<unkn
 export function eptCrs(srs: EptManifest["srs"]): LasCrs {
   const crs: LasCrs = {};
   const code = Number(srs?.horizontal);
-  if (srs?.authority?.toUpperCase() === "EPSG" && Number.isInteger(code) && code > 0)
+  if (
+    srs?.authority?.toUpperCase() === "EPSG" &&
+    Number.isInteger(code) &&
+    code > 0
+  )
     crs.geoKeys = { GTModelTypeGeoKey: 1, ProjectedCSTypeGeoKey: code };
   if (srs?.wkt) crs.wkt = srs.wkt;
   return crs;
@@ -905,6 +1157,8 @@ export interface PointCloudOctree {
   project: LasProjector;
   /** Point counts by key, as far as the hierarchy has been read; -1 marks an unread subtree. */
   counts: Map<string, number>;
+  /** Source CRS WKT, when available. */
+  wkt?: string;
   /** Reads the hierarchy file for a subtree whose count is -1. */
   loadSubtree(key: string, signal?: AbortSignal): Promise<void>;
   /** Downloads and decodes one node, noise dropped, reprojected to WGS84 with heights in metres. */
@@ -921,7 +1175,7 @@ export interface PointCloudOctree {
  */
 export async function openEptSource(
   url: string,
-  options: LoadEptOptions = {},
+  options: LoadEptOptions = {}
 ): Promise<PointCloudOctree> {
   const signal = options.signal;
   const fetchJson = options.fetchJson ?? defaultFetchJson;
@@ -933,28 +1187,38 @@ export async function openEptSource(
   signal?.throwIfAborted();
   const dataType = manifest.dataType ?? "laszip";
   if (dataType !== "laszip")
-    throw new Error(`EPT data type "${dataType}" is not supported on the globe (only laszip)`);
+    throw new Error(
+      `EPT data type "${dataType}" is not supported on the globe (only laszip)`
+    );
   if (manifest.hierarchyType && manifest.hierarchyType !== "json")
-    throw new Error(`EPT hierarchy type "${manifest.hierarchyType}" is not supported on the globe`);
+    throw new Error(
+      `EPT hierarchy type "${manifest.hierarchyType}" is not supported on the globe`
+    );
   const crs = eptCrs(manifest.srs);
   const project = await (options.projector ?? lasProjector)(crs);
   if (!project)
-    throw new Error("EPT dataset has no usable CRS (no EPSG code or WKT proj4 can build)");
-  const { Las } = options.las ?? ((await import("copc")) as unknown as LasModule);
+    throw new Error(
+      "EPT dataset has no usable CRS (no EPSG code or WKT proj4 can build)"
+    );
+  const { Las } =
+    options.las ?? ((await import("copc")) as unknown as LasModule);
   const lazPerf = await (options.lazPerf ?? defaultLazPerf)();
   signal?.throwIfAborted();
 
   // Keys resolve against the directory holding ept.json, whatever its query.
-  const base = new URL(".", new URL(url, globalThis.location?.href ?? "http://localhost/"));
+  const base = new URL(
+    ".",
+    new URL(url, globalThis.location?.href ?? "http://localhost/")
+  );
   const query = new URL(url, base).search;
   const resource = (path: string) => new URL(`${path}${query}`, base).href;
 
   const counts = new Map<string, number>();
   const readPage = async (key: string, pageSignal?: AbortSignal) => {
-    const page = (await fetchJson(resource(`ept-hierarchy/${key}.json`), pageSignal)) as Record<
-      string,
-      number
-    >;
+    const page = (await fetchJson(
+      resource(`ept-hierarchy/${key}.json`),
+      pageSignal
+    )) as Record<string, number>;
     pageSignal?.throwIfAborted();
     // Keys become request paths that carry the manifest's query (often a
     // signed token), so anything but an octree key is ignored.
@@ -963,13 +1227,20 @@ export async function openEptSource(
   };
   await readPage("0-0-0-0", signal);
 
-  const bounds = Array.isArray(manifest.bounds) ? manifest.bounds.map(Number) : [];
+  const bounds = Array.isArray(manifest.bounds)
+    ? manifest.bounds.map(Number)
+    : [];
   const cube = (
-    bounds.length === 6 && bounds.every(Number.isFinite) ? bounds : [0, 0, 0, 0, 0, 0]
+    bounds.length === 6 && bounds.every(Number.isFinite)
+      ? bounds
+      : [0, 0, 0, 0, 0, 0]
   ) as PointCloudOctree["cube"];
   const span = Number(manifest.span) > 0 ? Number(manifest.span) : 128;
 
-  const loadNode = async (key: string, nodeSignal?: AbortSignal): Promise<DecodedPointCloud> => {
+  const loadNode = async (
+    key: string,
+    nodeSignal?: AbortSignal
+  ): Promise<DecodedPointCloud> => {
     const file = await fetchBytes(resource(`ept-data/${key}.laz`), nodeSignal);
     nodeSignal?.throwIfAborted();
     const header = Las.Header.parse(file);
@@ -979,40 +1250,56 @@ export async function openEptSource(
       await Las.PointData.decompressFile(file, lazPerf),
       header,
       [],
-      POINT_DIMENSIONS,
+      POINT_DIMENSIONS
     );
     nodeSignal?.throwIfAborted();
-    return decodeView(view, project);
+    return decodeView(view, project, crs.wkt);
   };
   return {
     cube,
     span,
     project,
     counts,
+    wkt: crs.wkt,
     loadSubtree: (key, subtreeSignal) => readPage(key, subtreeSignal),
     loadNode,
   };
 }
 
-/** Every point of a decoded view, noise dropped, reprojected; used per EPT node. */
-function decodeView(view: LasPointView, project: LasProjector): DecodedPointCloud {
+/** Every point of a decoded view, noise dropped, reprojected; used per EPT/COPC node. */
+function decodeView(
+  view: LasPointView,
+  project: LasProjector,
+  wkt?: string
+): DecodedPointCloud {
   const positions = new Float64Array(view.pointCount * 3);
   const hasColor =
-    "Red" in view.dimensions && "Green" in view.dimensions && "Blue" in view.dimensions;
+    "Red" in view.dimensions &&
+    "Green" in view.dimensions &&
+    "Blue" in view.dimensions;
   const colors = hasColor ? new Uint8Array(view.pointCount * 3) : null;
+  const getClass = classificationGetter(view);
+  const classifications = getClass
+    ? new Uint8Array(view.pointCount)
+    : undefined;
   const x = view.getter("X");
   const y = view.getter("Y");
   const z = view.getter("Z");
   const r = colors ? view.getter("Red") : null;
   const g = colors ? view.getter("Green") : null;
   const b = colors ? view.getter("Blue") : null;
-  const isNoise = noiseTest(view);
   const scale8 = (v: number) => (v > 255 ? v >> 8 : v);
   let count = 0;
   for (let i = 0; i < view.pointCount; i++) {
-    if (isNoise?.(i)) continue;
+    const classCode = getClass ? getClass(i) : undefined;
+    if (classCode !== undefined && NOISE_CLASSES.has(classCode)) continue;
     const [lng, lat, height] = project(x(i), y(i), z(i));
-    if (!Number.isFinite(lng) || !Number.isFinite(lat) || !Number.isFinite(height)) continue;
+    if (
+      !Number.isFinite(lng) ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(height)
+    )
+      continue;
     positions[count * 3] = lng;
     positions[count * 3 + 1] = lat;
     positions[count * 3 + 2] = height;
@@ -1021,11 +1308,28 @@ function decodeView(view: LasPointView, project: LasProjector): DecodedPointClou
       colors[count * 3 + 1] = scale8(g(i));
       colors[count * 3 + 2] = scale8(b(i));
     }
+    if (classifications && classCode !== undefined) {
+      classifications[count] = classCode & 0xff;
+    }
     count++;
   }
   return {
-    positions: count === view.pointCount ? positions : positions.subarray(0, count * 3),
-    colors: colors ? (count === view.pointCount ? colors : colors.subarray(0, count * 3)) : null,
+    positions:
+      count === view.pointCount ? positions : positions.subarray(0, count * 3),
+    colors: colors
+      ? count === view.pointCount
+        ? colors
+        : colors.subarray(0, count * 3)
+      : null,
+    ...(classifications
+      ? {
+          classifications:
+            count === view.pointCount
+              ? classifications
+              : classifications.subarray(0, count),
+        }
+      : {}),
+    ...(wkt ? { wkt } : {}),
     count,
     ...heightRange(positions, count),
     truncated: false,

@@ -1,0 +1,1038 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { parseHTML } from "linkedom";
+import {
+  DEFAULT_LAYER_STYLE,
+  useAppStore,
+  type GeoLibreLayer,
+} from "@geolibre/core";
+import { CesiumLayerSync } from "../packages/map/src/cesium-layer-sync";
+import {
+  buildPointCloudCollection,
+  classificationColor,
+  loadLasPointCloud,
+  openCopcSource,
+  recolorPointCloudCollection,
+  type CopcModule,
+  type DecodedPointCloud,
+} from "../packages/map/src/cesium-point-cloud";
+import type { CesiumSceneHandle } from "../packages/map/src/cesium-engine";
+import { ASPRS_CLASSES } from "../packages/plugins/src/plugins/point-cloud-annotation/classes";
+import {
+  CesiumCuboidOverlay,
+  CesiumSelectionHighlight,
+  CesiumVectorOverlay,
+  createCesiumOffsetProjector,
+  hasCesiumTilesetPointCloud,
+} from "../packages/plugins/src/plugins/point-cloud-annotation/cesium-backend";
+import { pointCloudAnnotationPlugin } from "../packages/plugins/src/plugins/point-cloud-annotation/index";
+import { selectPointsInShape } from "../packages/plugins/src/plugins/point-cloud-annotation/selection";
+import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Builds a minimal real LAS 1.2 file (format 2 with RGB + Classification). */
+function makeClassifiedLas(
+  points: Array<{
+    x: number;
+    y: number;
+    z: number;
+    cls: number;
+    rgb?: [number, number, number];
+  }>,
+  wkt = 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]'
+): Uint8Array {
+  const vlrs = [
+    { recordId: 2112, body: new TextEncoder().encode(`${wkt}\0`) },
+    { recordId: 1, body: new Uint8Array(160) },
+  ];
+  const headerSize = 227;
+  const vlrBytes = vlrs.reduce((n, v) => n + 54 + v.body.byteLength, 0);
+  const recordLength = 26;
+  const offset = headerSize + vlrBytes;
+  const out = new Uint8Array(offset + points.length * recordLength);
+  const view = new DataView(out.buffer);
+  out.set(new TextEncoder().encode("LASF"), 0);
+  view.setUint8(24, 1);
+  view.setUint8(25, 2);
+  view.setUint16(94, headerSize, true);
+  view.setUint32(96, offset, true);
+  view.setUint32(100, vlrs.length, true);
+  view.setUint8(104, 2); // point format 2: XYZ + Classification + RGB
+  view.setUint16(105, recordLength, true);
+  view.setUint32(107, points.length, true);
+  view.setFloat64(131, 0.0001, true);
+  view.setFloat64(139, 0.0001, true);
+  view.setFloat64(147, 0.01, true);
+  let at = headerSize;
+  for (const vlr of vlrs) {
+    out.set(new TextEncoder().encode("LASF_Projection"), at + 2);
+    view.setUint16(at + 18, vlr.recordId, true);
+    view.setUint16(at + 20, vlr.body.byteLength, true);
+    out.set(vlr.body, at + 54);
+    at += 54 + vlr.body.byteLength;
+  }
+  points.forEach((pt, i) => {
+    const base = offset + i * recordLength;
+    view.setInt32(base, Math.round(pt.x / 0.0001), true);
+    view.setInt32(base + 4, Math.round(pt.y / 0.0001), true);
+    view.setInt32(base + 8, Math.round(pt.z / 0.01), true);
+    view.setUint8(base + 15, pt.cls & 0x1f);
+    const [r, g, b] = pt.rgb ?? [100, 150, 200];
+    view.setUint16(base + 20, r << 8, true);
+    view.setUint16(base + 22, g << 8, true);
+    view.setUint16(base + 24, b << 8, true);
+  });
+  return out;
+}
+
+/** Fake Cesium namespace covering points, polylines, colors, and projection. */
+function makeFakeCesium() {
+  class Color {
+    constructor(
+      public red: number,
+      public green: number,
+      public blue: number,
+      public alpha: number
+    ) {}
+    withAlpha(alpha: number) {
+      return new Color(this.red, this.green, this.blue, alpha);
+    }
+  }
+  class Cartesian2 {
+    constructor(public x = 0, public y = 0) {}
+  }
+  class Cartesian3 {
+    constructor(public x = 0, public y = 0, public z = 0) {}
+    static fromDegrees(
+      lng: number,
+      lat: number,
+      height = 0,
+      _ellipsoid?: unknown,
+      result?: Cartesian3
+    ) {
+      // Spherical Earth ECEF approximation for realistic horizon dot checks.
+      const R = 6378137 + height;
+      const rad = Math.PI / 180;
+      const lonR = lng * rad;
+      const latR = lat * rad;
+      const cosLat = Math.cos(latR);
+      const out = result ?? new Cartesian3();
+      out.x = R * cosLat * Math.cos(lonR);
+      out.y = R * cosLat * Math.sin(lonR);
+      out.z = R * Math.sin(latR);
+      return out;
+    }
+    static fromRadians(lonR: number, latR: number, height = 0) {
+      const R = 6378137 + height;
+      const cosLat = Math.cos(latR);
+      return new Cartesian3(
+        R * cosLat * Math.cos(lonR),
+        R * cosLat * Math.sin(lonR),
+        R * Math.sin(latR)
+      );
+    }
+    static subtract(a: Cartesian3, b: Cartesian3, result?: Cartesian3) {
+      const out = result ?? new Cartesian3();
+      out.x = a.x - b.x;
+      out.y = a.y - b.y;
+      out.z = a.z - b.z;
+      return out;
+    }
+    static dot(a: Cartesian3, b: Cartesian3) {
+      return a.x * b.x + a.y * b.y + a.z * b.z;
+    }
+  }
+  class PointPrimitiveCollection {
+    show = true;
+    modelMatrix: unknown = null;
+    points: Array<{
+      position: Cartesian3;
+      color: Color;
+      pixelSize: number;
+      show: boolean;
+      disableDepthTestDistance?: number;
+      outlineColor?: Color;
+      outlineWidth?: number;
+    }> = [];
+    get length() {
+      return this.points.length;
+    }
+    add(options: Record<string, unknown>) {
+      const p = { show: true, ...options } as (typeof this.points)[number];
+      this.points.push(p);
+      return p;
+    }
+    get(index: number) {
+      return this.points[index];
+    }
+    remove(primitive: unknown) {
+      const i = this.points.indexOf(primitive as never);
+      if (i >= 0) this.points.splice(i, 1);
+      return i >= 0;
+    }
+    removeAll() {
+      this.points.length = 0;
+    }
+  }
+  class PolylineCollection {
+    show = true;
+    lines: Array<{
+      positions: Cartesian3[];
+      width: number;
+      material: unknown;
+    }> = [];
+    get length() {
+      return this.lines.length;
+    }
+    add(options: {
+      positions: Cartesian3[];
+      width: number;
+      material: unknown;
+    }) {
+      this.lines.push(options);
+      return options;
+    }
+    get(index: number) {
+      return this.lines[index];
+    }
+    removeAll() {
+      this.lines.length = 0;
+    }
+  }
+  class EllipsoidTerrainProvider {}
+
+  return {
+    Color,
+    Cartesian2,
+    Cartesian3,
+    PointPrimitiveCollection,
+    PolylineCollection,
+    EllipsoidTerrainProvider,
+    SceneMode: { SCENE2D: 2, SCENE3D: 3, COLUMBUS_VIEW: 1 },
+    Material: {
+      fromType: (type: string, uniforms: Record<string, unknown>) => ({
+        type,
+        uniforms,
+      }),
+    },
+    Cartographic: {
+      fromCartesian: (c: Cartesian3) => ({
+        longitude: Math.atan2(c.y, c.x),
+        latitude: Math.atan2(c.z, Math.hypot(c.x, c.y)),
+      }),
+    },
+    Matrix4: {
+      IDENTITY: { identity: true },
+      clone: (m: unknown) => ({ ...(m as object) }),
+      fromTranslation: (t: unknown) => ({ translation: t }),
+    },
+    Math: { toDegrees: (r: number) => (r * 180) / Math.PI },
+    SceneTransforms: {
+      worldToWindowCoordinates: (
+        scene: {
+          _project?: (
+            world: Cartesian3
+          ) => { x: number; y: number } | undefined;
+        },
+        world: Cartesian3,
+        result?: Cartesian2
+      ) => {
+        const pt = scene._project
+          ? scene._project(world)
+          : { x: world.x, y: world.y };
+        if (!pt) return undefined;
+        const out = result ?? new Cartesian2();
+        out.x = pt.x;
+        out.y = pt.y;
+        return out;
+      },
+    },
+  };
+}
+
+function makeFakeViewer(
+  Cesium: ReturnType<typeof makeFakeCesium>,
+  options: {
+    terrain?: boolean;
+    cameraLngLatHeight?: [number, number, number];
+    project?: (
+      world: InstanceType<ReturnType<typeof makeFakeCesium>["Cartesian3"]>
+    ) => { x: number; y: number } | undefined;
+  } = {}
+) {
+  const primitives: unknown[] = [];
+  const moveEndListeners: Array<() => void> = [];
+  let renderCalls = 0;
+  const [camLng, camLat, camHeight] = options.cameraLngLatHeight ?? [
+    -123.07, 44.05, 500,
+  ];
+  const cameraPositionWC = Cesium.Cartesian3.fromDegrees(
+    camLng,
+    camLat,
+    camHeight
+  );
+  const viewer = {
+    isDestroyed: () => false,
+    terrainProvider: options.terrain
+      ? {}
+      : new Cesium.EllipsoidTerrainProvider(),
+    clock: { currentTime: {} },
+    camera: {
+      positionWC: cameraPositionWC,
+      moveEnd: {
+        addEventListener: (fn: () => void) => moveEndListeners.push(fn),
+        removeEventListener: (fn: () => void) => {
+          const idx = moveEndListeners.indexOf(fn);
+          if (idx >= 0) moveEndListeners.splice(idx, 1);
+        },
+      },
+      computeViewRectangle: () => undefined,
+      positionCartographic: { longitude: 0, latitude: 0, height: camHeight },
+      frustum: { fovy: Math.PI / 3 },
+      pitch: -Math.PI / 2,
+    },
+    scene: {
+      mode: Cesium.SceneMode.SCENE3D,
+      canvas: { clientWidth: 800, clientHeight: 600, width: 800, height: 600 },
+      primitives: {
+        add: (p: unknown) => {
+          primitives.push(p);
+          return p;
+        },
+        remove: (p: unknown) => {
+          const i = primitives.indexOf(p);
+          if (i >= 0) primitives.splice(i, 1);
+          return i >= 0;
+        },
+      },
+      requestRender: () => {
+        renderCalls++;
+      },
+      _project: options.project,
+    },
+    imageryLayers: {
+      addImageryProvider: () => ({}),
+      remove: () => {},
+      raiseToTop: () => {},
+    },
+    dataSources: { add: async (ds: unknown) => ds, remove: () => {} },
+  };
+  return {
+    viewer,
+    primitives,
+    moveEndListeners,
+    get renderCalls() {
+      return renderCalls;
+    },
+  };
+}
+
+function fakeClassifiedCopc(wkt = "PROJCS[test]"): CopcModule {
+  const classes = [2, 6, 7, 5, 18]; // includes noise 7 and 18 which are dropped
+  return {
+    Copc: {
+      create: async () => ({
+        header: {
+          scale: [0.01, 0.01, 0.01],
+          offset: [0, 0, 0],
+          pointCount: classes.length,
+          min: [-123.08, 44.04, 100],
+          max: [-123.06, 44.06, 150],
+        },
+        info: { rootHierarchyPage: { pageOffset: 0, pageLength: 1 } },
+        wkt,
+      }),
+      loadHierarchyPage: async () => ({
+        nodes: {
+          "0-0-0-0": {
+            pointCount: classes.length,
+            pointDataOffset: 0,
+            pointDataLength: 1,
+          },
+        },
+        pages: {},
+      }),
+      loadPointDataView: async () => ({
+        pointCount: classes.length,
+        dimensions: {
+          X: {},
+          Y: {},
+          Z: {},
+          Red: {},
+          Green: {},
+          Blue: {},
+          Classification: {},
+        },
+        getter: (name: string) => (i: number) => {
+          if (name === "X") return -123.07 + i * 0.0001;
+          if (name === "Y") return 44.05 + i * 0.0001;
+          if (name === "Z") return 100 + i * 10;
+          if (name === "Classification") return classes[i];
+          if (name === "Red") return 20;
+          if (name === "Green") return 40;
+          return 60;
+        },
+      }),
+    },
+  };
+}
+
+function makeLayer(patch: Partial<GeoLibreLayer>): GeoLibreLayer {
+  return {
+    id: "cloud-1",
+    name: "Test Cloud",
+    type: "lidar",
+    source: {},
+    visible: true,
+    opacity: 1,
+    style: { ...DEFAULT_LAYER_STYLE },
+    metadata: {},
+    ...patch,
+  };
+}
+
+describe("DecodedPointCloud classifications and recoloring", () => {
+  it("retains ASPRS classifications and WKT when decoding COPC nodes (skipping noise)", async () => {
+    const source = await openCopcSource("https://example.com/a.copc.laz", {
+      copc: fakeClassifiedCopc('PROJCS["Test"]'),
+      projector: async () => (x, y) => [x, y],
+      lazPerf: async () => ({}),
+    });
+    assert.equal(source.wkt, 'PROJCS["Test"]');
+    const node = await source.loadNode("0-0-0-0");
+    assert.equal(node.count, 3, "noise classes 7 and 18 are filtered out");
+    assert.deepEqual([...node.classifications!], [2, 6, 5]);
+    assert.equal(node.wkt, 'PROJCS["Test"]');
+  });
+
+  it("retains ASPRS classifications and WKT when decoding plain LAS files", async () => {
+    const lasBytes = makeClassifiedLas([
+      { x: -123.07, y: 44.05, z: 100, cls: 2 },
+      { x: -123.071, y: 44.051, z: 110, cls: 7 }, // noise -> dropped
+      { x: -123.072, y: 44.052, z: 120, cls: 6 },
+    ]);
+    const cloud = await loadLasPointCloud("https://example.com/plain.las", {
+      fetchBytes: async () => lasBytes,
+      projector: async () => (x, y, z) => [x, y, z],
+    });
+    assert.equal(cloud.count, 2);
+    assert.deepEqual([...cloud.classifications!], [2, 6]);
+    assert.ok(cloud.wkt?.includes("WGS 84"));
+  });
+
+  it("matches ASPRS_CLASSES colours and recolors PointPrimitiveCollection in place", () => {
+    for (const def of ASPRS_CLASSES) {
+      assert.deepEqual(
+        classificationColor(def.code),
+        def.color,
+        `class ${def.code}`
+      );
+    }
+    assert.deepEqual(
+      classificationColor(64, { 64: { color: [10, 20, 30] } }),
+      [10, 20, 30]
+    );
+
+    const Cesium = makeFakeCesium();
+    const cloud: DecodedPointCloud = {
+      positions: new Float64Array([-123.07, 44.05, 10, -123.07, 44.05, 20]),
+      colors: new Uint8Array([10, 20, 30, 40, 50, 60]),
+      classifications: new Uint8Array([2, 6]),
+      count: 2,
+      zMin: 10,
+      zMax: 20,
+      truncated: false,
+    };
+    const collection = buildPointCloudCollection(
+      Cesium as never,
+      cloud,
+      0.8
+    ) as unknown as InstanceType<typeof Cesium.PointPrimitiveCollection>;
+
+    // Switch to classification colouring with class 6 hidden.
+    recolorPointCloudCollection(
+      collection as never,
+      cloud,
+      "classification",
+      0.8,
+      {
+        6: { color: [255, 165, 0], visible: false },
+      }
+    );
+    const groundColor = classificationColor(2);
+    assert.ok(
+      Math.abs(collection.get(0).color.red - groundColor[0] / 255) < 1e-6
+    );
+    assert.ok(Math.abs(collection.get(0).color.alpha - 0.8) < 1e-6);
+    assert.equal(collection.get(0).show, true);
+    assert.equal(
+      collection.get(1).show,
+      false,
+      "hidden class is hidden on the primitive"
+    );
+
+    // Restore default RGB colours and visibility.
+    recolorPointCloudCollection(collection as never, cloud, "default", 0.8);
+    assert.ok(Math.abs(collection.get(0).color.red - 10 / 255) < 1e-6);
+    assert.equal(collection.get(1).show, true);
+  });
+});
+
+describe("CesiumPointCloudBridge", () => {
+  it("lists clouds, serves snapshots, pauses streaming, edits classes, and notifies subscribers", async () => {
+    const Cesium = makeFakeCesium();
+    const { viewer, primitives, moveEndListeners } = makeFakeViewer(Cesium, {
+      terrain: false,
+    });
+    const lasBytes = makeClassifiedLas([
+      { x: -123.07, y: 44.05, z: 50, cls: 2 },
+      { x: -123.071, y: 44.051, z: 60, cls: 6 },
+    ]);
+    const sync = new CesiumLayerSync(
+      Cesium as never,
+      viewer as never,
+      () => 15,
+      {
+        copcOptions: {
+          copc: fakeClassifiedCopc(),
+          projector: async () => (x, y) => [x, y],
+          lazPerf: async () => ({}),
+        },
+        lasOptions: {
+          fetchBytes: async () => lasBytes,
+          projector: async () => (x, y, z) => [x, y, z],
+        },
+      }
+    );
+
+    let notifications = 0;
+    const unsubscribe = sync.pointClouds.subscribe(() => {
+      notifications++;
+    });
+
+    sync.sync([
+      makeLayer({
+        id: "copc-1",
+        name: "Streamed COPC",
+        source: { url: "https://example.com/a.copc.laz", altitudeOffset: 5 },
+      }),
+      makeLayer({
+        id: "las-1",
+        name: "Plain LAS",
+        source: { url: "https://example.com/plain.las", altitudeOffset: 3 },
+      }),
+    ]);
+    for (let i = 0; i < 8; i++) await flush();
+
+    assert.ok(notifications >= 2, "notified when clouds loaded");
+    const clouds = sync.pointClouds.listClouds();
+    assert.equal(clouds.length, 2);
+    assert.equal(clouds[0].id, "copc-1");
+    assert.equal(clouds[0].isStreaming, true);
+    assert.equal(clouds[0].pointCount, 3);
+    assert.equal(clouds[1].id, "las-1");
+    assert.equal(clouds[1].isStreaming, false);
+    assert.equal(clouds[1].pointCount, 2);
+
+    // Ground offset (-zMin on bare ellipsoid) + altitudeOffset.
+    assert.equal(sync.pointClouds.getRenderZOffset("copc-1"), -100 + 5);
+    assert.equal(sync.pointClouds.getRenderZOffset("las-1"), -50 + 3);
+    assert.equal(sync.pointClouds.getRenderElevationRange("copc-1"), null);
+
+    // Snapshot & classification edit propagation for streamed COPC.
+    const copcSnap = sync.pointClouds.getCloudData("copc-1");
+    assert.ok(copcSnap);
+    assert.equal(copcSnap.pointCount, 3);
+    assert.deepEqual(copcSnap.nodeRanges, [
+      { key: "0-0-0-0", offset: 0, start: 0, count: 3 },
+    ]);
+    assert.deepEqual([...copcSnap.classifications], [2, 6, 5]);
+    assert.equal(copcSnap.ecefPositions.length, 9);
+    assert.equal(copcSnap.coordinateOrigin[2], 0);
+
+    // Switch to classification scheme, edit point 0 to Building (6), apply.
+    sync.pointClouds.setColorScheme("copc-1", "classification");
+    const copcCollection = primitives[0] as InstanceType<
+      typeof Cesium.PointPrimitiveCollection
+    >;
+    const building = classificationColor(6);
+    copcSnap.classifications[0] = 6;
+    copcSnap.applyClassifications();
+    assert.ok(
+      Math.abs(copcCollection.get(0).color.red - building[0] / 255) < 1e-6 &&
+        Math.abs(copcCollection.get(0).color.green - building[1] / 255) < 1e-6,
+      "editing snapshot.classifications updates live PointPrimitive.color"
+    );
+
+    // Custom class style override on plain LAS cloud.
+    const lasSnap = sync.pointClouds.getCloudData("las-1");
+    assert.ok(lasSnap);
+    assert.deepEqual(lasSnap.nodeRanges, [
+      { key: "file", offset: 0, start: 0, count: 2 },
+    ]);
+    sync.pointClouds.setColorScheme("las-1", "classification");
+    lasSnap.classifications[1] = 64;
+    sync.pointClouds.refreshPointColors("las-1", {
+      64: { color: [12, 34, 56] },
+    });
+    const lasCollection = primitives[1] as InstanceType<
+      typeof Cesium.PointPrimitiveCollection
+    >;
+    assert.ok(Math.abs(lasCollection.get(1).color.red - 12 / 255) < 1e-6);
+    assert.ok(Math.abs(lasCollection.get(1).color.green - 34 / 255) < 1e-6);
+    assert.ok(Math.abs(lasCollection.get(1).color.blue - 56 / 255) < 1e-6);
+
+    // Pause / resume streaming.
+    const resume = sync.pointClouds.pauseStreaming("copc-1");
+    assert.equal(sync.pointClouds.isStreamingLoading("copc-1"), false);
+    // Camera moves while paused must not crash or evict.
+    for (const fn of moveEndListeners) fn();
+    assert.equal(sync.pointClouds.getCloudData("copc-1")?.pointCount, 3);
+    resume();
+
+    // Unload notifies subscribers and clears list.
+    const beforeRemove = notifications;
+    sync.sync([]);
+    assert.ok(notifications > beforeRemove);
+    assert.deepEqual(sync.pointClouds.listClouds(), []);
+    unsubscribe();
+    sync.destroy();
+  });
+});
+
+describe("createCesiumOffsetProjector and selectPointsInShape", () => {
+  it("projects visible points, rejects behind-horizon points, and selects inside shapes", () => {
+    const Cesium = makeFakeCesium();
+    const origin: [number, number, number] = [-123.07, 44.05, 0];
+    // Simple local screen projection relative to origin.
+    const originWorld = Cesium.Cartesian3.fromDegrees(origin[0], origin[1], 0);
+    const { viewer } = makeFakeViewer(Cesium, {
+      cameraLngLatHeight: [origin[0], origin[1], 1000],
+      project: (world) => ({
+        x: 400 + (world.x - originWorld.x) * 0.5,
+        y: 300 + (world.z - originWorld.z) * 0.5,
+      }),
+    });
+    const globe = {
+      Cesium,
+      viewer,
+      scene: viewer.scene,
+      camera: viewer.camera,
+      clock: viewer.clock,
+      canvas: viewer.scene.canvas,
+      primary: true,
+      requestRender: () => viewer.scene.requestRender(),
+      registerMovingPointLayer: () => () => {},
+      readView: () => ({
+        center: [origin[0], origin[1]],
+        zoom: 16,
+        bearing: 0,
+        pitch: 0,
+      }),
+    } as unknown as CesiumSceneHandle;
+
+    const project = createCesiumOffsetProjector(globe, origin, 0);
+    const out = new Float64Array(2);
+
+    // Point at the origin directly under the camera is visible.
+    assert.equal(project(0, 0, 10, out), true);
+    assert.ok(Number.isFinite(out[0]) && Number.isFinite(out[1]));
+
+    // Antipodal point (180 deg away, opposite side of the globe) is behind the horizon.
+    assert.equal(
+      project(180, -88.1, 0, out),
+      false,
+      "far-side point is rejected by horizon test"
+    );
+
+    // Feed selectPointsInShape with 3 points: inside box, outside box, behind horizon.
+    const cloud = {
+      positions: new Float32Array([
+        0,
+        0,
+        10, // inside box near (400, 300)
+        0.02,
+        0.02,
+        10, // far away in screen pixels
+        180,
+        -88.1,
+        10, // far side of globe
+      ]),
+      classifications: new Uint8Array([2, 2, 2]),
+      pointCount: 3,
+      zOffset: 0,
+    };
+    const picked = selectPointsInShape(cloud, project, {
+      kind: "rect",
+      x0: out[0] - 20,
+      y0: out[1] - 20,
+      x1: out[0] + 20,
+      y1: out[1] + 20,
+    });
+    assert.deepEqual([...picked], [0]);
+  });
+});
+
+describe("Cesium annotation primitive overlays", () => {
+  function makeGlobe() {
+    const Cesium = makeFakeCesium();
+    const fake = makeFakeViewer(Cesium);
+    const globe = {
+      Cesium,
+      viewer: fake.viewer,
+      scene: fake.viewer.scene,
+      camera: fake.viewer.camera,
+      clock: fake.viewer.clock,
+      canvas: fake.viewer.scene.canvas,
+      primary: true,
+      requestRender: () => fake.viewer.scene.requestRender(),
+      registerMovingPointLayer: () => () => {},
+      readView: () => ({
+        center: [-123.07, 44.05],
+        zoom: 16,
+        bearing: 0,
+        pitch: 0,
+      }),
+    } as unknown as CesiumSceneHandle;
+    return { Cesium, fake, globe };
+  }
+
+  it("creates, updates, and cleanly disposes CesiumSelectionHighlight", () => {
+    const { Cesium, fake, globe } = makeGlobe();
+    const highlight = new CesiumSelectionHighlight(globe);
+    const data = {
+      positions: new Float32Array([0, 0, 10, 0.001, 0.001, 20]),
+      coordinateOrigin: [-123.07, 44.05, 0] as [number, number, number],
+      pointCount: 2,
+    };
+    highlight.update(data, Uint32Array.from([0, 1]), -10);
+    assert.equal(fake.primitives.length, 1);
+    const col = fake.primitives[0] as InstanceType<
+      typeof Cesium.PointPrimitiveCollection
+    >;
+    assert.equal(col.length, 2);
+    assert.equal(col.get(0).color.red, 1);
+    assert.equal(col.get(0).color.green, 1);
+    assert.equal(col.get(0).color.blue, 0);
+    assert.equal(col.get(0).disableDepthTestDistance, Number.POSITIVE_INFINITY);
+
+    // Updating with fewer points reuses the collection.
+    highlight.update(data, Uint32Array.from([1]), -10);
+    assert.equal(fake.primitives.length, 1);
+    assert.equal(col.length, 1);
+
+    highlight.dispose();
+    assert.equal(fake.primitives.length, 0);
+  });
+
+  it("creates 12 wireframe edges per cuboid and highlights active cuboid in CesiumCuboidOverlay", () => {
+    const { Cesium, fake, globe } = makeGlobe();
+    const overlay = new CesiumCuboidOverlay(globe);
+    overlay.update(
+      [
+        {
+          id: 1,
+          classCode: 6,
+          box: { center: [-123.07, 44.05, 10], size: [4, 2, 2], yaw: 0 },
+        },
+        {
+          id: 2,
+          classCode: 2,
+          box: { center: [-123.071, 44.051, 12], size: [3, 3, 3], yaw: 0.5 },
+        },
+      ],
+      1,
+      -10
+    );
+    assert.equal(fake.primitives.length, 1);
+    const lines = fake.primitives[0] as InstanceType<
+      typeof Cesium.PolylineCollection
+    >;
+    assert.equal(lines.length, 24, "12 edges per cuboid");
+    assert.equal(lines.get(0).width, 3, "selected cuboid gets wider stroke");
+    assert.equal(
+      lines.get(12).width,
+      2,
+      "unselected cuboid gets default stroke"
+    );
+
+    overlay.dispose();
+    assert.equal(fake.primitives.length, 0);
+  });
+
+  it("renders keypoints, polylines, polygons, and drafts in CesiumVectorOverlay and disposes cleanly", () => {
+    const { Cesium, fake, globe } = makeGlobe();
+    const overlay = new CesiumVectorOverlay(globe);
+    overlay.update(
+      [
+        { kind: "keypoint", classCode: 6, points: [[-123.07, 44.05, 10]] },
+        {
+          kind: "polyline",
+          classCode: 2,
+          points: [
+            [-123.07, 44.05, 10],
+            [-123.071, 44.051, 11],
+          ],
+        },
+        {
+          kind: "polygon",
+          classCode: 5,
+          points: [
+            [-123.07, 44.05, 10],
+            [-123.071, 44.05, 10],
+            [-123.071, 44.051, 10],
+          ],
+        },
+      ],
+      {
+        kind: "polyline",
+        points: [
+          [-123.072, 44.052, 12],
+          [-123.073, 44.053, 13],
+        ],
+      },
+      0
+    );
+    assert.equal(
+      fake.primitives.length,
+      2,
+      "PolylineCollection + PointPrimitiveCollection"
+    );
+    const lines = fake.primitives[0] as InstanceType<
+      typeof Cesium.PolylineCollection
+    >;
+    const points = fake.primitives[1] as InstanceType<
+      typeof Cesium.PointPrimitiveCollection
+    >;
+    // 1 polyline edge + 3 closed polygon edges + 1 draft edge = 5
+    assert.equal(lines.length, 5);
+    // 1 keypoint + 2 polyline + 3 polygon + 2 draft = 8
+    assert.equal(points.length, 8);
+
+    overlay.dispose();
+    assert.equal(fake.primitives.length, 0);
+  });
+});
+
+describe("pointCloudAnnotationPlugin on Cesium", () => {
+  it("activates, starts/finishes a session on a Cesium cloud, and deactivates cleanly", async () => {
+    const { document, window } = parseHTML(
+      "<html><body><div id='map'></div><div id='panel'></div></body></html>"
+    );
+    const selectProto = (
+      window as unknown as { HTMLSelectElement: { prototype: object } }
+    ).HTMLSelectElement.prototype;
+    Object.defineProperty(selectProto, "value", {
+      configurable: true,
+      get(this: HTMLSelectElement) {
+        const stored = this.getAttribute("data-test-value");
+        if (stored !== null) return stored;
+        const first = this.querySelector("option");
+        return first
+          ? first.getAttribute("value") ?? first.textContent ?? ""
+          : "";
+      },
+      set(this: HTMLSelectElement, value: unknown) {
+        this.setAttribute("data-test-value", String(value));
+      },
+    });
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevHTMLElement = globalThis.HTMLElement;
+    const prevOption = globalThis.Option;
+    Object.assign(globalThis, {
+      document,
+      window,
+      HTMLElement: window.HTMLElement,
+      Option: class {
+        constructor(text?: string, value?: string) {
+          const opt = document.createElement("option");
+          opt.textContent = text ?? "";
+          if (value !== undefined) opt.setAttribute("value", value);
+          return opt;
+        }
+      },
+    });
+
+    try {
+      const Cesium = makeFakeCesium();
+      const fake = makeFakeViewer(Cesium);
+      const sync = new CesiumLayerSync(
+        Cesium as never,
+        fake.viewer as never,
+        () => 15,
+        {
+          copcOptions: {
+            copc: fakeClassifiedCopc(),
+            projector: async () => (x, y) => [x, y],
+            lazPerf: async () => ({}),
+          },
+        }
+      );
+      sync.sync([
+        makeLayer({
+          id: "cesium-copc",
+          name: "Globe COPC",
+          source: { url: "https://example.com/globe.copc.laz" },
+        }),
+      ]);
+      for (let i = 0; i < 8; i++) await flush();
+
+      const globe = {
+        Cesium,
+        viewer: fake.viewer,
+        scene: fake.viewer.scene,
+        camera: fake.viewer.camera,
+        clock: fake.viewer.clock,
+        canvas: fake.viewer.scene.canvas,
+        primary: true,
+        requestRender: () => fake.viewer.scene.requestRender(),
+        registerMovingPointLayer: () => () => {},
+        readView: () => ({
+          center: [-123.07, 44.05],
+          zoom: 15,
+          bearing: 0,
+          pitch: 0,
+        }),
+        pointClouds: sync.pointClouds,
+      } as unknown as CesiumSceneHandle;
+
+      const mapContainer = document.getElementById("map")!;
+      const canvas = document.createElement("canvas");
+      mapContainer.append(canvas);
+      const inert = () => {
+        let enabled = true;
+        return {
+          isEnabled: () => enabled,
+          disable: () => {
+            enabled = false;
+          },
+          enable: () => {
+            enabled = true;
+          },
+        };
+      };
+      const dragPan = inert();
+      const controlMapFacade = {
+        getContainer: () => mapContainer,
+        getCanvasContainer: () => mapContainer,
+        getCanvas: () => canvas,
+        dragPan,
+        boxZoom: inert(),
+        doubleClickZoom: inert(),
+        scrollZoom: inert(),
+        dragRotate: inert(),
+        touchZoomRotate: inert(),
+        keyboard: inert(),
+      };
+
+      const panelHost = document.getElementById("panel")!;
+      let panelCleanup: (() => void) | void;
+      const app = {
+        getMap: () => null,
+        getMapboxMap: () => null,
+        getCesiumControlMap: () => controlMapFacade as never,
+        getCesiumScene: () => globe,
+        registerRightPanel: (spec: {
+          render: (el: HTMLElement) => (() => void) | void;
+        }) => {
+          panelCleanup = spec.render(panelHost);
+          return () => {
+            panelCleanup?.();
+          };
+        },
+        openRightPanel: () => {},
+        closeRightPanel: () => {},
+      } as unknown as GeoLibreAppAPI;
+
+      try {
+        pointCloudAnnotationPlugin.activate(app);
+
+        const select = panelHost.querySelector("select") as HTMLSelectElement;
+        assert.ok(select);
+        assert.equal(select.options.length, 1);
+        assert.equal(select.options[0].value, "cesium-copc");
+        assert.match(select.options[0].textContent ?? "", /Globe COPC/);
+
+        const fullDetailBtn = panelHost.querySelector(
+          '[data-testid="pc-annotation-full-detail"]'
+        ) as HTMLButtonElement;
+        assert.equal(fullDetailBtn.disabled, true);
+        assert.equal(fullDetailBtn.hidden, true);
+
+        // Start session.
+        const startBtn = panelHost.querySelector(
+          '[data-testid="pc-annotation-start"]'
+        ) as HTMLButtonElement;
+        startBtn.click();
+        assert.equal(
+          dragPan.isEnabled(),
+          false,
+          "box tool suspends globe dragPan"
+        );
+        assert.ok(
+          mapContainer.querySelector(".geolibre-pc-annotation-overlay"),
+          "SVG selection overlay is mounted on the globe container"
+        );
+
+        // End session & deactivate.
+        startBtn.click();
+        assert.equal(
+          dragPan.isEnabled(),
+          true,
+          "ending session restores dragPan"
+        );
+
+        pointCloudAnnotationPlugin.deactivate(app);
+        assert.equal(
+          mapContainer.querySelector(".geolibre-pc-annotation-overlay"),
+          null
+        );
+        assert.equal(panelHost.children.length, 0);
+      } finally {
+        pointCloudAnnotationPlugin.deactivate(app);
+        sync.destroy();
+      }
+    } finally {
+      Object.assign(globalThis, {
+        document: prevDoc,
+        window: prevWin,
+        HTMLElement: prevHTMLElement,
+        Option: prevOption,
+      });
+    }
+  });
+
+  it("detects 3D Tiles point clouds for the read-only globe hint", () => {
+    assert.equal(
+      hasCesiumTilesetPointCloud([
+        makeLayer({
+          type: "lidar",
+          source: { url: "https://example.com/cloud/tileset.json" },
+        }),
+      ]),
+      true
+    );
+    assert.equal(
+      hasCesiumTilesetPointCloud([
+        makeLayer({
+          type: "lidar",
+          source: { url: "https://example.com/ept.json" },
+        }),
+      ]),
+      false
+    );
+    assert.equal(
+      hasCesiumTilesetPointCloud([
+        makeLayer({
+          type: "lidar",
+          source: { url: "https://example.com/a.copc.laz" },
+        }),
+      ]),
+      false
+    );
+    // Keep store clean for other tests.
+    useAppStore.setState({ layers: [] });
+  });
+});

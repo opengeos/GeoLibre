@@ -2,6 +2,7 @@ import { BASEMAP_CONTROL_PLUGIN_ID } from "../plugin-ids";
 export { BASEMAP_CONTROL_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import {
+  basemapToCesiumImagery,
   getGoogleMapsApiKey,
   getMapboxAccessToken,
   getProtomapsApiKey,
@@ -19,8 +20,11 @@ import {
 import { pluginDisplayTitle } from "../plugin-i18n";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
 import { installBasemapThumbnails } from "./basemap-thumbnails";
-import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
-import { getControlMap } from "./style-map";
+import {
+  mountMapControlInPanel,
+  unmountMapControlFromPanel,
+} from "./dockable-map-control";
+import { getControlMap, getStyleMap } from "./style-map";
 
 const basemapEnv = (
   import.meta as ImportMeta & {
@@ -67,7 +71,10 @@ function getTrafficOverlayCredentials(): {
  * must not clobber a key typed there; and the region is omitted when unset so
  * the control keeps its own default region rather than GeoLibre hardcoding one.
  */
-function getAmazonCredentials(): { amazonApiKey: string; awsRegion?: string } | null {
+function getAmazonCredentials(): {
+  amazonApiKey: string;
+  awsRegion?: string;
+} | null {
   const env = getRuntimeEnvironment();
   const amazonApiKey = env.VITE_AMAZON_LOCATION_API_KEY?.trim() || "";
   if (!amazonApiKey) return null;
@@ -121,17 +128,57 @@ function getStyleProviderCredentials(): {
  * The names are stored in users' keychains: renaming one orphans saved keys.
  */
 export const PANEL_CREDENTIAL_FIELDS = [
-  { className: "basemap-control-carto-key", name: "carto", option: "cartoApiKey" },
-  { className: "basemap-control-maptiler-key", name: "maptiler", option: "mapTilerApiKey" },
-  { className: "basemap-control-mapbox-token", name: "mapbox", option: "mapboxAccessToken" },
-  { className: "basemap-control-protomaps-key", name: "protomaps", option: "protomapsApiKey" },
-  { className: "basemap-control-stadia-key", name: "stadia", option: "stadiaApiKey" },
-  { className: "basemap-control-tianditu-key", name: "tianditu", option: "tiandituApiKey" },
-  { className: "basemap-control-tomtom-key", name: "tomtom", option: "tomtomApiKey" },
+  {
+    className: "basemap-control-carto-key",
+    name: "carto",
+    option: "cartoApiKey",
+  },
+  {
+    className: "basemap-control-maptiler-key",
+    name: "maptiler",
+    option: "mapTilerApiKey",
+  },
+  {
+    className: "basemap-control-mapbox-token",
+    name: "mapbox",
+    option: "mapboxAccessToken",
+  },
+  {
+    className: "basemap-control-protomaps-key",
+    name: "protomaps",
+    option: "protomapsApiKey",
+  },
+  {
+    className: "basemap-control-stadia-key",
+    name: "stadia",
+    option: "stadiaApiKey",
+  },
+  {
+    className: "basemap-control-tianditu-key",
+    name: "tianditu",
+    option: "tiandituApiKey",
+  },
+  {
+    className: "basemap-control-tomtom-key",
+    name: "tomtom",
+    option: "tomtomApiKey",
+  },
   { className: "basemap-control-here-key", name: "here", option: "hereApiKey" },
-  { className: "basemap-control-google-key", name: "google", option: "googleMapsApiKey" },
-  { className: "basemap-control-amazon-key", name: "amazon", option: "amazonApiKey" },
-  { className: "basemap-control-aws-region", name: "aws-region", option: "awsRegion" },
+  {
+    className: "basemap-control-google-key",
+    name: "google",
+    option: "googleMapsApiKey",
+  },
+  {
+    className: "basemap-control-amazon-key",
+    name: "amazon",
+    option: "amazonApiKey",
+  },
+  {
+    className: "basemap-control-aws-region",
+    name: "aws-region",
+    option: "awsRegion",
+  },
 ] as const satisfies readonly {
   className: string;
   name: string;
@@ -142,7 +189,7 @@ type PanelCredentialOption = (typeof PANEL_CREDENTIAL_FIELDS)[number]["option"];
 
 /** Keys the user saved in the panel, keyed by control option; unset ones are omitted. */
 function getSavedPanelCredentials(
-  app: GeoLibreAppAPI,
+  app: GeoLibreAppAPI
 ): Partial<Record<PanelCredentialOption, string>> {
   const saved: Partial<Record<PanelCredentialOption, string>> = {};
   for (const field of PANEL_CREDENTIAL_FIELDS) {
@@ -158,12 +205,17 @@ function getSavedPanelCredentials(
  * field deletes the saved key, letting an env-configured one apply again.
  * Returns a disposer.
  */
-function persistPanelCredentials(app: GeoLibreAppAPI, container: HTMLElement): () => void {
+function persistPanelCredentials(
+  app: GeoLibreAppAPI,
+  container: HTMLElement
+): () => void {
   const handleInput = (event: Event) => {
     const input = event.target as HTMLInputElement | null;
     const wrapper = input?.parentElement;
     if (!input || !wrapper) return;
-    const field = PANEL_CREDENTIAL_FIELDS.find((f) => wrapper.classList.contains(f.className));
+    const field = PANEL_CREDENTIAL_FIELDS.find((f) =>
+      wrapper.classList.contains(f.className)
+    );
     // The result is ignored: on a failed write the host keeps the key for this
     // session and raises the credential-storage warning on desktop.
     if (field) app.credentials?.set(field.name, input.value.trim());
@@ -199,7 +251,9 @@ let labels: BasemapControlLabels = {
 };
 
 /** Override the panel strings (called from the app layer with translated text). */
-export function setBasemapControlLabels(next: Partial<BasemapControlLabels>): void {
+export function setBasemapControlLabels(
+  next: Partial<BasemapControlLabels>
+): void {
   labels = { ...labels, ...next };
 }
 
@@ -215,7 +269,8 @@ const registeredRasterLayers = new Map<string, string>();
 // style basemaps, but it cannot know GeoLibre's background style when the
 // previous basemap was a stacked raster, so GeoLibre keeps this fallback. See
 // opengeos/GeoLibre#913.
-let styleChangeFallback: { attemptedUrl: string; previousUrl: string } | null = null;
+let styleChangeFallback: { attemptedUrl: string; previousUrl: string } | null =
+  null;
 
 /**
  * The live BasemapControl instance while the plugin is active, or null when it
@@ -230,7 +285,8 @@ export const maplibreBasemapControlPlugin: GeoLibrePlugin = {
   ...builtInPluginProperties("maplibre-gl-basemap-control"),
 
   activate: (app: GeoLibreAppAPI) => {
-    if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel) return false;
+    if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel)
+      return false;
     unregisterPanel = app.registerRightPanel({
       id: PANEL_ID,
       title: pluginDisplayTitle(app, BASEMAP_CONTROL_PLUGIN_ID, "Basemaps"),
@@ -249,10 +305,13 @@ export const maplibreBasemapControlPlugin: GeoLibrePlugin = {
           handleBasemapError(app, event);
         });
         const unmount = mountMapControlInPanel(app, control, container, () =>
-          app.closeRightPanel?.(PANEL_ID),
+          app.closeRightPanel?.(PANEL_ID)
         );
         if (!unmount) return;
-        const stopPersistingCredentials = persistPanelCredentials(app, container);
+        const stopPersistingCredentials = persistPanelCredentials(
+          app,
+          container
+        );
         basemapControl = control;
         addRuntimeEnvListener(app);
         // Re-link raster basemap layers restored from a reopened project (or kept
@@ -273,8 +332,8 @@ export const maplibreBasemapControlPlugin: GeoLibrePlugin = {
         const activeBasemapIds = [
           ...new Set(
             [activeStyleId, ...stackedRasterIds].filter(
-              (id): id is string => typeof id === "string",
-            ),
+              (id): id is string => typeof id === "string"
+            )
           ),
         ];
         control.setState({
@@ -337,22 +396,56 @@ const MAINLAND_CHINA_PROVIDERS = new Set(["amap", "tencent", "tianditu"]);
  * @returns The catalog without the Amap, Tencent and Tianditu entries.
  */
 export function withoutMainlandChinaBasemaps(
-  basemaps: readonly BasemapDefinition[],
+  basemaps: readonly BasemapDefinition[]
 ): BasemapDefinition[] {
-  return basemaps.filter((basemap) => !MAINLAND_CHINA_PROVIDERS.has(basemap.provider));
+  return basemaps.filter(
+    (basemap) => !MAINLAND_CHINA_PROVIDERS.has(basemap.provider)
+  );
 }
 
 /**
- * The basemap catalog options: the control's defaults, plus Mapbox Standard on
- * the Mapbox renderer, minus the mainland-China providers when the deployment
+ * Whether the Cesium globe can render a catalog basemap. Every raster tile
+ * source renders directly as an imagery layer, and style entries render when
+ * {@link basemapToCesiumImagery} translates their URL to a concrete imagery
+ * analogue (OpenFreeMap and supported Protomaps flavors) rather than falling
+ * back to `"default"`. Unsupported vector-only styles and `vector-overlay`
+ * entries (such as `mapbox-traffic`) are excluded.
+ */
+export function isCesiumSupportedBasemap(basemap: BasemapDefinition): boolean {
+  if (basemap.source.type === "raster") return true;
+  if (
+    basemap.source.type === "style" ||
+    basemap.source.type === "vector-style"
+  ) {
+    return basemapToCesiumImagery(basemap.source.url).kind !== "default";
+  }
+  return false;
+}
+
+/**
+ * The basemap catalog options: the control's defaults (filtered to globe-safe
+ * raster and translated style basemaps on Cesium), plus Mapbox Standard on the
+ * Mapbox renderer, minus the mainland-China providers when the deployment
  * disabled regional basemaps.
  *
  * @param app - The host app API.
  * @returns The `basemaps` / `includeDefaultBasemaps` options for the control.
  */
 function getBasemapCatalogOptions(
-  app: GeoLibreAppAPI,
+  app: GeoLibreAppAPI
 ): Pick<BasemapControlOptions, "basemaps" | "includeDefaultBasemaps"> {
+  const blockRegional =
+    useAppStore.getState().regionalBasemapPolicy === "block";
+  const isCesium = !getStyleMap(app) && Boolean(app.getCesiumScene?.());
+  if (isCesium) {
+    const base = blockRegional
+      ? withoutMainlandChinaBasemaps(DEFAULT_BASEMAPS)
+      : DEFAULT_BASEMAPS;
+    return {
+      includeDefaultBasemaps: false,
+      basemaps: base.filter(isCesiumSupportedBasemap),
+    };
+  }
   const extra: BasemapDefinition[] = app.getMapboxMap?.()
     ? [
         {
@@ -367,7 +460,7 @@ function getBasemapCatalogOptions(
         },
       ]
     : [];
-  if (useAppStore.getState().regionalBasemapPolicy === "block") {
+  if (blockRegional) {
     return {
       includeDefaultBasemaps: false,
       basemaps: [...withoutMainlandChinaBasemaps(DEFAULT_BASEMAPS), ...extra],
@@ -442,19 +535,31 @@ function addRuntimeEnvListener(app: GeoLibreAppAPI): void {
     // a key typed in the panel this session. The Amazon region is left undefined
     // when unset, keeping the control's own default.
     if (credentials.amazonApiKey) {
-      basemapControl.setAmazonCredentials(credentials.amazonApiKey, credentials.awsRegion);
+      basemapControl.setAmazonCredentials(
+        credentials.amazonApiKey,
+        credentials.awsRegion
+      );
     }
-    if (credentials.protomapsApiKey) basemapControl.setProtomapsApiKey(credentials.protomapsApiKey);
-    if (credentials.stadiaApiKey) basemapControl.setStadiaApiKey(credentials.stadiaApiKey);
+    if (credentials.protomapsApiKey)
+      basemapControl.setProtomapsApiKey(credentials.protomapsApiKey);
+    if (credentials.stadiaApiKey)
+      basemapControl.setStadiaApiKey(credentials.stadiaApiKey);
     if (credentials.mapboxAccessToken) {
       basemapControl.setMapboxAccessToken(credentials.mapboxAccessToken);
     }
-    if (credentials.tiandituApiKey) basemapControl.setTiandituApiKey(credentials.tiandituApiKey);
+    if (credentials.tiandituApiKey)
+      basemapControl.setTiandituApiKey(credentials.tiandituApiKey);
   };
 
-  window.addEventListener("geolibre:runtime-env-change", handleRuntimeEnvChange);
+  window.addEventListener(
+    "geolibre:runtime-env-change",
+    handleRuntimeEnvChange
+  );
   removeRuntimeEnvListener = () => {
-    window.removeEventListener("geolibre:runtime-env-change", handleRuntimeEnvChange);
+    window.removeEventListener(
+      "geolibre:runtime-env-change",
+      handleRuntimeEnvChange
+    );
   };
 }
 
@@ -463,7 +568,10 @@ function cleanupRuntimeEnvListener(): void {
   removeRuntimeEnvListener = null;
 }
 
-function handleBasemapChange(app: GeoLibreAppAPI, event: BasemapControlEventPayload): void {
+function handleBasemapChange(
+  app: GeoLibreAppAPI,
+  event: BasemapControlEventPayload
+): void {
   // Narrows the BasemapControlEventPayload union so event.basemap is accessible.
   if (event.type !== "basemapchange") return;
   // Any fresh user selection (a different style, or a raster overlay) supersedes
@@ -509,7 +617,10 @@ function handleBasemapChange(app: GeoLibreAppAPI, event: BasemapControlEventPayl
 // the control does not own (the user had a raster basemap stacked on top). Only
 // acts when the failed style is still applied, so it never clobbers a newer
 // successful change. See opengeos/GeoLibre#913.
-function handleBasemapError(app: GeoLibreAppAPI, event: BasemapControlEventPayload): void {
+function handleBasemapError(
+  app: GeoLibreAppAPI,
+  event: BasemapControlEventPayload
+): void {
   if (event.type !== "error") return;
   const fallback = styleChangeFallback;
   if (!fallback) return;
@@ -520,7 +631,10 @@ function handleBasemapError(app: GeoLibreAppAPI, event: BasemapControlEventPaylo
   }
 }
 
-function handleBasemapRemove(app: GeoLibreAppAPI, event: BasemapControlEventPayload): void {
+function handleBasemapRemove(
+  app: GeoLibreAppAPI,
+  event: BasemapControlEventPayload
+): void {
   // Narrows the BasemapControlEventPayload union so event.basemap is accessible.
   if (event.type !== "basemapremove") return;
   const layerId = registeredRasterLayers.get(event.basemap.id);
@@ -532,7 +646,7 @@ function handleBasemapRemove(app: GeoLibreAppAPI, event: BasemapControlEventPayl
 function registerRasterBasemap(
   app: GeoLibreAppAPI,
   basemap: BasemapDefinition,
-  event: BasemapChangeEvent,
+  event: BasemapChangeEvent
 ): void {
   if (basemap.source.type !== "raster") return;
   const managedRaster = getManagedRaster(event, basemap);
@@ -549,9 +663,10 @@ function registerRasterBasemap(
     return;
   }
 
-  // Keep the provider-resolved source so Mapbox can restore the adopted layer
-  // after a style reload without requesting literal credential placeholders.
-  const nativeSource = app.getMapboxMap?.()?.getStyle()?.sources[managedRaster.sourceId];
+  // Keep the provider-resolved source so Mapbox, MapLibre and Cesium can
+  // restore the adopted layer without requesting literal credential placeholders.
+  const nativeSource =
+    getControlMap(app)?.getStyle()?.sources[managedRaster.sourceId];
   app.registerExternalNativeLayer({
     id: layerId,
     name: basemap.name,
@@ -563,7 +678,10 @@ function registerRasterBasemap(
       scheme: basemap.source.scheme,
       sourceId: managedRaster.sourceId,
       tileSize: basemap.source.tileSize ?? 256,
-      tiles: nativeSource?.type === "raster" ? nativeSource.tiles : basemap.source.tiles,
+      tiles:
+        nativeSource?.type === "raster" && nativeSource.tiles
+          ? nativeSource.tiles
+          : basemap.source.tiles,
       type: "raster",
     },
     nativeLayerIds: [managedRaster.layerId],
@@ -580,7 +698,8 @@ function registerRasterBasemap(
       // Tile URL template lives in metadata, not sourcePath, which is reserved
       // for local file paths (GeoJSON, FlatGeobuf, etc.).
       tileType: "raster",
-      tileUrl: basemap.source.tiles.length > 0 ? basemap.source.tiles[0] : undefined,
+      tileUrl:
+        basemap.source.tiles.length > 0 ? basemap.source.tiles[0] : undefined,
     },
   });
   registeredRasterLayers.set(basemap.id, layerId);
@@ -593,7 +712,10 @@ function unregisterAllRasterBasemaps(app: GeoLibreAppAPI): void {
   registeredRasterLayers.clear();
 }
 
-function unregisterRasterBasemapsExcept(app: GeoLibreAppAPI, keepBasemapId: string): void {
+function unregisterRasterBasemapsExcept(
+  app: GeoLibreAppAPI,
+  keepBasemapId: string
+): void {
   // Snapshot the entries so deleting from the Map mid-loop is safe.
   for (const [basemapId, layerId] of [...registeredRasterLayers.entries()]) {
     if (basemapId === keepBasemapId) continue;
@@ -606,7 +728,9 @@ function relinkRestoredRasterBasemaps(): void {
   if (registeredRasterLayers.size > 0) return;
   const restored = useAppStore
     .getState()
-    .layers.filter((layer) => layer.metadata?.sourceKind === "maplibre-basemap-control");
+    .layers.filter(
+      (layer) => layer.metadata?.sourceKind === "maplibre-basemap-control"
+    );
   for (const layer of restored) {
     const basemapId = layer.metadata?.basemapId;
     if (typeof basemapId === "string") {
@@ -622,7 +746,7 @@ function relinkRestoredRasterBasemaps(): void {
 
 function getManagedRaster(
   event: BasemapChangeEvent,
-  basemap: BasemapDefinition,
+  basemap: BasemapDefinition
 ): ManagedRasterBasemap | null {
   if (event.managedRaster) {
     return event.managedRaster;
@@ -640,7 +764,9 @@ function getManagedRaster(
   };
 }
 
-function normalizeBeforeId(value: string | undefined | null): string | undefined {
+function normalizeBeforeId(
+  value: string | undefined | null
+): string | undefined {
   if (value == null) return undefined;
   const trimmed = value.trim();
   if (!trimmed || trimmed.toLowerCase() === "none") return undefined;
@@ -650,13 +776,15 @@ function normalizeBeforeId(value: string | undefined | null): string | undefined
 function getBasemapIdForStyleUrl(url: string): string | undefined {
   // Match both native Mapbox URLs from older projects and resolved catalog URLs.
   const normalize = (value: string) =>
-    value.split("?")[0].replace("mapbox://styles/", "https://api.mapbox.com/styles/v1/");
+    value
+      .split("?")[0]
+      .replace("mapbox://styles/", "https://api.mapbox.com/styles/v1/");
   if (normalize(url) === "https://api.mapbox.com/styles/v1/mapbox/standard")
     return "mapbox-standard";
   const match = DEFAULT_BASEMAPS.find(
     ({ source }) =>
       (source.type === "style" || source.type === "vector-style") &&
-      normalize(source.url) === normalize(url),
+      normalize(source.url) === normalize(url)
   );
   if (match) return match.id;
   if (url === "https://tiles.openfreemap.org/styles/positron") {

@@ -1,9 +1,16 @@
 import { getVectorColorRamp } from "@geolibre/core";
-import type { CesiumWidget, PointPrimitive, PointPrimitiveCollection } from "@cesium/engine";
+import type {
+  CesiumWidget,
+  PointPrimitive,
+  PointPrimitiveCollection,
+} from "@cesium/engine";
 import {
   POINT_CLOUD_PIXEL_SIZE,
+  classificationColor,
   pointCloudColor,
   type DecodedPointCloud,
+  type PointCloudClassStyleMap,
+  type PointCloudColorScheme,
   type PointCloudOctree,
 } from "./cesium-point-cloud";
 
@@ -23,11 +30,48 @@ import {
 
 type CesiumNs = typeof import("@cesium/engine");
 
+/** A contiguous range of points in a snapshot belonging to one source node (or `"file"`). */
+export interface PointCloudNodeRange {
+  key: string;
+  offset: number;
+  start: number;
+  count: number;
+}
+
+/** Snapshot of a decoded or streamed Cesium point cloud for annotation and export. */
+export interface PointCloudAnnotationSnapshot {
+  id: string;
+  name: string;
+  /** Source URL when loaded from HTTP(S), used as persistence key. */
+  source?: string;
+  pointCount: number;
+  /** `[lng0, lat0, 0]` origin for `LNGLAT_OFFSETS` in {@link positions}. */
+  coordinateOrigin: [number, number, number];
+  /** `[dLng, dLat, z, ...]` offsets from {@link coordinateOrigin}; `z` is true metres. */
+  positions: Float32Array;
+  /** Mutable ASPRS classification codes (0–255), one per point. */
+  classifications: Uint8Array;
+  /** Optional RGBA (4 bytes/point) colour array when the source carries RGB. */
+  colors?: Uint8Array;
+  /** Whether the source carries RGB colours. */
+  hasRGB?: boolean;
+  /** Contiguous point ranges per octree node (or `"file"` for plain LAS/LAZ). */
+  nodeRanges: PointCloudNodeRange[];
+  zMin: number;
+  zMax: number;
+  wkt?: string;
+  /** `[x, y, z, ...]` ECEF coordinates per point. */
+  ecefPositions: Float64Array;
+  /** Propagates edits in {@link classifications} back to cached nodes and live primitives. */
+  applyClassifications: (customStyles?: PointCloudClassStyleMap) => void;
+}
+
 /** The octree a streamer reads: an opened COPC archive or EPT dataset. */
 export type OctreeSource = Pick<
   PointCloudOctree,
   "cube" | "span" | "project" | "counts" | "loadSubtree" | "loadNode"
->;
+> &
+  Partial<Pick<PointCloudOctree, "wkt">>;
 
 /** Points expected in view the streamer aims for. */
 export const STREAM_VIEW_BUDGET = 600_000;
@@ -102,7 +146,8 @@ function children(key: string): string[] {
   const out: string[] = [];
   for (let dx = 0; dx < 2; dx++)
     for (let dy = 0; dy < 2; dy++)
-      for (let dz = 0; dz < 2; dz++) out.push(`${d + 1}-${2 * x + dx}-${2 * y + dy}-${2 * z + dz}`);
+      for (let dz = 0; dz < 2; dz++)
+        out.push(`${d + 1}-${2 * x + dx}-${2 * y + dy}-${2 * z + dz}`);
   return out;
 }
 
@@ -141,7 +186,7 @@ export function selectOctreeNodes(
   source: Pick<OctreeSource, "cube" | "span" | "counts">,
   view: StreamView,
   budget = STREAM_VIEW_BUDGET,
-  maxShown = STREAM_MAX_SHOWN_POINTS,
+  maxShown = STREAM_MAX_SHOWN_POINTS
 ): OctreeSelection {
   const keys: string[] = [];
   const pendingSubtrees: string[] = [];
@@ -159,10 +204,13 @@ export function selectOctreeNodes(
   // tilted view spends the budget on the ground near the camera before the
   // horizon. A node is only queued once its parent has been visited, so
   // parents still precede their children in the result.
-  const queue: { key: string; error: number }[] = [{ key: ROOT, error: Number.POSITIVE_INFINITY }];
+  const queue: { key: string; error: number }[] = [
+    { key: ROOT, error: Number.POSITIVE_INFINITY },
+  ];
   while (queue.length) {
     let best = 0;
-    for (let i = 1; i < queue.length; i++) if (queue[i].error > queue[best].error) best = i;
+    for (let i = 1; i < queue.length; i++)
+      if (queue[i].error > queue[best].error) best = i;
     const { key } = queue.splice(best, 1)[0];
     const count = source.counts.get(key);
     if (count === undefined) continue;
@@ -178,7 +226,8 @@ export function selectOctreeNodes(
     }
     if (count > 0) {
       const estimate = count * share;
-      if (!isRoot && (inView + estimate > budget || shown + count > maxShown)) continue;
+      if (!isRoot && (inView + estimate > budget || shown + count > maxShown))
+        continue;
       keys.push(key);
       inView += estimate;
       shown += count;
@@ -201,10 +250,20 @@ export interface PointCloudStreamerOptions {
   opacity: () => number;
   /** Metres added to every point's height. */
   altitudeOffset?: number;
+  /** Layer identifier for annotation snapshots. */
+  id?: string;
+  /** Human-readable layer name for annotation snapshots. */
+  name?: string;
+  /** Source URL for annotation snapshots. */
+  source?: string;
+  /** Fallback CRS WKT when the octree source omits one. */
+  wkt?: string;
   /** Reports a load failure (the first node that fails, or the root). */
   onError?: (message: string) => void;
   /** Called after a node's points join the collection (its ground height may have changed). */
   onNodeShown?: () => void;
+  /** Called whenever shown nodes change (a node is shown or hidden). */
+  onChange?: () => void;
 }
 
 /**
@@ -235,12 +294,19 @@ export class PointCloudStreamer {
   private destroyed = false;
   /** The nodes the newest refresh selected, which {@link trim} keeps. */
   private latest = new Set<string>();
+  private paused = false;
+  private pendingRefreshWhilePaused = false;
+  private activeRefreshes = 0;
+  private colorScheme: PointCloudColorScheme = "default";
+  private customStyles?: PointCloudClassStyleMap;
+  private readonly changeListeners = new Set<() => void>();
+  private snapshotCache: PointCloudAnnotationSnapshot | null = null;
 
   constructor(
     private readonly Cesium: CesiumNs,
     private readonly viewer: CesiumWidget,
     private readonly source: OctreeSource,
-    private readonly options: PointCloudStreamerOptions,
+    private readonly options: PointCloudStreamerOptions
   ) {
     this.collection = new Cesium.PointPrimitiveCollection();
   }
@@ -277,8 +343,226 @@ export class PointCloudStreamer {
     return [...this.shown.keys()];
   }
 
+  /** Whether view-dependent node loading/eviction is currently paused. */
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
+  /** Whether any refresh or node decode is currently in flight. */
+  get isLoading(): boolean {
+    return this.activeRefreshes > 0 || this.inflight.size > 0;
+  }
+
+  /** The source CRS WKT, when known. */
+  get wkt(): string | undefined {
+    return this.source.wkt ?? this.options.wkt;
+  }
+
+  /** Pause streaming so loaded nodes stay resident and buffer indices stay stable. */
+  pause(): void {
+    this.paused = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+
+  /** Resume streaming after {@link pause}, scheduling a refresh if the camera moved. */
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    if (this.pendingRefreshWhilePaused && !this.destroyed) {
+      this.pendingRefreshWhilePaused = false;
+      this.schedule();
+    }
+  }
+
+  /** Subscribe to node load/eviction events; returns an unsubscribe callback. */
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  /** Switch between default (RGB / elevation) and classification colouring. */
+  setColorScheme(
+    scheme: PointCloudColorScheme,
+    customStyles?: PointCloudClassStyleMap
+  ): void {
+    this.colorScheme = scheme;
+    if (customStyles !== undefined) this.customStyles = customStyles;
+    this.recolorShown();
+  }
+
+  /** Re-apply current colours to every shown primitive after classification edits. */
+  refreshColors(customStyles?: PointCloudClassStyleMap): void {
+    if (customStyles !== undefined) this.customStyles = customStyles;
+    this.recolorShown();
+  }
+
+  /**
+   * Build (or return the cached) annotation snapshot covering every currently
+   * shown node. Mutating `snapshot.classifications` and calling
+   * `snapshot.applyClassifications()` (or {@link refreshColors}) updates both
+   * the cached node buffers and live `PointPrimitive.color` values.
+   */
+  getSnapshot(meta?: {
+    id?: string;
+    name?: string;
+    source?: string;
+    fallbackWkt?: string;
+  }): PointCloudAnnotationSnapshot {
+    if (this.snapshotCache) {
+      if (meta?.id !== undefined) this.snapshotCache.id = meta.id;
+      if (meta?.name !== undefined) this.snapshotCache.name = meta.name;
+      if (meta?.source !== undefined) this.snapshotCache.source = meta.source;
+      return this.snapshotCache;
+    }
+    const entries: Array<{
+      key: string;
+      node: DecodedPointCloud;
+      primitives: PointPrimitive[];
+    }> = [];
+    let total = 0;
+    let hasRGB = false;
+    let zMin = Number.POSITIVE_INFINITY;
+    let zMax = Number.NEGATIVE_INFINITY;
+    let originLng = 0;
+    let originLat = 0;
+    let hasOrigin = false;
+    for (const [key, primitives] of this.shown) {
+      const node = this.cache.get(key);
+      if (!node || node.count <= 0) continue;
+      entries.push({ key, node, primitives });
+      total += node.count;
+      if (node.colors) hasRGB = true;
+      if (!hasOrigin) {
+        originLng = node.positions[0];
+        originLat = node.positions[1];
+        hasOrigin = true;
+      }
+      if (node.zMin < zMin) zMin = node.zMin;
+      if (node.zMax > zMax) zMax = node.zMax;
+    }
+    if (total === 0) {
+      zMin = 0;
+      zMax = 0;
+    }
+    const positions = new Float32Array(total * 3);
+    const classifications = new Uint8Array(total);
+    const ecefPositions = new Float64Array(total * 3);
+    const colors = hasRGB ? new Uint8Array(total * 4) : undefined;
+    const nodeRanges: PointCloudNodeRange[] = [];
+    let offset = 0;
+    for (const { key, node, primitives } of entries) {
+      nodeRanges.push({ key, offset, start: offset, count: node.count });
+      for (let i = 0; i < node.count; i++) {
+        const idx = offset + i;
+        const lng = node.positions[i * 3];
+        const lat = node.positions[i * 3 + 1];
+        const z = node.positions[i * 3 + 2];
+        positions[idx * 3] = lng - originLng;
+        positions[idx * 3 + 1] = lat - originLat;
+        positions[idx * 3 + 2] = z;
+        classifications[idx] = node.classifications
+          ? node.classifications[i]
+          : 1;
+        const pos = primitives[i]?.position as
+          | { x?: number; y?: number; z?: number }
+          | undefined;
+        if (
+          pos &&
+          typeof pos.x === "number" &&
+          typeof pos.y === "number" &&
+          typeof pos.z === "number"
+        ) {
+          ecefPositions[idx * 3] = pos.x;
+          ecefPositions[idx * 3 + 1] = pos.y;
+          ecefPositions[idx * 3 + 2] = pos.z;
+        } else {
+          ecefPositions[idx * 3] = lng;
+          ecefPositions[idx * 3 + 1] = lat;
+          ecefPositions[idx * 3 + 2] = z;
+        }
+        if (colors) {
+          if (node.colors) {
+            colors[idx * 4] = node.colors[i * 3];
+            colors[idx * 4 + 1] = node.colors[i * 3 + 1];
+            colors[idx * 4 + 2] = node.colors[i * 3 + 2];
+            colors[idx * 4 + 3] = 255;
+          } else {
+            colors[idx * 4] = 128;
+            colors[idx * 4 + 1] = 128;
+            colors[idx * 4 + 2] = 128;
+            colors[idx * 4 + 3] = 255;
+          }
+        }
+      }
+      offset += node.count;
+    }
+    const snapshot: PointCloudAnnotationSnapshot = {
+      id: meta?.id ?? this.options.id ?? "",
+      name: meta?.name ?? this.options.name ?? "",
+      ...(meta?.source ?? this.options.source
+        ? { source: meta?.source ?? this.options.source }
+        : {}),
+      pointCount: total,
+      coordinateOrigin: [originLng, originLat, 0],
+      positions,
+      classifications,
+      ...(colors ? { colors, hasRGB: true } : { hasRGB: false }),
+      nodeRanges,
+      zMin,
+      zMax,
+      ...(this.wkt ?? meta?.fallbackWkt
+        ? { wkt: this.wkt ?? meta?.fallbackWkt }
+        : {}),
+      ecefPositions,
+      applyClassifications: (customStyles?: PointCloudClassStyleMap) => {
+        this.syncSnapshotToCache();
+        this.refreshColors(customStyles);
+      },
+    };
+    this.snapshotCache = snapshot;
+    return snapshot;
+  }
+
+  private syncSnapshotToCache(): void {
+    const snapshot = this.snapshotCache;
+    if (!snapshot) return;
+    for (const range of snapshot.nodeRanges) {
+      const node = this.cache.get(range.key);
+      if (!node || node.count <= 0) continue;
+      if (!node.classifications || node.classifications.length < node.count) {
+        node.classifications = new Uint8Array(node.count).fill(1);
+      }
+      const len = Math.min(
+        range.count,
+        node.count,
+        snapshot.classifications.length - range.offset
+      );
+      if (len > 0) {
+        node.classifications.set(
+          snapshot.classifications.subarray(range.offset, range.offset + len),
+          0
+        );
+      }
+    }
+  }
+
+  private notifyChange(): void {
+    this.snapshotCache = null;
+    this.options.onChange?.();
+    for (const listener of this.changeListeners) listener();
+  }
+
   private schedule(): void {
     if (this.destroyed) return;
+    if (this.paused) {
+      this.pendingRefreshWhilePaused = true;
+      return;
+    }
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -286,7 +570,9 @@ export class PointCloudStreamer {
         // A failed subtree read would otherwise leave the view stuck at a
         // coarse level with nothing said; destroy()'s abort is not a failure.
         if (this.destroyed) return;
-        this.options.onError?.(error instanceof Error ? error.message : String(error));
+        this.options.onError?.(
+          error instanceof Error ? error.message : String(error)
+        );
       });
     }, REFRESH_DELAY_MS);
   }
@@ -299,17 +585,28 @@ export class PointCloudStreamer {
     const camera = viewer.camera;
     const canvasHeight = viewer.scene.canvas.clientHeight || 1;
     const rect = camera.computeViewRectangle?.(viewer.scene.globe?.ellipsoid);
-    const height = camera.positionCartographic?.height ?? Number.POSITIVE_INFINITY;
-    const fovy = (camera.frustum as { fovy?: number } | undefined)?.fovy ?? Math.PI / 3;
+    const height =
+      camera.positionCartographic?.height ?? Number.POSITIVE_INFINITY;
+    const fovy =
+      (camera.frustum as { fovy?: number } | undefined)?.fovy ?? Math.PI / 3;
     // Looking obliquely, the ground at the centre of view is further than the
     // camera's height; a floor on the sine keeps a horizon view finite.
-    const sinPitch = Math.max(Math.abs(Math.sin(camera.pitch ?? -Math.PI / 2)), 0.3);
-    const metresPerPixel = (((2 * height) / sinPitch) * Math.tan(fovy / 2)) / canvasHeight;
+    const sinPitch = Math.max(
+      Math.abs(Math.sin(camera.pitch ?? -Math.PI / 2)),
+      0.3
+    );
+    const metresPerPixel =
+      (((2 * height) / sinPitch) * Math.tan(fovy / 2)) / canvasHeight;
     if (!rect || !inverse || !Number.isFinite(metresPerPixel)) {
       return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
     }
     const toDeg = Cesium.Math.toDegrees;
-    const [west, south, east, north] = [rect.west, rect.south, rect.east, rect.north].map(toDeg);
+    const [west, south, east, north] = [
+      rect.west,
+      rect.south,
+      rect.east,
+      rect.north,
+    ].map(toDeg);
     // A view across the antimeridian or the whole globe has no useful box.
     if (east <= west || east - west > 90)
       return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
@@ -320,7 +617,10 @@ export class PointCloudStreamer {
     // Projections bend straight lines, so sample a grid, not just the corners.
     for (let i = 0; i <= 4; i++) {
       for (let j = 0; j <= 4; j++) {
-        const [x, y] = inverse(west + ((east - west) * i) / 4, south + ((north - south) * j) / 4);
+        const [x, y] = inverse(
+          west + ((east - west) * i) / 4,
+          south + ((north - south) * j) / 4
+        );
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
         minX = Math.min(minX, x);
         minY = Math.min(minY, y);
@@ -328,69 +628,96 @@ export class PointCloudStreamer {
         maxY = Math.max(maxY, y);
       }
     }
-    if (!Number.isFinite(minX)) return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
+    if (!Number.isFinite(minX))
+      return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
     const position = camera.positionCartographic;
-    if (!position) return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
-    const [cx, cy] = inverse(toDeg(position.longitude), toDeg(position.latitude));
+    if (!position)
+      return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
+    const [cx, cy] = inverse(
+      toDeg(position.longitude),
+      toDeg(position.latitude)
+    );
     const pixelAngle = (2 * Math.tan(fovy / 2)) / canvasHeight;
     return {
       box: [minX, minY, maxX, maxY],
       unitsPerPixel: metresPerPixel / unitMetres,
       ...(Number.isFinite(cx) && Number.isFinite(cy)
-        ? { camera: { x: cx, y: cy, height: Math.max(height, 1) / unitMetres, pixelAngle } }
+        ? {
+            camera: {
+              x: cx,
+              y: cy,
+              height: Math.max(height, 1) / unitMetres,
+              pixelAngle,
+            },
+          }
         : {}),
     };
   }
 
   /** Recompute the selection for the current view and reconcile the primitives. */
   async refresh(): Promise<void> {
-    if (this.destroyed) return;
-    const generation = ++this.generation;
-    const signal = this.abort.signal;
-    const view = this.view();
-    let selection = selectOctreeNodes(this.source, view);
-    // Read the subtree files the walk reached, then walk again with their counts.
-    for (let round = 0; round < MAX_SUBTREE_ROUNDS && selection.pendingSubtrees.length; round++) {
-      await Promise.all(
-        selection.pendingSubtrees.map((key) => this.source.loadSubtree(key, signal)),
-      );
-      if (this.stale(generation)) return this.trim();
-      selection = selectOctreeNodes(this.source, view);
-    }
-    const wanted = new Set(selection.keys);
-    this.latest = wanted;
-    const missing = selection.keys.filter((key) => !this.shown.has(key));
-    // Fetch coarse to fine and show each batch as it lands, so the view fills
-    // in progressively rather than all at once at the end.
-    for (let start = 0; start < missing.length; start += STREAM_CONCURRENCY) {
-      const batch = missing.slice(start, start + STREAM_CONCURRENCY);
-      const nodes = await Promise.all(
-        batch.map((key) =>
-          this.node(key).catch((error) => {
-            if (!this.destroyed)
-              this.options.onError?.(error instanceof Error ? error.message : String(error));
-            return null;
-          }),
-        ),
-      );
-      if (this.stale(generation)) return this.trim();
-      for (let i = 0; i < batch.length; i++) {
-        const node = nodes[i];
-        if (!node || this.shown.has(batch[i])) continue;
-        this.show(batch[i], node);
-        this.trim();
-        this.viewer.scene?.requestRender?.();
-        // Creating a node's primitives is synchronous (a position and a
-        // colour per point); yield between nodes so a batch of large ones
-        // does not hold the main thread for the whole batch.
-        await yieldToBrowser();
-        if (this.stale(generation)) return this.trim();
+    if (this.destroyed || this.paused) return;
+    this.activeRefreshes++;
+    try {
+      const generation = ++this.generation;
+      const signal = this.abort.signal;
+      const view = this.view();
+      let selection = selectOctreeNodes(this.source, view);
+      // Read the subtree files the walk reached, then walk again with their counts.
+      for (
+        let round = 0;
+        round < MAX_SUBTREE_ROUNDS && selection.pendingSubtrees.length;
+        round++
+      ) {
+        await Promise.all(
+          selection.pendingSubtrees.map((key) =>
+            this.source.loadSubtree(key, signal)
+          )
+        );
+        if (this.stale(generation) || this.paused) return this.trim();
+        selection = selectOctreeNodes(this.source, view);
       }
+      const wanted = new Set(selection.keys);
+      this.latest = wanted;
+      const missing = selection.keys.filter((key) => !this.shown.has(key));
+      // Fetch coarse to fine and show each batch as it lands, so the view fills
+      // in progressively rather than all at once at the end.
+      for (let start = 0; start < missing.length; start += STREAM_CONCURRENCY) {
+        const batch = missing.slice(start, start + STREAM_CONCURRENCY);
+        const nodes = await Promise.all(
+          batch.map((key) =>
+            this.node(key).catch((error) => {
+              if (!this.destroyed)
+                this.options.onError?.(
+                  error instanceof Error ? error.message : String(error)
+                );
+              return null;
+            })
+          )
+        );
+        if (this.stale(generation) || this.paused) return this.trim();
+        for (let i = 0; i < batch.length; i++) {
+          const node = nodes[i];
+          if (!node || this.shown.has(batch[i])) continue;
+          this.show(batch[i], node);
+          this.trim();
+          this.viewer.scene?.requestRender?.();
+          // Creating a node's primitives is synchronous (a position and a
+          // colour per point); yield between nodes so a batch of large ones
+          // does not hold the main thread for the whole batch.
+          await yieldToBrowser();
+          if (this.stale(generation) || this.paused) return this.trim();
+        }
+        this.viewer.scene?.requestRender?.();
+      }
+      if (this.paused) return;
+      // Only now drop what the new view no longer needs, so a move never flashes empty.
+      for (const key of [...this.shown.keys()])
+        if (!wanted.has(key)) this.hide(key);
       this.viewer.scene?.requestRender?.();
+    } finally {
+      this.activeRefreshes--;
     }
-    // Only now drop what the new view no longer needs, so a move never flashes empty.
-    for (const key of [...this.shown.keys()]) if (!wanted.has(key)) this.hide(key);
-    this.viewer.scene?.requestRender?.();
   }
 
   /**
@@ -401,8 +728,14 @@ export class PointCloudStreamer {
    * first, oldest first; what it wants is itself under the cap.
    */
   private trim(): void {
-    // After destroy() the entry may already have removed the collection.
-    if (this.destroyed || this.collection.length <= STREAM_MAX_SHOWN_POINTS) return;
+    // After destroy() the entry may already have removed the collection;
+    // while paused, keep shown nodes stable so annotation indices never shift.
+    if (
+      this.destroyed ||
+      this.paused ||
+      this.collection.length <= STREAM_MAX_SHOWN_POINTS
+    )
+      return;
     for (const key of [...this.shown.keys()]) {
       if (this.collection.length <= STREAM_MAX_SHOWN_POINTS) break;
       if (!this.latest.has(key)) this.hide(key);
@@ -471,36 +804,64 @@ export class PointCloudStreamer {
       : 0;
     const points: PointPrimitive[] = [];
     for (let i = 0; i < node.count; i++) {
-      const [r, g, b] = pointCloudColor(ramp, i, this.ramp);
+      let r: number;
+      let g: number;
+      let b: number;
+      let visible = true;
+      if (this.colorScheme === "classification") {
+        const code = node.classifications ? node.classifications[i] : 1;
+        visible = this.customStyles?.[code]?.visible !== false;
+        [r, g, b] = classificationColor(code, this.customStyles);
+      } else {
+        [r, g, b] = pointCloudColor(ramp, i, this.ramp);
+      }
       points.push(
         this.collection.add({
           position: Cesium.Cartesian3.fromDegrees(
             node.positions[i * 3],
             node.positions[i * 3 + 1],
-            node.positions[i * 3 + 2] + lift,
+            node.positions[i * 3 + 2] + lift
           ),
           pixelSize: POINT_CLOUD_PIXEL_SIZE,
           color: new Cesium.Color(r / 255, g / 255, b / 255, alpha),
+          show: visible,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
-        }),
+        })
       );
     }
     this.shown.set(key, points);
+    this.notifyChange();
     this.options.onNodeShown?.();
   }
 
-  /** Re-apply the height ramp to every shown node, keeping each point's alpha. */
+  /** Re-apply the active colour scheme to every shown node, keeping each point's alpha. */
   private recolorShown(): void {
+    this.syncSnapshotToCache();
     const { Cesium } = this;
     for (const [key, points] of this.shown) {
       const node = this.cache.get(key);
-      if (!node || !this.zRange) continue;
-      const ramp = { ...node, ...this.zRange };
+      if (!node) continue;
+      const ramp = this.zRange ? { ...node, ...this.zRange } : node;
       points.forEach((point, i) => {
-        const [r, g, b] = pointCloudColor(ramp, i, this.ramp);
-        point.color = new Cesium.Color(r / 255, g / 255, b / 255, point.color.alpha);
+        let r: number;
+        let g: number;
+        let b: number;
+        let visible = true;
+        if (this.colorScheme === "classification") {
+          const code = node.classifications ? node.classifications[i] : 1;
+          visible = this.customStyles?.[code]?.visible !== false;
+          [r, g, b] = classificationColor(code, this.customStyles);
+        } else {
+          [r, g, b] = pointCloudColor(ramp, i, this.ramp);
+        }
+        if (point.show !== visible) point.show = visible;
+        const alpha =
+          point.color?.alpha ??
+          Math.min(1, Math.max(0, this.options.opacity()));
+        point.color = new Cesium.Color(r / 255, g / 255, b / 255, alpha);
       });
     }
+    this.viewer.scene?.requestRender?.();
   }
 
   private hide(key: string): void {
@@ -508,11 +869,14 @@ export class PointCloudStreamer {
     if (!points) return;
     for (const point of points) this.collection.remove(point);
     this.shown.delete(key);
+    this.notifyChange();
   }
 
   /** Stops following the camera and cancels pending loads. The collection is the caller's to remove. */
   destroy(): void {
     this.destroyed = true;
+    this.snapshotCache = null;
+    this.changeListeners.clear();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.removeListener?.();

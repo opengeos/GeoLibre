@@ -14,7 +14,13 @@ export {
 import { TIME_SLIDER_PLUGIN_ID } from "../plugin-ids";
 export { TIME_SLIDER_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
-import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  useAppStore,
+  type GeoLibreLayer,
+} from "@geolibre/core";
+import type { Feature, FeatureCollection } from "geojson";
+import type { Map as MapLibreMap } from "maplibre-gl";
 import {
   resolveUrl,
   TimeSliderControl,
@@ -22,7 +28,12 @@ import {
   type TimeSliderConfig,
   type TimeSliderOptions,
 } from "maplibre-gl-time-slider";
-import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
+import type {
+  GeoLibreAppAPI,
+  GeoLibreMapControlPosition,
+  GeoLibrePlugin,
+} from "../types";
+import { getControlMap, getStyleMap } from "./style-map";
 import {
   buildTimeFilter,
   pickGranularity,
@@ -104,7 +115,11 @@ let themeObserver: MutationObserver | null = null;
  */
 function startThemeSync(control: TimeSliderControl): void {
   control.setTheme(resolveDocumentTheme());
-  if (themeObserver || typeof MutationObserver === "undefined" || typeof document === "undefined") {
+  if (
+    themeObserver ||
+    typeof MutationObserver === "undefined" ||
+    typeof document === "undefined"
+  ) {
     return;
   }
   // The observer fires on any `class` mutation of <html>, so cache the last
@@ -178,7 +193,9 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     if (timeSliderControl) return;
     activeHost = app;
     const control = rememberConfigOnRemove(
-      savedConfig ? controlFromConfig(savedConfig) : new TimeSliderControl(buildDefaultOptions()),
+      savedConfig
+        ? controlFromConfig(savedConfig)
+        : new TimeSliderControl(buildDefaultOptions())
     );
     timeSliderControl = control;
     attachStoreSync(control);
@@ -186,6 +203,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     const added = app.addMapControl(control, TIME_SLIDER_POSITION);
     if (!added) {
       detachStoreSync?.();
+      activeHost = null;
       timeSliderControl = null;
       return false;
     }
@@ -197,7 +215,9 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
   deactivate: (app: GeoLibreAppAPI) => {
     activeHost = null;
     if (!timeSliderControl) return;
-    savedConfig = configBeforeRemoval.get(timeSliderControl) ?? timeSliderControl.getConfig();
+    savedConfig =
+      configBeforeRemoval.get(timeSliderControl) ??
+      timeSliderControl.getConfig();
     detachStoreSync?.();
     app.removeMapControl(timeSliderControl);
     timeSliderControl = null;
@@ -213,7 +233,9 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     // `undefined` values. The host drops plugin settings that are not strictly
     // JSON-compatible, and `undefined` fails that check, so round-trip through
     // JSON to strip those keys before persisting.
-    return config ? (JSON.parse(JSON.stringify(config)) as TimeSliderConfig) : undefined;
+    return config
+      ? (JSON.parse(JSON.stringify(config)) as TimeSliderConfig)
+      : undefined;
   },
   applyProjectState: (app: GeoLibreAppAPI, state: unknown) => {
     const nextConfig = normalizeConfig(state);
@@ -244,7 +266,8 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     const control = timeSliderControl;
     // A control its map already removed reports the snapshot instead of its
     // (now empty) live state; keep that snapshot in step with what was applied.
-    if (configBeforeRemoval.has(control)) configBeforeRemoval.set(control, nextConfig);
+    if (configBeforeRemoval.has(control))
+      configBeforeRemoval.set(control, nextConfig);
     control.setConfig(nextConfig);
     setTimeout(() => syncStoreLayers(control), 0);
     return true;
@@ -356,17 +379,21 @@ function normalizeConfig(state: unknown): TimeSliderConfig | null {
     // an explicit null as the open-end sentinel).
     (candidate.endDate != null && typeof candidate.endDate !== "string") ||
     typeof candidate.granularity !== "string" ||
-    (candidate.currentDate !== undefined && typeof candidate.currentDate !== "string") ||
+    (candidate.currentDate !== undefined &&
+      typeof candidate.currentDate !== "string") ||
     // An ordinal timeline's explicit date list. Optional (a continuous timeline
     // omits it), but when present it must be a list of date strings — it is fed
     // straight to the library as the steps the slider walks.
     (candidate.dates !== undefined &&
       (!Array.isArray(candidate.dates) ||
-        (candidate.dates as unknown[]).some((date) => typeof date !== "string"))) ||
+        (candidate.dates as unknown[]).some(
+          (date) => typeof date !== "string"
+        ))) ||
     // Display-only, but it is rendered into the dock's Dates box, so hold it to
     // the same http(s)-only rule as the source URLs.
     (candidate.datesUrl !== undefined &&
-      (typeof candidate.datesUrl !== "string" || !isSafeSourceUrl(candidate.datesUrl))) ||
+      (typeof candidate.datesUrl !== "string" ||
+        !isSafeSourceUrl(candidate.datesUrl))) ||
     !Array.isArray(candidate.sources) ||
     (candidate.sources as unknown[]).some((source) => {
       if (!source || typeof source !== "object") return true;
@@ -416,7 +443,7 @@ function normalizeConfig(state: unknown): TimeSliderConfig | null {
  */
 export async function applyTimeSliderConfig(
   app: GeoLibreAppAPI,
-  build: (current: TimeSliderConfig | null) => TimeSliderConfig,
+  build: (current: TimeSliderConfig | null) => TimeSliderConfig
 ): Promise<boolean> {
   if (!timeSliderControl) {
     const activated = await app.activatePlugin?.(TIME_SLIDER_PLUGIN_ID);
@@ -434,8 +461,10 @@ export async function applyTimeSliderConfig(
 
 // Only sourceadd/sourceremove change the store's layer set. statechange also
 // fires on every playback tick (goTo emits it), so subscribing it to a store
-// reconcile would run at animation speed for no benefit; opacity and
-// visibility are intentionally left to the Layers panel.
+// reconcile would run at animation speed for no benefit on MapLibre/Mapbox;
+// on Cesium, however, the control renders onto a recording facade so each
+// date step must mirror the resolved raster tile template / GeoJSON filter
+// into the store layer for CesiumLayerSync to draw.
 function attachStoreSync(control: TimeSliderControl): void {
   const onSourceAdd = () => syncStoreLayers(control);
   const onSourceRemove = () => syncStoreLayers(control);
@@ -446,11 +475,13 @@ function attachStoreSync(control: TimeSliderControl): void {
   startThemeSync(control);
   const detachBindingSync = attachBindingSync(control);
   const detachDisplaySync = attachDisplaySync(control);
+  const detachCesiumMirror = attachCesiumMirrorSync(control, activeHost);
   // Bind the detacher to this specific control and its own handler closures so
   // a second attach can never orphan the previous control's listeners.
   detachStoreSync = () => {
     control.off("sourceadd", onSourceAdd);
     control.off("sourceremove", onSourceRemove);
+    detachCesiumMirror();
     detachBindingSync();
     detachDisplaySync();
     stopThemeSync();
@@ -490,7 +521,12 @@ function attachDisplaySync(control: TimeSliderControl): () => void {
       const opacity = typeof layer.opacity === "number" ? layer.opacity : 1;
       const visible = layer.visible !== false;
       const previous = lastDisplay.get(layer.id);
-      if (previous && previous.opacity === opacity && previous.visible === visible) continue;
+      if (
+        previous &&
+        previous.opacity === opacity &&
+        previous.visible === visible
+      )
+        continue;
       lastDisplay.set(layer.id, { opacity, visible });
       // Skip the first pass for a layer whose values already match the spec it
       // was mirrored from, so restoring a project does not re-push what the
@@ -604,14 +640,18 @@ function getTimeOverlayFrames(): TimeOverlayFrame[] {
  * not churn the store. A frame with an open end (the last in a sequence) stays
  * visible for any date at or after its start.
  */
-function applyTimeOverlayVisibility(control: TimeSliderControl, frames: TimeOverlayFrame[]): void {
+function applyTimeOverlayVisibility(
+  control: TimeSliderControl,
+  frames: TimeOverlayFrame[]
+): void {
   if (frames.length === 0) return;
   const now = new Date(control.getConfig().currentDate).getTime();
   const store = useAppStore.getState();
   applyingOverlayVisibility = true;
   try {
     for (const frame of frames) {
-      const visible = now >= frame.begin && (frame.end === null || now < frame.end);
+      const visible =
+        now >= frame.begin && (frame.end === null || now < frame.end);
       const layer = store.layers.find((item) => item.id === frame.id);
       // Compare against the layer's live visibility (not a cache) so the slider
       // both avoids redundant writes and re-asserts the date-driven frame after
@@ -664,7 +704,10 @@ function getSelectorLayers(): SelectorLayer[] {
  * date. Writes are diffed so a no-op date tick does not churn the store, and a
  * re-entrancy guard keeps these writes from retriggering the store sync.
  */
-function applyBoundFilters(control: TimeSliderControl, bound: BoundLayer[]): void {
+function applyBoundFilters(
+  control: TimeSliderControl,
+  bound: BoundLayer[]
+): void {
   if (bound.length === 0) return;
   const date = new Date(control.getConfig().currentDate);
   const store = useAppStore.getState();
@@ -704,7 +747,10 @@ function scheduleBoundFilters(control: TimeSliderControl): void {
 
   pendingBoundFilterControl = null;
   applyBoundFilters(control, bound);
-  boundFilterApplyTimer = setTimeout(flushPendingBoundFilters, BOUND_FILTER_APPLY_INTERVAL_MS);
+  boundFilterApplyTimer = setTimeout(
+    flushPendingBoundFilters,
+    BOUND_FILTER_APPLY_INTERVAL_MS
+  );
 }
 
 function flushPendingBoundFilters(): void {
@@ -721,7 +767,9 @@ function clearBoundFilterSchedule(): void {
 }
 
 /** Test seam for the latest-date throttle used by bound vector layers. */
-export function __scheduleBoundFiltersForTests(control: TimeSliderControl): void {
+export function __scheduleBoundFiltersForTests(
+  control: TimeSliderControl
+): void {
   scheduleBoundFilters(control);
 }
 
@@ -785,13 +833,14 @@ function applySelectorTimes(control: TimeSliderControl): void {
     const previous = selectorApplyChains.get(id) ?? Promise.resolve();
     const chained = previous.then(
       () => applySelectorTime(id, adapter, date, index),
-      () => applySelectorTime(id, adapter, date, index),
+      () => applySelectorTime(id, adapter, date, index)
     );
     selectorApplyChains.set(id, chained);
     // Drop the chain once it drains, so a quiet layer holds no reference to a
     // settled promise (and a removed layer leaves nothing behind).
     void chained.then(() => {
-      if (selectorApplyChains.get(id) === chained) selectorApplyChains.delete(id);
+      if (selectorApplyChains.get(id) === chained)
+        selectorApplyChains.delete(id);
     });
   }
 }
@@ -805,7 +854,7 @@ async function applySelectorTime(
   id: string,
   adapter: TemporalLayerAdapter,
   date: Date,
-  index: number,
+  index: number
 ): Promise<void> {
   try {
     await adapter.setTime(date);
@@ -849,7 +898,9 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
     let min = Number.POSITIVE_INFINITY;
     let max = Number.NEGATIVE_INFINITY;
     let granularity: TimeGranularity =
-      bound[0]?.binding.granularity ?? selectors[0]?.binding.granularity ?? "day";
+      bound[0]?.binding.granularity ??
+      selectors[0]?.binding.granularity ??
+      "day";
     let widestSpan = -1;
     // A vector filter binding and a data cube's selector binding describe the
     // same thing here — an extent plus a suggested stepping unit — so they feed
@@ -883,9 +934,11 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
     }
     const orderedDisplayUnits = resolveSelectorDisplayUnits(
       selectors.map(({ binding }) => binding),
-      granularity,
+      granularity
     );
-    const rangeKey = `${min}|${max}|${granularity}|${orderedDisplayUnits?.join(",") ?? ""}`;
+    const rangeKey = `${min}|${max}|${granularity}|${
+      orderedDisplayUnits?.join(",") ?? ""
+    }`;
     if (rangeKey !== lastBoundRangeKey) {
       // Capture the range the control had before any binding overrode it, so it
       // can be restored when every binding is later removed.
@@ -910,8 +963,8 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
         orderedDisplayUnits
           ? orderedDisplayUnits
           : baseGranularities.includes(granularity)
-            ? baseGranularities
-            : [granularity, ...baseGranularities],
+          ? baseGranularities
+          : [granularity, ...baseGranularities]
       );
     }
   } else {
@@ -922,7 +975,7 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
         preBindingRange.start,
         preBindingRange.end,
         undefined,
-        preBindingRange.granularity,
+        preBindingRange.granularity
       );
       control.setGranularities(preBindingRange.granularities);
     }
@@ -941,7 +994,9 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
 }
 
 /** Exercise binding reconciliation with a stub control in unit tests. */
-export function __reconcileBoundLayersForTests(control: TimeSliderControl): void {
+export function __reconcileBoundLayersForTests(
+  control: TimeSliderControl
+): void {
   reconcileBoundLayers(control);
 }
 
@@ -972,7 +1027,9 @@ function attachBindingSync(control: TimeSliderControl): () => void {
   // An adapter can register after its binding is restored (a cube's renderer
   // loads asynchronously), and that never touches the store, so the registry is
   // watched separately from it.
-  const unsubscribeTemporal = subscribeTemporalLayers(() => reconcileBoundLayers(control));
+  const unsubscribeTemporal = subscribeTemporalLayers(() =>
+    reconcileBoundLayers(control)
+  );
 
   // Track the bound layers AND time-overlay frames so a store change only
   // re-snaps the range when one of them was added, removed, or edited (not on
@@ -1025,7 +1082,11 @@ function temporalSignature(): string {
   return JSON.stringify({
     selectors: getSelectorLayers().map(({ id, binding }) => [id, binding]),
     bound: getBoundLayers().map(({ id, binding }) => [id, binding]),
-    frames: getTimeOverlayFrames().map((frame) => [frame.id, frame.begin, frame.end]),
+    frames: getTimeOverlayFrames().map((frame) => [
+      frame.id,
+      frame.begin,
+      frame.end,
+    ]),
   });
 }
 
@@ -1053,20 +1114,31 @@ const COG_SOURCE_FIELDS = [
   "tileSize",
 ] as const;
 
+/** Whether the active host is running the Cesium 3D globe renderer. */
+function isCesiumHost(app: GeoLibreAppAPI | null): boolean {
+  return Boolean(app && !getStyleMap(app) && app.getCesiumScene?.());
+}
+
+/** Resolve the recording map facade TimeSliderControl writes to on Cesium. */
+function resolveCesiumFacade(
+  control: Pick<TimeSliderControl, "getMap"> | null,
+  app: GeoLibreAppAPI | null
+): MapLibreMap | null {
+  return (control?.getMap?.() as MapLibreMap | undefined) ?? getControlMap(app);
+}
+
 /**
  * Keeps every dock source on a renderer that can draw it.
  *
  * The library renders a COG on the `gpu`/`wasm` engines, and any mosaic
  * manifest, through `maplibre-gl-raster`: a deck.gl tile layer that reads
  * MapLibre's viewport, or the WASM tiler's own `mlrcog://` protocol, neither of
- * which a mapbox-gl map can host (the protocol source fails to fetch and sits
- * in the engine's error banner; the tile layer throws on every frame). On the
- * Mapbox renderer a COG is therefore re-added on the `titiler` engine, which
- * serves ordinary XYZ tiles and works there like any raster source — the same
- * data, animated over the same dates — and a real mosaic manifest, which has
- * no such fallback, is dropped with a console warning rather than left as a
- * layer that renders nothing. MapLibre is untouched; each source keeps the
- * engine the user chose.
+ * which a mapbox-gl map or the Cesium globe can host. On Mapbox and Cesium a
+ * single-COG source is therefore re-added on the `titiler` engine, which serves
+ * ordinary XYZ tiles and works like any raster source (the same data, animated
+ * over the same dates), and a real mosaic manifest, which has no such fallback,
+ * is dropped with a console warning rather than left as a layer that renders
+ * nothing. MapLibre is untouched; each source keeps the engine the user chose.
  *
  * Removing and re-adding fires the control's `sourceremove`/`sourceadd`, so
  * this runs before the store sync iterates and the nested sync sees only
@@ -1076,21 +1148,28 @@ const COG_SOURCE_FIELDS = [
  * @param control - The active control whose sources to reconcile.
  */
 export function enforceEngineSupport(
-  control: Pick<TimeSliderControl, "getSources" | "removeSource" | "addSource">,
+  control: Pick<TimeSliderControl, "getSources" | "removeSource" | "addSource">
 ): void {
   // eslint-disable-next-line local/no-renderer-kind-checks -- applies the Mapbox source support table
-  if (activeHost?.getMapRenderer?.() !== "mapbox") return;
+  const isMapbox = activeHost?.getMapRenderer?.() === "mapbox";
+  const isCesium = isCesiumHost(activeHost);
+  if (!isMapbox && !isCesium) return;
+  const rendererLabel = isCesium ? "Cesium" : "Mapbox";
   // Snapshot: the loop removes and re-adds sources on the control it iterates.
   for (const spec of [...control.getSources()]) {
-    if (spec.type !== "mosaic" || !spec.id) continue;
+    if (!spec.id) continue;
+    const isMosaic = spec.type === "mosaic";
+    const isClientCog =
+      spec.type === "cog" && (spec.engine === "gpu" || spec.engine === "wasm");
+    if (!isMosaic && !isClientCog) continue;
     // Tested on the raw template rather than the date-resolved URL
     // ensureSourceBounds reads: this runs synchronously from the control's
     // sourceadd/sourceremove handlers, and the check only keys off the file
     // extension, which a date placeholder ({date}, %Y, ...) never sits in.
     const url = typeof spec.url === "string" ? spec.url : "";
-    if (usesMosaicManifest(spec, url)) {
+    if (isMosaic && usesMosaicManifest(spec, url)) {
       console.warn(
-        `[time-slider] Dropped source "${spec.id}": mosaic manifests render through maplibre-gl-raster, which the Mapbox renderer cannot host.`,
+        `[time-slider] Dropped source "${spec.id}": mosaic manifests render through maplibre-gl-raster, which the ${rendererLabel} renderer cannot host.`
       );
       control.removeSource(spec.id);
       continue;
@@ -1106,26 +1185,279 @@ export function enforceEngineSupport(
   }
 }
 
+// ----- Cesium store-mirroring sync -------------------------------------------
+// On Cesium, TimeSliderControl renders into CesiumControlHost's shadow style
+// facade. Mirroring each dock source's resolved raster tile template (XYZ /
+// WMS / TiTiler-COG) or GeoJSON FeatureCollection + timeFilter onto the store
+// layer lets CesiumLayerSync render and animate every step natively with full
+// Layers-panel opacity, visibility, and styling.
+
+/** Cached remote GeoJSON FeatureCollections fetched for Cesium dock sources. */
+const cesiumGeoJsonCache = new Map<
+  string,
+  { url: string; data: FeatureCollection }
+>();
+/** Active/completed remote fetch keys (`${sourceId}|${url}`) to avoid redundant fetches. */
+const cesiumGeoJsonAttempted = new Set<string>();
+/** Generation counter per source id to invalidate stale in-flight GeoJSON fetches. */
+const cesiumGeoJsonGeneration = new Map<string, number>();
+/** Reference-stable FeatureCollection cache for facade-serialized GeoJSON snapshots. */
+const cesiumGeoJsonSnapshotCache = new Map<
+  string,
+  { signature: string; data: FeatureCollection }
+>();
+/** WeakMap wrapping single inline GeoJSON Features into a stable FeatureCollection. */
+const wrappedFeatureCollections = new WeakMap<object, FeatureCollection>();
+
+/** Normalize a GeoJSON FeatureCollection or Feature object into a reference-stable FeatureCollection. */
+function normalizeGeoJsonObject(value: unknown): FeatureCollection | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as {
+    type?: unknown;
+    features?: unknown;
+    geometry?: unknown;
+  };
+  if (
+    candidate.type === "FeatureCollection" &&
+    Array.isArray(candidate.features)
+  ) {
+    return value as FeatureCollection;
+  }
+  if (candidate.type === "Feature") {
+    let wrapped = wrappedFeatureCollections.get(value);
+    if (!wrapped) {
+      wrapped = { type: "FeatureCollection", features: [value as Feature] };
+      wrappedFeatureCollections.set(value, wrapped);
+    }
+    return wrapped;
+  }
+  return null;
+}
+
+/** Drop Cesium-mirrored GeoJSON caches for a removed source id. */
+function forgetCesiumGeoJson(id: string): void {
+  cesiumGeoJsonCache.delete(id);
+  cesiumGeoJsonSnapshotCache.delete(id);
+  cesiumGeoJsonGeneration.set(id, (cesiumGeoJsonGeneration.get(id) ?? 0) + 1);
+  for (const key of [...cesiumGeoJsonAttempted]) {
+    if (key.startsWith(`${id}|`)) cesiumGeoJsonAttempted.delete(key);
+  }
+}
+
+/** Fetch a URL-backed GeoJSON dock source once on Cesium and re-sync when it lands. */
+function ensureCesiumGeoJson(
+  control: TimeSliderControl,
+  id: string,
+  url: string
+): void {
+  const key = `${id}|${url}`;
+  if (cesiumGeoJsonAttempted.has(key)) return;
+  cesiumGeoJsonAttempted.add(key);
+  const generation = cesiumGeoJsonGeneration.get(id) ?? 0;
+  void (async () => {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) return;
+      const json: unknown = await response.json();
+      const fc = normalizeGeoJsonObject(json);
+      if (!fc || timeSliderControl !== control) return;
+      if ((cesiumGeoJsonGeneration.get(id) ?? 0) !== generation) return;
+      cesiumGeoJsonCache.set(id, { url, data: fc });
+      syncStoreLayers(control);
+    } catch {
+      // Unreachable or malformed GeoJSON: leave the layer empty rather than crashing the dock.
+    }
+  })();
+}
+
+/**
+ * Subscribe to the Cesium control map's shadow-style events and the control's
+ * `statechange` so raster tile updates and GeoJSON filter updates mirror into
+ * the store layer as each date step resolves.
+ */
+function attachCesiumMirrorSync(
+  control: TimeSliderControl,
+  app: GeoLibreAppAPI | null
+): () => void {
+  if (!isCesiumHost(app)) return () => {};
+  let disposed = false;
+  let queued = false;
+  const schedule = () => {
+    if (disposed || queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (disposed || timeSliderControl !== control) return;
+      syncStoreLayers(control);
+    });
+  };
+  const onStateChange = () => {
+    if (disposed || timeSliderControl !== control) return;
+    bindFacade();
+    syncStoreLayers(control);
+    schedule();
+  };
+  control.on("statechange", onStateChange);
+  let boundFacade: MapLibreMap | null = null;
+  const onFacadeData = () => schedule();
+  const bindFacade = () => {
+    if (disposed || boundFacade) return;
+    const facade = resolveCesiumFacade(control, app);
+    if (!facade) return;
+    boundFacade = facade;
+    facade.on?.("sourcedata", onFacadeData);
+    facade.on?.("styledata", onFacadeData);
+  };
+  bindFacade();
+  const onSourceAddBind = () => bindFacade();
+  control.on("sourceadd", onSourceAddBind);
+  return () => {
+    disposed = true;
+    control.off("statechange", onStateChange);
+    control.off("sourceadd", onSourceAddBind);
+    boundFacade?.off?.("sourcedata", onFacadeData);
+    boundFacade?.off?.("styledata", onFacadeData);
+    boundFacade = null;
+  };
+}
+
+/**
+ * Enrich a mirrored dock store layer with the resolved raster tile template or
+ * GeoJSON FeatureCollection + timeFilter recorded on the Cesium map facade.
+ *
+ * Exported as a helper so tests can assert the Cesium store-mirroring contract
+ * directly against a facade without mounting DOM.
+ */
+export function applyCesiumMirrorToStoreLayer(
+  control: TimeSliderControl,
+  spec: SourceSpec,
+  layer: GeoLibreLayer,
+  facade: Pick<MapLibreMap, "getSource" | "getFilter"> | null
+): GeoLibreLayer {
+  const sourceId = spec.id;
+  if (!sourceId || !facade) return layer;
+
+  const rawSource = facade.getSource?.(sourceId) as
+    | { serialize?: () => Record<string, unknown> }
+    | undefined;
+  const serialized =
+    typeof rawSource?.serialize === "function"
+      ? (rawSource.serialize() as Record<string, unknown> | undefined)
+      : undefined;
+
+  if (spec.type === "geojson") {
+    let geojson: FeatureCollection | undefined;
+    const inlineSpecData = normalizeGeoJsonObject(spec.data);
+    if (inlineSpecData) {
+      geojson = inlineSpecData;
+    } else {
+      const facadeData = normalizeGeoJsonObject(serialized?.data);
+      if (facadeData) {
+        const signature = JSON.stringify(facadeData);
+        const cached = cesiumGeoJsonSnapshotCache.get(sourceId);
+        if (cached && cached.signature === signature) {
+          geojson = cached.data;
+        } else {
+          cesiumGeoJsonSnapshotCache.set(sourceId, {
+            signature,
+            data: facadeData,
+          });
+          geojson = facadeData;
+        }
+      } else {
+        const urlCandidate =
+          typeof serialized?.data === "string"
+            ? serialized.data
+            : typeof spec.data === "string"
+            ? spec.data
+            : "";
+        if (urlCandidate && isSafeSourceUrl(urlCandidate)) {
+          const cached = cesiumGeoJsonCache.get(sourceId);
+          if (cached && cached.url === urlCandidate) {
+            geojson = cached.data;
+          } else {
+            ensureCesiumGeoJson(control, sourceId, urlCandidate);
+          }
+        }
+      }
+    }
+    const filter = facade.getFilter?.(sourceId);
+    const timeFilter =
+      Array.isArray(filter) && filter.length > 0 ? filter : undefined;
+    return {
+      ...layer,
+      ...(geojson ? { geojson } : {}),
+      timeFilter,
+    };
+  }
+
+  // Raster dock sources (XYZ, WMS, TiTiler COG): copy the resolved tile
+  // template and raster metadata from the shadow source into `layer.source`
+  // so CesiumLayerSync draws and updates each time step natively.
+  const nextSource: Record<string, unknown> = { type: "raster", sourceId };
+  let nextMetadata = layer.metadata;
+  if (serialized) {
+    const tiles = Array.isArray(serialized.tiles)
+      ? serialized.tiles.filter(
+          (tile): tile is string => typeof tile === "string" && tile.length > 0
+        )
+      : [];
+    if (tiles.length > 0) nextSource.tiles = tiles;
+    if (
+      typeof serialized.tileSize === "number" &&
+      Number.isFinite(serialized.tileSize) &&
+      serialized.tileSize > 0
+    ) {
+      nextSource.tileSize = serialized.tileSize;
+    }
+    const serializedBounds = normalizeBounds(serialized.bounds);
+    if (serializedBounds) {
+      nextSource.bounds = serializedBounds;
+      if (!layer.metadata.bounds) {
+        nextMetadata = { ...layer.metadata, bounds: serializedBounds };
+      }
+    }
+    if (typeof serialized.attribution === "string" && serialized.attribution) {
+      nextSource.attribution = serialized.attribution;
+    }
+  }
+  return {
+    ...layer,
+    source: nextSource,
+    metadata: nextMetadata,
+  };
+}
+
 function syncStoreLayers(control: TimeSliderControl | null): void {
-  if (!control) return;
+  if (!control || timeSliderControl !== control) return;
   enforceEngineSupport(control);
+  const cesiumFacade = isCesiumHost(activeHost)
+    ? resolveCesiumFacade(control, activeHost)
+    : null;
   const activeIds = new Set<string>();
   for (const spec of control.getSources()) {
     if (!spec.id) continue;
     activeIds.add(spec.id);
     ensureSourceBounds(control, spec);
-    addOrUpdateStoreLayer(createStoreLayer(spec));
+    const baseLayer = createStoreLayer(spec);
+    const layer = cesiumFacade
+      ? applyCesiumMirrorToStoreLayer(control, spec, baseLayer, cesiumFacade)
+      : baseLayer;
+    addOrUpdateStoreLayer(layer);
   }
 
   const store = useAppStore.getState();
   const staleIds = store.layers
     .filter(
-      (layer) => layer.metadata.sourceKind === STORE_LAYER_SOURCE_KIND && !activeIds.has(layer.id),
+      (layer) =>
+        layer.metadata.sourceKind === STORE_LAYER_SOURCE_KIND &&
+        !activeIds.has(layer.id)
     )
     .map((layer) => layer.id);
   for (const id of staleIds) {
     store.removeLayer(id);
     forgetSourceBounds(id);
+    forgetCesiumGeoJson(id);
   }
 }
 
@@ -1149,8 +1481,12 @@ const boundsAttempted = new Set<string>();
 const boundsGeneration = new Map<string, number>();
 
 /** Narrows a value to a finite `[west, south, east, north]` extent. */
-function normalizeBounds(value: unknown): [number, number, number, number] | null {
-  return Array.isArray(value) && value.length === 4 && value.every((n) => Number.isFinite(n))
+function normalizeBounds(
+  value: unknown
+): [number, number, number, number] | null {
+  return Array.isArray(value) &&
+    value.length === 4 &&
+    value.every((n) => Number.isFinite(n))
     ? (value as [number, number, number, number])
     : null;
 }
@@ -1166,7 +1502,10 @@ function normalizeBounds(value: unknown): [number, number, number, number] | nul
  * @param control - The control the source belongs to.
  * @param spec - The dock source to resolve an extent for.
  */
-function ensureSourceBounds(control: TimeSliderControl, spec: SourceSpec): void {
+function ensureSourceBounds(
+  control: TimeSliderControl,
+  spec: SourceSpec
+): void {
   const id = spec.id;
   // A declared extent is read straight off the spec by createStoreLayer, so it
   // is not cached: a cached copy would outlive a same-id replacement that
@@ -1185,7 +1524,12 @@ function ensureSourceBounds(control: TimeSliderControl, spec: SourceSpec): void 
       if (!usesMosaicManifest(spec, url)) return;
       const { loadMosaic } = await import("maplibre-gl-raster");
       const { bounds } = await loadMosaic(url);
-      const extent = normalizeBounds([bounds.west, bounds.south, bounds.east, bounds.north]);
+      const extent = normalizeBounds([
+        bounds.west,
+        bounds.south,
+        bounds.east,
+        bounds.north,
+      ]);
       // The control may have been rebuilt or torn down while the manifest was
       // in flight; re-syncing a dead control would resurrect its store layers.
       // The source may also have been removed and a different one added under
@@ -1203,7 +1547,10 @@ function ensureSourceBounds(control: TimeSliderControl, spec: SourceSpec): void 
 }
 
 /** Test seam for {@link ensureSourceBounds}. */
-export function __ensureSourceBoundsForTests(control: TimeSliderControl, spec: SourceSpec): void {
+export function __ensureSourceBoundsForTests(
+  control: TimeSliderControl,
+  spec: SourceSpec
+): void {
   ensureSourceBounds(control, spec);
 }
 
@@ -1225,19 +1572,37 @@ function addOrUpdateStoreLayer(layer: GeoLibreLayer): void {
 
   if (!shouldUpdateStoreLayer(existingLayer, layer)) return;
 
-  // Only sync identity/source/metadata; visibility and opacity are left to the
-  // user via the Layers panel so a dock-side state change cannot clobber them.
-  store.updateLayer(layer.id, {
+  // Only sync identity/source/metadata (plus Cesium-mirrored GeoJSON data and
+  // timeFilter); visibility and opacity are left to the user via the Layers
+  // panel so a dock-side state change cannot clobber them.
+  const patch: Partial<GeoLibreLayer> = {
     metadata: layer.metadata,
     name: layer.name,
     source: layer.source,
-  });
+  };
+  if (layer.geojson !== undefined || existingLayer.geojson !== undefined) {
+    patch.geojson = layer.geojson;
+  }
+  if (
+    layer.timeFilter !== undefined ||
+    existingLayer.timeFilter !== undefined
+  ) {
+    patch.timeFilter = layer.timeFilter;
+  }
+  store.updateLayer(layer.id, patch);
 }
 
-function shouldUpdateStoreLayer(existingLayer: GeoLibreLayer, nextLayer: GeoLibreLayer): boolean {
+function shouldUpdateStoreLayer(
+  existingLayer: GeoLibreLayer,
+  nextLayer: GeoLibreLayer
+): boolean {
   return (
     existingLayer.name !== nextLayer.name ||
-    JSON.stringify(existingLayer.metadata) !== JSON.stringify(nextLayer.metadata) ||
+    existingLayer.geojson !== nextLayer.geojson ||
+    JSON.stringify(existingLayer.timeFilter ?? null) !==
+      JSON.stringify(nextLayer.timeFilter ?? null) ||
+    JSON.stringify(existingLayer.metadata) !==
+      JSON.stringify(nextLayer.metadata) ||
     JSON.stringify(existingLayer.source) !== JSON.stringify(nextLayer.source)
   );
 }
@@ -1285,7 +1650,8 @@ export function createStoreLayer(spec: SourceSpec): GeoLibreLayer {
   // so every sync rebuilds the same layer, keeping `shouldUpdateStoreLayer`
   // stable instead of flip-flopping the metadata.
   const bounds =
-    normalizeBounds((spec as { bounds?: unknown }).bounds) ?? sourceBounds.get(sourceId);
+    normalizeBounds((spec as { bounds?: unknown }).bounds) ??
+    sourceBounds.get(sourceId);
   return {
     id: sourceId,
     name: spec.name ?? sourceId,
@@ -1324,6 +1690,7 @@ function removeAllTimeSliderStoreLayers(): void {
   for (const id of ids) {
     store.removeLayer(id);
     forgetSourceBounds(id);
+    forgetCesiumGeoJson(id);
   }
 }
 

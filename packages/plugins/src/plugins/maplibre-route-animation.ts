@@ -11,7 +11,10 @@ import type { Layer } from "@deck.gl/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL, GeoLibrePlugin } from "../types";
 import { getStyleMap } from "./style-map";
 import { colorToRgba } from "./deck-style-utils";
-import { ensureSharedDeckOverlay, setSharedDeckLayers } from "./shared-deck-overlay";
+import {
+  ensureSharedDeckOverlay,
+  setSharedDeckLayers,
+} from "./shared-deck-overlay";
 import {
   type LngLat,
   measureLine,
@@ -20,6 +23,7 @@ import {
   sliceRouteAtDistance,
 } from "./route-animation-geometry";
 import { LocalizedError } from "../localized-error";
+import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 
 /**
  * How the selected route layer is being drawn, so the animated marker/trail can
@@ -80,7 +84,11 @@ const ARROW_ICON_ID = "geolibre-route-anim-arrow";
  */
 export type RouteMarkerStyle = "arrow" | "point" | "none";
 
-export const ROUTE_MARKER_STYLES: readonly RouteMarkerStyle[] = ["arrow", "point", "none"] as const;
+export const ROUTE_MARKER_STYLES: readonly RouteMarkerStyle[] = [
+  "arrow",
+  "point",
+  "none",
+] as const;
 
 /** Persisted, user-tunable state of the route animation. */
 export interface RouteAnimationSettings {
@@ -129,7 +137,12 @@ export const ROUTE_FOLLOW_PITCH_MAX = 85;
 export const ROUTE_FOLLOW_ZOOM_MIN = 1;
 export const ROUTE_FOLLOW_ZOOM_MAX = 22;
 
-function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+function clampNumber(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number
+): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, value));
 }
@@ -137,38 +150,54 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
 /** Coerce arbitrary persisted/partial input into complete settings. */
 export function normalizeRouteAnimationSettings(
   value: unknown,
-  base: RouteAnimationSettings = DEFAULT_ROUTE_ANIMATION_SETTINGS,
+  base: RouteAnimationSettings = DEFAULT_ROUTE_ANIMATION_SETTINGS
 ): RouteAnimationSettings {
   const c = (value ?? {}) as Partial<RouteAnimationSettings>;
   return {
-    layerId: typeof c.layerId === "string" && c.layerId.length > 0 ? c.layerId : base.layerId,
+    layerId:
+      typeof c.layerId === "string" && c.layerId.length > 0
+        ? c.layerId
+        : base.layerId,
     playing: typeof c.playing === "boolean" ? c.playing : base.playing,
-    speedMps: clampNumber(c.speedMps, ROUTE_ANIM_SPEED_MIN, ROUTE_ANIM_SPEED_MAX, base.speedMps),
+    speedMps: clampNumber(
+      c.speedMps,
+      ROUTE_ANIM_SPEED_MIN,
+      ROUTE_ANIM_SPEED_MAX,
+      base.speedMps
+    ),
     loop: typeof c.loop === "boolean" ? c.loop : base.loop,
     progress: clampNumber(c.progress, 0, 1, base.progress),
-    followCamera: typeof c.followCamera === "boolean" ? c.followCamera : base.followCamera,
+    followCamera:
+      typeof c.followCamera === "boolean" ? c.followCamera : base.followCamera,
     followPitch: clampNumber(
       c.followPitch,
       ROUTE_FOLLOW_PITCH_MIN,
       ROUTE_FOLLOW_PITCH_MAX,
-      base.followPitch,
+      base.followPitch
     ),
     followZoom: clampNumber(
       c.followZoom,
       ROUTE_FOLLOW_ZOOM_MIN,
       ROUTE_FOLLOW_ZOOM_MAX,
-      base.followZoom,
+      base.followZoom
     ),
-    followRotate: typeof c.followRotate === "boolean" ? c.followRotate : base.followRotate,
+    followRotate:
+      typeof c.followRotate === "boolean" ? c.followRotate : base.followRotate,
     markerStyle: ROUTE_MARKER_STYLES.includes(c.markerStyle as RouteMarkerStyle)
       ? (c.markerStyle as RouteMarkerStyle)
       : base.markerStyle,
     showTrail: typeof c.showTrail === "boolean" ? c.showTrail : base.showTrail,
-    color: typeof c.color === "string" && HEX_COLOR.test(c.color) ? c.color : base.color,
+    color:
+      typeof c.color === "string" && HEX_COLOR.test(c.color)
+        ? c.color
+        : base.color,
   };
 }
 
-function settingsEqual(a: RouteAnimationSettings, b: RouteAnimationSettings): boolean {
+function settingsEqual(
+  a: RouteAnimationSettings,
+  b: RouteAnimationSettings
+): boolean {
   return (
     a.layerId === b.layerId &&
     a.playing === b.playing &&
@@ -237,7 +266,7 @@ function deckArrowIconUri(color: string): string {
   return svgDataUri(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${DECK_ICON_SIZE}" height="${DECK_ICON_SIZE}" viewBox="0 0 64 64">` +
       `<path d="M32 6 L54 56 L32 44 L10 56 Z" fill="${color}" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"/>` +
-      `</svg>`,
+      `</svg>`
   );
 }
 
@@ -246,7 +275,7 @@ function deckDotIconUri(color: string): string {
   return svgDataUri(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${DECK_ICON_SIZE}" height="${DECK_ICON_SIZE}" viewBox="0 0 64 64">` +
       `<circle cx="32" cy="32" r="22" fill="${color}" stroke="#ffffff" stroke-width="6"/>` +
-      `</svg>`,
+      `</svg>`
   );
 }
 
@@ -280,7 +309,7 @@ class RouteAnimationEngine {
     coords: LngLat[],
     elevations: number[],
     elevation: RouteElevationConfig,
-    getDeck: () => GeoLibreDeckGL | null,
+    getDeck: () => GeoLibreDeckGL | null
   ) {
     this.map = map;
     this.settings = settings;
@@ -302,6 +331,18 @@ class RouteAnimationEngine {
 
   getMapInstance(): MapLibreMap {
     return this.map;
+  }
+
+  getHost(): unknown {
+    return this.map;
+  }
+
+  getCanvas(): HTMLCanvasElement {
+    return this.map.getCanvas();
+  }
+
+  triggerRepaint(): void {
+    this.map.triggerRepaint();
   }
 
   /** Replace the route the marker follows and re-render at the current progress. */
@@ -450,21 +491,21 @@ class RouteAnimationEngine {
       this.map.setLayoutProperty(
         MARKER_LAYER_ID,
         "visibility",
-        style === "arrow" ? "visible" : "none",
+        style === "arrow" ? "visible" : "none"
       );
     }
     if (this.map.getLayer(POINT_LAYER_ID)) {
       this.map.setLayoutProperty(
         POINT_LAYER_ID,
         "visibility",
-        style === "point" ? "visible" : "none",
+        style === "point" ? "visible" : "none"
       );
     }
     if (this.map.getLayer(TRAIL_LAYER_ID)) {
       this.map.setLayoutProperty(
         TRAIL_LAYER_ID,
         "visibility",
-        this.settings.showTrail ? "visible" : "none",
+        this.settings.showTrail ? "visible" : "none"
       );
     }
     this.applyColor();
@@ -490,7 +531,8 @@ class RouteAnimationEngine {
   }
 
   private removeLayers(): void {
-    if (this.map.getLayer(MARKER_LAYER_ID)) this.map.removeLayer(MARKER_LAYER_ID);
+    if (this.map.getLayer(MARKER_LAYER_ID))
+      this.map.removeLayer(MARKER_LAYER_ID);
     if (this.map.getLayer(POINT_LAYER_ID)) this.map.removeLayer(POINT_LAYER_ID);
     if (this.map.getLayer(TRAIL_LAYER_ID)) this.map.removeLayer(TRAIL_LAYER_ID);
     if (this.map.getSource(MARKER_SOURCE_ID)) {
@@ -509,21 +551,33 @@ class RouteAnimationEngine {
   /** Draw the marker (and trail) at the current progress; optionally follow. */
   render(): void {
     if (this.destroyed) return;
-    const markerSource = this.map.getSource(MARKER_SOURCE_ID) as GeoJSONSource | undefined;
-    const trailSource = this.map.getSource(TRAIL_SOURCE_ID) as GeoJSONSource | undefined;
+    const markerSource = this.map.getSource(MARKER_SOURCE_ID) as
+      | GeoJSONSource
+      | undefined;
+    const trailSource = this.map.getSource(TRAIL_SOURCE_ID) as
+      | GeoJSONSource
+      | undefined;
 
     // No animatable route: actively clear the marker/trail so a stale or
     // placeholder feature (e.g. the initial [0, 0] point) never lingers on the
     // map before a layer is picked or after the selected layer is removed.
     if (this.totalMeters <= 0) {
-      updateGeoJsonSourceData(markerSource, { type: "FeatureCollection", features: [] });
+      updateGeoJsonSourceData(markerSource, {
+        type: "FeatureCollection",
+        features: [],
+      });
       updateGeoJsonSourceData(trailSource, emptyLine());
       this.clearDeck();
       return;
     }
 
     const distance = this.settings.progress * this.totalMeters;
-    const point = pointAlongLine(this.coords, this.cumulative, distance, this.elevations);
+    const point = pointAlongLine(
+      this.coords,
+      this.cumulative,
+      distance,
+      this.elevations
+    );
     const { coord, bearing } = point;
 
     // When the selected layer is drawn elevated (Style panel's "3D (Z values)"),
@@ -531,15 +585,21 @@ class RouteAnimationEngine {
     // they ride the visualized 3D line rather than its flat ground projection
     // (#1210). The 2D MapLibre marker/trail are cleared so nothing double-draws.
     if (this.render3d(distance, point)) {
-      updateGeoJsonSourceData(markerSource, { type: "FeatureCollection", features: [] });
+      updateGeoJsonSourceData(markerSource, {
+        type: "FeatureCollection",
+        features: [],
+      });
       updateGeoJsonSourceData(trailSource, emptyLine());
     } else {
       this.clearDeck();
-      if (markerSource) updateGeoJsonSourceData(markerSource, markerFeature(coord, bearing));
+      if (markerSource)
+        updateGeoJsonSourceData(markerSource, markerFeature(coord, bearing));
       if (this.settings.showTrail) {
         updateGeoJsonSourceData(
           trailSource,
-          lineFeature(sliceLineAtDistance(this.coords, this.cumulative, distance)),
+          lineFeature(
+            sliceLineAtDistance(this.coords, this.cumulative, distance)
+          )
         );
       } else {
         updateGeoJsonSourceData(trailSource, emptyLine());
@@ -556,7 +616,7 @@ class RouteAnimationEngine {
    */
   private render3d(
     distance: number,
-    point: { coord: LngLat; bearing: number; elevation: number },
+    point: { coord: LngLat; bearing: number; elevation: number }
   ): boolean {
     if (!this.elevation.active) return false;
     const deck = this.getDeck();
@@ -568,10 +628,20 @@ class RouteAnimationEngine {
     const layers: Layer[] = [];
 
     if (this.settings.showTrail) {
-      const trail = sliceRouteAtDistance(this.coords, this.cumulative, distance, this.elevations);
+      const trail = sliceRouteAtDistance(
+        this.coords,
+        this.cumulative,
+        distance,
+        this.elevations
+      );
       if (trail.coords.length >= 2) {
         const path = trail.coords.map(
-          (c, i) => [c[0], c[1], lift(trail.elevations[i] ?? 0)] as [number, number, number],
+          (c, i) =>
+            [c[0], c[1], lift(trail.elevations[i] ?? 0)] as [
+              number,
+              number,
+              number
+            ]
         );
         layers.push(
           new deck.layers.PathLayer<{ path: [number, number, number][] }>({
@@ -585,7 +655,7 @@ class RouteAnimationEngine {
             billboard: true,
             // Draw over the track it rides instead of z-fighting with it.
             parameters: { depthCompare: "always" },
-          }),
+          })
         );
       }
     }
@@ -603,7 +673,7 @@ class RouteAnimationEngine {
     deck: GeoLibreDeckGL,
     point: { coord: LngLat; bearing: number; elevation: number },
     lift: (z: number) => number,
-    color: string,
+    color: string
   ): Layer | null {
     const style = this.settings.markerStyle;
     if (style === "none") return null;
@@ -674,7 +744,8 @@ class RouteAnimationEngine {
 
   private tick(now: number): void {
     this.rafId = null;
-    if (this.destroyed || !this.settings.playing || this.totalMeters <= 0) return;
+    if (this.destroyed || !this.settings.playing || this.totalMeters <= 0)
+      return;
     if (this.lastFrame !== null) {
       // Cap the delta so a long stall (backgrounded/minimized tab pauses rAF)
       // resumes smoothly instead of making the marker jump far ahead.
@@ -714,7 +785,21 @@ function emptyLine(): Feature<LineString> {
 // Module store: single source of truth shared by the engine and the React panel.
 // ---------------------------------------------------------------------------
 
-let engine: RouteAnimationEngine | null = null;
+interface RouteAnimationEngineLike {
+  getHost(): unknown;
+  getCanvas(): HTMLCanvasElement;
+  triggerRepaint(): void;
+  setRoute(coords: LngLat[], elevations?: number[]): void;
+  applyElevation(elevation: RouteElevationConfig): void;
+  applySettings(settings: RouteAnimationSettings): void;
+  applyProgress(progress: number): void;
+  render(): void;
+  play(): void;
+  pause(): void;
+  destroy(): void;
+}
+
+let engine: RouteAnimationEngineLike | null = null;
 let panelVisible = false;
 let settings: RouteAnimationSettings = { ...DEFAULT_ROUTE_ANIMATION_SETTINGS };
 // The resolved route geometry lives here (not in settings): it is large and
@@ -763,19 +848,34 @@ function ensureDeck(app: GeoLibreAppAPI): void {
 
 function attachEngine(app: GeoLibreAppAPI): boolean {
   const map = getStyleMap(app);
-  if (!map) return false;
-  if (engine && engine.getMapInstance() !== map) detachEngine();
+  if (map) {
+    if (engine && engine.getHost() !== map) detachEngine();
+    if (!engine) {
+      engine = new RouteAnimationEngine(
+        map,
+        settings,
+        routeCoords,
+        routeElevations,
+        routeElevation,
+        () => deckGLBundle
+      );
+    }
+    ensureDeck(app);
+    return true;
+  }
+  const globe = app.getCesiumScene?.();
+  if (!globe) return false;
+  if (engine && engine.getHost() !== globe.viewer) detachEngine();
   if (!engine) {
-    engine = new RouteAnimationEngine(
-      map,
+    engine = new CesiumRouteAnimationEngine(
+      globe,
       settings,
       routeCoords,
       routeElevations,
       routeElevation,
-      () => deckGLBundle,
+      advanceRouteProgress
     );
   }
-  ensureDeck(app);
   return true;
 }
 
@@ -837,10 +937,12 @@ export function subscribeRouteAnimation(listener: () => void): () => void {
  * Apply a partial settings change: normalize, push to the engine, and notify
  * subscribers. Returns true when something actually changed.
  */
-export function setRouteAnimationSettings(next: Partial<RouteAnimationSettings>): boolean {
+export function setRouteAnimationSettings(
+  next: Partial<RouteAnimationSettings>
+): boolean {
   const normalized = normalizeRouteAnimationSettings(
     { ...settings, ...next },
-    DEFAULT_ROUTE_ANIMATION_SETTINGS,
+    DEFAULT_ROUTE_ANIMATION_SETTINGS
   );
   if (settingsEqual(normalized, settings)) return false;
   settings = normalized;
@@ -886,10 +988,15 @@ export function setRouteAnimationProgress(progress: number): void {
  * or a load must never snap a running/restored animation back to the start. When
  * the coordinates are unchanged the engine already holds them, so it is a no-op.
  */
-export function setRouteAnimationRoute(coords: LngLat[], elevations: number[] = []): void {
+export function setRouteAnimationRoute(
+  coords: LngLat[],
+  elevations: number[] = []
+): void {
   const unchanged =
     coords.length === routeCoords.length &&
-    coords.every((c, i) => c[0] === routeCoords[i][0] && c[1] === routeCoords[i][1]) &&
+    coords.every(
+      (c, i) => c[0] === routeCoords[i][0] && c[1] === routeCoords[i][1]
+    ) &&
     elevations.length === routeElevations.length &&
     elevations.every((z, i) => z === routeElevations[i]);
   routeCoords = coords;
@@ -914,7 +1021,9 @@ export function setRouteAnimationRoute(coords: LngLat[], elevations: number[] = 
  * ride the elevated line (#1210); otherwise they render flat as before. Cheap
  * and idempotent, so the panel may call it whenever those style values change.
  */
-export function setRouteAnimationElevation(elevation: RouteElevationConfig): void {
+export function setRouteAnimationElevation(
+  elevation: RouteElevationConfig
+): void {
   const unchanged =
     routeElevation.active === elevation.active &&
     routeElevation.verticalScale === elevation.verticalScale &&
@@ -952,7 +1061,10 @@ export function advanceRouteProgress(delta: number): void {
  * sun plugin's restore path; the only place allowed to change open/closed state
  * from stored data.
  */
-export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boolean {
+export function restoreRouteAnimation(
+  app: GeoLibreAppAPI,
+  state?: unknown
+): boolean {
   const next = normalizeRouteAnimationSettings(state, {
     ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
   });
@@ -967,7 +1079,7 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
   engine?.setRoute([]);
   engine?.applyElevation(FLAT_ELEVATION);
   const shouldOpen = Boolean(
-    state && typeof state === "object" && (state as { open?: unknown }).open,
+    state && typeof state === "object" && (state as { open?: unknown }).open
   );
   let changed = false;
   if (!settingsEqual(next, settings)) {
@@ -1052,7 +1164,7 @@ export function videoExtensionForMime(mimeType: string): "mp4" | "webm" {
  */
 export function pickVideoMimeType(
   candidates: readonly string[],
-  isSupported: (type: string) => boolean,
+  isSupported: (type: string) => boolean
 ): string | null {
   for (const type of candidates) {
     if (isSupported(type)) return type;
@@ -1064,7 +1176,7 @@ export function pickVideoMimeType(
 export function pickRouteVideoMimeType(): string | null {
   if (typeof MediaRecorder === "undefined") return null;
   return pickVideoMimeType(ROUTE_VIDEO_MIME_CANDIDATES, (type) =>
-    MediaRecorder.isTypeSupported(type),
+    MediaRecorder.isTypeSupported(type)
   );
 }
 
@@ -1142,20 +1254,19 @@ export async function recordRouteAnimation({
   if (!engine) {
     throw new LocalizedError(
       "toolbar.routeAnimation.errors.notActive",
-      "The route animation is not active.",
+      "The route animation is not active."
     );
   }
   if (measureLine(routeCoords).totalMeters <= 0) {
     throw new LocalizedError(
       "toolbar.routeAnimation.errors.selectLineLayer",
-      "Select a line layer with length before recording.",
+      "Select a line layer with length before recording."
     );
   }
   const mimeType = pickRouteVideoMimeType();
   if (!mimeType) throw new RouteVideoUnsupportedError();
 
-  const map = engine.getMapInstance();
-  const canvas = map.getCanvas();
+  const canvas = engine.getCanvas();
   if (typeof canvas.captureStream !== "function") {
     throw new RouteVideoUnsupportedError();
   }
@@ -1211,7 +1322,7 @@ export async function recordRouteAnimation({
       reject(
         new Error(`Recording failed: ${cause?.message ?? "unknown error"}`, {
           cause,
-        }),
+        })
       );
     };
   });
@@ -1251,9 +1362,10 @@ export async function recordRouteAnimation({
 
   // Keep the captured stream fed with fresh frames even on slow segments where
   // the marker barely moves between the engine's own per-frame renders.
+  const activeEngine = engine;
   let rafId = 0;
   const pump = () => {
-    map.triggerRepaint();
+    activeEngine.triggerRepaint();
     rafId = window.requestAnimationFrame(pump);
   };
 
@@ -1288,14 +1400,14 @@ export async function recordRouteAnimation({
         reject(
           new LocalizedError(
             "toolbar.routeAnimation.errors.encoderTimeout",
-            "Recording timed out waiting for the encoder.",
-          ),
+            "Recording timed out waiting for the encoder."
+          )
         ),
-      ROUTE_VIDEO_STOP_TIMEOUT_MS,
+      ROUTE_VIDEO_STOP_TIMEOUT_MS
     );
     void finished.then(
       () => window.clearTimeout(timer),
-      () => window.clearTimeout(timer),
+      () => window.clearTimeout(timer)
     );
   });
   const blob = await Promise.race([finished, timeout]);
@@ -1319,7 +1431,8 @@ export const maplibreRouteAnimationPlugin: GeoLibrePlugin = {
     if (!panelVisible && isDefaultSettings(settings)) return undefined;
     return { open: panelVisible, ...settings, playing: false };
   },
-  applyProjectState: (app: GeoLibreAppAPI, state: unknown) => restoreRouteAnimation(app, state),
+  applyProjectState: (app: GeoLibreAppAPI, state: unknown) =>
+    restoreRouteAnimation(app, state),
 };
 
 routeAnimationPanelStore.runtime.reattach = reattachRouteAnimation;

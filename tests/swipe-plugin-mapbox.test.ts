@@ -31,8 +31,8 @@ function mapboxGl() {
 }
 
 describe("maplibreSwipePlugin engines", () => {
-  it("declares both 2D engines", () => {
-    assert.deepEqual(plugin.engines, ["maplibre", "mapbox"]);
+  it("declares both 2D engines and Cesium", () => {
+    assert.deepEqual(plugin.engines, ["maplibre", "mapbox", "cesium"]);
   });
 });
 
@@ -54,7 +54,10 @@ describe("swipeComparisonMapFactory", () => {
       attributionControl: false as const,
     };
     const map = create!(options as never);
-    assert.ok(map instanceof FakeMapboxMap, "a MapLibre pane cannot overlay a mapbox-gl canvas");
+    assert.ok(
+      map instanceof FakeMapboxMap,
+      "a MapLibre pane cannot overlay a mapbox-gl canvas"
+    );
     assert.deepEqual(built, [options]);
   });
 });
@@ -79,7 +82,7 @@ describe("swipe control options per engine", () => {
   it("hands the token to the comparison pane, which mapbox-gl needs per map", () => {
     const { gl, built } = mapboxGl();
     const create = swipeComparisonMapFactory(
-      host({ getMapboxGl: () => gl, getMapboxAccessToken: () => "pk.test" }),
+      host({ getMapboxGl: () => gl, getMapboxAccessToken: () => "pk.test" })
     );
     create!({ container: {} as HTMLElement } as never);
     // mapbox-gl reads its token from the global `mapboxgl.accessToken` unless
@@ -101,9 +104,12 @@ describe("swipe control options per engine", () => {
       host({
         getMapboxGl: () => gl,
         getActiveBasemap: () => "mapbox://styles/mapbox/standard",
-      }),
+      })
     );
-    assert.deepEqual(mapbox.basemapLayerIds, ["basemap-water", "basemap-roads"]);
+    assert.deepEqual(mapbox.basemapLayerIds, [
+      "basemap-water",
+      "basemap-roads",
+    ]);
   });
 
   it("omits the ids when the engine has none, rather than an empty list", () => {
@@ -117,7 +123,7 @@ describe("swipe control options per engine", () => {
         getMapboxGl: () => gl,
         getActiveBasemap: () => "mapbox://styles/mapbox/standard",
         getBasemapLayerIds: () => [],
-      }),
+      })
     );
     assert.equal(options.basemapLayerIds, undefined);
   });
@@ -132,7 +138,11 @@ describe("swipe control options per engine", () => {
       "showPanel",
       "basemapStyle",
     ] as const) {
-      assert.deepEqual(mapbox[key], maplibre[key], `${key} must not differ by engine`);
+      assert.deepEqual(
+        mapbox[key],
+        maplibre[key],
+        `${key} must not differ by engine`
+      );
     }
   });
 });
