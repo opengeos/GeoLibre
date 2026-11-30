@@ -87,8 +87,8 @@
       "noChanges": "Brak różnic.",
       "comparing": "Porównywanie…",
       "updating": "Aktualizowanie…",
-      "parseError": "Nie można odczytać tej migawki w celu porównania.",
-      "currentError": "Nie można odczytać bieżącego projektu w celu porównania.",
+      "parseError": "Nie można odczytać tej migawki do porównania.",
+      "currentError": "Nie można odczytać bieżącego projektu do porównania.",
       "none": "(brak)",
       "added": "Dodano",
       "removed": "Usunięto",
@@ -124,9 +124,9 @@
       "sections": "Inne zmienione sekcje",
       "restoreLayer": "Przywróć tę warstwę",
       "restoreLayerAria": "Przywróć warstwę {{name}} z tej migawki",
-      "layerRestored": "Przywrócono „{{name}}”. Użyj Cofnij, aby to cofnąć.",
+      "layerRestored": "Przywrócono „{{name}}”. Użyj polecenia Cofnij, aby wycofać zmianę.",
       "restoreLayerError": "Nie można przywrócić tej warstwy z migawki.",
-      "restoreLayerRedrawError": "Przywrócono „{{name}}”, ale nie można jej narysować na mapie."
+      "restoreLayerRedrawError": "Przywrócono „{{name}}”, ale nie można jej wyświetlić na mapie."
     }
   },
   "browser":   {
