@@ -474,7 +474,7 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
             "        add_header Access-Control-Allow-Origin $geolibre_broker_cors_origin always;",
             f'        add_header Access-Control-Allow-Methods "{cors_methods}" always;',
             (
-                '        add_header Access-Control-Allow-Headers '
+                "        add_header Access-Control-Allow-Headers "
                 '"Range, Accept, Content-Type, If-None-Match, If-Modified-Since" always;'
             ),
             '        add_header Access-Control-Max-Age "86400" always;',
@@ -533,7 +533,7 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
                 '    add_header Vary "Origin" always;',
                 "    add_header Access-Control-Allow-Origin $geolibre_broker_caller_origin always;",
                 (
-                    '    add_header Access-Control-Expose-Headers '
+                    "    add_header Access-Control-Expose-Headers "
                     '"X-GeoLibre-Broker-Status, X-GeoLibre-Broker-Remaining, Retry-After, '
                     'Content-Range, Content-Length, ETag" always;'
                 ),
