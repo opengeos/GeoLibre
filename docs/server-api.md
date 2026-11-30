@@ -1515,6 +1515,102 @@ behalf of viewers while enforcing:
   `X-GeoLibre-Broker-Status: redirect-blocked`) and re-checks method allowlist
   when `303` converts `POST` to `GET`.
 
+## Group deployment policies
+
+Organizations can assign complete `deployment.json` (version 1) policies to
+organization-owned GeoLibre groups so different user groups (for example
+Viewers versus Analysts) receive tailored plugin, interface, capability,
+data-source, and curated service-catalog configurations after signing in to the
+projects server.
+
+### Admin endpoints
+
+All admin endpoints require organization administrator permission (honoring the
+organization's admin IP allowlist and re-authentication window), return
+`Cache-Control: private, no-store`, and record audit events on mutations.
+Policies are validated strictly against `schema/deployment.schema.json` (version
+1) before persistence and before serving; invalid policies are rejected with
+`422`. `plugins.fileAccess` is rejected because local filesystem allowlists are
+only honoured from machine-wide desktop `deployment.json` files.
+
+| Method | Path | Scope | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/organizations/:id/deployment-policies` | `admin:org` or `read:projects` | List all group deployment policies in the organization, ordered by descending `priority`, then ascending `groupId` |
+| `GET` | `/api/organizations/:id/groups/:groupId/deployment-policy` | `admin:org` or `read:projects` | Fetch the deployment policy assigned to one group in the organization (`404` if none is assigned or the group is not in the organization) |
+| `PUT` | `/api/organizations/:id/groups/:groupId/deployment-policy` | `admin:org` or `write:projects` | Assign or replace a group's complete deployment policy and integer `priority` (`-1000000` to `1000000`, default `0`) |
+| `PATCH` | `/api/organizations/:id/groups/:groupId/deployment-policy` | `admin:org` or `write:projects` | Update `priority` and/or `policy` on an existing assignment (`404` if none exists) |
+| `DELETE` | `/api/organizations/:id/groups/:groupId/deployment-policy` | `admin:org` or `write:projects` | Remove the group's deployment policy assignment (`204`, idempotent) |
+
+Example `PUT /api/organizations/:id/groups/:groupId/deployment-policy` body:
+
+```json
+{
+  "priority": 100,
+  "policy": {
+    "version": 1,
+    "capabilities": ["data:add"],
+    "interface": {
+      "enabled": true,
+      "level": "beginner",
+      "lock": true,
+      "hiddenDataSources": ["postgres", "arcgis"],
+      "hiddenMenus": ["processing"]
+    },
+    "plugins": {
+      "allowed": ["acme-viewer"],
+      "sideload": false
+    },
+    "services": {
+      "builtins": false,
+      "catalog": [
+        {
+          "id": "city-wms",
+          "name": "City WMS",
+          "kind": "wms",
+          "fields": { "endpoint": "https://maps.example.com/wms" }
+        }
+      ]
+    }
+  }
+}
+```
+
+### Effective policy retrieval
+
+`GET /api/deployment-policy/effective` (`read:projects` scope, `Cache-Control: private, no-store`)
+resolves the signed-in user's accepted GeoLibre organization and group
+memberships, including memberships populated through OIDC group mappings or
+SCIM (never raw identity-provider claims).
+
+- When multiple assigned groups match, the server selects one complete policy:
+  the group with the highest integer `priority`, breaking ties deterministically
+  by ascending `groupId`. Competing policies are never merged.
+- When no assigned group matches, the endpoint returns `200` with
+  `{"policy": null, "assignment": null}`.
+- When a group matches, the endpoint returns `200` with:
+
+```json
+{
+  "policy": { "version": 1, "capabilities": ["data:add"] },
+  "assignment": {
+    "groupId": "group-uuid",
+    "groupName": "Viewers",
+    "organizationId": "org-uuid",
+    "priority": 100,
+    "updatedAt": "2026-11-30T12:00:00Z"
+  }
+}
+```
+
+### Security boundary
+
+Group deployment policies govern the client experience (UI profile, hidden data
+sources and menus, external plugin controls, capabilities, and service
+catalogs). Hiding a data-source type or removing a catalog entry does not
+authorize access to underlying services or data. Client-side plugin or layout
+restrictions do not replace project permissions and do not alter a Docker
+container's startup-configured nginx route enforcement.
+
 ## Compatibility
 
 The API is additive within version 1. Implementations must not repurpose fields

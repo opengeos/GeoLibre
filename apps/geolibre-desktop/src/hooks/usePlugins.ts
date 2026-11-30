@@ -83,6 +83,7 @@ import {
 } from "@geolibre/plugins/geo-editor-state";
 import { getDeploymentPolicy, readDeploymentEnvValue } from "../lib/deployment-env";
 import type { DeploymentPolicy } from "../lib/deployment-policy";
+import { useDeploymentPolicy, useDeploymentPolicyRevision } from "./useDeploymentPolicy";
 import { evaluatePlugin, type PluginPolicyDenial } from "../lib/plugin-policy";
 import { fetchPluginRegistryShared } from "../lib/plugin-registry";
 import { bundleFromZipBytes } from "../lib/plugin-archive-unpack";
@@ -104,6 +105,7 @@ import {
   uninstallDesktopPluginArchive,
   uninstallWebPlugin,
   unloadFilesystemPlugin,
+  unloadPolicyDeniedExternalPlugins,
   unloadRemovedUrlPlugins,
   type HeldBackPluginBundle,
   type InstalledWebPlugin,
@@ -171,6 +173,11 @@ export function initGeoLensDefaultUrl(): void {
  */
 export function initOverpassEndpoint(): void {
   setOverpassEndpoint(readDeploymentEnvValue("VITE_GEOLIBRE_OVERPASS_URL"));
+}
+
+/** Current registered plugin ids (built-in plus loaded external plugins). */
+export function getRegisteredPluginIds(): string[] {
+  return manager.list().map((plugin) => plugin.id);
 }
 
 for (const registration of BUILT_IN_PLUGINS) manager.registerLazy(registration);
@@ -821,14 +828,15 @@ export function usePluginRegistry() {
 // plugin menu items on the first pass. This hook additionally kicks off the
 // external plugin scan and reports whether it has finished.
 export function useExternalPluginsReady(mapControllerRef: RefObject<MapEngine | null>): boolean {
-  // Narrow subscription: only re-scan when plugin manifest URLs or plugin
-  // directories change, not on unrelated desktop setting edits.
+  // Narrow subscription: only re-scan when plugin manifest URLs, plugin
+  // directories, or the active deployment policy change.
   const pluginManifestUrls = useDesktopSettingsStore(
     (state) => state.desktopSettings.pluginManifestUrls,
   );
   const additionalPluginDirectories = useDesktopSettingsStore(
     (state) => state.desktopSettings.additionalPluginDirectories,
   );
+  const deploymentPolicyRevision = useDeploymentPolicyRevision();
 
   useEffect(() => {
     // mapControllerRef is a stable ref object, so it is intentionally not a
@@ -841,7 +849,7 @@ export function useExternalPluginsReady(mapControllerRef: RefObject<MapEngine | 
     // (which adds them to desktopSettings and re-runs this effect). See #1062.
     const desktopSettings = useDesktopSettingsStore.getState().desktopSettings;
     void ensureExternalPluginsLoadedWithSettings(desktopSettings, createAppAPI(mapControllerRef));
-  }, [pluginManifestUrls, additionalPluginDirectories]);
+  }, [pluginManifestUrls, additionalPluginDirectories, deploymentPolicyRevision]);
 
   return useSyncExternalStore(
     (listener) => {
@@ -892,7 +900,7 @@ export function useProjectPluginTrust(): ProjectPluginTrustState {
     (state) => state.desktopSettings.pluginManifestUrls,
   );
   const [dismissedUrls, setDismissedUrls] = useState<ReadonlySet<string>>(() => new Set());
-  const policy = getDeploymentPolicy();
+  const policy = useDeploymentPolicy();
 
   const pendingUrls = useMemo(() => {
     const { untrusted } = partitionProjectPluginManifestUrls(
@@ -1083,12 +1091,13 @@ async function runEnsureExternalPluginsLoadedWithSettings(
       // Remove uninstalled or no-longer-registry-approved URLs after the
       // previous scan settles, including forced scans. Keep installed URLs'
       // integrity pins so temporary denial cannot silently trust changed code.
-      const unloaded = unloadRemovedUrlPlugins(
-        manager,
-        eligibleManifestUrls,
-        app,
-        pluginManifestUrls,
-      );
+      const unloaded = [
+        ...unloadRemovedUrlPlugins(manager, eligibleManifestUrls, app, pluginManifestUrls),
+        ...unloadPolicyDeniedExternalPlugins(manager, policy, app, {
+          bundledManifestUrls,
+          registryManifestUrls,
+        }),
+      ];
       if (unloaded.length) {
         console.info(`Unloaded external GeoLibre plugins: ${unloaded.join(", ")}`);
       }

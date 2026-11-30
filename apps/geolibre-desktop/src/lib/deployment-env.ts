@@ -31,8 +31,52 @@ export type EnvRecord = Record<string, string | undefined> | undefined;
  */
 export const INVALID_OVERPASS_URL = "invalid";
 
+let basePolicy: DeploymentPolicy | null = null;
+let groupPolicy: DeploymentPolicy | null = null;
 let activePolicy: DeploymentPolicy | null = null;
 let policyOverlay: Record<string, string> = {};
+let policyRevision = 0;
+const policyListeners = new Set<() => void>();
+
+function notifyPolicyListeners(): void {
+  policyRevision += 1;
+  for (const listener of policyListeners) {
+    listener();
+  }
+}
+
+function sanitizeRemoteGroupPolicy(
+  policy: DeploymentPolicy,
+  base: DeploymentPolicy | null,
+): DeploymentPolicy {
+  let next: DeploymentPolicy = policy;
+  if (next.plugins?.fileAccess !== undefined) {
+    console.warn(
+      "[deployment-policy] ignoring 'plugins.fileAccess' in group deployment policy; only machine-wide deployment.json is honoured",
+    );
+    const { fileAccess: _ignored, ...restPlugins } = next.plugins;
+    next = { ...next, plugins: restPlugins };
+  }
+  // Preserve the base deployment's projects-server URL when the group policy
+  // does not set sharing.shareUrl, so desktop and web clients configured via
+  // deployment.json stay bound to the signed-in server for API calls and sign-out.
+  if (next.sharing?.shareUrl === undefined && base?.sharing?.shareUrl !== undefined) {
+    next = {
+      ...next,
+      sharing: {
+        ...next.sharing,
+        shareUrl: base.sharing.shareUrl,
+      },
+    };
+  }
+  return next;
+}
+
+function recomputeActivePolicy(): void {
+  activePolicy = groupPolicy ? sanitizeRemoteGroupPolicy(groupPolicy, basePolicy) : basePolicy;
+  policyOverlay = policyEnvOverlay(activePolicy);
+  notifyPolicyListeners();
+}
 
 /**
  * The `VITE_*` keys a policy contributes to the deployment env. A key appears
@@ -69,15 +113,49 @@ export function policyEnvOverlay(policy: DeploymentPolicy | null): Record<string
   return out;
 }
 
-/** The active deployment policy, or null when none was loaded. */
+/** The active deployment policy (group policy when signed in and matched, else base policy). */
 export function getDeploymentPolicy(): DeploymentPolicy | null {
   return activePolicy;
 }
 
-/** Install (or with null, clear) the active deployment policy. */
+/** The base startup deployment.json policy, independent of any active group policy. */
+export function getBaseDeploymentPolicy(): DeploymentPolicy | null {
+  return basePolicy;
+}
+
+/** The active group deployment policy from the projects server, or null when on base policy. */
+export function getGroupDeploymentPolicy(): DeploymentPolicy | null {
+  return groupPolicy;
+}
+
+/** Monotonic revision incremented whenever the active deployment policy changes. */
+export function getDeploymentPolicyRevision(): number {
+  return policyRevision;
+}
+
+/** Subscribe to changes in the active deployment policy. */
+export function subscribeDeploymentPolicy(listener: () => void): () => void {
+  policyListeners.add(listener);
+  return () => {
+    policyListeners.delete(listener);
+  };
+}
+
+/** Install (or with null, clear) the base deployment policy and clear any group policy. */
 export function setDeploymentPolicy(policy: DeploymentPolicy | null): void {
-  activePolicy = policy;
-  policyOverlay = policyEnvOverlay(policy);
+  basePolicy = policy;
+  groupPolicy = null;
+  recomputeActivePolicy();
+}
+
+/**
+ * Install a validated group deployment policy for the signed-in identity, or
+ * pass null to restore the base deployment policy cleanly.
+ */
+export function setGroupDeploymentPolicy(policy: DeploymentPolicy | null): void {
+  if (policy === null && groupPolicy === null) return;
+  groupPolicy = policy;
+  recomputeActivePolicy();
 }
 
 /** The deployment env on `window` with the policy overlaid; undefined if neither exists. */

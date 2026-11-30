@@ -223,6 +223,12 @@ do not enable AI. `GEOLIBRE_AI_MODEL` overrides policy only when
 proxies, Basic Auth and CSP private; only public policy belongs in the generated
 file.
 
+Container route enforcement is configured once at container boot from the
+mounted `deployment.json` and `GEOLIBRE_*` environment variables.
+[Group-specific deployment policies](deployment-policy.md#group-specific-deployment-policies)
+served by a projects server customize the client experience after sign-in, but
+never loosen or alter the container's startup-configured nginx route guards.
+
 !!! warning "Container guards are not general authorization"
     These restrictions apply only to the bundled container's nginx routes.
     They do not enforce capabilities on browser WASM engines, desktop

@@ -338,6 +338,43 @@ data source.
 Like the rest of the policy this is client-side: it stops GeoLibre from
 requesting those tiles, not a modified client.
 
+## Group-specific deployment policies
+
+Organizations running a compatible projects server can assign complete
+`deployment.json` (version 1) policies to GeoLibre groups with an explicit
+integer priority (see [Projects and Identity API: Group deployment policies](server-api.md#group-deployment-policies)).
+
+Lifecycle on both web and desktop:
+
+- **Before sign-in:** GeoLibre applies the normal startup `deployment.json`
+  policy.
+- **After sign-in:** GeoLibre requests `GET /api/deployment-policy/effective`
+  from the configured projects server. The server resolves the user's accepted
+  GeoLibre organization and group memberships (including memberships populated
+  by OIDC group mappings or SCIM) and returns the single highest-priority
+  matching group policy (never merging competing policies).
+- **Dynamic application:** When a valid group policy matches, GeoLibre applies
+  it dynamically across capabilities, interface profile (hidden menus, items,
+  and data-source types), external plugin allow/block/sideload controls and
+  registry URL, curated service catalogs, regional basemaps, branding, and
+  endpoints. `plugins.fileAccess` is never honoured from remote group policies.
+- **Unmatched users or older servers:** When no group assignment matches
+  (`policy: null`) or the server does not implement the endpoint (`404`),
+  GeoLibre keeps the normal startup policy unchanged.
+- **Sign-out and account switching:** GeoLibre immediately restores the normal
+  startup policy before fetching any new identity's policy. Group-policy
+  interface profiles are kept ephemeral in memory and are never persisted to
+  `localStorage`, so no layout, catalog, plugin, or policy state leaks across
+  identities.
+- **Retrieval or validation failure:** If fetching or strictly validating the
+  group policy fails, GeoLibre restores the normal startup policy and displays
+  a warning notification rather than retaining a previous identity's policy.
+
+Group deployment policies are client-side experience controls. They do not
+authorize access to underlying data or services, do not replace project
+permissions, and do not change a container's startup-configured nginx route
+enforcement.
+
 ## Precedence between sources
 
 The order, highest first, is:

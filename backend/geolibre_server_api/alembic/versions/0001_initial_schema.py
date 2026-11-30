@@ -42,6 +42,8 @@ _POST_BASELINE_TABLES = frozenset(
         "account_lifecycle_tokens",
         "account_mfa_totp",
         "audit_log_entries",
+        "broker_credentials",
+        "group_deployment_policies",
         "project_version_usage",
     }
 )

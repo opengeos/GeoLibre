@@ -53,6 +53,7 @@ import {
   type TouchUiMode,
   type UiProfileSettings,
 } from "../../hooks/useDesktopSettings";
+import { useDeploymentPolicyRevision } from "../../hooks/useDeploymentPolicy";
 import { useLanguage } from "../../hooks/useLanguage";
 import { BROWSER_PANEL_ID } from "../../hooks/useRegisterBrowserPanel";
 import { COMMENTS_PANEL_ID } from "../../hooks/useRegisterCommentsPanel";
@@ -234,6 +235,7 @@ export function SettingsDialog({
   const setPreferences = useAppStore((s) => s.setPreferences);
   const desktopSettings = useDesktopSettingsStore((s) => s.desktopSettings);
   const setDesktopSettings = useDesktopSettingsStore((s) => s.setDesktopSettings);
+  const deploymentPolicyRevision = useDeploymentPolicyRevision();
   // Visibility of the Settings dropdown items under the active UI profile. The
   // Language/Layout/Interface entries are always shown so the profile UI stays
   // reachable.
@@ -328,6 +330,16 @@ export function SettingsDialog({
       cancelled = true;
     };
   }, []);
+
+  // Keep the Interface draft aligned if a sign-in or sign-out inside Settings
+  // applies or clears a group deployment policy while the dialog is open.
+  useEffect(() => {
+    if (!open) return;
+    setDraftDesktopSettings((prev) => ({
+      ...prev,
+      uiProfile: desktopSettings.uiProfile,
+    }));
+  }, [open, deploymentPolicyRevision, desktopSettings.uiProfile]);
 
   // Seed the draft from the store only when the dialog opens. Depending on
   // preferences would reset in-progress edits if the store changed while the
@@ -541,9 +553,11 @@ export function SettingsDialog({
     // dialog opened, so this picks up any external plugins that loaded since
     // (and keeps the result identical to applying the preset). A custom profile
     // (level === null) carries the user's explicit toggles through unchanged.
+    const liveUiProfile = useDesktopSettingsStore.getState().desktopSettings.uiProfile;
     const draftProfile = draftDesktopSettings.uiProfile;
-    const committedUiProfile =
-      draftProfile.level !== null
+    const committedUiProfile = liveUiProfile.locked
+      ? liveUiProfile
+      : draftProfile.level !== null
         ? {
             ...draftProfile,
             ...presetHiddenSets(

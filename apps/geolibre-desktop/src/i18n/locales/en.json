@@ -11799,7 +11799,9 @@
     "sharedSettingsFailed": "Could not load the shared settings from the link, so your own settings are in use.",
     "sharedLanguageFailed": "Could not switch to the language the shared settings ask for.",
     "languageCatalogFailed": "Could not load the {{language}} translation, so GeoLibre is showing English.",
-    "dataUrlLoadFailed": "Could not load the data URL."
+    "dataUrlLoadFailed": "Could not load the data URL.",
+    "groupPolicyLoadFailed": "Could not load your group deployment policy. Using the default deployment settings.",
+    "groupPolicyInvalid": "Your group deployment policy is invalid and was ignored. Using the default deployment settings."
   },
   "shell": {
     "workspaceTitle": "GeoLibre map workspace",
