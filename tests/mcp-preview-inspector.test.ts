@@ -794,11 +794,25 @@ describe("MCP preview toolbar and render helpers", () => {
     const polyLayer = makeLayer("zones", "geojson", { name: "Zones" });
     const polyA = {
       type: "Polygon",
-      coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]],
+      coordinates: [
+        [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 0],
+        ],
+      ],
     };
     const polyB = {
       type: "Polygon",
-      coordinates: [[[0, 0], [2, 0], [2, 2], [0, 0]]],
+      coordinates: [
+        [
+          [0, 0],
+          [2, 0],
+          [2, 2],
+          [0, 0],
+        ],
+      ],
     };
     const hits = collectClickedFeatures(
       {
@@ -823,10 +837,7 @@ describe("MCP preview toolbar and render helpers", () => {
     assert.ok(el.textContent?.includes("1 of 2"));
     el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     assert.ok(el.textContent?.includes("2 of 2"));
-    assert.equal(
-      (document.activeElement as HTMLElement | null)?.dataset.featureNav,
-      "next",
-    );
+    assert.equal((document.activeElement as HTMLElement | null)?.dataset.featureNav, "next");
 
     // Invalid CSS named colors are rejected; distinct compact bounds stay distinct.
     assert.equal(sanitizeCssColor("notacolor"), "#94a3b8");

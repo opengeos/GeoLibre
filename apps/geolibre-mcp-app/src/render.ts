@@ -327,7 +327,13 @@ export function renderProject(
   });
 
   map.on("click", (event) => {
-    const items = collectClickedFeatures(map, event.point, layers, visibilityById, discoveredLayers);
+    const items = collectClickedFeatures(
+      map,
+      event.point,
+      layers,
+      visibilityById,
+      discoveredLayers,
+    );
     if (items.length === 0) {
       activeIdentify = null;
       popup.remove();

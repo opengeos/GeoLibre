@@ -98,7 +98,9 @@ export function renderPreviewDrawers(opts: PreviewDrawersOptions): void {
         if (!opts.onToggleVisibility(layerId, visible)) return;
         const entry = entries.find((item) => item.id === layerId);
         if (entry) {
-          opts.onAnnounce(tLayers(visible ? "announcedShown" : "announcedHidden", { name: entry.name }));
+          opts.onAnnounce(
+            tLayers(visible ? "announcedShown" : "announcedHidden", { name: entry.name }),
+          );
         }
         inspectorEl
           .querySelector<HTMLButtonElement>(

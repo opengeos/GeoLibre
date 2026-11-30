@@ -25,7 +25,10 @@ const globCatalogs =
     : {};
 
 for (const [path, catalog] of Object.entries(globCatalogs)) {
-  const code = path.split("/").pop()?.replace(/\.json$/, "");
+  const code = path
+    .split("/")
+    .pop()
+    ?.replace(/\.json$/, "");
   if (code && catalog && typeof catalog === "object") {
     CATALOGS[code] = catalog;
   }
