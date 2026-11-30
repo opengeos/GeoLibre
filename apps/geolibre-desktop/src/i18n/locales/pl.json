@@ -1660,7 +1660,7 @@
     },
     "raster": {
       "errorSource": "Podaj adres URL GeoTIFF lub wybierz plik.",
-      "urlPlaceholder": "https://example.com/image.tif or s3://bucket/image.tif"
+      "urlPlaceholder": "https://example.com/image.tif lub s3://bucket/image.tif"
     },
     "wcs": {
       "coverage": "Pokrycie (coverage)",
@@ -2083,7 +2083,7 @@
     "exportTiffButton": "Eksportuj",
     "exportTiffHint": "Przekształca obraz do chmurowego GeoTIFF (Cloud-Optimized GeoTIFF) w przeglądarce (GDAL/WASM). Silnik pobiera się przy pierwszym użyciu.",
     "transform": {
-      "affine": "Aficzna (liniowa)",
+      "affine": "Afiniczna (liniowa)",
       "polynomial": "Wielomianowa (rzędu 2)",
       "tps": "Splajn cienkiej płyty (TPS)"
     },
