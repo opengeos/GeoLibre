@@ -282,11 +282,17 @@ export function installCesiumInteractions(
         ): item is {
           layer: (typeof candidates)[number];
           result: NonNullable<Awaited<ReturnType<typeof identifyPixelAt>>>;
-        } =>
-          item !== null &&
-          !layerHidden(latest, item.layer.id) &&
-          (target !== IDENTIFY_ALL_LAYERS_ID ||
-            identifyAllIncludes(item.layer.id, latest.identifyLayerIds)),
+        } => {
+          if (item === null) return false;
+          const liveLayer = latest.layers.find((l) => l.id === item.layer.id);
+          return (
+            liveLayer !== undefined &&
+            !layerHidden(latest, liveLayer.id) &&
+            isPopupClickEnabled(liveLayer.popup) &&
+            (target !== IDENTIFY_ALL_LAYERS_ID ||
+              identifyAllIncludes(liveLayer.id, latest.identifyLayerIds))
+          );
+        },
       );
       if (!pixelHits.length) return;
       for (const { layer: pixelLayer, result } of pixelHits) {

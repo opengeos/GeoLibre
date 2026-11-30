@@ -899,17 +899,12 @@ export class CesiumControlHost {
     }
   }
 
-  /** Clear a failed or stale URL GeoJSON cache entry after an explicit source mutation. */
+  /** Clear any cached URL GeoJSON entry after an explicit source mutation so reloads refetch. */
   handleSourceDataChange(sourceId: string): void {
     const cached = this.urlGeoJsonCache.get(sourceId);
     if (!cached) return;
-    const source = this.facade?.peekStyle().sources[sourceId];
-    const currentUrl =
-      source?.type === "geojson" && typeof source.data === "string" ? source.data.trim() : "";
-    if (cached.status === "error" || !currentUrl || currentUrl !== cached.url) {
-      cached.abort.abort();
-      this.urlGeoJsonCache.delete(sourceId);
-    }
+    cached.abort.abort();
+    this.urlGeoJsonCache.delete(sourceId);
   }
 
   /** Return loaded remote GeoJSON data for `querySourceFeatures` on a URL-backed source. */

@@ -641,6 +641,13 @@ describe("Cesium SamGeo plugin (#3749)", () => {
       const wideData = sources.get("samgeo-prompt-source")?.data;
       assert.equal(wideData?.features.length, 1, "wide -100..+100 2D drag must produce a box");
       assert.equal(wideData?.features[0]?.geometry.type, "Polygon");
+      const wideRing = (wideData?.features[0]?.geometry as GeoJSON.Polygon).coordinates[0];
+      const wideLngs = wideRing.map((c) => c[0]);
+      const wideLats = wideRing.map((c) => c[1]);
+      assert.deepEqual(
+        [Math.min(...wideLngs), Math.min(...wideLats), Math.max(...wideLngs), Math.max(...wideLats)],
+        [-100, 10, 100, 20],
+      );
 
       // 2. Unwrapped 2D drag from 170 to 190 crosses 180 deg and must still be rejected.
       clickDrawBox();

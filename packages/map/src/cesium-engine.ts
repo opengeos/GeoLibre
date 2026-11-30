@@ -1408,8 +1408,16 @@ export class CesiumEngine implements MapEngine {
       if (!this.isPrimary || !this.layerControlHost || !this.live()) return false;
       const host = getPrimaryCesiumControlHost();
       if (!host) return false;
-      if (visible) this.layerControlHost.add(this.getBuiltInControlPosition("layer-control"));
-      else this.layerControlHost.remove();
+      if (visible) {
+        if (
+          !this.layerControlHost.isMounted() &&
+          !this.layerControlHost.add(this.getBuiltInControlPosition("layer-control"))
+        ) {
+          return false;
+        }
+      } else {
+        this.layerControlHost.remove();
+      }
       rememberPrimaryBuiltInControl(control, { visible });
       return true;
     }

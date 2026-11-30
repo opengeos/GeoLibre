@@ -1038,8 +1038,6 @@ function heatmapImage(rows: Row[], mapping: FieldMapping, radius: number): Heatm
   const weightKey = mapping.weight;
   const weighted = weightKey !== undefined && weightKey !== "";
   const points: { lng: number; lat: number; weight: number }[] = [];
-  let minLng = Infinity;
-  let maxLng = -Infinity;
   let minLat = Infinity;
   let maxLat = -Infinity;
   let maxWeight = 0;
@@ -1054,12 +1052,18 @@ function heatmapImage(rows: Row[], mapping: FieldMapping, radius: number): Heatm
     const lat = pos[1];
     points.push({ lng, lat, weight });
     if (weight > maxWeight) maxWeight = weight;
-    if (lng < minLng) minLng = lng;
-    if (lng > maxLng) maxLng = lng;
     if (lat < minLat) minLat = lat;
     if (lat > maxLat) maxLat = lat;
   }
   if (points.length === 0) return null;
+
+  const lngInterval = shortestLongitudeInterval(points.map((p) => p.lng));
+  const continuousLng = (lng: number): number => {
+    const norm = normalizeLng(lng);
+    return lngInterval.wrapped && norm < lngInterval.start ? norm + 360 : norm;
+  };
+  let minLng = lngInterval.start;
+  let maxLng = lngInterval.start + lngInterval.span;
 
   const effectiveRadius = Number.isFinite(radius) && radius > 0 ? radius : DEFAULT_VIZ_STYLE.radius;
   const sigma = Math.max(1.5, Math.min(12, (effectiveRadius / 40) * 4.5));
@@ -1085,14 +1089,27 @@ function heatmapImage(rows: Row[], mapping: FieldMapping, radius: number): Heatm
     maxLat += padLat;
   }
 
-  const w = Math.max(-180, minLng);
-  const e = Math.min(180, maxLng);
+  let wContinuous = minLng;
+  let eContinuous = maxLng;
+  let w: number;
+  let e: number;
+  if (eContinuous - wContinuous >= 360) {
+    wContinuous = -180;
+    eContinuous = 180;
+    w = -180;
+    e = 180;
+  } else if (!lngInterval.wrapped && wContinuous >= -180 && eContinuous <= 180) {
+    w = wContinuous;
+    e = eContinuous;
+  } else {
+    w = normalizeLng(wContinuous);
+    e = normalizeLng(eContinuous);
+  }
   const s = Math.max(-90, minLat);
   const n = Math.min(90, maxLat);
-  if (!(e > w) || !(n > s)) return null;
-
-  const spanX = e - w;
+  const spanX = eContinuous - wContinuous;
   const spanY = n - s;
+  if (!(spanX > 0) || !(spanY > 0)) return null;
   let width: number;
   let height: number;
   if (spanX >= spanY) {
@@ -1107,8 +1124,10 @@ function heatmapImage(rows: Row[], mapping: FieldMapping, radius: number): Heatm
   // convolution (O(N + W*H*R) instead of O(N*W*H)). Scale weights by maxWeight
   // so large finite weights cannot overflow Float64 during accumulation.
   const splat = new Float64Array(width * height);
+  const fullGlobe = spanX >= 360;
   for (const p of points) {
-    const fx = Math.max(0, Math.min(width - 1, ((p.lng - w) / spanX) * (width - 1)));
+    const pLng = fullGlobe ? normalizeLng(p.lng) : continuousLng(p.lng);
+    const fx = Math.max(0, Math.min(width - 1, ((pLng - wContinuous) / spanX) * (width - 1)));
     const fy = Math.max(0, Math.min(height - 1, ((n - p.lat) / spanY) * (height - 1)));
     const x0 = Math.floor(fx);
     const y0 = Math.floor(fy);

@@ -526,7 +526,10 @@ describe("deckVizGlobeLayer", () => {
         {
           rows: [
             [-150, 0],
-            [0, 0],
+            [-90, 0],
+            [-30, 0],
+            [30, 0],
+            [90, 0],
             [150, 0],
           ],
         },
@@ -537,6 +540,26 @@ describe("deckVizGlobeLayer", () => {
     assert.ok(globalResolved);
     assert.equal(globalResolved[0], -180);
     assert.equal(globalResolved[2], 180);
+
+    // Points straddling the antimeridian ([179.9, 0] and [-179.9, 0]) use the
+    // short wrapped longitude interval rather than a 360-degree raster.
+    const antimeridianHeat = deckVizGlobeLayer(
+      vizLayer(
+        "heatmap",
+        { lng: 0, lat: 1 },
+        {
+          rows: [
+            [179.9, 0],
+            [-179.9, 0],
+          ],
+        },
+      ),
+    );
+    assert.ok(antimeridianHeat);
+    const amBounds = antimeridianHeat.metadata.bounds as [number, number, number, number];
+    assert.ok(amBounds[0] > 179 && amBounds[2] < -179, `expected wrapped antimeridian bounds, got ${amBounds.join(",")}`);
+    const amSpan = (amBounds[2] + 360) - amBounds[0];
+    assert.ok(amSpan < 1, `expected narrow antimeridian span (<1 deg), got ${amSpan}`);
 
     // Unwrapped longitudes outside [-180, 180] (e.g. 270 -> -90) normalize before
     // bounds calculation and splatting instead of collapsing to empty bounds.

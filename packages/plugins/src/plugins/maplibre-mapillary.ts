@@ -176,6 +176,8 @@ let settingsButtonEl: HTMLButtonElement | null = null;
 // An image the user clicked before the viewer finished mounting.
 let pendingImageId: string | null = null;
 let highlightedSequenceId: string | null = null;
+/** Displayed globe sequence highlight keyed by `${sequenceId}|${z}/${x}/${y}` (or `sequenceId`). */
+let highlightedSequenceKey: string | null = null;
 /** Pending globe sequence highlight keyed by `${sequenceId}|${z}/${x}/${y}`. */
 let pendingGlobeSequenceKey: string | null = null;
 let globeSequenceToken = 0;
@@ -600,6 +602,7 @@ function removeCoverage(activeMap: MapLibreMap): void {
   globePickToken += 1;
   globeSequenceToken += 1;
   highlightedSequenceId = null;
+  highlightedSequenceKey = null;
   pendingGlobeSequenceKey = null;
   resetGlobeTileSession();
   appRef?.unregisterExternalNativeLayer?.(LINES_STORE_LAYER_ID);
@@ -700,6 +703,7 @@ function resolveGlobeSequenceHighlight(
     const features = extractMapillarySequenceFeatures(tileData, tile, sequenceId);
     if (features.length > 0) {
       highlightedSequenceId = sequenceId;
+      highlightedSequenceKey = pendingKey;
       setSelectedSequenceOverlay(features);
     }
   });
@@ -714,26 +718,37 @@ function highlightSequence(
   if (!map) return;
   if (isGlobeMode) {
     if (sequenceFeatures !== undefined) {
+      const target =
+        sequenceId && lngLat ? globeSequenceTileTarget(map, sequenceId, lngLat) : null;
       globeSequenceToken += 1;
       pendingGlobeSequenceKey = null;
       highlightedSequenceId = sequenceFeatures.length > 0 ? sequenceId : null;
+      highlightedSequenceKey =
+        sequenceFeatures.length > 0 ? (target?.key ?? sequenceId) : null;
       setSelectedSequenceOverlay(sequenceFeatures);
     } else if (!sequenceId) {
       globeSequenceToken += 1;
       pendingGlobeSequenceKey = null;
       highlightedSequenceId = null;
+      highlightedSequenceKey = null;
       setSelectedSequenceOverlay([]);
-    } else if (sequenceId !== highlightedSequenceId) {
+    } else {
       const target = lngLat ? globeSequenceTileTarget(map, sequenceId, lngLat) : null;
-      const alreadyPending = target
-        ? pendingGlobeSequenceKey === target.key
-        : pendingGlobeSequenceKey !== null && pendingGlobeSequenceKey.startsWith(`${sequenceId}|`);
-      if (!alreadyPending) {
-        globeSequenceToken += 1;
-        pendingGlobeSequenceKey = null;
-        highlightedSequenceId = null;
-        setSelectedSequenceOverlay([]);
-        if (target) resolveGlobeSequenceHighlight(map, sequenceId, target.tile, target.key);
+      const alreadyDisplayed = target
+        ? highlightedSequenceKey === target.key
+        : highlightedSequenceId === sequenceId;
+      if (!alreadyDisplayed) {
+        const alreadyPending = target
+          ? pendingGlobeSequenceKey === target.key
+          : pendingGlobeSequenceKey !== null && pendingGlobeSequenceKey.startsWith(`${sequenceId}|`);
+        if (!alreadyPending) {
+          globeSequenceToken += 1;
+          pendingGlobeSequenceKey = null;
+          highlightedSequenceId = null;
+          highlightedSequenceKey = null;
+          setSelectedSequenceOverlay([]);
+          if (target) resolveGlobeSequenceHighlight(map, sequenceId, target.tile, target.key);
+        }
       }
     }
     return;
@@ -798,7 +813,7 @@ function selectFeature(
   // Highlight the clicked point's sequence straight from the vector data, so
   // switching to a new track clears the old highlight and lights the new one
   // even if the viewer's image event is slow or the navigation is superseded.
-  highlightSequence(sequenceIdFromFeature(feature), sequenceFeatures);
+  highlightSequence(sequenceIdFromFeature(feature), sequenceFeatures, point ?? undefined);
   showImage(id);
 }
 
@@ -1282,6 +1297,7 @@ export const maplibreMapillaryPlugin: GeoLibrePlugin = {
     settingsButtonEl = null;
     pendingImageId = null;
     highlightedSequenceId = null;
+    highlightedSequenceKey = null;
     pendingGlobeSequenceKey = null;
     globeSequenceToken += 1;
     resetGlobeTileSession();

@@ -477,11 +477,31 @@ type BoxDrawOutcome = "added" | "empty" | "antimeridian";
  * interval strictly contains an odd multiple of 180 deg so wide 2D drags such
  * as -100 to +100 remain valid.
  */
+/**
+ * On wrapped globe input, normalize an endpoint that lands on exact +/-180 deg
+ * to the same hemisphere sign as the other endpoint so a box ending on the
+ * antimeridian (e.g. 179 to -180) is treated as a 1-degree box ending at +180
+ * rather than an antimeridian crossing.
+ */
+function normalizeWrappedAntimeridianPair(startLng: number, endLng: number): [number, number] {
+  let a = startLng;
+  let b = endLng;
+  if (Math.abs(b) === 180 && a !== 0 && Math.abs(a) < 180) {
+    b = a > 0 ? 180 : -180;
+  } else if (Math.abs(a) === 180 && b !== 0 && Math.abs(b) < 180) {
+    a = b > 0 ? 180 : -180;
+  }
+  return [a, b];
+}
+
 function crossesAntimeridian(startLng: number, endLng: number, wrappedLongitudes = false): boolean {
   if (!Number.isFinite(startLng) || !Number.isFinite(endLng)) return false;
-  if (wrappedLongitudes && Math.abs(endLng - startLng) > 180) return true;
-  const minLng = Math.min(startLng, endLng);
-  const maxLng = Math.max(startLng, endLng);
+  const [a, b] = wrappedLongitudes
+    ? normalizeWrappedAntimeridianPair(startLng, endLng)
+    : [startLng, endLng];
+  if (wrappedLongitudes && Math.abs(b - a) > 180) return true;
+  const minLng = Math.min(a, b);
+  const maxLng = Math.max(a, b);
   const firstCrossing = Math.floor((minLng + 180) / 360) * 360 + 180;
   return firstCrossing < maxLng;
 }
@@ -512,7 +532,10 @@ function beginBoxDraw(
   };
   const setBox = (end: [number, number]) => {
     if (!start) return;
-    if (crossesAntimeridian(start[0], end[0], wrappedLongitudes)) {
+    const [startLng, endLng] = wrappedLongitudes
+      ? normalizeWrappedAntimeridianPair(start[0], end[0])
+      : [start[0], end[0]];
+    if (crossesAntimeridian(startLng, endLng, wrappedLongitudes)) {
       crossedAntimeridian = true;
       promptBox = null;
       updatePromptOverlay(map);
@@ -521,9 +544,9 @@ function beginBoxDraw(
     }
     crossedAntimeridian = false;
     promptBox = [
-      Math.min(start[0], end[0]),
+      Math.min(startLng, endLng),
       Math.min(start[1], end[1]),
-      Math.max(start[0], end[0]),
+      Math.max(startLng, endLng),
       Math.max(start[1], end[1]),
     ];
     updatePromptOverlay(map);
