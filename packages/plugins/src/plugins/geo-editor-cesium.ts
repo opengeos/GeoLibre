@@ -15,19 +15,12 @@ import {
 import type { CesiumSceneHandle } from "@geolibre/map";
 import type { Geometry } from "geojson";
 import * as maplibregl from "maplibre-gl";
-import type {
-  GeoEditorPopup,
-  GeoEditorPopupOptions,
-} from "maplibre-gl-geo-editor";
-import {
-  mirrorGeomanSource,
-  type GeomanSetDataSource,
-} from "./geo-editor-mapbox";
+import type { GeoEditorPopup, GeoEditorPopupOptions } from "maplibre-gl-geo-editor";
+import { mirrorGeomanSource, type GeomanSetDataSource } from "./geo-editor-mapbox";
 import { createMapPopup } from "./map-popup";
 
 /** Options for {@link CesiumGeomanDomMarker}, extending Geoman's marker options with offset and cursor. */
-export interface CesiumGeomanDomMarkerOptions
-  extends Partial<BaseDomMarkerOptions> {
+export interface CesiumGeomanDomMarkerOptions extends Partial<BaseDomMarkerOptions> {
   element?: HTMLElement;
   anchor?: AnchorPosition;
   offset?: [number, number] | { x: number; y: number };
@@ -45,9 +38,7 @@ export interface CesiumGeoEditorPopup extends GeoEditorPopup {
 /** Subset of the Cesium control map facade that {@link CesiumGeomanDomMarker} forwards pointer events to. */
 interface CesiumPointerEventMap {
   fire?: (...args: never[]) => unknown;
-  unproject?: (
-    point: [number, number]
-  ) => { lng: number; lat: number } | null | undefined;
+  unproject?: (point: [number, number]) => { lng: number; lat: number } | null | undefined;
 }
 
 /** Subset of the Cesium control map facade that {@link adaptGeomanToCesium} drives. */
@@ -63,29 +54,20 @@ const FORWARDED_MARKER_EVENTS = [
 ] as const;
 
 function normalizeOffset(
-  offset: CesiumGeomanDomMarkerOptions["offset"]
+  offset: CesiumGeomanDomMarkerOptions["offset"],
 ): readonly [number, number] {
   if (!offset) return [0, 0];
-  if (Array.isArray(offset))
-    return [Number(offset[0]) || 0, Number(offset[1]) || 0];
+  if (Array.isArray(offset)) return [Number(offset[0]) || 0, Number(offset[1]) || 0];
   return [Number(offset.x) || 0, Number(offset.y) || 0];
 }
 
 function anchorShift(
   anchor: AnchorPosition,
   width: number,
-  height: number
+  height: number,
 ): readonly [number, number] {
-  const dx = anchor.includes("left")
-    ? 0
-    : anchor.includes("right")
-    ? -width
-    : -width / 2;
-  const dy = anchor.includes("top")
-    ? 0
-    : anchor.includes("bottom")
-    ? -height
-    : -height / 2;
+  const dx = anchor.includes("left") ? 0 : anchor.includes("right") ? -width : -width / 2;
+  const dy = anchor.includes("top") ? 0 : anchor.includes("bottom") ? -height : -height / 2;
   return [dx, dy];
 }
 
@@ -119,7 +101,7 @@ export class CesiumGeomanDomMarker extends BaseDomMarker<HTMLElement> {
     getScene: () => CesiumSceneHandle | null,
     options: CesiumGeomanDomMarkerOptions = {},
     lngLat: LngLatTuple = [0, 0],
-    map?: CesiumPointerEventMap | null
+    map?: CesiumPointerEventMap | null,
   ) {
     super();
     this.getScene = getScene;
@@ -170,19 +152,14 @@ export class CesiumGeomanDomMarker extends BaseDomMarker<HTMLElement> {
       this.element.style.cursor = this.cursor;
     } else if (this.draggable && !this.element.style.cursor) {
       this.element.style.cursor = "grab";
-    } else if (
-      this.element.style.pointerEvents === "auto" &&
-      !this.element.style.cursor
-    ) {
+    } else if (this.element.style.pointerEvents === "auto" && !this.element.style.cursor) {
       this.element.style.cursor = "pointer";
     }
 
     if (this.element.parentElement !== parent) {
       parent.appendChild(this.element);
     }
-    this.unsubscribePostRender = nextScene.scene.postRender.addEventListener(
-      this.update
-    );
+    this.unsubscribePostRender = nextScene.scene.postRender.addEventListener(this.update);
     this.bindPointerForwarding();
     this.update();
     nextScene.requestRender();
@@ -229,13 +206,11 @@ export class CesiumGeomanDomMarker extends BaseDomMarker<HTMLElement> {
             lngLat,
             originalEvent: mouse,
             preventDefault: () => originalEvent.preventDefault(),
-          })
+          }),
         );
       };
       this.element.addEventListener(name, listener);
-      this.pointerCleanups.push(() =>
-        this.element.removeEventListener(name, listener)
-      );
+      this.pointerCleanups.push(() => this.element.removeEventListener(name, listener));
     }
   }
 
@@ -247,8 +222,7 @@ export class CesiumGeomanDomMarker extends BaseDomMarker<HTMLElement> {
     }
     const C = scene.Cesium;
     const [lng, lat] = this.lngLat;
-    const height =
-      scene.scene.globe?.getHeight?.(C.Cartographic.fromDegrees(lng, lat)) ?? 0;
+    const height = scene.scene.globe?.getHeight?.(C.Cartographic.fromDegrees(lng, lat)) ?? 0;
     const world = C.Cartesian3.fromDegrees(lng, lat, height);
     // Past the horizon in 3D, worldToWindowCoordinates still lands on the visible disc.
     if (
@@ -258,20 +232,13 @@ export class CesiumGeomanDomMarker extends BaseDomMarker<HTMLElement> {
       typeof C.Cartesian3?.subtract === "function" &&
       typeof C.Cartesian3?.dot === "function"
     ) {
-      const toEye = C.Cartesian3.subtract(
-        scene.camera.positionWC,
-        world,
-        new C.Cartesian3()
-      );
+      const toEye = C.Cartesian3.subtract(scene.camera.positionWC, world, new C.Cartesian3());
       if (C.Cartesian3.dot(world, toEye) < 0) {
         this.element.style.display = "none";
         return;
       }
     }
-    const point = C.SceneTransforms.worldToWindowCoordinates(
-      scene.scene,
-      world
-    );
+    const point = C.SceneTransforms.worldToWindowCoordinates(scene.scene, world);
     const { clientWidth, clientHeight } = scene.canvas;
     if (
       !point ||
@@ -288,7 +255,7 @@ export class CesiumGeomanDomMarker extends BaseDomMarker<HTMLElement> {
     const [anchorDx, anchorDy] = anchorShift(
       this.anchor,
       this.element.offsetWidth || 0,
-      this.element.offsetHeight || 0
+      this.element.offsetHeight || 0,
     );
     this.element.style.display = "";
     this.element.style.left = `${point.x + this.offset[0] + anchorDx}px`;
@@ -306,10 +273,8 @@ export class CesiumGeomanDomMarker extends BaseDomMarker<HTMLElement> {
  * @returns The factory to pass as `createPopup`.
  */
 export function cesiumGeoEditorPopupFactory(
-  map: maplibregl.Map
-): (
-  options?: Partial<GeoEditorPopupOptions> & { offset?: number }
-) => CesiumGeoEditorPopup {
+  map: maplibregl.Map,
+): (options?: Partial<GeoEditorPopupOptions> & { offset?: number }) => CesiumGeoEditorPopup {
   return (options = {}) => {
     const inner = createMapPopup(map, {
       closeButton: options.closeButton,
@@ -364,7 +329,7 @@ class CesiumGeomanPopup extends BasePopup<CesiumGeoEditorPopup> {
     createPopup: ReturnType<typeof cesiumGeoEditorPopupFactory>,
     map: maplibregl.Map,
     options: BasePopupOptions,
-    lngLat?: LngLatTuple
+    lngLat?: LngLatTuple,
   ) {
     super();
     this.popupInstance = createPopup({
@@ -402,20 +367,13 @@ interface QueriedOverlayFeature {
 }
 
 /** Layer ids in `map`'s shadow style whose `source` belongs to `sourceNames`. */
-function styleLayerIdsForSources(
-  map: maplibregl.Map,
-  sourceNames: readonly string[]
-): string[] {
+function styleLayerIdsForSources(map: maplibregl.Map, sourceNames: readonly string[]): string[] {
   const layers = map.getStyle?.()?.layers;
   if (!Array.isArray(layers) || layers.length === 0) return [];
   const allowed = new Set<string>(sourceNames);
   const ids: string[] = [];
   for (const layer of layers) {
-    if (
-      "source" in layer &&
-      typeof layer.source === "string" &&
-      allowed.has(layer.source)
-    ) {
+    if ("source" in layer && typeof layer.source === "string" && allowed.has(layer.source)) {
       ids.push(layer.id);
     }
   }
@@ -426,7 +384,7 @@ function styleLayerIdsForSources(
 function queryCesiumGeomanFeatures(
   map: maplibregl.Map,
   queryCoordinates: ScreenPoint | [ScreenPoint, ScreenPoint] | undefined,
-  sourceNames: readonly FeatureSourceName[]
+  sourceNames: readonly FeatureSourceName[],
 ): QueriedOverlayFeature[] {
   const allowed = new Set<string>(sourceNames);
   if (queryCoordinates === undefined) {
@@ -447,12 +405,8 @@ function queryCesiumGeomanFeatures(
   const layerIds = styleLayerIdsForSources(map, sourceNames);
   const hits = (layerIds.length > 0
     ? map.queryRenderedFeatures(queryCoordinates as never, { layers: layerIds })
-    : map.queryRenderedFeatures(
-        queryCoordinates as never
-      )) as unknown as QueriedOverlayFeature[];
-  return hits.filter(
-    (hit) => typeof hit.source === "string" && allowed.has(hit.source)
-  );
+    : map.queryRenderedFeatures(queryCoordinates as never)) as unknown as QueriedOverlayFeature[];
+  return hits.filter((hit) => typeof hit.source === "string" && allowed.has(hit.source));
 }
 
 /**
@@ -484,18 +438,14 @@ function queryCesiumGeomanFeatures(
 export function adaptGeomanToCesium(
   geoman: Geoman,
   getScene: () => CesiumSceneHandle | null,
-  map: CesiumGeomanMap
+  map: CesiumGeomanMap,
 ): void {
   const adapter = geoman.mapAdapter;
 
   const addSource = adapter.addSource.bind(adapter);
   adapter.addSource = (sourceId, geoJson) => {
     const wrapper = addSource(sourceId, geoJson);
-    mirrorGeomanSource(
-      wrapper,
-      geoJson,
-      () => map.getSource(sourceId) as GeomanSetDataSource
-    );
+    mirrorGeomanSource(wrapper, geoJson, () => map.getSource(sourceId) as GeomanSetDataSource);
     return wrapper;
   };
 
@@ -504,12 +454,7 @@ export function adaptGeomanToCesium(
 
   const createPopup = cesiumGeoEditorPopupFactory(map);
   adapter.createPopup = ((options: BasePopupOptions, lngLat?: LngLatTuple) =>
-    new CesiumGeomanPopup(
-      createPopup,
-      map,
-      options,
-      lngLat
-    )) as typeof adapter.createPopup;
+    new CesiumGeomanPopup(createPopup, map, options, lngLat)) as typeof adapter.createPopup;
 
   adapter.loadImage = async ({ id }) => {
     try {
@@ -531,10 +476,7 @@ export function adaptGeomanToCesium(
     ];
     const projected = corners
       .map((corner) => adapter.project(corner))
-      .filter(
-        ([x, y]) =>
-          Number.isFinite(x) && Number.isFinite(y) && x > -1e5 && y > -1e5
-      );
+      .filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y) && x > -1e5 && y > -1e5);
     if (projected.length === 0) {
       return [adapter.project([w, s]), adapter.project([e, n])];
     }
@@ -554,10 +496,7 @@ export function adaptGeomanToCesium(
     ];
   };
 
-  adapter.queryFeaturesByScreenCoordinates = ({
-    queryCoordinates,
-    sourceNames,
-  }) => {
+  adapter.queryFeaturesByScreenCoordinates = ({ queryCoordinates, sourceNames }) => {
     const hits = queryCesiumGeomanFeatures(map, queryCoordinates, sourceNames);
     const seen = new Set<string>();
     const results = [];
@@ -601,8 +540,7 @@ export function adaptGeomanToCesium(
       const geoJson: GeoJsonImportFeature = {
         id: featureId,
         type: "Feature",
-        properties: (hit.properties ??
-          {}) as GeoJsonImportFeature["properties"],
+        properties: (hit.properties ?? {}) as GeoJsonImportFeature["properties"],
         geometry: hit.geometry as GeoJsonImportFeature["geometry"],
       };
       results.push({ id: featureId, sourceName, geoJson });

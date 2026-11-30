@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { GlobalWindow } from "happy-dom";
-import {
-  DEFAULT_LAYER_STYLE,
-  useAppStore,
-  type GeoLibreLayer,
-} from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import type { CesiumSceneHandle } from "@geolibre/map";
 import type { FeatureCollection } from "geojson";
 import type { FilterSpecification, Map as MapLibreMap } from "maplibre-gl";
@@ -27,10 +23,7 @@ import {
   pickDefaultCesiumLeftLayers,
 } from "../packages/plugins/src/plugins/cesium-swipe";
 import { maplibreSwipePlugin } from "../packages/plugins/src/plugins/maplibre-swipe";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreRightPanelRegistration,
-} from "../packages/plugins/src/types";
+import type { GeoLibreAppAPI, GeoLibreRightPanelRegistration } from "../packages/plugins/src/types";
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -98,9 +91,7 @@ function createFakeCesiumScene(parentElement?: HTMLElement) {
       bearing: 0,
       pitch: 0,
     }),
-    setLayerSplitDirections: (
-      sides: ReadonlyMap<string, "left" | "right" | "none"> | null
-    ) => {
+    setLayerSplitDirections: (sides: ReadonlyMap<string, "left" | "right" | "none"> | null) => {
       splitCalls.push(sides ? new Map(sides) : null);
     },
   } as unknown as CesiumSceneHandle;
@@ -118,7 +109,7 @@ function createFakeCesiumScene(parentElement?: HTMLElement) {
 function makeLayer(
   id: string,
   type: GeoLibreLayer["type"],
-  overrides: Partial<GeoLibreLayer> = {}
+  overrides: Partial<GeoLibreLayer> = {},
 ): GeoLibreLayer {
   return {
     id,
@@ -263,11 +254,9 @@ describe("Cesium Time Slider (#3745)", () => {
       assert.equal(
         sources.some((s) => s.id === "real-manifest"),
         false,
-        "real mosaic manifests must be dropped on Cesium"
+        "real mosaic manifests must be dropped on Cesium",
       );
-      assert.ok(
-        warnings.some((w) => /real-manifest/.test(w) && /Cesium/.test(w))
-      );
+      assert.ok(warnings.some((w) => /real-manifest/.test(w) && /Cesium/.test(w)));
       assert.ok(sources.some((s) => s.id === "gibs-xyz"));
     } finally {
       console.warn = origWarn;
@@ -315,9 +304,7 @@ describe("Cesium Time Slider (#3745)", () => {
 
     let layer = useAppStore.getState().layers.find((l) => l.id === "gibs-temp");
     assert.ok(layer, "store layer should be mirrored on Cesium");
-    assert.deepEqual(layer.source.tiles, [
-      "https://tiles.example.test/2020/{z}/{x}/{y}.png",
-    ]);
+    assert.deepEqual(layer.source.tiles, ["https://tiles.example.test/2020/{z}/{x}/{y}.png"]);
     assert.equal(layer.source.tileSize, 512);
     assert.deepEqual(layer.source.bounds, [-120, 20, -60, 50]);
     assert.equal(layer.source.attribution, "NASA GIBS");
@@ -332,9 +319,7 @@ describe("Cesium Time Slider (#3745)", () => {
     await flushMicrotasks();
 
     layer = useAppStore.getState().layers.find((l) => l.id === "gibs-temp");
-    assert.deepEqual(layer?.source.tiles, [
-      "https://tiles.example.test/2021/{z}/{x}/{y}.png",
-    ]);
+    assert.deepEqual(layer?.source.tiles, ["https://tiles.example.test/2021/{z}/{x}/{y}.png"]);
 
     // Step 3: missing-date clear removes the shadow source -> store layer drops tiles.
     facade.removeLayer("gibs-temp");
@@ -348,7 +333,7 @@ describe("Cesium Time Slider (#3745)", () => {
     maplibreTimeSliderPlugin.deactivate(host);
     assert.equal(
       useAppStore.getState().layers.some((l) => l.id === "gibs-temp"),
-      false
+      false,
     );
     assert.equal(facade.listenerCount("sourcedata"), 0);
     assert.equal(facade.listenerCount("styledata"), 0);
@@ -408,15 +393,9 @@ describe("Cesium Time Slider (#3745)", () => {
     });
     await flushMicrotasks();
 
-    const layer1 = useAppStore
-      .getState()
-      .layers.find((l) => l.id === "quakes-dock");
+    const layer1 = useAppStore.getState().layers.find((l) => l.id === "quakes-dock");
     assert.ok(layer1);
-    assert.equal(
-      layer1.geojson,
-      quakes,
-      "inline GeoJSON should preserve reference identity"
-    );
+    assert.equal(layer1.geojson, quakes, "inline GeoJSON should preserve reference identity");
     assert.deepEqual(layer1.timeFilter, filterDay1);
 
     // Date step updates only the filter; geojson reference must stay identical so
@@ -429,9 +408,7 @@ describe("Cesium Time Slider (#3745)", () => {
     facade.setFilter("quakes-dock", filterDay2);
     await flushMicrotasks();
 
-    const layer2 = useAppStore
-      .getState()
-      .layers.find((l) => l.id === "quakes-dock");
+    const layer2 = useAppStore.getState().layers.find((l) => l.id === "quakes-dock");
     assert.equal(layer2?.geojson, quakes);
     assert.deepEqual(layer2?.timeFilter, filterDay2);
 
@@ -484,11 +461,7 @@ describe("Cesium Time Slider (#3745)", () => {
       control.getSources = () => [spec];
       control.getMap = () => facade;
 
-      const filter: FilterSpecification = [
-        "<",
-        ["to-number", ["get", "time"]],
-        1704153600000,
-      ];
+      const filter: FilterSpecification = ["<", ["to-number", ["get", "time"]], 1704153600000];
       facade.addSource("remote-quakes", {
         type: "geojson",
         data: "https://example.test/quakes.geojson",
@@ -502,20 +475,13 @@ describe("Cesium Time Slider (#3745)", () => {
       await flushMicrotasks();
       await flushMicrotasks();
 
-      const layer = useAppStore
-        .getState()
-        .layers.find((l) => l.id === "remote-quakes");
+      const layer = useAppStore.getState().layers.find((l) => l.id === "remote-quakes");
       assert.equal(fetchCount, 1);
       assert.deepEqual(layer?.geojson, remoteFc);
       assert.deepEqual(layer?.timeFilter, filter);
 
       // Direct helper call reuses cached FeatureCollection without refetching.
-      const mirrored = applyCesiumMirrorToStoreLayer(
-        control,
-        spec,
-        createStoreLayer(spec),
-        facade
-      );
+      const mirrored = applyCesiumMirrorToStoreLayer(control, spec, createStoreLayer(spec), facade);
       assert.equal(fetchCount, 1);
       assert.equal(mirrored.geojson, layer?.geojson);
     } finally {
@@ -549,20 +515,12 @@ describe("Cesium Layer Swipe (#3747)", () => {
     assert.equal(isCesiumSwipeableLayer(layers[3]), true);
     assert.equal(isCesiumSwipeableLayer(layers[4]), false);
 
-    const sides = computeCesiumSplitDirections(
-      ["img-a", "img-c"],
-      ["img-b", "img-c"],
-      layers
-    );
+    const sides = computeCesiumSplitDirections(["img-a", "img-c"], ["img-b", "img-c"], layers);
     assert.equal(sides.get("img-a"), "left");
     assert.equal(sides.get("img-b"), "right");
     assert.equal(sides.get("img-c"), "none", "both sides maps to none");
     assert.equal(sides.get("tiles-d"), "none", "neither side maps to none");
-    assert.equal(
-      sides.has("vec-e"),
-      false,
-      "vector GeoJSON layers are omitted"
-    );
+    assert.equal(sides.has("vec-e"), false, "vector GeoJSON layers are omitted");
   });
 
   it("picks the topmost visible imagery layer on the left by default", () => {
@@ -584,9 +542,7 @@ describe("Cesium Layer Swipe (#3747)", () => {
   it("drives splitPosition, divider drag/keyboard, panel checkboxes, store sync, and cleanup", () => {
     const dom = withDom();
     try {
-      const mapHost = dom.document.createElement(
-        "div"
-      ) as unknown as HTMLDivElement;
+      const mapHost = dom.document.createElement("div") as unknown as HTMLDivElement;
       dom.document.body.appendChild(mapHost as never);
       mapHost.getBoundingClientRect = () =>
         ({
@@ -599,18 +555,12 @@ describe("Cesium Layer Swipe (#3747)", () => {
           x: 100,
           y: 0,
           toJSON: () => ({}),
-        } as unknown as DOMRect);
+        }) as unknown as DOMRect;
 
-      const panelHost = dom.document.createElement(
-        "div"
-      ) as unknown as HTMLDivElement;
+      const panelHost = dom.document.createElement("div") as unknown as HTMLDivElement;
       dom.document.body.appendChild(panelHost as never);
 
-      const {
-        handle: globe,
-        scene,
-        splitCalls,
-      } = createFakeCesiumScene(mapHost);
+      const { handle: globe, scene, splitCalls } = createFakeCesiumScene(mapHost);
       let registeredPanel: GeoLibreRightPanelRegistration | null = null;
       let panelCleanup: (() => void) | null = null;
       let closedPanelId: string | null = null;
@@ -664,10 +614,10 @@ describe("Cesium Layer Swipe (#3747)", () => {
 
       // Divider bar is mounted over canvas.parentElement.
       const divider = mapHost.querySelector(
-        ".geolibre-cesium-swipe-divider"
+        ".geolibre-cesium-swipe-divider",
       ) as HTMLDivElement | null;
       const handle = mapHost.querySelector(
-        ".geolibre-cesium-swipe-handle"
+        ".geolibre-cesium-swipe-handle",
       ) as HTMLDivElement | null;
       assert.ok(divider, "divider should mount over globe canvas parent");
       assert.ok(handle, "accessible handle should mount inside divider");
@@ -675,17 +625,14 @@ describe("Cesium Layer Swipe (#3747)", () => {
       assert.equal(handle.getAttribute("aria-valuenow"), "50");
 
       // Panel lists swipeable layers only (excludes GeoJSON) and shows the note.
-      const rows = [
-        ...panelHost.querySelectorAll("[data-layer-id]"),
-      ] as HTMLElement[];
+      const rows = [...panelHost.querySelectorAll("[data-layer-id]")] as HTMLElement[];
       assert.deepEqual(
         rows.map((r) => r.dataset.layerId),
-        ["tiles-1", "imagery-2", "imagery-1"]
+        ["tiles-1", "imagery-2", "imagery-1"],
       );
       assert.match(
-        panelHost.querySelector(".geolibre-cesium-swipe-note")?.textContent ??
-          "",
-        /vertical \(left\/right\) split for imagery and 3D Tiles/i
+        panelHost.querySelector(".geolibre-cesium-swipe-note")?.textContent ?? "",
+        /vertical \(left\/right\) split for imagery and 3D Tiles/i,
       );
 
       // Drag divider to clientX=200 -> (200 - 100) / 400 = 25%.
@@ -695,18 +642,16 @@ describe("Cesium Layer Swipe (#3747)", () => {
           cancelable: true,
           clientX: 300,
           button: 0,
-        }) as unknown as Event
+        }) as unknown as Event,
       );
       dom.win.dispatchEvent(
         new dom.win.PointerEvent("pointermove", {
           bubbles: true,
           cancelable: true,
           clientX: 200,
-        })
+        }),
       );
-      dom.win.dispatchEvent(
-        new dom.win.PointerEvent("pointerup", { bubbles: true })
-      );
+      dom.win.dispatchEvent(new dom.win.PointerEvent("pointerup", { bubbles: true }));
       assert.equal(scene.splitPosition, 0.25);
       assert.equal(divider.style.left, "25%");
       assert.equal(handle.getAttribute("aria-valuenow"), "25");
@@ -717,27 +662,27 @@ describe("Cesium Layer Swipe (#3747)", () => {
           key: "ArrowRight",
           shiftKey: true,
           bubbles: true,
-        }) as unknown as Event
+        }) as unknown as Event,
       );
       assert.equal(scene.splitPosition, 0.35);
       handle.dispatchEvent(
         new dom.win.KeyboardEvent("keydown", {
           key: "End",
           bubbles: true,
-        }) as unknown as Event
+        }) as unknown as Event,
       );
       assert.equal(scene.splitPosition, 1);
       handle.dispatchEvent(
         new dom.win.KeyboardEvent("keydown", {
           key: "Home",
           bubbles: true,
-        }) as unknown as Event
+        }) as unknown as Event,
       );
       assert.equal(scene.splitPosition, 0);
 
       // Reset 50% button.
       const resetBtn = [...panelHost.querySelectorAll("button")].find((b) =>
-        /50%/.test(b.textContent ?? "")
+        /50%/.test(b.textContent ?? ""),
       );
       assert.ok(resetBtn);
       resetBtn.click();
@@ -745,46 +690,33 @@ describe("Cesium Layer Swipe (#3747)", () => {
 
       // Toggle Right checkbox for imagery-1 and Right checkbox for imagery-2 (both -> none).
       const img1Right = panelHost.querySelector(
-        '[data-layer-id="imagery-1"] input[data-side="right"]'
+        '[data-layer-id="imagery-1"] input[data-side="right"]',
       ) as HTMLInputElement;
       img1Right.checked = true;
-      img1Right.dispatchEvent(
-        new dom.win.Event("change", { bubbles: true }) as unknown as Event
-      );
+      img1Right.dispatchEvent(new dom.win.Event("change", { bubbles: true }) as unknown as Event);
       assert.equal(splitCalls.at(-1)?.get("imagery-1"), "right");
       assert.equal(splitCalls.at(-1)?.get("imagery-2"), "left");
 
       const img2Right = panelHost.querySelector(
-        '[data-layer-id="imagery-2"] input[data-side="right"]'
+        '[data-layer-id="imagery-2"] input[data-side="right"]',
       ) as HTMLInputElement;
       img2Right.checked = true;
-      img2Right.dispatchEvent(
-        new dom.win.Event("change", { bubbles: true }) as unknown as Event
-      );
+      img2Right.dispatchEvent(new dom.win.Event("change", { bubbles: true }) as unknown as Event);
       assert.equal(splitCalls.at(-1)?.get("imagery-2"), "none");
 
       // Adding a new Zarr layer in store updates the panel and reapplies split directions.
       const beforeStoreUpdateCalls = splitCalls.length;
-      useAppStore
-        .getState()
-        .addLayer(makeLayer("zarr-1", "zarr", { name: "ERA5 Zarr" }));
+      useAppStore.getState().addLayer(makeLayer("zarr-1", "zarr", { name: "ERA5 Zarr" }));
       assert.ok(splitCalls.length > beforeStoreUpdateCalls);
       assert.ok(panelHost.querySelector('[data-layer-id="zarr-1"]'));
 
       // Active toggle off resets splitPosition = 0, calls setLayerSplitDirections(null), removes divider.
-      const activeBox = panelHost.querySelector(
-        'input[aria-label="Active"]'
-      ) as HTMLInputElement;
+      const activeBox = panelHost.querySelector('input[aria-label="Active"]') as HTMLInputElement;
       activeBox.checked = false;
-      activeBox.dispatchEvent(
-        new dom.win.Event("change", { bubbles: true }) as unknown as Event
-      );
+      activeBox.dispatchEvent(new dom.win.Event("change", { bubbles: true }) as unknown as Event);
       assert.equal(scene.splitPosition, 0);
       assert.equal(splitCalls.at(-1), null);
-      assert.equal(
-        mapHost.querySelector(".geolibre-cesium-swipe-divider"),
-        null
-      );
+      assert.equal(mapHost.querySelector(".geolibre-cesium-swipe-divider"), null);
 
       // Project state round-trip via getProjectState / applyProjectState.
       const saved = maplibreSwipePlugin.getProjectState?.() as SwipeState;
@@ -802,10 +734,7 @@ describe("Cesium Layer Swipe (#3747)", () => {
         rightLayers: ["tiles-1"],
         isDragging: false,
       };
-      assert.equal(
-        maplibreSwipePlugin.applyProjectState?.(app, restoredState),
-        true
-      );
+      assert.equal(maplibreSwipePlugin.applyProjectState?.(app, restoredState), true);
       assert.equal(scene.splitPosition, 0.72);
       assert.equal(splitCalls.at(-1)?.get("imagery-1"), "left");
       assert.equal(splitCalls.at(-1)?.get("tiles-1"), "right");
@@ -818,10 +747,7 @@ describe("Cesium Layer Swipe (#3747)", () => {
       assert.equal(getActiveCesiumSwipeController(), null);
       assert.equal(scene.splitPosition, 0);
       assert.equal(splitCalls.at(-1), null);
-      assert.equal(
-        mapHost.querySelector(".geolibre-cesium-swipe-divider"),
-        null
-      );
+      assert.equal(mapHost.querySelector(".geolibre-cesium-swipe-divider"), null);
       assert.equal(closedPanelId, "layer-swipe-panel");
       assert.equal(unregistered, true);
 

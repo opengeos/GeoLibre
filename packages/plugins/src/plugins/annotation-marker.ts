@@ -31,7 +31,7 @@ export interface AnnotationMarkerOptions {
  */
 export function createAnnotationMarker(
   map: maplibregl.Map,
-  options: AnnotationMarkerOptions
+  options: AnnotationMarkerOptions,
 ): AnnotationMarker {
   if (map instanceof maplibregl.Map) {
     const marker = new maplibregl.Marker({
@@ -74,12 +74,11 @@ class ProjectedMarker implements AnnotationMarker {
 
   constructor(
     private readonly map: maplibregl.Map,
-    options: AnnotationMarkerOptions
+    options: AnnotationMarkerOptions,
   ) {
     this.element = options.element;
     this.anchor = options.anchor ?? "center";
-    this.visibleDisplay =
-      this.element.style.display === "none" ? "" : this.element.style.display;
+    this.visibleDisplay = this.element.style.display === "none" ? "" : this.element.style.display;
     // Both libraries' marker stylesheets give these classes the absolute
     // placement and `will-change: transform`; set the essentials inline too so
     // the element is placed even where neither stylesheet is loaded.
@@ -127,10 +126,7 @@ class ProjectedMarker implements AnnotationMarker {
       return;
     }
     this.element.style.display = this.visibleDisplay;
-    const offset =
-      this.anchor === "bottom"
-        ? "translate(-50%, -100%)"
-        : "translate(-50%, -50%)";
+    const offset = this.anchor === "bottom" ? "translate(-50%, -100%)" : "translate(-50%, -50%)";
     this.element.style.transform = `${offset} translate(${point.x}px, ${point.y}px)`;
   };
 }

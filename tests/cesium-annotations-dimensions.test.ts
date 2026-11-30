@@ -23,14 +23,8 @@ import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 const RADIANS = Math.PI / 180;
 
 interface FakeProjection {
-  projectLngLat: (
-    lng: number,
-    lat: number
-  ) => { x: number; y: number } | undefined;
-  unprojectPoint: (
-    x: number,
-    y: number
-  ) => { lng: number; lat: number } | undefined;
+  projectLngLat: (lng: number, lat: number) => { x: number; y: number } | undefined;
+  unprojectPoint: (x: number, y: number) => { lng: number; lat: number } | undefined;
 }
 
 /**
@@ -43,12 +37,12 @@ function createCesiumFacadeFixture(
     width?: number;
     height?: number;
     projection?: Partial<FakeProjection>;
-  } = {}
+  } = {},
 ) {
   const width = options.width ?? 800;
   const height = options.height ?? 600;
   const { document, window } = parseHTML(
-    "<html><body><div id='cesium-parent'></div></body></html>"
+    "<html><body><div id='cesium-parent'></div></body></html>",
   );
   const previousDocument = globalThis.document;
   const previousWindow = globalThis.window;
@@ -79,7 +73,7 @@ function createCesiumFacadeFixture(
       x: 0,
       y: 0,
       toJSON: () => ({}),
-    } as DOMRect);
+    }) as DOMRect;
 
   const canvas = document.createElement("canvas");
   canvas.getBoundingClientRect = () =>
@@ -93,7 +87,7 @@ function createCesiumFacadeFixture(
       x: 0,
       y: 0,
       toJSON: () => ({}),
-    } as DOMRect);
+    }) as DOMRect;
   parent.appendChild(canvas);
 
   // Default simple equirectangular screen mapping around (0, 0) -> (400, 300), 100 px/deg.
@@ -175,10 +169,8 @@ function createCesiumFacadeFixture(
     },
     Ellipsoid: { WGS84: ellipsoid },
     SceneTransforms: {
-      worldToWindowCoordinates: (
-        _scene: unknown,
-        world: { lng: number; lat: number }
-      ) => state.projectLngLat(world.lng, world.lat),
+      worldToWindowCoordinates: (_scene: unknown, world: { lng: number; lat: number }) =>
+        state.projectLngLat(world.lng, world.lat),
     },
   };
 
@@ -190,18 +182,15 @@ function createCesiumFacadeFixture(
     getMapboxMap: () => null,
     getArcgisControlMap: () => null,
     getCesiumControlMap: () => facade,
-    addMapControl: (
-      control: maplibregl.IControl,
-      position?: maplibregl.ControlPosition
-    ) => host.addControl(control, position),
-    removeMapControl: (control: maplibregl.IControl) =>
-      host.removeControl(control),
+    addMapControl: (control: maplibregl.IControl, position?: maplibregl.ControlPosition) =>
+      host.addControl(control, position),
+    removeMapControl: (control: maplibregl.IControl) => host.removeControl(control),
   } as unknown as GeoLibreAppAPI;
 
   const firePointer = (
     type: "click" | "mousemove" | "mousedown" | "mouseup",
     x: number,
-    y: number
+    y: number,
   ) => {
     const event = new window.Event(type);
     Object.assign(event, { clientX: x, clientY: y, button: 0 });
@@ -262,28 +251,19 @@ describe("ProjectedMarker on Cesium control facade (#3741)", () => {
     marker.setLngLat([1, 2]);
 
     assert.equal(el.style.display, "");
-    assert.equal(
-      el.style.transform,
-      "translate(-50%, -100%) translate(120px, 240px)"
-    );
+    assert.equal(el.style.transform, "translate(-50%, -100%) translate(120px, 240px)");
 
     // Simulate camera orbiting via Cesium scene.postRender -> facade "render".
     projected = { x: 310, y: 185 };
     fixture.postRender.raiseEvent();
-    assert.equal(
-      el.style.transform,
-      "translate(-50%, -100%) translate(310px, 185px)"
-    );
+    assert.equal(el.style.transform, "translate(-50%, -100%) translate(310px, 185px)");
 
     // Removing the marker detaches the render listener and removes the DOM node.
     marker.remove();
     assert.equal(el.parentElement, null);
     projected = { x: 500, y: 500 };
     fixture.postRender.raiseEvent();
-    assert.equal(
-      el.style.transform,
-      "translate(-50%, -100%) translate(310px, 185px)"
-    );
+    assert.equal(el.style.transform, "translate(-50%, -100%) translate(310px, 185px)");
   });
 
   it("hides when project() returns off-screen (-1e6), non-finite, or out-of-bounds and restores in view", () => {
@@ -307,10 +287,7 @@ describe("ProjectedMarker on Cesium control facade (#3741)", () => {
     projected = { x: 250, y: 200 };
     fixture.postRender.raiseEvent();
     assert.equal(el.style.display, "");
-    assert.equal(
-      el.style.transform,
-      "translate(-50%, -50%) translate(250px, 200px)"
-    );
+    assert.equal(el.style.transform, "translate(-50%, -50%) translate(250px, 200px)");
 
     // Non-finite projection hides marker.
     projected = { x: Number.NaN, y: 100 };
@@ -358,12 +335,7 @@ describe("maplibreAnnotationsPlugin on Cesium control facade (#3741)", () => {
     fixture.state.projectLngLat = () => pinProjected;
 
     // Seed an annotation layer with a pin marker before activation.
-    const pin = pinFeature(
-      new maplibregl.LngLat(0, 0),
-      "Summit",
-      "Peak description",
-      "#ef4444"
-    );
+    const pin = pinFeature(new maplibregl.LngLat(0, 0), "Summit", "Peak description", "#ef4444");
     useAppStore.getState().addLayer({
       id: "annotations-1",
       name: "Annotations",
@@ -380,17 +352,13 @@ describe("maplibreAnnotationsPlugin on Cesium control facade (#3741)", () => {
     assert.notEqual(activated, false);
 
     // Pin DOM marker should mount in the Cesium container.
-    const pinEl = fixture.parent.querySelector<HTMLElement>(
-      ".geolibre-pin-marker"
-    );
+    const pinEl = fixture.parent.querySelector<HTMLElement>(".geolibre-pin-marker");
     assert.ok(pinEl, "pin marker must render on Cesium control facade");
     assert.equal(pinEl.style.display, "flex");
 
     // Clicking the pin opens its popup card.
     pinEl.click();
-    const popup = fixture.parent.querySelector<HTMLElement>(
-      ".geolibre-element-popup-card"
-    );
+    const popup = fixture.parent.querySelector<HTMLElement>(".geolibre-element-popup-card");
     assert.ok(popup, "element popup card must open on click");
     assert.equal(popup.style.display, "");
     assert.equal(popup.style.left, "300px");
@@ -425,15 +393,8 @@ describe("maplibreAnnotationsPlugin on Cesium control facade (#3741)", () => {
     const closeBtn = popup.querySelector<HTMLButtonElement>("button");
     assert.ok(closeBtn);
     closeBtn.click();
-    assert.equal(
-      fixture.parent.querySelector(".geolibre-element-popup-card"),
-      null
-    );
-    assert.equal(
-      fixture.facade.listens("render"),
-      true,
-      "pin marker still listens while mounted"
-    );
+    assert.equal(fixture.parent.querySelector(".geolibre-element-popup-card"), null);
+    assert.equal(fixture.facade.listens("render"), true, "pin marker still listens while mounted");
   });
 
   it("guards arrowFeatures against off-screen and non-finite projected endpoints", () => {
@@ -441,13 +402,11 @@ describe("maplibreAnnotationsPlugin on Cesium control facade (#3741)", () => {
     const end = new maplibregl.LngLat(1, 0);
 
     // Behind horizon (-1e6) for start returns [].
-    fixture.state.projectLngLat = (lng) =>
-      lng === 0 ? undefined : { x: 500, y: 300 };
+    fixture.state.projectLngLat = (lng) => (lng === 0 ? undefined : { x: 500, y: 300 });
     assert.deepEqual(arrowFeatures(fixture.facade, start, end), []);
 
     // Behind horizon (-1e6) for end returns [].
-    fixture.state.projectLngLat = (lng) =>
-      lng === 1 ? undefined : { x: 400, y: 300 };
+    fixture.state.projectLngLat = (lng) => (lng === 1 ? undefined : { x: 400, y: 300 });
     assert.deepEqual(arrowFeatures(fixture.facade, start, end), []);
 
     // Non-finite projection returns [].
@@ -493,15 +452,9 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
     assert.notEqual(activated, false);
 
     const toolButtons = [
-      ...fixture.parent.querySelectorAll<HTMLButtonElement>(
-        ".geolibre-dimensions-tool"
-      ),
+      ...fixture.parent.querySelectorAll<HTMLButtonElement>(".geolibre-dimensions-tool"),
     ];
-    assert.equal(
-      toolButtons.length,
-      2,
-      "expected Linear and Angular tool buttons"
-    );
+    assert.equal(toolButtons.length, 2, "expected Linear and Angular tool buttons");
     const [linearBtn, angularBtn] = toolButtons;
 
     // --- Linear dimension ---
@@ -510,7 +463,7 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
     fixture.firePointer("mousemove", 450, 300);
     assert.ok(
       fixture.facade.getSource("geolibre-dimension-preview"),
-      "linear draw should populate preview source on Cesium facade"
+      "linear draw should populate preview source on Cesium facade",
     );
     fixture.firePointer("click", 450, 300); // p2: (0.5, 0)
     fixture.firePointer("mousemove", 400, 260); // offset preview
@@ -518,38 +471,23 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
 
     let dimLayer = useAppStore
       .getState()
-      .layers.find(
-        (layer) => layer.metadata.sourceKind === DIMENSIONS_SOURCE_KIND
-      );
-    assert.ok(
-      dimLayer,
-      "linear dimension must commit a Dimensions layer to store"
-    );
+      .layers.find((layer) => layer.metadata.sourceKind === DIMENSIONS_SOURCE_KIND);
+    assert.ok(dimLayer, "linear dimension must commit a Dimensions layer to store");
     const linearFeatures = dimLayer.geojson?.features ?? [];
     assert.equal(
       linearFeatures.length,
       6,
-      "linear dimension has 2 extensions, 1 line, 2 heads, 1 label"
+      "linear dimension has 2 extensions, 1 line, 2 heads, 1 label",
     );
     const linearLabel = linearFeatures.find(
-      (f) =>
-        (f.properties as Record<string, unknown>).__dimensionPart === "label"
+      (f) => (f.properties as Record<string, unknown>).__dimensionPart === "label",
     );
     assert.ok(linearLabel);
-    assert.equal(
-      (linearLabel.properties as Record<string, unknown>).__dimension,
-      "linear"
-    );
-    assert.match(
-      String((linearLabel.properties as Record<string, unknown>).text),
-      /\d+\.\d+ m$/
-    );
+    assert.equal((linearLabel.properties as Record<string, unknown>).__dimension, "linear");
+    assert.match(String((linearLabel.properties as Record<string, unknown>).text), /\d+\.\d+ m$/);
 
     // Preview source is cleared after commit.
-    assert.equal(
-      fixture.facade.getSource("geolibre-dimension-preview"),
-      undefined
-    );
+    assert.equal(fixture.facade.getSource("geolibre-dimension-preview"), undefined);
 
     // --- Angular dimension ---
     angularBtn.click();
@@ -557,7 +495,7 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
     fixture.firePointer("mousemove", 400, 300);
     assert.ok(
       fixture.facade.getSource("geolibre-dimension-preview"),
-      "angular draw should populate preview source on Cesium facade"
+      "angular draw should populate preview source on Cesium facade",
     );
     fixture.firePointer("click", 400, 300); // vertex: (0, 0)
     fixture.firePointer("mousemove", 400, 200); // arc preview (90 deg)
@@ -565,22 +503,17 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
 
     dimLayer = useAppStore
       .getState()
-      .layers.find(
-        (layer) => layer.metadata.sourceKind === DIMENSIONS_SOURCE_KIND
-      );
+      .layers.find((layer) => layer.metadata.sourceKind === DIMENSIONS_SOURCE_KIND);
     assert.ok(dimLayer);
     const allFeatures = dimLayer.geojson?.features ?? [];
     assert.equal(allFeatures.length, 12, "6 linear + 6 angular features");
     const angularLabel = allFeatures.find(
       (f) =>
         (f.properties as Record<string, unknown>).__dimension === "angular" &&
-        (f.properties as Record<string, unknown>).__dimensionPart === "label"
+        (f.properties as Record<string, unknown>).__dimensionPart === "label",
     );
     assert.ok(angularLabel);
-    assert.equal(
-      (angularLabel.properties as Record<string, unknown>).text,
-      "90.0°"
-    );
+    assert.equal((angularLabel.properties as Record<string, unknown>).text, "90.0°");
   });
 
   it("ignores off-screen / behind-horizon vertices during vertex snapping", () => {
@@ -621,9 +554,7 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
 
     maplibreDimensionsPlugin.activate(fixture.app);
     const [linearBtn] = [
-      ...fixture.parent.querySelectorAll<HTMLButtonElement>(
-        ".geolibre-dimensions-tool"
-      ),
+      ...fixture.parent.querySelectorAll<HTMLButtonElement>(".geolibre-dimensions-tool"),
     ];
     linearBtn.click();
 
@@ -635,13 +566,10 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
 
     const dimLayer = useAppStore
       .getState()
-      .layers.find(
-        (layer) => layer.metadata.sourceKind === DIMENSIONS_SOURCE_KIND
-      );
+      .layers.find((layer) => layer.metadata.sourceKind === DIMENSIONS_SOURCE_KIND);
     assert.ok(dimLayer);
     const label = (dimLayer.geojson?.features ?? []).find(
-      (f) =>
-        (f.properties as Record<string, unknown>).__dimensionPart === "label"
+      (f) => (f.properties as Record<string, unknown>).__dimensionPart === "label",
     );
     assert.ok(label);
     const props = label.properties as {
@@ -655,8 +583,7 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
 
   it("guards linear and angular dimension builders against off-screen and non-finite projections", () => {
     // Behind-horizon projection returns [].
-    fixture.state.projectLngLat = (lng) =>
-      lng < 0 ? undefined : { x: 500, y: 300 };
+    fixture.state.projectLngLat = (lng) => (lng < 0 ? undefined : { x: 500, y: 300 });
     assert.deepEqual(
       buildLinearDimensionFeatures(
         fixture.facade,
@@ -668,9 +595,9 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
         2,
         "dim-offscreen-1",
         null,
-        null
+        null,
       ),
-      []
+      [],
     );
     assert.deepEqual(
       buildAngularDimensionFeatures(
@@ -684,9 +611,9 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
         "dim-offscreen-2",
         null,
         null,
-        null
+        null,
       ),
-      []
+      [],
     );
 
     // Non-finite projection returns [].
@@ -702,9 +629,9 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
         2,
         "dim-nan-1",
         null,
-        null
+        null,
       ),
-      []
+      [],
     );
     assert.deepEqual(
       buildAngularDimensionFeatures(
@@ -718,9 +645,9 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
         "dim-nan-2",
         null,
         null,
-        null
+        null,
       ),
-      []
+      [],
     );
 
     // If arrowhead endpoint projects off-screen while main endpoints are valid,
@@ -739,16 +666,15 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
       2,
       "dim-limb-heads",
       null,
-      null
+      null,
     );
     // 2 extensions + 1 line + 1 label (both arrowheads skipped cleanly).
     assert.equal(partialLinear.length, 4);
     assert.equal(
       partialLinear.filter(
-        (f) =>
-          (f.properties as Record<string, unknown>).__dimensionPart === "head"
+        (f) => (f.properties as Record<string, unknown>).__dimensionPart === "head",
       ).length,
-      0
+      0,
     );
   });
 });

@@ -1,9 +1,5 @@
 import { getVectorColorRamp } from "@geolibre/core";
-import type {
-  CesiumWidget,
-  PointPrimitive,
-  PointPrimitiveCollection,
-} from "@cesium/engine";
+import type { CesiumWidget, PointPrimitive, PointPrimitiveCollection } from "@cesium/engine";
 import {
   POINT_CLOUD_PIXEL_SIZE,
   classificationColor,
@@ -146,8 +142,7 @@ function children(key: string): string[] {
   const out: string[] = [];
   for (let dx = 0; dx < 2; dx++)
     for (let dy = 0; dy < 2; dy++)
-      for (let dz = 0; dz < 2; dz++)
-        out.push(`${d + 1}-${2 * x + dx}-${2 * y + dy}-${2 * z + dz}`);
+      for (let dz = 0; dz < 2; dz++) out.push(`${d + 1}-${2 * x + dx}-${2 * y + dy}-${2 * z + dz}`);
   return out;
 }
 
@@ -186,7 +181,7 @@ export function selectOctreeNodes(
   source: Pick<OctreeSource, "cube" | "span" | "counts">,
   view: StreamView,
   budget = STREAM_VIEW_BUDGET,
-  maxShown = STREAM_MAX_SHOWN_POINTS
+  maxShown = STREAM_MAX_SHOWN_POINTS,
 ): OctreeSelection {
   const keys: string[] = [];
   const pendingSubtrees: string[] = [];
@@ -204,13 +199,10 @@ export function selectOctreeNodes(
   // tilted view spends the budget on the ground near the camera before the
   // horizon. A node is only queued once its parent has been visited, so
   // parents still precede their children in the result.
-  const queue: { key: string; error: number }[] = [
-    { key: ROOT, error: Number.POSITIVE_INFINITY },
-  ];
+  const queue: { key: string; error: number }[] = [{ key: ROOT, error: Number.POSITIVE_INFINITY }];
   while (queue.length) {
     let best = 0;
-    for (let i = 1; i < queue.length; i++)
-      if (queue[i].error > queue[best].error) best = i;
+    for (let i = 1; i < queue.length; i++) if (queue[i].error > queue[best].error) best = i;
     const { key } = queue.splice(best, 1)[0];
     const count = source.counts.get(key);
     if (count === undefined) continue;
@@ -226,8 +218,7 @@ export function selectOctreeNodes(
     }
     if (count > 0) {
       const estimate = count * share;
-      if (!isRoot && (inView + estimate > budget || shown + count > maxShown))
-        continue;
+      if (!isRoot && (inView + estimate > budget || shown + count > maxShown)) continue;
       keys.push(key);
       inView += estimate;
       shown += count;
@@ -306,7 +297,7 @@ export class PointCloudStreamer {
     private readonly Cesium: CesiumNs,
     private readonly viewer: CesiumWidget,
     private readonly source: OctreeSource,
-    private readonly options: PointCloudStreamerOptions
+    private readonly options: PointCloudStreamerOptions,
   ) {
     this.collection = new Cesium.PointPrimitiveCollection();
   }
@@ -386,10 +377,7 @@ export class PointCloudStreamer {
   }
 
   /** Switch between default (RGB / elevation) and classification colouring. */
-  setColorScheme(
-    scheme: PointCloudColorScheme,
-    customStyles?: PointCloudClassStyleMap
-  ): void {
+  setColorScheme(scheme: PointCloudColorScheme, customStyles?: PointCloudClassStyleMap): void {
     this.colorScheme = scheme;
     if (customStyles !== undefined) this.customStyles = customStyles;
     this.recolorShown();
@@ -465,12 +453,8 @@ export class PointCloudStreamer {
         positions[idx * 3] = lng - originLng;
         positions[idx * 3 + 1] = lat - originLat;
         positions[idx * 3 + 2] = z;
-        classifications[idx] = node.classifications
-          ? node.classifications[i]
-          : 1;
-        const pos = primitives[i]?.position as
-          | { x?: number; y?: number; z?: number }
-          | undefined;
+        classifications[idx] = node.classifications ? node.classifications[i] : 1;
+        const pos = primitives[i]?.position as { x?: number; y?: number; z?: number } | undefined;
         if (
           pos &&
           typeof pos.x === "number" &&
@@ -504,7 +488,7 @@ export class PointCloudStreamer {
     const snapshot: PointCloudAnnotationSnapshot = {
       id: meta?.id ?? this.options.id ?? "",
       name: meta?.name ?? this.options.name ?? "",
-      ...(meta?.source ?? this.options.source
+      ...((meta?.source ?? this.options.source)
         ? { source: meta?.source ?? this.options.source }
         : {}),
       pointCount: total,
@@ -515,9 +499,7 @@ export class PointCloudStreamer {
       nodeRanges,
       zMin,
       zMax,
-      ...(this.wkt ?? meta?.fallbackWkt
-        ? { wkt: this.wkt ?? meta?.fallbackWkt }
-        : {}),
+      ...((this.wkt ?? meta?.fallbackWkt) ? { wkt: this.wkt ?? meta?.fallbackWkt } : {}),
       ecefPositions,
       applyClassifications: (customStyles?: PointCloudClassStyleMap) => {
         this.syncSnapshotToCache();
@@ -537,15 +519,11 @@ export class PointCloudStreamer {
       if (!node.classifications || node.classifications.length < node.count) {
         node.classifications = new Uint8Array(node.count).fill(1);
       }
-      const len = Math.min(
-        range.count,
-        node.count,
-        snapshot.classifications.length - range.offset
-      );
+      const len = Math.min(range.count, node.count, snapshot.classifications.length - range.offset);
       if (len > 0) {
         node.classifications.set(
           snapshot.classifications.subarray(range.offset, range.offset + len),
-          0
+          0,
         );
       }
     }
@@ -570,9 +548,7 @@ export class PointCloudStreamer {
         // A failed subtree read would otherwise leave the view stuck at a
         // coarse level with nothing said; destroy()'s abort is not a failure.
         if (this.destroyed) return;
-        this.options.onError?.(
-          error instanceof Error ? error.message : String(error)
-        );
+        this.options.onError?.(error instanceof Error ? error.message : String(error));
       });
     }, REFRESH_DELAY_MS);
   }
@@ -585,28 +561,17 @@ export class PointCloudStreamer {
     const camera = viewer.camera;
     const canvasHeight = viewer.scene.canvas.clientHeight || 1;
     const rect = camera.computeViewRectangle?.(viewer.scene.globe?.ellipsoid);
-    const height =
-      camera.positionCartographic?.height ?? Number.POSITIVE_INFINITY;
-    const fovy =
-      (camera.frustum as { fovy?: number } | undefined)?.fovy ?? Math.PI / 3;
+    const height = camera.positionCartographic?.height ?? Number.POSITIVE_INFINITY;
+    const fovy = (camera.frustum as { fovy?: number } | undefined)?.fovy ?? Math.PI / 3;
     // Looking obliquely, the ground at the centre of view is further than the
     // camera's height; a floor on the sine keeps a horizon view finite.
-    const sinPitch = Math.max(
-      Math.abs(Math.sin(camera.pitch ?? -Math.PI / 2)),
-      0.3
-    );
-    const metresPerPixel =
-      (((2 * height) / sinPitch) * Math.tan(fovy / 2)) / canvasHeight;
+    const sinPitch = Math.max(Math.abs(Math.sin(camera.pitch ?? -Math.PI / 2)), 0.3);
+    const metresPerPixel = (((2 * height) / sinPitch) * Math.tan(fovy / 2)) / canvasHeight;
     if (!rect || !inverse || !Number.isFinite(metresPerPixel)) {
       return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
     }
     const toDeg = Cesium.Math.toDegrees;
-    const [west, south, east, north] = [
-      rect.west,
-      rect.south,
-      rect.east,
-      rect.north,
-    ].map(toDeg);
+    const [west, south, east, north] = [rect.west, rect.south, rect.east, rect.north].map(toDeg);
     // A view across the antimeridian or the whole globe has no useful box.
     if (east <= west || east - west > 90)
       return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
@@ -617,10 +582,7 @@ export class PointCloudStreamer {
     // Projections bend straight lines, so sample a grid, not just the corners.
     for (let i = 0; i <= 4; i++) {
       for (let j = 0; j <= 4; j++) {
-        const [x, y] = inverse(
-          west + ((east - west) * i) / 4,
-          south + ((north - south) * j) / 4
-        );
+        const [x, y] = inverse(west + ((east - west) * i) / 4, south + ((north - south) * j) / 4);
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
         minX = Math.min(minX, x);
         minY = Math.min(minY, y);
@@ -628,15 +590,10 @@ export class PointCloudStreamer {
         maxY = Math.max(maxY, y);
       }
     }
-    if (!Number.isFinite(minX))
-      return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
+    if (!Number.isFinite(minX)) return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
     const position = camera.positionCartographic;
-    if (!position)
-      return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
-    const [cx, cy] = inverse(
-      toDeg(position.longitude),
-      toDeg(position.latitude)
-    );
+    if (!position) return { box: null, unitsPerPixel: Number.POSITIVE_INFINITY };
+    const [cx, cy] = inverse(toDeg(position.longitude), toDeg(position.latitude));
     const pixelAngle = (2 * Math.tan(fovy / 2)) / canvasHeight;
     return {
       box: [minX, minY, maxX, maxY],
@@ -664,15 +621,9 @@ export class PointCloudStreamer {
       const view = this.view();
       let selection = selectOctreeNodes(this.source, view);
       // Read the subtree files the walk reached, then walk again with their counts.
-      for (
-        let round = 0;
-        round < MAX_SUBTREE_ROUNDS && selection.pendingSubtrees.length;
-        round++
-      ) {
+      for (let round = 0; round < MAX_SUBTREE_ROUNDS && selection.pendingSubtrees.length; round++) {
         await Promise.all(
-          selection.pendingSubtrees.map((key) =>
-            this.source.loadSubtree(key, signal)
-          )
+          selection.pendingSubtrees.map((key) => this.source.loadSubtree(key, signal)),
         );
         if (this.stale(generation) || this.paused) return this.trim();
         selection = selectOctreeNodes(this.source, view);
@@ -688,12 +639,10 @@ export class PointCloudStreamer {
           batch.map((key) =>
             this.node(key).catch((error) => {
               if (!this.destroyed)
-                this.options.onError?.(
-                  error instanceof Error ? error.message : String(error)
-                );
+                this.options.onError?.(error instanceof Error ? error.message : String(error));
               return null;
-            })
-          )
+            }),
+          ),
         );
         if (this.stale(generation) || this.paused) return this.trim();
         for (let i = 0; i < batch.length; i++) {
@@ -712,8 +661,7 @@ export class PointCloudStreamer {
       }
       if (this.paused) return;
       // Only now drop what the new view no longer needs, so a move never flashes empty.
-      for (const key of [...this.shown.keys()])
-        if (!wanted.has(key)) this.hide(key);
+      for (const key of [...this.shown.keys()]) if (!wanted.has(key)) this.hide(key);
       this.viewer.scene?.requestRender?.();
     } finally {
       this.activeRefreshes--;
@@ -730,12 +678,7 @@ export class PointCloudStreamer {
   private trim(): void {
     // After destroy() the entry may already have removed the collection;
     // while paused, keep shown nodes stable so annotation indices never shift.
-    if (
-      this.destroyed ||
-      this.paused ||
-      this.collection.length <= STREAM_MAX_SHOWN_POINTS
-    )
-      return;
+    if (this.destroyed || this.paused || this.collection.length <= STREAM_MAX_SHOWN_POINTS) return;
     for (const key of [...this.shown.keys()]) {
       if (this.collection.length <= STREAM_MAX_SHOWN_POINTS) break;
       if (!this.latest.has(key)) this.hide(key);
@@ -820,13 +763,13 @@ export class PointCloudStreamer {
           position: Cesium.Cartesian3.fromDegrees(
             node.positions[i * 3],
             node.positions[i * 3 + 1],
-            node.positions[i * 3 + 2] + lift
+            node.positions[i * 3 + 2] + lift,
           ),
           pixelSize: POINT_CLOUD_PIXEL_SIZE,
           color: new Cesium.Color(r / 255, g / 255, b / 255, alpha),
           show: visible,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
-        })
+        }),
       );
     }
     this.shown.set(key, points);
@@ -855,9 +798,7 @@ export class PointCloudStreamer {
           [r, g, b] = pointCloudColor(ramp, i, this.ramp);
         }
         if (point.show !== visible) point.show = visible;
-        const alpha =
-          point.color?.alpha ??
-          Math.min(1, Math.max(0, this.options.opacity()));
+        const alpha = point.color?.alpha ?? Math.min(1, Math.max(0, this.options.opacity()));
         point.color = new Cesium.Color(r / 255, g / 255, b / 255, alpha);
       });
     }

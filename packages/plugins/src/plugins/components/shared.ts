@@ -1,10 +1,7 @@
 // Helpers shared by several of the Components plugin's sub-controls.
 // Split out of maplibre-components.ts (opengeos/GeoLibre#2633).
 
-import type {
-  CogLayerControlOptions,
-  PrintTheme,
-} from "maplibre-gl-components";
+import type { CogLayerControlOptions, PrintTheme } from "maplibre-gl-components";
 
 const GUI_PANEL_VIEWPORT_MARGIN = 16;
 const MAP_CONTAINER_SELECTOR = ".maplibregl-map, .cesium-widget";
@@ -34,16 +31,12 @@ export function constrainGuiPanelToViewport(panelSelector: string): void {
     const viewportBottom = mapRect ? mapRect.bottom : window.innerHeight;
     const viewportRight = mapRect ? mapRect.right : window.innerWidth;
 
-    const availableHeight = Math.floor(
-      viewportBottom - rect.top - GUI_PANEL_VIEWPORT_MARGIN
-    );
+    const availableHeight = Math.floor(viewportBottom - rect.top - GUI_PANEL_VIEWPORT_MARGIN);
     if (availableHeight > 160 && rect.bottom > viewportBottom) {
       panel.style.maxHeight = `${availableHeight}px`;
     }
 
-    const availableWidth = Math.floor(
-      viewportRight - rect.left - GUI_PANEL_VIEWPORT_MARGIN
-    );
+    const availableWidth = Math.floor(viewportRight - rect.left - GUI_PANEL_VIEWPORT_MARGIN);
     if (availableWidth > 220 && rect.right > viewportRight) {
       panel.style.maxWidth = `${availableWidth}px`;
     }
@@ -66,9 +59,7 @@ export function constrainGuiPanelToViewport(panelSelector: string): void {
     const panel = document.querySelector<HTMLElement>(panelSelector);
     if (!panel) return;
     const rect = panel.getBoundingClientRect();
-    const mapRect = panel
-      .closest<HTMLElement>(MAP_CONTAINER_SELECTOR)
-      ?.getBoundingClientRect();
+    const mapRect = panel.closest<HTMLElement>(MAP_CONTAINER_SELECTOR)?.getBoundingClientRect();
     // apply() constrains width as well as height, so the settle key tracks both
     // axes: the panel's top-left corner and the map's bottom-right edge. A shift
     // on either axis re-caps.

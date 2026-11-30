@@ -58,12 +58,9 @@ type EarthEngineApi = {
       onFailure: (error: unknown) => void,
       extraScopes?: unknown,
       onImmediateFailed?: () => void,
-      suppressDefaultScopes?: boolean
+      suppressDefaultScopes?: boolean,
     ) => void;
-    authenticateViaPopup?: (
-      onSuccess: () => void,
-      onFailure: (error: unknown) => void
-    ) => void;
+    authenticateViaPopup?: (onSuccess: () => void, onFailure: (error: unknown) => void) => void;
     getAuthToken?: () => string;
   };
 };
@@ -109,9 +106,7 @@ export function clearEarthEngineFunctionInfo(): void {
   }
 }
 
-export function installEarthEngineFunctionInfoFallback(
-  functionInfo?: unknown
-): void {
+export function installEarthEngineFunctionInfoFallback(functionInfo?: unknown): void {
   const scope = globalThis as EarthEngineExportedFunctionInfoGlobal;
   const descriptor = Object.getOwnPropertyDescriptor(scope, "EXPORTED_FN_INFO");
   if (descriptor?.configurable === false) return;
@@ -153,8 +148,7 @@ export function oauthClientIdValue(envValue: unknown): string {
 }
 
 export function projectValue(envValue: unknown, storagePrefix: string): string {
-  const search =
-    typeof window !== "undefined" ? window.location?.search ?? "" : "";
+  const search = typeof window !== "undefined" ? (window.location?.search ?? "") : "";
   const params = new URLSearchParams(search);
   const readStorage = (storage: Storage | undefined, key: string): string => {
     try {
@@ -168,11 +162,11 @@ export function projectValue(envValue: unknown, storagePrefix: string): string {
     envString(envValue) ||
     readStorage(
       typeof sessionStorage !== "undefined" ? sessionStorage : undefined,
-      `${storagePrefix}.earthEngine.projectId`
+      `${storagePrefix}.earthEngine.projectId`,
     ) ||
     readStorage(
       typeof localStorage !== "undefined" ? localStorage : undefined,
-      `${storagePrefix}.ee_project_id`
+      `${storagePrefix}.ee_project_id`,
     ) ||
     ""
   );
@@ -201,16 +195,13 @@ export async function ensureEarthEngineAuthLibraryLoaded(): Promise<void> {
 }
 
 export async function authenticateEarthEngine(
-  oauthClientId: string
+  oauthClientId: string,
 ): Promise<TauriEarthEngineOAuthToken | null> {
   // Defence in depth: the UI is hidden in these builds, but a restored panel
   // state or an external plugin could still reach here, and the Rust command is
   // a stub that binds nothing.
   if (!isEarthEngineAvailable()) {
-    throw new LocalizedError(
-      `${AUTH_ERROR_KEY}.unavailable`,
-      EARTH_ENGINE_UNAVAILABLE_MESSAGE
-    );
+    throw new LocalizedError(`${AUTH_ERROR_KEY}.unavailable`, EARTH_ENGINE_UNAVAILABLE_MESSAGE);
   }
 
   if (shouldUseTauriEarthEngineOAuth()) {
@@ -222,15 +213,13 @@ export async function authenticateEarthEngine(
 }
 
 function normalizeEarthEngineAccessToken(
-  token: TauriEarthEngineOAuthToken
-): Required<
-  Pick<TauriEarthEngineOAuthToken, "accessToken" | "tokenType" | "expiresIn">
-> {
+  token: TauriEarthEngineOAuthToken,
+): Required<Pick<TauriEarthEngineOAuthToken, "accessToken" | "tokenType" | "expiresIn">> {
   if (token.error) throw new Error(token.error);
   if (!token.accessToken) {
     throw new LocalizedError(
       `${AUTH_ERROR_KEY}.noAccessToken`,
-      "Earth Engine sign-in did not return an access token."
+      "Earth Engine sign-in did not return an access token.",
     );
   }
 
@@ -275,12 +264,8 @@ declare const __GEOLIBRE_MAS_BUILD__: boolean;
  * "Macintosh" UA, disambiguated from a real Mac by multi-touch — the same rule
  * as the app's `isMobile`.
  */
-function isAppleAppStoreRuntime(
-  userAgent?: string,
-  maxTouchPoints?: number
-): boolean {
-  if (typeof __GEOLIBRE_MAS_BUILD__ !== "undefined" && __GEOLIBRE_MAS_BUILD__)
-    return true;
+function isAppleAppStoreRuntime(userAgent?: string, maxTouchPoints?: number): boolean {
+  if (typeof __GEOLIBRE_MAS_BUILD__ !== "undefined" && __GEOLIBRE_MAS_BUILD__) return true;
   if (typeof navigator === "undefined") return false;
   const ua = userAgent ?? navigator.userAgent;
   const touch = maxTouchPoints ?? navigator.maxTouchPoints;
@@ -305,7 +290,7 @@ function isAppleAppStoreRuntime(
  */
 export function isEarthEngineAvailable(
   appleAppStore: boolean = isAppleAppStoreRuntime(),
-  packagedApp: boolean = isTauriProductionOrigin()
+  packagedApp: boolean = isTauriProductionOrigin(),
 ): boolean {
   return !(packagedApp && appleAppStore);
 }
@@ -314,21 +299,18 @@ export function isEarthEngineAvailable(
 export const EARTH_ENGINE_UNAVAILABLE_MESSAGE =
   "Earth Engine sign-in is not available in the App Store build of GeoLibre.";
 
-async function authenticateEarthEngineViaBrowser(
-  oauthClientId: string
-): Promise<void> {
+async function authenticateEarthEngineViaBrowser(oauthClientId: string): Promise<void> {
   const earthEngine = await loadEarthEngine();
   return new Promise((resolve, reject) => {
     const onSuccess = () => resolve();
-    const onFailure = (error: unknown) =>
-      reject(new Error(errorMessage(error)));
+    const onFailure = (error: unknown) => reject(new Error(errorMessage(error)));
     const onImmediateFailed = () => {
       if (!earthEngine.data?.authenticateViaPopup) {
         reject(
           new LocalizedError(
             `${AUTH_ERROR_KEY}.popupUnavailable`,
-            "Earth Engine popup authentication is unavailable."
-          )
+            "Earth Engine popup authentication is unavailable.",
+          ),
         );
         return;
       }
@@ -343,8 +325,8 @@ async function authenticateEarthEngineViaBrowser(
       reject(
         new LocalizedError(
           `${AUTH_ERROR_KEY}.oauthUnavailable`,
-          "Earth Engine OAuth authentication is unavailable."
-        )
+          "Earth Engine OAuth authentication is unavailable.",
+        ),
       );
       return;
     }
@@ -357,20 +339,17 @@ async function authenticateEarthEngineViaBrowser(
       onFailure,
       EARTH_ENGINE_OAUTH_SCOPES,
       onImmediateFailed,
-      true
+      true,
     );
   });
 }
 
 async function authenticateEarthEngineViaTauri(
-  oauthClientId: string
+  oauthClientId: string,
 ): Promise<TauriEarthEngineOAuthToken> {
-  const session = await invoke<TauriEarthEngineOAuthStart>(
-    "start_earth_engine_oauth",
-    {
-      clientId: oauthClientId,
-    }
-  );
+  const session = await invoke<TauriEarthEngineOAuthStart>("start_earth_engine_oauth", {
+    clientId: oauthClientId,
+  });
 
   // Open the loopback OAuth helper page (served by the Rust
   // `start_earth_engine_oauth` command on 127.0.0.1) in the SYSTEM BROWSER, not
@@ -393,26 +372,18 @@ async function loadEarthEngine(): Promise<EarthEngineApi> {
   return (module.default ?? module) as EarthEngineApi;
 }
 
-async function waitForTauriEarthEngineToken(
-  state: string
-): Promise<TauriEarthEngineOAuthToken> {
+async function waitForTauriEarthEngineToken(state: string): Promise<TauriEarthEngineOAuthToken> {
   // The helper page now runs in the system browser, so there is no popup window
   // handle to watch for cancellation; poll the loopback server for the token and
   // fall back to the timeout below if the user abandons the browser sign-in.
   for (let poll = 0; poll < 300; poll += 1) {
-    const token = await invoke<TauriEarthEngineOAuthToken | null>(
-      "poll_earth_engine_oauth",
-      {
-        stateId: state,
-      }
-    );
+    const token = await invoke<TauriEarthEngineOAuthToken | null>("poll_earth_engine_oauth", {
+      stateId: state,
+    });
     if (token) return token;
     await delay(1000);
   }
-  throw new LocalizedError(
-    `${AUTH_ERROR_KEY}.timedOut`,
-    "Earth Engine sign-in timed out."
-  );
+  throw new LocalizedError(`${AUTH_ERROR_KEY}.timedOut`, "Earth Engine sign-in timed out.");
 }
 
 function delay(ms: number): Promise<void> {
@@ -429,10 +400,7 @@ export async function closeTauriOauthPopups(): Promise<void> {
 }
 
 async function closeTauriOauthPopupsOnce(): Promise<void> {
-  await Promise.allSettled([
-    closeTauriOauthPopupsByCommand(),
-    closeTauriOauthPopupsByWindowApi(),
-  ]);
+  await Promise.allSettled([closeTauriOauthPopupsByCommand(), closeTauriOauthPopupsByWindowApi()]);
 }
 
 async function closeTauriOauthPopupsByCommand(): Promise<void> {
@@ -445,7 +413,7 @@ async function closeTauriOauthPopupsByWindowApi(): Promise<void> {
   await Promise.all(
     windows
       .filter((window) => window.label.startsWith("oauthPopup"))
-      .map((window) => window.close())
+      .map((window) => window.close()),
   );
 }
 

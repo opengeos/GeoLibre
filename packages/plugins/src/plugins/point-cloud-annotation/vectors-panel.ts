@@ -12,22 +12,14 @@ import type { GeoLibreAppAPI } from "../../types";
 import { assignableClasses, classDefinition } from "./classes";
 import { localFrame } from "./cuboid";
 import { resolveExportCrs, safeFileStem } from "./las-writer";
-import {
-  getOverlayViewport,
-  getRenderElevationRange,
-  getRenderZOffset,
-} from "./lidar-access";
+import { getOverlayViewport, getRenderElevationRange, getRenderZOffset } from "./lidar-access";
 import { createOffsetProjector, type OffsetProjector } from "./selection";
 import { withSelectChevron } from "../../panel-dom";
 
 /** The kinds of vector annotation. */
 export type VectorKind = "polyline" | "polygon" | "keypoint";
 
-export const VECTOR_KINDS: readonly VectorKind[] = [
-  "polyline",
-  "polygon",
-  "keypoint",
-];
+export const VECTOR_KINDS: readonly VectorKind[] = ["polyline", "polygon", "keypoint"];
 
 /** A vertex: longitude, latitude (degrees) and elevation (metres). */
 export type Vertex = [number, number, number];
@@ -105,10 +97,8 @@ export function loadVectors(state: unknown): void {
     for (const saved of entry.items) {
       const kind = saved?.kind;
       const points = saved?.points;
-      if (!VECTOR_KINDS.includes(kind as VectorKind) || !Array.isArray(points))
-        continue;
-      if (points.length > MAX_VECTOR_VERTICES || !points.every(isVertex))
-        continue;
+      if (!VECTOR_KINDS.includes(kind as VectorKind) || !Array.isArray(points)) continue;
+      if (points.length > MAX_VECTOR_VERTICES || !points.every(isVertex)) continue;
       if (points.length < MIN_VERTICES[kind as VectorKind]) continue;
       const code = Number(saved.classCode);
       // Keep a saved id when it is a positive integer not taken yet.
@@ -121,10 +111,9 @@ export function loadVectors(state: unknown): void {
       objects.push({
         id,
         kind: kind as VectorKind,
-        classCode:
-          Number.isInteger(code) && code >= 0 && code <= 255 ? code : 1,
+        classCode: Number.isInteger(code) && code >= 0 && code <= 255 ? code : 1,
         points: (kind === "keypoint" ? points.slice(0, 1) : points).map(
-          (point) => [point[0], point[1], point[2]] as Vertex
+          (point) => [point[0], point[1], point[2]] as Vertex,
         ),
       });
     }
@@ -163,7 +152,7 @@ export function vectorLength(object: VectorObject): number {
  */
 export function vectorsToGeoJson(
   objects: readonly VectorObject[],
-  className: (code: number) => string
+  className: (code: number) => string,
 ): GeoJSON.FeatureCollection {
   return {
     type: "FeatureCollection",
@@ -174,11 +163,11 @@ export function vectorsToGeoJson(
         kind === "keypoint"
           ? { type: "Point", coordinates: coordinates[0] }
           : kind === "polyline"
-          ? { type: "LineString", coordinates }
-          : {
-              type: "Polygon",
-              coordinates: [[...coordinates, coordinates[0]]],
-            };
+            ? { type: "LineString", coordinates }
+            : {
+                type: "Polygon",
+                coordinates: [[...coordinates, coordinates[0]]],
+              };
       return {
         type: "Feature",
         id,
@@ -204,10 +193,7 @@ export function vectorsToGeoJson(
  * @param wkt - The source CRS WKT (WGS 84 when missing).
  * @returns The label as a JSON-serialisable object.
  */
-export function vectorsToSegments(
-  objects: readonly VectorObject[],
-  wkt: string | undefined
-) {
+export function vectorsToSegments(objects: readonly VectorObject[], wkt: string | undefined) {
   const crs = resolveExportCrs(wkt);
   return {
     format_version: "0.2",
@@ -251,7 +237,7 @@ export function snapToPoint(
     zOffset: number;
     skip?: (index: number) => boolean;
     radius?: number;
-  }
+  },
 ): Vertex | null {
   const radius = options.radius ?? SNAP_PIXELS;
   const out = new Float64Array(2);
@@ -262,8 +248,7 @@ export function snapToPoint(
   const count = Math.min(data.pointCount, Math.floor(p.length / 3));
   for (let i = 0; i < count; i++) {
     if (options.skip?.(i)) continue;
-    if (!project(p[i * 3], p[i * 3 + 1], p[i * 3 + 2] + options.zOffset, out))
-      continue;
+    if (!project(p[i * 3], p[i * 3 + 1], p[i * 3 + 2] + options.zOffset, out)) continue;
     const d = (out[0] - x) ** 2 + (out[1] - y) ** 2;
     if (d < best) {
       best = d;
@@ -278,11 +263,7 @@ export function snapToPoint(
 /** What the vector section needs from the annotator panel. */
 export interface VectorHost {
   app: GeoLibreAppAPI;
-  tr: (
-    key: string,
-    fallback: string,
-    params?: Record<string, string | number>
-  ) => string;
+  tr: (key: string, fallback: string, params?: Record<string, string | number>) => string;
   control: () => LidarControl | null;
   session: () => {
     cloudId: string;
@@ -306,9 +287,7 @@ export interface VectorHost {
   /** Flags the project as changed, so closing it asks to save. */
   changed: () => void;
   /** Optional screen-space projector override (used by the Cesium globe backend). */
-  createProjector?: (
-    origin: readonly [number, number, number]
-  ) => OffsetProjector | null;
+  createProjector?: (origin: readonly [number, number, number]) => OffsetProjector | null;
   /** Optional vertical display offset override in metres (used by the Cesium globe backend). */
   zOffset?: () => number;
   /** Optional elevation clip range override (used by the Cesium globe backend). */
@@ -317,7 +296,7 @@ export interface VectorHost {
   renderVectors?: (
     objects: readonly VectorObject[],
     draft: { kind: VectorKind; points: Vertex[] } | null,
-    zOffset: number
+    zOffset: number,
   ) => void;
   /** Optional cleanup for {@link renderVectors}. */
   clearVectors?: () => void;
@@ -346,10 +325,7 @@ export class VectorSection {
    */
   constructor(
     private readonly host: VectorHost,
-    private readonly makeButton: (
-      text: string,
-      primary?: boolean
-    ) => HTMLButtonElement
+    private readonly makeButton: (text: string, primary?: boolean) => HTMLButtonElement,
   ) {
     this.root = document.createElement("div");
     this.root.style.cssText = "display:flex;flex-direction:column;gap:6px;";
@@ -365,26 +341,20 @@ export class VectorSection {
       kinds.append(node);
     }
     this.hint = document.createElement("div");
-    this.hint.style.cssText =
-      "line-height:1.4;color:hsl(var(--muted-foreground));";
+    this.hint.style.cssText = "line-height:1.4;color:hsl(var(--muted-foreground));";
     this.list = document.createElement("div");
     this.list.dataset.testid = "pc-annotation-vectors";
     this.list.style.cssText = "display:flex;flex-direction:column;gap:4px;";
     this.exportGeoJson = makeButton("");
     this.exportGeoJson.dataset.testid = "pc-annotation-export-vectors-geojson";
     this.exportSegments = makeButton("");
-    this.exportSegments.dataset.testid =
-      "pc-annotation-export-vectors-segments";
+    this.exportSegments.dataset.testid = "pc-annotation-export-vectors-segments";
     const exportRow = document.createElement("div");
     exportRow.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
     exportRow.append(this.exportGeoJson, this.exportSegments);
     this.root.append(this.heading, kinds, this.hint, this.list, exportRow);
-    this.exportGeoJson.addEventListener("click", () =>
-      this.exportAs("geojson")
-    );
-    this.exportSegments.addEventListener("click", () =>
-      this.exportAs("segments")
-    );
+    this.exportGeoJson.addEventListener("click", () => this.exportAs("geojson"));
+    this.exportSegments.addEventListener("click", () => this.exportAs("segments"));
     this.renderLabels();
   }
 
@@ -411,16 +381,9 @@ export class VectorSection {
   renderLabels(): void {
     const tr = this.host.tr;
     this.heading.textContent = tr("vectors", "3D vectors");
-    for (const [kind, node] of this.kindButtons)
-      node.textContent = this.kindLabel(kind);
-    this.exportGeoJson.textContent = tr(
-      "exportVectorsGeoJson",
-      "Vectors as GeoJSON"
-    );
-    this.exportSegments.textContent = tr(
-      "exportVectorsSegments",
-      "Vectors as Segments.ai JSON"
-    );
+    for (const [kind, node] of this.kindButtons) node.textContent = this.kindLabel(kind);
+    this.exportGeoJson.textContent = tr("exportVectorsGeoJson", "Vectors as GeoJSON");
+    this.exportSegments.textContent = tr("exportVectorsSegments", "Vectors as Segments.ai JSON");
     // Text only: this also runs from the constructor, before the host's map
     // hooks are ready.
     this.renderButtons();
@@ -444,13 +407,9 @@ export class VectorSection {
     if (this.draft && this.draft.length > 0) {
       // Switching kinds drops the vector being drawn; say so, as Esc would.
       this.host.setStatus(
-        this.host.tr(
-          "vectorDiscarded",
-          "Discarded the unfinished vector ({{count}} vertices).",
-          {
-            count: this.draft.length,
-          }
-        )
+        this.host.tr("vectorDiscarded", "Discarded the unfinished vector ({{count}} vertices).", {
+          count: this.draft.length,
+        }),
       );
     }
     this.cancel();
@@ -470,14 +429,14 @@ export class VectorSection {
     this.hint.textContent = !this.active
       ? tr(
           "vectorHint",
-          "Pick a kind, then click points on the cloud; each vertex snaps to the nearest point."
+          "Pick a kind, then click points on the cloud; each vertex snaps to the nearest point.",
         )
       : this.kind === "keypoint"
-      ? tr("keypointHint", "Click a point to place a keypoint.")
-      : tr(
-          "vectorDrawHint",
-          "Click points to add vertices; double-click or press Enter to finish, Backspace removes the last vertex, Esc cancels."
-        );
+        ? tr("keypointHint", "Click a point to place a keypoint.")
+        : tr(
+            "vectorDrawHint",
+            "Click points to add vertices; double-click or press Enter to finish, Backspace removes the last vertex, Esc cancels.",
+          );
   }
 
   /**
@@ -490,9 +449,7 @@ export class VectorSection {
   handleClick(x: number, y: number): void {
     const vertex = this.pick(x, y);
     if (!vertex) {
-      this.host.setStatus(
-        this.host.tr("vectorNoPoint", "No point under the cursor to snap to.")
-      );
+      this.host.setStatus(this.host.tr("vectorNoPoint", "No point under the cursor to snap to."));
       return;
     }
     if (this.kind === "keypoint") {
@@ -570,8 +527,7 @@ export class VectorSection {
       // Only points the renderer draws can be snapped to.
       skip: (i) =>
         (classes !== undefined && protectedClasses.has(classes[i])) ||
-        (range !== null &&
-          (p[i * 3 + 2] < range[0] || p[i * 3 + 2] > range[1])),
+        (range !== null && (p[i * 3 + 2] < range[0] || p[i * 3 + 2] > range[1])),
     });
   }
 
@@ -603,15 +559,11 @@ export class VectorSection {
     this.host.changed();
     this.render();
     this.host.setStatus(
-      this.host.tr(
-        "vectorAdded",
-        "Added vector {{id}}: {{kind}}, {{count}} vertices.",
-        {
-          kind: this.kindLabel(object.kind),
-          id: object.id,
-          count: points.length,
-        }
-      )
+      this.host.tr("vectorAdded", "Added vector {{id}}: {{kind}}, {{count}} vertices.", {
+        kind: this.kindLabel(object.kind),
+        id: object.id,
+        count: points.length,
+      }),
     );
   }
 
@@ -653,8 +605,7 @@ export class VectorSection {
     for (const object of objects) {
       const row = document.createElement("div");
       row.dataset.vector = String(object.id);
-      row.style.cssText =
-        "display:flex;gap:4px;align-items:center;flex-wrap:wrap;";
+      row.style.cssText = "display:flex;gap:4px;align-items:center;flex-wrap:wrap;";
       const [r, g, b] = classDefinition(object.classCode).color;
       const swatch = document.createElement("span");
       swatch.style.cssText = `width:10px;height:10px;border-radius:2px;background:rgb(${r},${g},${b});flex:none;`;
@@ -662,26 +613,17 @@ export class VectorSection {
       label.style.cssText = "flex:1;min-width:0;";
       label.textContent =
         object.kind === "keypoint"
-          ? `#${object.id} · ${this.kindLabel(
-              object.kind
-            )} · ${object.points[0][2].toFixed(2)} m`
+          ? `#${object.id} · ${this.kindLabel(object.kind)} · ${object.points[0][2].toFixed(2)} m`
           : `#${object.id} · ${this.kindLabel(object.kind)} · ${
               object.points.length
             } · ${vectorLength(object).toFixed(1)} m`;
       const classSelect = withSelectChevron(document.createElement("select"));
       classSelect.style.cssText =
         "padding:2px;border:1px solid hsl(var(--border));border-radius:4px;background:hsl(var(--background));min-width:0;max-width:9em;";
-      classSelect.style.setProperty(
-        "color",
-        "hsl(var(--foreground))",
-        "important"
-      );
+      classSelect.style.setProperty("color", "hsl(var(--foreground))", "important");
       for (const entry of assignableClasses()) {
         classSelect.append(
-          new Option(
-            `${entry.code} · ${this.host.className(entry.code)}`,
-            String(entry.code)
-          )
+          new Option(`${entry.code} · ${this.host.className(entry.code)}`, String(entry.code)),
         );
       }
       classSelect.value = String(object.classCode);
@@ -708,7 +650,7 @@ export class VectorSection {
       this.host.renderVectors(
         objects,
         this.draft ? { kind: this.kind, points: this.draft } : null,
-        this.host.zOffset?.() ?? 0
+        this.host.zOffset?.() ?? 0,
       );
       return;
     }
@@ -718,11 +660,9 @@ export class VectorSection {
     const zOffset = getRenderZOffset(ctl);
     const lift = ([lng, lat, z]: Vertex): Vertex => [lng, lat, z + zOffset];
     const segments: { source: Vertex; target: Vertex; color: number[] }[] = [];
-    const vertices: { position: Vertex; color: number[]; radius: number }[] =
-      [];
+    const vertices: { position: Vertex; color: number[]; radius: number }[] = [];
     const addPath = (points: Vertex[], closed: boolean, color: number[]) => {
-      const ring =
-        closed && points.length >= 3 ? [...points, points[0]] : points;
+      const ring = closed && points.length >= 3 ? [...points, points[0]] : points;
       for (let i = 1; i < ring.length; i++) {
         segments.push({
           source: lift(ring[i - 1]),
@@ -733,8 +673,7 @@ export class VectorSection {
     };
     for (const object of objects) {
       const color = [...classDefinition(object.classCode).color, 255];
-      if (object.kind !== "keypoint")
-        addPath(object.points, object.kind === "polygon", color);
+      if (object.kind !== "keypoint") addPath(object.points, object.kind === "polygon", color);
       for (const point of object.points) {
         vertices.push({
           position: lift(point),
@@ -757,14 +696,13 @@ export class VectorSection {
           data: segments,
           getSourcePosition: (d: { source: Vertex }) => d.source,
           getTargetPosition: (d: { target: Vertex }) => d.target,
-          getColor: (d: { color: number[] }) =>
-            d.color as [number, number, number, number],
+          getColor: (d: { color: number[] }) => d.color as [number, number, number, number],
           getWidth: 3,
           widthUnits: "pixels",
           // Like the selection highlight: stay visible through the points.
           parameters: { depthTest: false } as Record<string, unknown>,
         }),
-        { overlay: true }
+        { overlay: true },
       );
     }
     if (vertices.length === 0) overlay.removeLayer(POINT_LAYER_ID);
@@ -775,8 +713,7 @@ export class VectorSection {
           id: POINT_LAYER_ID,
           data: vertices,
           getPosition: (d: { position: Vertex }) => d.position,
-          getFillColor: (d: { color: number[] }) =>
-            d.color as [number, number, number, number],
+          getFillColor: (d: { color: number[] }) => d.color as [number, number, number, number],
           getLineColor: [255, 255, 255, 255],
           getRadius: (d: { radius: number }) => d.radius,
           radiusUnits: "pixels",
@@ -784,7 +721,7 @@ export class VectorSection {
           lineWidthMinPixels: 1,
           parameters: { depthTest: false } as Record<string, unknown>,
         }),
-        { overlay: true }
+        { overlay: true },
       );
     }
   }
@@ -797,18 +734,18 @@ export class VectorSection {
     if (format === "geojson") {
       this.host.exportText(
         `${stem}-vectors.geojson`,
-        JSON.stringify(vectorsToGeoJson(objects, this.host.className))
+        JSON.stringify(vectorsToGeoJson(objects, this.host.className)),
       );
     } else {
       this.host.exportText(
         `${stem}-vectors-segments.json`,
-        JSON.stringify(vectorsToSegments(objects, session.wkt))
+        JSON.stringify(vectorsToSegments(objects, session.wkt)),
       );
     }
     this.host.setStatus(
       this.host.tr("exportedVectors", "Exported {{count}} vectors.", {
         count: objects.length,
-      })
+      }),
     );
   }
 }

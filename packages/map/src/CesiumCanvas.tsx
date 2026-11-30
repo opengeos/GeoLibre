@@ -18,10 +18,7 @@ import { consumePendingIdentifyRestore } from "./map-identify-lifecycle";
 import type { MapDiagnosticEvent } from "./map-diagnostic";
 import type { BuiltInMapControl, MapEngine } from "./map-engine";
 import { applySelectionHighlight, selectionFitKey } from "./map-selection";
-import {
-  CesiumControlHost,
-  setPrimaryCesiumControlHost,
-} from "./cesium-control-host";
+import { CesiumControlHost, setPrimaryCesiumControlHost } from "./cesium-control-host";
 import type {
   CesiumWidgetControlHandle,
   CesiumWidgetControls,
@@ -45,8 +42,7 @@ import "./layer-control-overrides.css";
  * an absolute `/cesium` would 404 the Workers/Assets and crash the render loop.
  */
 const APP_BASE_URL =
-  (import.meta as ImportMeta & { env?: { BASE_URL?: string } }).env?.BASE_URL ??
-  "/";
+  (import.meta as ImportMeta & { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/";
 const CESIUM_BASE_URL = `${APP_BASE_URL}cesium`;
 /** id for the one-time <link> to Cesium's widget stylesheet (served from base). */
 const CESIUM_CSS_LINK_ID = "cesium-widgets-css";
@@ -220,9 +216,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   const paneSyncView = useAppStore((s) => s.mapLayout.syncView);
   const globalView = useAppStore((s) => s.mapView);
   const entryView = useAppStore((s) =>
-    viewId === undefined
-      ? undefined
-      : s.secondaryMapViews.find((p) => p.id === viewId)?.view
+    viewId === undefined ? undefined : s.secondaryMapViews.find((p) => p.id === viewId)?.view,
   );
   // The primary globe *is* the shared camera, so it always follows `mapView`;
   // `syncView` only governs whether the secondary panes track it.
@@ -239,7 +233,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   const layerVisibility = useAppStore((s) =>
     viewId === undefined
       ? undefined
-      : s.secondaryMapViews.find((p) => p.id === viewId)?.layerVisibility
+      : s.secondaryMapViews.find((p) => p.id === viewId)?.layerVisibility,
   );
   const paneLayers = useMemo<GeoLibreLayer[]>(() => {
     const withOverrides = !layerVisibility
@@ -263,9 +257,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   const basemapStyleUrl = useAppStore((s) => s.basemapStyleUrl);
   const cesiumBasemap = useAppStore((s) => s.preferences.map.cesiumBasemap);
   const terrainEnabled = useAppStore((s) => s.preferences.map.terrainEnabled);
-  const terrainIonAssetId = useAppStore(
-    (s) => s.preferences.map.terrainIonAssetId
-  );
+  const terrainIonAssetId = useAppStore((s) => s.preferences.map.terrainIonAssetId);
   // Select only the fields the globe applies: setPreferences replaces the whole
   // preferences tree, so the `map` object changes on unrelated saves too.
   const mapProjection = useAppStore((s) => s.preferences.map.projection);
@@ -275,9 +267,9 @@ export const CesiumCanvas = memo(function CesiumCanvas({
     () =>
       basemapToCesiumImagery(
         basemapStyleUrl,
-        availableCesiumBasemap(cesiumBasemap, Boolean(ionToken?.trim()))
+        availableCesiumBasemap(cesiumBasemap, Boolean(ionToken?.trim())),
       ),
-    [basemapStyleUrl, cesiumBasemap, ionToken]
+    [basemapStyleUrl, cesiumBasemap, ionToken],
   );
   // Read from the mount effect's initial draw without making that
   // dependency-free effect re-run, mirroring paneLayersRef above.
@@ -305,7 +297,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
     applyBasemapAppearance(
       baseImageryLayersRef.current,
       basemapVisibleRef.current,
-      basemapOpacityRef.current
+      basemapOpacityRef.current,
     );
     engineInstanceRef.current?.setBasemapVisible(basemapVisibleRef.current);
     engineInstanceRef.current?.setBasemapOpacity(basemapOpacityRef.current);
@@ -321,18 +313,14 @@ export const CesiumCanvas = memo(function CesiumCanvas({
     // (OpenFreeMap liberty and bright share the streets analogue) through
     // separate descriptor objects, and rebuilding an identical provider costs a
     // flash and a round of re-requested tiles for no visible change.
-    if (
-      appliedImageryRef.current &&
-      sameCesiumImagery(appliedImageryRef.current, imagery)
-    )
-      return;
+    if (appliedImageryRef.current && sameCesiumImagery(appliedImageryRef.current, imagery)) return;
     appliedImageryRef.current = imagery;
     baseImageryLayersRef.current = applyBasemapImagery(
       Cesium,
       viewer,
       baseImageryLayersRef.current,
       imagery,
-      ionTokenRef.current?.trim() || undefined
+      ionTokenRef.current?.trim() || undefined,
     );
     // Fresh layers start shown and fully opaque, so carry the store's
     // visibility/opacity straight onto them.
@@ -412,10 +400,8 @@ export const CesiumCanvas = memo(function CesiumCanvas({
 
         // Match the pale globe and dark space used by the MapLibre view while
         // retaining Cesium's native stars and atmospheric glow.
-        viewer.scene.globe.baseColor =
-          Cesium.Color.fromCssColorString("#cae2f8");
-        viewer.scene.backgroundColor =
-          Cesium.Color.fromCssColorString("#0c1b33");
+        viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString("#cae2f8");
+        viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#0c1b33");
 
         // Note for anyone reintroducing `Viewer`: it installs a double-click
         // "track entity" gesture that flies to and camera-locks a picked
@@ -432,8 +418,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
         // for the whole mount, exactly as the hand-rolled versions were.
         const engine = new CesiumEngine(Cesium, viewer, {
           ionToken: token,
-          terrainIonAssetId:
-            useAppStore.getState().preferences.map.terrainIonAssetId,
+          terrainIonAssetId: useAppStore.getState().preferences.map.terrainIonAssetId,
           viewId: viewIdRef.current,
           worldTerrainAvailable: Boolean(token),
           onDiagnostic: (event) => onMapDiagnosticEventRef.current?.(event),
@@ -455,8 +440,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
 
         if (viewId === undefined) {
           const host = new CesiumControlHost(viewer, container, Cesium, {
-            identify: (lngLat, layerId) =>
-              engine.identifyFeatures(lngLat, layerId),
+            identify: (lngLat, layerId) => engine.identifyFeatures(lngLat, layerId),
             fitBounds: (bounds) => engine.fitBounds(bounds),
             setTerrain: (enabled) => {
               engine.setTerrainEnabled(enabled);
@@ -467,9 +451,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
           // Cesium's native toolbar widgets. Imported
           // here rather than at module scope so `@cesium/widgets` stays in the
           // lazily fetched `cesium` chunk instead of joining the 2D boot path.
-          const { createCesiumWidgetControls } = await import(
-            "./cesium-widget-controls"
-          );
+          const { createCesiumWidgetControls } = await import("./cesium-widget-controls");
           if (!cancelled && !viewer.isDestroyed()) {
             // Fullscreen expands the globe's own container, matching what
             // MapLibre's fullscreen control does with the 2D map's — the app
@@ -479,7 +461,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
               viewer,
               container,
               controlLabelsRef.current,
-              Boolean(token)
+              Boolean(token),
             );
             widgetControlsRef.current = controls;
             // Home, the scene-mode picker and fullscreen mount through the
@@ -494,10 +476,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
             // stacking order either way; top-right by default, above
             // MapLibre's navigation control on the 2D map, so the toolbar
             // reads the same whichever renderer is drawing.
-            const builtInIds = new Map<
-              CesiumWidgetControlHandle,
-              BuiltInMapControl
-            >([
+            const builtInIds = new Map<CesiumWidgetControlHandle, BuiltInMapControl>([
               [controls.home, "compass"],
               [controls.sceneMode, "globe"],
               [controls.fullscreen, "fullscreen"],
@@ -525,7 +504,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
         applyView(
           isPrimaryRef.current || state.mapLayout.syncView
             ? state.mapView
-            : pane?.view ?? state.mapView
+            : (pane?.view ?? state.mapView),
         );
 
         // Draw the project basemap, then the store layers above it, before the
@@ -539,7 +518,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
             Cesium,
             viewer,
             engine,
-            () => popupCloseLabelRef.current ?? "Close"
+            () => popupCloseLabelRef.current ?? "Close",
           );
 
         // Publish the engine only for the primary globe — see `engineRef`.
@@ -610,25 +589,20 @@ export const CesiumCanvas = memo(function CesiumCanvas({
     const engine = engineInstanceRef.current;
     if (!ready || !engine) return;
     const enabled = terrainEnabled;
-    if (engine.isTerrainEnabled() !== enabled)
-      engine.setTerrainEnabled(enabled);
+    if (engine.isTerrainEnabled() !== enabled) engine.setTerrainEnabled(enabled);
   }, [ready, terrainEnabled, ionToken]);
 
   // An Ion terrain selection is project state, so changing it while the globe
   // is mounted replaces the provider without rebuilding the widget.
   useEffect(() => {
     if (!ready) return;
-    void engineInstanceRef.current?.setTerrainIonAssetId?.(
-      terrainIonAssetId ?? null
-    );
+    void engineInstanceRef.current?.setTerrainIonAssetId?.(terrainIonAssetId ?? null);
   }, [ready, terrainIonAssetId]);
 
   // Push project map preferences (min/max zoom, projection) onto the engine.
   useEffect(() => {
     if (!ready) return;
-    engineInstanceRef.current?.applyMapPreferences(
-      useAppStore.getState().preferences.map
-    );
+    engineInstanceRef.current?.applyMapPreferences(useAppStore.getState().preferences.map);
   }, [ready, mapProjection, mapMinZoom, mapMaxZoom]);
 
   // Hiding or fading the background is a live appearance change, so it re-styles
@@ -643,8 +617,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   // rebuilding the controls or touching the camera.
   useEffect(() => {
     if (!ready || !controlLabels) return;
-    for (const control of widgetControlsRef.current?.all ?? [])
-      control.setLabels(controlLabels);
+    for (const control of widgetControlsRef.current?.all ?? []) control.setLabels(controlLabels);
   }, [ready, controlLabels]);
 
   // Reconcile the store layers (with this pane's overrides) onto the globe
@@ -674,7 +647,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
       selectedFeatureIds,
       zoomToSelectedFeature,
       previousSelectedFeatureKey.current,
-      restoring
+      restoring,
     );
   }, [
     ready,
@@ -732,10 +705,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
       data-view-id={viewId}
       data-primary={isPrimary ? "true" : undefined}
     >
-      <div
-        ref={containerRef}
-        className="relative h-full w-full overflow-hidden"
-      />
+      <div ref={containerRef} className="relative h-full w-full overflow-hidden" />
       {error ? (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-destructive">
           {error}

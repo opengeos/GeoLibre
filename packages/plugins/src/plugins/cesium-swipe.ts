@@ -20,10 +20,7 @@ const CESIUM_SWIPEABLE_LAYER_TYPES: ReadonlySet<string> = new Set([
   "3d-tiles",
 ]);
 
-const NON_SWIPEABLE_SOURCE_KINDS: ReadonlySet<string> = new Set([
-  "cesium-kml",
-  "czml",
-]);
+const NON_SWIPEABLE_SOURCE_KINDS: ReadonlySet<string> = new Set(["cesium-kml", "czml"]);
 
 const DIVIDER_CLASS = "geolibre-cesium-swipe-divider";
 const HANDLE_CLASS = "geolibre-cesium-swipe-handle";
@@ -38,9 +35,7 @@ const DEFAULT_POSITION = 50;
 export function isCesiumSwipeableLayer(layer: GeoLibreLayer): boolean {
   if (!CESIUM_SWIPEABLE_LAYER_TYPES.has(layer.type)) return false;
   const sourceKind =
-    typeof layer.metadata?.sourceKind === "string"
-      ? layer.metadata.sourceKind
-      : "";
+    typeof layer.metadata?.sourceKind === "string" ? layer.metadata.sourceKind : "";
   if (NON_SWIPEABLE_SOURCE_KINDS.has(sourceKind)) return false;
   return true;
 }
@@ -59,7 +54,7 @@ export function isCesiumImagerySwipeLayer(layer: GeoLibreLayer): boolean {
 export function computeCesiumSplitDirections(
   leftLayers: readonly string[],
   rightLayers: readonly string[],
-  storeLayers: readonly GeoLibreLayer[] = []
+  storeLayers: readonly GeoLibreLayer[] = [],
 ): Map<string, CesiumSplitSide> {
   const leftSet = new Set(leftLayers);
   const rightSet = new Set(rightLayers);
@@ -84,17 +79,15 @@ export function computeCesiumSplitDirections(
  * gets an overlay-vs-basemap swipe. Falls back to the topmost visible 3D Tiles
  * layer when no imagery layer is visible.
  */
-export function pickDefaultCesiumLeftLayers(
-  layers: readonly GeoLibreLayer[]
-): string[] {
+export function pickDefaultCesiumLeftLayers(layers: readonly GeoLibreLayer[]): string[] {
   const visibleImagery = layers.filter(
-    (layer) => layer.visible !== false && isCesiumImagerySwipeLayer(layer)
+    (layer) => layer.visible !== false && isCesiumImagerySwipeLayer(layer),
   );
   if (visibleImagery.length > 0) {
     return [visibleImagery[visibleImagery.length - 1].id];
   }
   const visibleSwipeable = layers.filter(
-    (layer) => layer.visible !== false && isCesiumSwipeableLayer(layer)
+    (layer) => layer.visible !== false && isCesiumSwipeableLayer(layer),
   );
   if (visibleSwipeable.length > 0) {
     return [visibleSwipeable[visibleSwipeable.length - 1].id];
@@ -109,7 +102,7 @@ function clampPosition(position: number): number {
 
 function buildInitialState(
   savedState: SwipeState | null | undefined,
-  layers: readonly GeoLibreLayer[]
+  layers: readonly GeoLibreLayer[],
 ): SwipeState {
   if (savedState) {
     return {
@@ -155,7 +148,7 @@ export class CesiumSwipeController {
   constructor(
     private readonly app: GeoLibreAppAPI,
     private readonly panelId: string,
-    initialState?: SwipeState | null
+    initialState?: SwipeState | null,
   ) {
     this.state = buildInitialState(initialState, useAppStore.getState().layers);
   }
@@ -246,11 +239,7 @@ export class CesiumSwipeController {
   }
 
   /** Toggle whether `layerId` is included on the `"left"` or `"right"` side. */
-  setLayerSideChecked(
-    layerId: string,
-    side: "left" | "right",
-    checked: boolean
-  ): void {
+  setLayerSideChecked(layerId: string, side: "left" | "right", checked: boolean): void {
     const key = side === "left" ? "leftLayers" : "rightLayers";
     const current = this.state[key];
     const exists = current.includes(layerId);
@@ -317,7 +306,7 @@ export class CesiumSwipeController {
     const sides = computeCesiumSplitDirections(
       this.state.leftLayers,
       this.state.rightLayers,
-      useAppStore.getState().layers
+      useAppStore.getState().layers,
     );
     globe.setLayerSplitDirections?.(sides);
     globe.requestRender?.();
@@ -386,10 +375,7 @@ export class CesiumSwipeController {
       event.preventDefault();
       event.stopPropagation();
       this.state.isDragging = true;
-      if (
-        typeof divider.setPointerCapture === "function" &&
-        Number.isFinite(event.pointerId)
-      ) {
+      if (typeof divider.setPointerCapture === "function" && Number.isFinite(event.pointerId)) {
         try {
           divider.setPointerCapture(event.pointerId);
         } catch {
@@ -398,8 +384,7 @@ export class CesiumSwipeController {
       }
       updateFromClientX(event.clientX);
       const view =
-        divider.ownerDocument?.defaultView ??
-        (typeof window !== "undefined" ? window : null);
+        divider.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
       const onMove = (moveEvent: PointerEvent) => {
         if (!this.state.isDragging) return;
         moveEvent.preventDefault();
@@ -508,8 +493,7 @@ export class CesiumSwipeController {
     activeLabel.append(activeCheckbox, activeText);
 
     const rightControls = document.createElement("div");
-    rightControls.style.cssText =
-      "display:inline-flex;align-items:center;gap:8px;";
+    rightControls.style.cssText = "display:inline-flex;align-items:center;gap:8px;";
 
     const posReadout = document.createElement("span");
     posReadout.className = "geolibre-cesium-swipe-position";
@@ -543,10 +527,7 @@ export class CesiumSwipeController {
     root.appendChild(note);
 
     // Swipeable globe layers table (top-to-bottom order).
-    const swipeableLayers = useAppStore
-      .getState()
-      .layers.filter(isCesiumSwipeableLayer)
-      .reverse();
+    const swipeableLayers = useAppStore.getState().layers.filter(isCesiumSwipeableLayer).reverse();
 
     const listSection = document.createElement("div");
     listSection.style.cssText =
@@ -590,12 +571,10 @@ export class CesiumSwipeController {
         nameEl.title = layer.name;
         nameEl.style.cssText =
           "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;";
-        nameEl.textContent =
-          layer.visible === false ? `${layer.name} (hidden)` : layer.name;
+        nameEl.textContent = layer.visible === false ? `${layer.name} (hidden)` : layer.name;
 
         const leftWrap = document.createElement("label");
-        leftWrap.style.cssText =
-          "display:flex;justify-content:center;cursor:pointer;";
+        leftWrap.style.cssText = "display:flex;justify-content:center;cursor:pointer;";
         const leftBox = document.createElement("input");
         leftBox.type = "checkbox";
         leftBox.checked = leftSet.has(layer.id);
@@ -607,8 +586,7 @@ export class CesiumSwipeController {
         leftWrap.appendChild(leftBox);
 
         const rightWrap = document.createElement("label");
-        rightWrap.style.cssText =
-          "display:flex;justify-content:center;cursor:pointer;";
+        rightWrap.style.cssText = "display:flex;justify-content:center;cursor:pointer;";
         const rightBox = document.createElement("input");
         rightBox.type = "checkbox";
         rightBox.checked = rightSet.has(layer.id);
@@ -647,7 +625,7 @@ export function getActiveCesiumSwipeController(): CesiumSwipeController | null {
 export function activateCesiumSwipe(
   app: GeoLibreAppAPI,
   savedState: SwipeState | null | undefined,
-  panelId: string
+  panelId: string,
 ): boolean {
   activeCesiumSwipe?.destroy();
   activeCesiumSwipe = null;

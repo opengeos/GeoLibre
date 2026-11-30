@@ -1,9 +1,6 @@
 import type { CustomDataSource, Entity } from "@cesium/engine";
 import type { CesiumSceneHandle } from "@geolibre/map";
-import type {
-  RouteAnimationSettings,
-  RouteElevationConfig,
-} from "./maplibre-route-animation";
+import type { RouteAnimationSettings, RouteElevationConfig } from "./maplibre-route-animation";
 import {
   type LngLat,
   measureLine,
@@ -26,7 +23,7 @@ export function routeArrowIconUri(color: string): string {
   return svgDataUri(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${ICON_SIZE}" height="${ICON_SIZE}" viewBox="0 0 64 64">` +
       `<path d="M32 6 L54 56 L32 44 L10 56 Z" fill="${color}" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"/>` +
-      `</svg>`
+      `</svg>`,
   );
 }
 
@@ -35,15 +32,12 @@ export function routeDotIconUri(color: string): string {
   return svgDataUri(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${ICON_SIZE}" height="${ICON_SIZE}" viewBox="0 0 64 64">` +
       `<circle cx="32" cy="32" r="22" fill="${color}" stroke="#ffffff" stroke-width="6"/>` +
-      `</svg>`
+      `</svg>`,
   );
 }
 
 function requestFrame(cb: (now: number) => void): number | null {
-  if (
-    typeof window !== "undefined" &&
-    typeof window.requestAnimationFrame === "function"
-  ) {
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
     return window.requestAnimationFrame(cb);
   }
   if (typeof globalThis.requestAnimationFrame === "function") {
@@ -53,10 +47,7 @@ function requestFrame(cb: (now: number) => void): number | null {
 }
 
 function cancelFrame(id: number): void {
-  if (
-    typeof window !== "undefined" &&
-    typeof window.cancelAnimationFrame === "function"
-  ) {
+  if (typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
     window.cancelAnimationFrame(id);
   } else if (typeof globalThis.cancelAnimationFrame === "function") {
     globalThis.cancelAnimationFrame(id);
@@ -103,7 +94,7 @@ export class CesiumRouteAnimationEngine {
     coords: LngLat[],
     elevations: number[],
     elevation: RouteElevationConfig,
-    onAdvance: (delta: number) => void = () => {}
+    onAdvance: (delta: number) => void = () => {},
   ) {
     this.globe = globe;
     this.settings = settings;
@@ -122,14 +113,9 @@ export class CesiumRouteAnimationEngine {
       id: ROUTE_ANIM_TRAIL_ID,
       show: false,
       polyline: {
-        positions: new Cesium.CallbackProperty(
-          () => this.trailPositions,
-          false
-        ),
+        positions: new Cesium.CallbackProperty(() => this.trailPositions, false),
         width: 4,
-        material: this.makeColorMaterial(
-          this.makeTrailColor(settings.color)
-        ) as never,
+        material: this.makeColorMaterial(this.makeTrailColor(settings.color)) as never,
         clampToGround: this.lastClampToGround,
       },
     });
@@ -139,14 +125,9 @@ export class CesiumRouteAnimationEngine {
     this.markerEntity = this.dataSource.entities.add({
       id: ROUTE_ANIM_MARKER_ID,
       show: false,
-      position: new Cesium.CallbackProperty(
-        () => this.markerPosition,
-        false
-      ) as never,
+      position: new Cesium.CallbackProperty(() => this.markerPosition, false) as never,
       billboard: {
-        image: isArrow
-          ? routeArrowIconUri(settings.color)
-          : routeDotIconUri(settings.color),
+        image: isArrow ? routeArrowIconUri(settings.color) : routeDotIconUri(settings.color),
         width: isArrow ? 34 : 18,
         height: isArrow ? 34 : 18,
         rotation: new Cesium.CallbackProperty(() => {
@@ -250,12 +231,7 @@ export class CesiumRouteAnimationEngine {
     }
 
     const distance = this.settings.progress * this.totalMeters;
-    const point = pointAlongLine(
-      this.coords,
-      this.cumulative,
-      distance,
-      this.elevations
-    );
+    const point = pointAlongLine(this.coords, this.cumulative, distance, this.elevations);
     const { coord, bearing } = point;
     const { Cesium } = this.globe;
 
@@ -267,23 +243,14 @@ export class CesiumRouteAnimationEngine {
       this.markerPosition = Cesium.Cartesian3.fromDegrees(
         coord[0],
         coord[1],
-        lift(point.elevation)
+        lift(point.elevation),
       );
       if (this.settings.showTrail) {
-        const trail = sliceRouteAtDistance(
-          this.coords,
-          this.cumulative,
-          distance,
-          this.elevations
-        );
+        const trail = sliceRouteAtDistance(this.coords, this.cumulative, distance, this.elevations);
         if (trail.coords.length >= 2) {
           const flat: number[] = [];
           for (let i = 0; i < trail.coords.length; i += 1) {
-            flat.push(
-              trail.coords[i][0],
-              trail.coords[i][1],
-              lift(trail.elevations[i] ?? 0)
-            );
+            flat.push(trail.coords[i][0], trail.coords[i][1], lift(trail.elevations[i] ?? 0));
           }
           this.trailPositions = Cesium.Cartesian3.fromDegreesArrayHeights(flat);
           this.trailEntity.show = true;
@@ -296,17 +263,9 @@ export class CesiumRouteAnimationEngine {
         this.trailEntity.show = false;
       }
     } else {
-      this.markerPosition = Cesium.Cartesian3.fromDegrees(
-        coord[0],
-        coord[1],
-        0
-      );
+      this.markerPosition = Cesium.Cartesian3.fromDegrees(coord[0], coord[1], 0);
       if (this.settings.showTrail) {
-        const slice = sliceLineAtDistance(
-          this.coords,
-          this.cumulative,
-          distance
-        );
+        const slice = sliceLineAtDistance(this.coords, this.cumulative, distance);
         if (slice.length >= 2) {
           const flat: number[] = [];
           for (let i = 0; i < slice.length; i += 1) {
@@ -362,8 +321,7 @@ export class CesiumRouteAnimationEngine {
 
   private tick(now: number): void {
     this.rafId = null;
-    if (this.destroyed || !this.settings.playing || this.totalMeters <= 0)
-      return;
+    if (this.destroyed || !this.settings.playing || this.totalMeters <= 0) return;
     if (this.lastFrame !== null) {
       const elapsedSec = Math.min(0.25, (now - this.lastFrame) / 1000);
       const advanced = (elapsedSec * this.settings.speedMps) / this.totalMeters;
@@ -380,7 +338,7 @@ export class CesiumRouteAnimationEngine {
     if (polyline) {
       if (this.settings.color !== this.lastTrailColor) {
         polyline.material = this.makeColorMaterial(
-          this.makeTrailColor(this.settings.color)
+          this.makeTrailColor(this.settings.color),
         ) as never;
         this.lastTrailColor = this.settings.color;
       }
@@ -394,9 +352,7 @@ export class CesiumRouteAnimationEngine {
     const billboard = this.markerEntity.billboard;
     if (billboard) {
       if (this.elevation.active !== this.lastElevationActive) {
-        billboard.heightReference = this.makeConstProp(
-          this.markerHeightReference()
-        ) as never;
+        billboard.heightReference = this.makeConstProp(this.markerHeightReference()) as never;
         this.lastElevationActive = this.elevation.active;
       }
       if (this.settings.markerStyle !== "none") {
@@ -404,9 +360,7 @@ export class CesiumRouteAnimationEngine {
         const key = `${isArrow ? "arrow" : "point"}:${this.settings.color}`;
         if (key !== this.lastBillboardKey) {
           billboard.image = this.makeConstProp(
-            isArrow
-              ? routeArrowIconUri(this.settings.color)
-              : routeDotIconUri(this.settings.color)
+            isArrow ? routeArrowIconUri(this.settings.color) : routeDotIconUri(this.settings.color),
           ) as never;
           const size = isArrow ? 34 : 18;
           billboard.width = this.makeConstProp(size) as never;
@@ -438,9 +392,7 @@ export class CesiumRouteAnimationEngine {
 
   private markerHeightReference() {
     const { HeightReference } = this.globe.Cesium;
-    return this.elevation.active
-      ? HeightReference.NONE
-      : HeightReference.CLAMP_TO_GROUND;
+    return this.elevation.active ? HeightReference.NONE : HeightReference.CLAMP_TO_GROUND;
   }
 
   private makeTrailColor(hex: string): unknown {
@@ -449,15 +401,12 @@ export class CesiumRouteAnimationEngine {
 
   private makeColorMaterial(color: unknown): unknown {
     const { ColorMaterialProperty } = this.globe.Cesium;
-    return ColorMaterialProperty
-      ? new ColorMaterialProperty(color as never)
-      : color;
+    return ColorMaterialProperty ? new ColorMaterialProperty(color as never) : color;
   }
 
   private makeConstProp<T>(value: T): unknown {
-    const ConstantProperty = (
-      this.globe.Cesium as { ConstantProperty?: new (v: T) => unknown }
-    ).ConstantProperty;
+    const ConstantProperty = (this.globe.Cesium as { ConstantProperty?: new (v: T) => unknown })
+      .ConstantProperty;
     return ConstantProperty ? new ConstantProperty(value) : value;
   }
 }

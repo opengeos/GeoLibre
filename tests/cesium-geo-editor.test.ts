@@ -23,7 +23,7 @@ class DomMouseEvent extends DomEvent {
       button?: number;
       buttons?: number;
       bubbles?: boolean;
-    } = {}
+    } = {},
   ) {
     super(type, init);
     this.clientX = init.clientX ?? 0;
@@ -86,7 +86,7 @@ function makeCesiumScene(height = 10_000_000) {
       height: 600,
       right: 810,
       bottom: 620,
-    } as DOMRect);
+    }) as DOMRect;
   container.appendChild(canvas);
 
   const postRender = new Cesium.Event();
@@ -153,8 +153,7 @@ function makeControlMap(container: HTMLElement, canvas: HTMLCanvasElement) {
     value: 600,
     configurable: true,
   });
-  const events =
-    new (maplibregl.Evented as unknown as new () => maplibregl.Evented)();
+  const events = new (maplibregl.Evented as unknown as new () => maplibregl.Evented)();
   const images = new Set<string>();
   const { peek, ...shadow } = createShadowStyle({
     fire: (type, data) => events.fire(type, data),
@@ -173,9 +172,7 @@ function makeControlMap(container: HTMLElement, canvas: HTMLCanvasElement) {
     getBounds: () => new maplibregl.LngLatBounds([-10, -10], [10, 10]),
     fitBounds: () => facade,
     project: (lngLat: [number, number] | { lng: number; lat: number }) => {
-      const [lng, lat] = Array.isArray(lngLat)
-        ? lngLat
-        : [lngLat.lng, lngLat.lat];
+      const [lng, lat] = Array.isArray(lngLat) ? lngLat : [lngLat.lng, lngLat.lat];
       return new maplibregl.Point(lng * 10, lat * 10);
     },
     unproject: (pt: [number, number] | { x: number; y: number }) => {
@@ -255,11 +252,7 @@ function makeControlMap(container: HTMLElement, canvas: HTMLCanvasElement) {
   };
 }
 
-const gmFeature = (
-  id: string,
-  x: number,
-  properties: Record<string, unknown> = {}
-): Feature => ({
+const gmFeature = (id: string, x: number, properties: Record<string, unknown> = {}): Feature => ({
   type: "Feature",
   properties: { __gm_id: id, ...properties },
   geometry: { type: "Point", coordinates: [x, 0] },
@@ -282,7 +275,7 @@ describe("CesiumGeomanDomMarker", () => {
       const marker = new CesiumGeomanDomMarker(
         () => mock.handle,
         { element: el, anchor: "bottom", offset: [4, -6] },
-        [0, 0]
+        [0, 0],
       );
       marker.addTo();
 
@@ -339,7 +332,7 @@ describe("CesiumGeomanDomMarker", () => {
         () => mock.handle,
         { element: passive, anchor: "center" },
         [1, 2],
-        map
+        map,
       ).addTo(map);
       assert.equal(passive.style.pointerEvents, "none");
       passiveMarker.remove();
@@ -357,7 +350,7 @@ describe("CesiumGeomanDomMarker", () => {
         () => mock.handle,
         { element: handleEl, anchor: "center", draggable: true },
         [1, 2],
-        map
+        map,
       ).addTo(map);
       assert.equal(handleEl.style.pointerEvents, "auto");
       assert.equal(handleEl.style.cursor, "grab");
@@ -374,9 +367,7 @@ describe("CesiumGeomanDomMarker", () => {
       assert.deepEqual(received[0].lngLat, [5, 6]);
 
       interactive.remove();
-      handleEl.dispatchEvent(
-        new MouseEvent("click", { clientX: 60, clientY: 80, bubbles: true })
-      );
+      handleEl.dispatchEvent(new MouseEvent("click", { clientX: 60, clientY: 80, bubbles: true }));
       assert.equal(received.length, 1, "no forwarded events after remove()");
     } finally {
       mock.restore();
@@ -406,16 +397,11 @@ describe("cesiumGeoEditorPopupFactory", () => {
         .setMaxWidth("320px")
         .addTo(map);
 
-      const root = mock.container.querySelector(
-        ".geo-editor-properties-popup"
-      ) as HTMLElement;
+      const root = mock.container.querySelector(".geo-editor-properties-popup") as HTMLElement;
       assert.ok(root, "popup mounted into map container");
       assert.equal(root.style.maxWidth, "320px");
       assert.ok(root.innerHTML.includes("<strong>Area</strong>: 42 m2"));
-      assert.equal(
-        root.style.transform,
-        "translate(-50%, -100%) translate(120px, 80px)"
-      );
+      assert.equal(root.style.transform, "translate(-50%, -100%) translate(120px, 80px)");
       assert.equal(popup.isOpen(), true);
 
       const form = document.createElement("form");
@@ -441,14 +427,13 @@ describe("adaptGeomanToCesium", () => {
     try {
       const { map, peek, images, queryCalls, setRenderedHits } = makeControlMap(
         mock.container,
-        mock.canvas
+        mock.canvas,
       );
 
       const featureStore = new Map<string, unknown>();
       const adapter = {
         getMapInstance: () => map,
-        project: ([lng, lat]: [number, number]) =>
-          [lng * 10, lat * 10] as [number, number],
+        project: ([lng, lat]: [number, number]) => [lng * 10, lat * 10] as [number, number],
         addSource: (sourceId: string, geoJson: unknown) => {
           map.addSource(sourceId, { type: "geojson", data: geoJson as never });
           return {
@@ -515,9 +500,7 @@ describe("adaptGeomanToCesium", () => {
           ],
         ]),
       });
-      const updatedData = (
-        peek().sources.gm_main as { data: { features: Feature[] } }
-      ).data;
+      const updatedData = (peek().sources.gm_main as { data: { features: Feature[] } }).data;
       assert.deepEqual(updatedData.features[0].geometry, {
         type: "Point",
         coordinates: [9, 4],
@@ -528,9 +511,8 @@ describe("adaptGeomanToCesium", () => {
         remove: new Set(["f1"]),
       });
       assert.deepEqual(
-        (peek().sources.gm_main as { data: { features: Feature[] } }).data
-          .features,
-        []
+        (peek().sources.gm_main as { data: { features: Feature[] } }).data.features,
+        [],
       );
 
       // 2. DOM marker & popup creation through adapter.
@@ -538,7 +520,7 @@ describe("adaptGeomanToCesium", () => {
       const marker = (
         adapter.createDomMarker as unknown as (
           o: { element: HTMLElement; anchor: "center" },
-          ll: [number, number]
+          ll: [number, number],
         ) => CesiumGeomanDomMarker
       )({ element: el, anchor: "center" }, [2, 3]);
       assert.ok(marker instanceof CesiumGeomanDomMarker);
@@ -554,7 +536,7 @@ describe("adaptGeomanToCesium", () => {
             className: string;
             offset: number;
           },
-          ll: [number, number]
+          ll: [number, number],
         ) => {
           setHtml(h: string): void;
           getLngLat(): [number, number];
@@ -567,7 +549,7 @@ describe("adaptGeomanToCesium", () => {
           className: "gm-popup",
           offset: 0,
         },
-        [4, 5]
+        [4, 5],
       );
       popup.setHtml("<span>ok</span>");
       assert.deepEqual(popup.getLngLat(), [4, 5]);
@@ -586,7 +568,7 @@ describe("adaptGeomanToCesium", () => {
       assert.deepEqual(
         (
           adapter.coordBoundsToScreenBounds as unknown as (
-            b: [[number, number], [number, number]]
+            b: [[number, number], [number, number]],
           ) => [[number, number], [number, number]]
         )([
           [1, 2],
@@ -595,7 +577,7 @@ describe("adaptGeomanToCesium", () => {
         [
           [10, 20],
           [50, 60],
-        ]
+        ],
       );
 
       // 5. queryFeaturesByScreenCoordinates & queryGeoJsonFeatures (point + box).
@@ -686,7 +668,7 @@ describe("GeoEditor Cesium plugin wiring", () => {
       const sketchesId = store.addGeoJsonLayer(
         "Sketches",
         { type: "FeatureCollection", features: [gmFeature("s1", 1)] },
-        "geoeditor://sketches"
+        "geoeditor://sketches",
       );
       store.updateLayer(sketchesId, {
         metadata: { sourceKind: SKETCHES_SOURCE_KIND },
@@ -715,11 +697,7 @@ describe("GeoEditor Cesium plugin wiring", () => {
       } as unknown as GeoLibreAppAPI;
 
       const activated = await maplibreGeoEditorPlugin.activate(app);
-      assert.notEqual(
-        activated,
-        false,
-        "GeoEditor activates cleanly on Cesium"
-      );
+      assert.notEqual(activated, false, "GeoEditor activates cleanly on Cesium");
       assert.ok(mountedControl, "GeoEditor control mounted on Cesium host");
 
       // Wait for Geoman's deferred microtask init to finish.
@@ -735,9 +713,9 @@ describe("GeoEditor Cesium plugin wiring", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
       assert.ok(
         mock.suppressedCalls.some(
-          (call) => call.layerId === sketchesId && call.suppressed === true
+          (call) => call.layerId === sketchesId && call.suppressed === true,
         ),
-        "Sketches layer is suppressed while a draw mode is active"
+        "Sketches layer is suppressed while a draw mode is active",
       );
 
       // Deactivating restores setLayerSuppressed(layerId, false).
@@ -745,9 +723,9 @@ describe("GeoEditor Cesium plugin wiring", () => {
       maplibreGeoEditorPlugin.deactivate(app);
       assert.ok(
         mock.suppressedCalls.some(
-          (call) => call.layerId === sketchesId && call.suppressed === false
+          (call) => call.layerId === sketchesId && call.suppressed === false,
         ),
-        "Sketches layer suppression is restored to false on deactivate"
+        "Sketches layer suppression is restored to false on deactivate",
       );
     } finally {
       if (mountedControl) {

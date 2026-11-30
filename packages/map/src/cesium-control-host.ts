@@ -21,11 +21,7 @@ import {
   type FacingTest,
 } from "./cesium-control-overlay";
 import type { IdentifiedFeature } from "./map-engine";
-import {
-  controlLayerMirrors,
-  createShadowStyle,
-  storeStyleLayer,
-} from "./shadow-style";
+import { controlLayerMirrors, createShadowStyle, storeStyleLayer } from "./shadow-style";
 
 /** The Cesium module namespace, injected so this file never imports the engine. */
 type CesiumNs = typeof import("@cesium/engine");
@@ -48,7 +44,7 @@ const OFF_SCREEN_PX = -1e6;
  * @returns A signature of their ids and mirror metadata.
  */
 export function mirrorSignature(
-  layers: readonly { id: string; metadata: Record<string, unknown> }[]
+  layers: readonly { id: string; metadata: Record<string, unknown> }[],
 ): string {
   return JSON.stringify(
     layers.map(({ id, metadata }) => [
@@ -57,7 +53,7 @@ export function mirrorSignature(
       metadata.sourceId ?? null,
       metadata.sourceIds ?? null,
       metadata.renderViaControlOverlay ?? null,
-    ])
+    ]),
   );
 }
 
@@ -100,7 +96,7 @@ class CesiumMapFacade extends maplibregl.Evented {
   constructor(
     private host: CesiumControlHost,
     private viewer: CesiumWidget,
-    private Cesium: CesiumNs | null
+    private Cesium: CesiumNs | null,
   ) {
     super();
     const { peek, ...shadow } = createShadowStyle({
@@ -124,7 +120,7 @@ class CesiumMapFacade extends maplibregl.Evented {
       addLayer: (layer: { type?: string; id?: string }, beforeId?: string) => {
         if (layer?.type === "custom")
           throw new Error(
-            `CesiumControlHost: custom layer "${layer.id}" cannot render on the globe.`
+            `CesiumControlHost: custom layer "${layer.id}" cannot render on the globe.`,
           );
         return shadow.addLayer(layer as never, beforeId);
       },
@@ -141,30 +137,21 @@ class CesiumMapFacade extends maplibregl.Evented {
       listImages: () => [...images],
       // A control's box or line draw turns drag-pan off so the drag reaches
       // its own mouse handlers instead of moving the globe.
-      dragPan: cameraInputHandler(viewer, [
-        "enableRotate",
-        "enableTranslate",
-        "enableTilt",
-      ]),
+      dragPan: cameraInputHandler(viewer, ["enableRotate", "enableTranslate", "enableTilt"]),
       scrollZoom: cameraInputHandler(viewer, ["enableZoom"]),
       dragRotate: cameraInputHandler(viewer, ["enableLook"]),
       ...Object.fromEntries(
-        [
-          "boxZoom",
-          "doubleClickZoom",
-          "touchZoomRotate",
-          "touchPitch",
-          "keyboard",
-        ].map((name) => [name, inertHandler()])
+        ["boxZoom", "doubleClickZoom", "touchZoomRotate", "touchPitch", "keyboard"].map((name) => [
+          name,
+          inertHandler(),
+        ]),
       ),
     });
     this.layerEvents = installControlLayerEvents({
       manualPointer: true,
       facade: this as unknown as maplibregl.Evented & Record<string, unknown>,
-      pick: (lngLat, layerId, sourceId) =>
-        host.pickControlLayer(lngLat, layerId, sourceId),
-      pickBox: (box, layerId, sourceId) =>
-        host.pickControlLayerBox(box, layerId, sourceId),
+      pick: (lngLat, layerId, sourceId) => host.pickControlLayer(lngLat, layerId, sourceId),
+      pickBox: (box, layerId, sourceId) => host.pickControlLayerBox(box, layerId, sourceId),
       layerSource: (layerId) => {
         const layer = getLayer(layerId);
         return layer && "source" in layer && typeof layer.source === "string"
@@ -211,7 +198,7 @@ class CesiumMapFacade extends maplibregl.Evented {
           event.addEventListener(() => {
             this.fire(name);
             if (name === "move" || name === "moveend") emitCameraChannels();
-          })
+          }),
         );
       }
     }
@@ -223,7 +210,7 @@ class CesiumMapFacade extends maplibregl.Evented {
       this.cleanups.push(
         postRender.addEventListener(() => {
           if (this.listens("render")) this.fire("render");
-        })
+        }),
       );
     if (typeof ResizeObserver !== "undefined") {
       const observer = new ResizeObserver(() => this.fire("resize"));
@@ -260,12 +247,7 @@ class CesiumMapFacade extends maplibregl.Evented {
     ] as const) {
       const listener = (originalEvent: MouseEvent) => {
         // Consume the press before any early return, so it never goes stale.
-        const press =
-          name === "dblclick"
-            ? clickPress
-            : name === "click"
-            ? pressedAt
-            : null;
+        const press = name === "dblclick" ? clickPress : name === "click" ? pressedAt : null;
         if (name === "click") {
           clickPress = pressedAt;
           pressedAt = null;
@@ -279,22 +261,18 @@ class CesiumMapFacade extends maplibregl.Evented {
         // on every pointer frame. The engine's own cursor readout already picks
         // on move, so skip the work entirely when no control is listening here,
         // on the map or on one of its style layers.
-        const layered =
-          name in LAYER_POINTER &&
-          this.layerEvents.listening(name as PointerSource);
+        const layered = name in LAYER_POINTER && this.layerEvents.listening(name as PointerSource);
         if (!this.listens(name) && !layered) return;
         if (
           press &&
-          Math.hypot(
-            originalEvent.clientX - press.x,
-            originalEvent.clientY - press.y
-          ) > CLICK_TOLERANCE_PX
+          Math.hypot(originalEvent.clientX - press.x, originalEvent.clientY - press.y) >
+            CLICK_TOLERANCE_PX
         )
           return;
         const rect = viewer.canvas.getBoundingClientRect();
         const point = new maplibregl.Point(
           originalEvent.clientX - rect.left,
-          originalEvent.clientY - rect.top
+          originalEvent.clientY - rect.top,
         );
         const hit = pickGlobeHit(C, viewer, point);
         // A click on space has no geographic location. Do not fabricate the
@@ -302,12 +280,12 @@ class CesiumMapFacade extends maplibregl.Evented {
         if (!hit) return;
         // `pickGlobeHit` falls back to a WGS84 ellipsoid pick when the scene has
         // no globe, so the conversion cannot assume one is configured either.
-        const position = (
-          scene.globe?.ellipsoid ?? C.Ellipsoid.WGS84
-        ).cartesianToCartographic(hit.position);
+        const position = (scene.globe?.ellipsoid ?? C.Ellipsoid.WGS84).cartesianToCartographic(
+          hit.position,
+        );
         const lngLat = new maplibregl.LngLat(
           C.Math.toDegrees(position.longitude),
-          C.Math.toDegrees(position.latitude)
+          C.Math.toDegrees(position.latitude),
         );
         const payload = {
           point,
@@ -319,9 +297,7 @@ class CesiumMapFacade extends maplibregl.Evented {
         if (layered) this.layerEvents.dispatch(name as PointerSource, payload);
       };
       viewer.canvas.addEventListener(name, listener);
-      this.cleanups.push(() =>
-        viewer.canvas.removeEventListener(name, listener)
-      );
+      this.cleanups.push(() => viewer.canvas.removeEventListener(name, listener));
     }
   }
 
@@ -351,10 +327,7 @@ class CesiumMapFacade extends maplibregl.Evented {
     const C = this.Cesium;
     const mode = this.scene()?.mode;
     return {
-      type:
-        C && mode !== undefined && mode !== C.SceneMode.SCENE3D
-          ? "mercator"
-          : "globe",
+      type: C && mode !== undefined && mode !== C.SceneMode.SCENE3D ? "mercator" : "globe",
     };
   }
 
@@ -394,9 +367,7 @@ class CesiumMapFacade extends maplibregl.Evented {
     const scene = this.scene();
     if (!scene) return this;
     const raw =
-      typeof projection === "string"
-        ? projection
-        : projection?.type ?? projection?.name ?? "";
+      typeof projection === "string" ? projection : (projection?.type ?? projection?.name ?? "");
     const normalized = raw.toLowerCase();
     if (normalized === "mercator") {
       scene.morphTo2D?.(0);
@@ -430,10 +401,7 @@ class CesiumMapFacade extends maplibregl.Evented {
     return this;
   }
 
-  addControl(
-    control: maplibregl.IControl,
-    position?: maplibregl.ControlPosition
-  ) {
+  addControl(control: maplibregl.IControl, position?: maplibregl.ControlPosition) {
     this.host.addControl(control, position);
     return this;
   }
@@ -461,9 +429,7 @@ class CesiumMapFacade extends maplibregl.Evented {
         if (!this.disposed) this.fire(new maplibregl.Event("style.load"));
       }, 0);
     } else {
-      throw new Error(
-        "CesiumControlHost: setStyle with an object is not supported."
-      );
+      throw new Error("CesiumControlHost: setStyle with an object is not supported.");
     }
     return this;
   }
@@ -518,11 +484,7 @@ class CesiumMapFacade extends maplibregl.Evented {
       typeof C.Cartesian3?.subtract === "function" &&
       typeof C.Cartesian3?.dot === "function"
     ) {
-      const toEye = C.Cartesian3.subtract(
-        this.viewer.camera.positionWC,
-        world,
-        new C.Cartesian3()
-      );
+      const toEye = C.Cartesian3.subtract(this.viewer.camera.positionWC, world, new C.Cartesian3());
       if (C.Cartesian3.dot(world, toEye) < 0) {
         return new maplibregl.Point(OFF_SCREEN_PX, OFF_SCREEN_PX);
       }
@@ -549,9 +511,7 @@ class CesiumMapFacade extends maplibregl.Evented {
     const scene = this.scene();
     const p = maplibregl.Point.convert(point);
     const lngLat = this.pickLngLat(p);
-    return lngLat
-      ? new maplibregl.LngLat(lngLat[0], lngLat[1])
-      : this.getCenter();
+    return lngLat ? new maplibregl.LngLat(lngLat[0], lngLat[1]) : this.getCenter();
   }
 
   /** The ground position under a window coordinate, or null off the globe. */
@@ -598,8 +558,7 @@ class CesiumMapFacade extends maplibregl.Evented {
       C && scene?.globe
         ? this.viewer.camera.computeViewRectangle(scene.globe.ellipsoid)
         : undefined;
-    if (!C || !rectangle)
-      return new maplibregl.LngLatBounds([-180, -90], [180, 90]);
+    if (!C || !rectangle) return new maplibregl.LngLatBounds([-180, -90], [180, 90]);
     const degrees = C.Math.toDegrees;
     const west = degrees(rectangle.west);
     const east = degrees(rectangle.east);
@@ -607,13 +566,13 @@ class CesiumMapFacade extends maplibregl.Evented {
     // the way MapExtent does in CesiumEngine.getViewBounds.
     return new maplibregl.LngLatBounds(
       [west, degrees(rectangle.south)],
-      [east < west ? east + 360 : east, degrees(rectangle.north)]
+      [east < west ? east + 360 : east, degrees(rectangle.north)],
     );
   }
 
   /** The live scene, or null once the widget has been destroyed. */
   private scene() {
-    return this.viewer.isDestroyed?.() ? null : this.viewer.scene ?? null;
+    return this.viewer.isDestroyed?.() ? null : (this.viewer.scene ?? null);
   }
 }
 
@@ -636,26 +595,23 @@ class CesiumMapFacade extends maplibregl.Evented {
  * @param canvas - The globe's canvas.
  * @returns Removes the listeners.
  */
-export function restoreCompatibilityMouseEvents(
-  canvas: HTMLCanvasElement
-): () => void {
+export function restoreCompatibilityMouseEvents(canvas: HTMLCanvasElement): () => void {
   const view = canvas.ownerDocument?.defaultView;
   if (!view || typeof view.MouseEvent !== "function") return () => {};
   let pressed: number | null = null;
   const mirror = (type: string, event: PointerEvent) => {
     const target = event.target instanceof view.Node ? event.target : canvas;
-    const button =
-      type === "mousemove" && (event.buttons & 1) !== 0 ? 0 : event.button;
+    const button = type === "mousemove" && (event.buttons & 1) !== 0 ? 0 : event.button;
     const which =
       (event.buttons & 1) !== 0
         ? 1
         : (event.buttons & 4) !== 0
-        ? 2
-        : (event.buttons & 2) !== 0
-        ? 3
-        : event.button >= 0
-        ? event.button + 1
-        : 0;
+          ? 2
+          : (event.buttons & 2) !== 0
+            ? 3
+            : event.button >= 0
+              ? event.button + 1
+              : 0;
     const synthetic = new view.MouseEvent(type, {
       bubbles: true,
       cancelable: true,
@@ -685,12 +641,7 @@ export function restoreCompatibilityMouseEvents(
     target.dispatchEvent(synthetic);
   };
   const onDown = (event: PointerEvent) => {
-    if (
-      event.pointerType !== "mouse" ||
-      event.target !== canvas ||
-      !event.defaultPrevented
-    )
-      return;
+    if (event.pointerType !== "mouse" || event.target !== canvas || !event.defaultPrevented) return;
     pressed = event.pointerId;
     mirror("mousedown", event);
   };
@@ -732,12 +683,7 @@ function inertHandler() {
   };
 }
 
-type CameraInput =
-  | "enableRotate"
-  | "enableTranslate"
-  | "enableTilt"
-  | "enableZoom"
-  | "enableLook";
+type CameraInput = "enableRotate" | "enableTranslate" | "enableTilt" | "enableZoom" | "enableLook";
 
 /**
  * A MapLibre interaction handler that switches the globe's own camera inputs:
@@ -748,14 +694,11 @@ type CameraInput =
 function cameraInputHandler(viewer: CesiumWidget, inputs: CameraInput[]) {
   let saved: Partial<Record<CameraInput, boolean>> | null = null;
   const controller = () =>
-    viewer.isDestroyed?.()
-      ? null
-      : viewer.scene?.screenSpaceCameraController ?? null;
+    viewer.isDestroyed?.() ? null : (viewer.scene?.screenSpaceCameraController ?? null);
   return {
     enable: () => {
       const camera = controller();
-      if (camera && saved)
-        for (const input of inputs) camera[input] = saved[input] ?? true;
+      if (camera && saved) for (const input of inputs) camera[input] = saved[input] ?? true;
       saved = null;
     },
     disable: () => {
@@ -810,7 +753,7 @@ export class CesiumControlHost {
     public viewer: CesiumWidget,
     containerParent: HTMLElement,
     private Cesium: CesiumNs | null = null,
-    private hooks: CesiumControlHostHooks = NO_HOOKS
+    private hooks: CesiumControlHostHooks = NO_HOOKS,
   ) {
     this.container = document.createElement("div");
     this.container.className = "maplibregl-control-container";
@@ -844,8 +787,7 @@ export class CesiumControlHost {
     this.facade.on("styledata", redraw);
     // Points and labels past the horizon follow the camera, not the style.
     for (const event of [viewer.camera?.changed, viewer.camera?.moveEnd])
-      if (event)
-        this.cleanups.push(event.addEventListener(() => this.updateHorizon()));
+      if (event) this.cleanups.push(event.addEventListener(() => this.updateHorizon()));
     this.facade.on("sourcedata", redraw);
     let overlayZoom = Math.floor(this.facade.getZoom());
     this.facade.on("moveend", () => {
@@ -864,7 +806,7 @@ export class CesiumControlHost {
         if (next === mirrors) return;
         mirrors = next;
         this.refreshOverlay();
-      })
+      }),
     );
   }
 
@@ -889,13 +831,8 @@ export class CesiumControlHost {
   setTerrain(enabled: boolean, exaggeration?: number): void {
     this.hooks.setTerrain?.(enabled, exaggeration);
     const scene = this.viewer.isDestroyed?.() ? null : this.viewer.scene;
-    if (
-      scene &&
-      exaggeration !== undefined &&
-      "verticalExaggeration" in scene
-    ) {
-      (scene as { verticalExaggeration: number }).verticalExaggeration =
-        exaggeration;
+    if (scene && exaggeration !== undefined && "verticalExaggeration" in scene) {
+      (scene as { verticalExaggeration: number }).verticalExaggeration = exaggeration;
       scene.requestRender?.();
     }
   }
@@ -908,23 +845,15 @@ export class CesiumControlHost {
   pickControlLayer(
     lngLat: [number, number],
     layerId: string,
-    sourceId: string | undefined
+    sourceId: string | undefined,
   ): IdentifiedFeature[] {
     const mirrors = this.mirrorsOf(layerId, sourceId);
     if (mirrors.length)
       return mirrors.flatMap((layer) =>
-        this.hooks
-          .identify(lngLat, layer.id)
-          .map((hit) => ({ ...hit, layerId: layer.id }))
+        this.hooks.identify(lngLat, layer.id).map((hit) => ({ ...hit, layerId: layer.id })),
       );
     const dpp = this.degreesPerPixel(lngLat);
-    return pickOverlayGraphics(
-      this.overlayGraphics,
-      lngLat,
-      layerId,
-      HIT_TOLERANCE_PX * dpp,
-      dpp
-    );
+    return pickOverlayGraphics(this.overlayGraphics, lngLat, layerId, HIT_TOLERANCE_PX * dpp, dpp);
   }
 
   /**
@@ -934,7 +863,7 @@ export class CesiumControlHost {
   pickControlLayerBox(
     box: [{ x: number; y: number }, { x: number; y: number }],
     layerId: string,
-    sourceId: string | undefined
+    sourceId: string | undefined,
   ): IdentifiedFeature[] {
     const minX = Math.min(box[0].x, box[1].x);
     const maxX = Math.max(box[0].x, box[1].x);
@@ -948,9 +877,7 @@ export class CesiumControlHost {
     if (mirrors.length) {
       if (!centerLngLat) return [];
       return mirrors.flatMap((layer) =>
-        this.hooks
-          .identify(centerLngLat, layer.id)
-          .map((hit) => ({ ...hit, layerId: layer.id }))
+        this.hooks.identify(centerLngLat, layer.id).map((hit) => ({ ...hit, layerId: layer.id })),
       );
     }
     return pickOverlayGraphicsInScreenBox(
@@ -958,16 +885,12 @@ export class CesiumControlHost {
       (ll) => this.facade.project(ll),
       { minX, minY, maxX, maxY },
       centerLngLat,
-      layerId
+      layerId,
     );
   }
 
   private mirrorsOf(layerId: string, sourceId: string | undefined) {
-    return controlLayerMirrors(
-      useAppStore.getState().layers,
-      layerId,
-      sourceId
-    );
+    return controlLayerMirrors(useAppStore.getState().layers, layerId, sourceId);
   }
 
   /** {@link HIT_TOLERANCE_PX} in degrees of longitude at `lngLat`. */
@@ -985,8 +908,7 @@ export class CesiumControlHost {
       if (!beside) continue;
       const span = Math.abs(beside[0] - lngLat[0]);
       // Across the antimeridian the short way round is 360 minus the gap.
-      if (Number.isFinite(span))
-        return Math.min(span, 360 - span) / Math.abs(dx);
+      if (Number.isFinite(span)) return Math.min(span, 360 - span) / Math.abs(dx);
     }
     return 0;
   }
@@ -1012,7 +934,7 @@ export class CesiumControlHost {
     const graphics = shadowOverlayGraphics(
       this.facade.peekStyle(),
       this.facade.getZoom(),
-      (layerId, sourceId) => this.mirrorsOf(layerId, sourceId).length > 0
+      (layerId, sourceId) => this.mirrorsOf(layerId, sourceId).length > 0,
     );
     this.overlayGraphics = graphics;
     if (!graphics.length && !this.overlay) {
@@ -1034,8 +956,7 @@ export class CesiumControlHost {
     const C = this.Cesium;
     if (!C || !this.anchored.length || this.viewer.isDestroyed?.()) return;
     this.facing ??= cameraFacingTest(C, this.viewer.scene);
-    if (applyHorizonVisibility(this.anchored, this.facing))
-      this.viewer.scene?.requestRender?.();
+    if (applyHorizonVisibility(this.anchored, this.facing)) this.viewer.scene?.requestRender?.();
   }
 
   destroy() {
@@ -1059,10 +980,7 @@ export class CesiumControlHost {
   }
 
   /** Move the existing DOM without destroying a widget or its event bindings. */
-  setControlPosition(
-    control: maplibregl.IControl,
-    position: maplibregl.ControlPosition
-  ): boolean {
+  setControlPosition(control: maplibregl.IControl, position: maplibregl.ControlPosition): boolean {
     if (!Object.hasOwn(this.corners, position)) return false;
     const element = this.controls.get(control);
     if (element) this.corners[position].appendChild(element);
@@ -1076,10 +994,7 @@ export class CesiumControlHost {
    * @param position - The target corner position ('top-left', 'top-right', 'bottom-left', 'bottom-right').
    * @returns `true` if the control was successfully added, or `false` if addition failed or element was invalid.
    */
-  addControl(
-    control: maplibregl.IControl,
-    position: maplibregl.ControlPosition = "top-right"
-  ) {
+  addControl(control: maplibregl.IControl, position: maplibregl.ControlPosition = "top-right") {
     if (this.controls.has(control)) return false;
 
     // The facade throws for the style-spec methods it cannot honour, which is
@@ -1094,9 +1009,7 @@ export class CesiumControlHost {
     try {
       el = control.onAdd(this.facade as unknown as maplibregl.Map);
       if (!(el instanceof HTMLElement)) {
-        console.warn(
-          "[GeoLibre] control onAdd did not return a valid DOM element"
-        );
+        console.warn("[GeoLibre] control onAdd did not return a valid DOM element");
         return false;
       }
     } catch (error) {
@@ -1145,10 +1058,7 @@ export class CesiumControlHost {
     try {
       control.onRemove(this.facade as unknown as maplibregl.Map);
     } catch (error) {
-      console.warn(
-        "[GeoLibre] control failed to unmount cleanly from the globe",
-        error
-      );
+      console.warn("[GeoLibre] control failed to unmount cleanly from the globe", error);
     } finally {
       if (el.parentElement) {
         el.parentElement.removeChild(el);

@@ -100,8 +100,7 @@ function unwrap<T>(prop: unknown): T {
 
 function createMockGlobe(initialHeading = 0) {
   const addedDataSources: MockCustomDataSource[] = [];
-  const removedDataSources: { ds: MockCustomDataSource; destroy: boolean }[] =
-    [];
+  const removedDataSources: { ds: MockCustomDataSource; destroy: boolean }[] = [];
   const cameraViews: MapViewState[] = [];
   let renderCalls = 0;
   let destroyed = false;
@@ -196,7 +195,7 @@ function createMockGlobe(initialHeading = 0) {
       setCameraView: (view: MapViewState) => {
         cameraViews.push(view);
       },
-    } as unknown as CesiumSceneHandle);
+    }) as unknown as CesiumSceneHandle;
 
   return {
     handle: makeHandle(),
@@ -246,13 +245,7 @@ describe("CesiumRouteAnimationEngine", () => {
       color: "#ef4444",
     };
 
-    const engine = new CesiumRouteAnimationEngine(
-      mock.handle,
-      settings,
-      ROUTE,
-      [],
-      FLAT
-    );
+    const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
 
     assert.equal(mock.addedDataSources.length, 1);
     const ds = mock.addedDataSources[0];
@@ -262,10 +255,7 @@ describe("CesiumRouteAnimationEngine", () => {
     const trail = ds.entityList[0];
     const marker = ds.entityList[1];
     assert.ok(trail.polyline?.positions instanceof MockCallbackProperty);
-    assert.equal(
-      (trail.polyline?.positions as MockCallbackProperty<unknown>).isConstant,
-      false
-    );
+    assert.equal((trail.polyline?.positions as MockCallbackProperty<unknown>).isConstant, false);
     assert.equal(unwrap<boolean>(trail.polyline?.clampToGround), true);
     assert.equal(trail.show, true);
 
@@ -278,22 +268,13 @@ describe("CesiumRouteAnimationEngine", () => {
     assert.ok(marker.position instanceof MockCallbackProperty);
     assert.ok(marker.billboard?.rotation instanceof MockCallbackProperty);
     assert.equal(marker.show, true);
-    assert.equal(
-      marker.billboard?.disableDepthTestDistance,
-      Number.POSITIVE_INFINITY
-    );
-    assert.equal(
-      unwrap(marker.billboard?.heightReference),
-      1 /* CLAMP_TO_GROUND */
-    );
+    assert.equal(marker.billboard?.disableDepthTestDistance, Number.POSITIVE_INFINITY);
+    assert.equal(unwrap(marker.billboard?.heightReference), 1 /* CLAMP_TO_GROUND */);
     assert.equal(unwrap(marker.billboard?.image), routeArrowIconUri("#ef4444"));
 
     // Travelling due east (bearing 90°) with north-up camera (heading 0) -> -pi/2 CCW.
     const rotEast = unwrap<number>(marker.billboard?.rotation);
-    assert.ok(
-      Math.abs(rotEast - -Math.PI / 2) < 1e-3,
-      `expected -pi/2, got ${rotEast}`
-    );
+    assert.ok(Math.abs(rotEast - -Math.PI / 2) < 1e-3, `expected -pi/2, got ${rotEast}`);
 
     // Rotating the camera to look east (heading = pi/2) points the arrow straight up (0).
     mock.camera.heading = Math.PI / 2;
@@ -330,27 +311,21 @@ describe("CesiumRouteAnimationEngine", () => {
       settings,
       ROUTE,
       ELEVATIONS,
-      ELEVATED
+      ELEVATED,
     );
     const ds = mock.addedDataSources[0];
     const [trail, marker] = ds.entityList;
 
     assert.equal(unwrap<boolean>(trail.polyline?.clampToGround), false);
     assert.equal(unwrap(marker.billboard?.heightReference), 0 /* NONE */);
-    assert.equal(
-      unwrap(marker.billboard?.image),
-      routeDotIconUri(settings.color)
-    );
+    assert.equal(unwrap(marker.billboard?.image), routeDotIconUri(settings.color));
     // Point style never rotates.
     assert.equal(unwrap<number>(marker.billboard?.rotation), 0);
 
     // At ~halfway along the first leg (z interpolates 0 -> 100 m ≈ 50 m):
     // lifted altitude = 50 * 2 + 50 = 150 m.
     const pos = unwrap<MockCartesian3>(marker.position);
-    assert.ok(
-      Math.abs(pos.height - 150) < 1,
-      `expected height ~150 m, got ${pos.height}`
-    );
+    assert.ok(Math.abs(pos.height - 150) < 1, `expected height ~150 m, got ${pos.height}`);
 
     const trailPts = unwrap<MockCartesian3[]>(trail.polyline?.positions);
     assert.equal(trailPts.length, 2);
@@ -360,10 +335,7 @@ describe("CesiumRouteAnimationEngine", () => {
     // Switching back to 2D flat updates clampToGround and heightReference in place.
     engine.applyElevation(FLAT);
     assert.equal(unwrap<boolean>(trail.polyline?.clampToGround), true);
-    assert.equal(
-      unwrap(marker.billboard?.heightReference),
-      1 /* CLAMP_TO_GROUND */
-    );
+    assert.equal(unwrap(marker.billboard?.heightReference), 1 /* CLAMP_TO_GROUND */);
     assert.equal(unwrap<MockCartesian3>(marker.position).height, 0);
 
     engine.destroy();
@@ -379,13 +351,7 @@ describe("CesiumRouteAnimationEngine", () => {
       followPitch: 60,
       followRotate: true,
     };
-    const engine = new CesiumRouteAnimationEngine(
-      mock.handle,
-      settings,
-      ROUTE,
-      [],
-      FLAT
-    );
+    const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
     assert.equal(mock.cameraViews.length, 0);
 
     // Enable chase-cam follow with rotation: bearing follows eastbound route (~90°).
@@ -418,7 +384,7 @@ describe("CesiumRouteAnimationEngine", () => {
       { ...DEFAULT_ROUTE_ANIMATION_SETTINGS, progress: 0.5 },
       ROUTE,
       [],
-      FLAT
+      FLAT,
     );
 
     assert.equal(engine.getCanvas(), mock.canvas);

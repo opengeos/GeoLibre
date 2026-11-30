@@ -252,10 +252,7 @@ export function installCesiumInteractions(
                     isPixelIdentifyLayer(l),
                 )
             : state.layers.filter(
-                (l) =>
-                  l.id === target &&
-                  isPopupClickEnabled(l.popup) &&
-                  isPixelIdentifyLayer(l),
+                (l) => l.id === target && isPopupClickEnabled(l.popup) && isPixelIdentifyLayer(l),
               );
         const pixelLayer = candidates[0];
         if (pixelLayer) {

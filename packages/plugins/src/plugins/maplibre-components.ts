@@ -1,10 +1,7 @@
 import { COMPONENTS_PLUGIN_ID } from "../plugin-ids";
 export { COMPONENTS_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
-export {
-  setTerrainMeasureBodyNames,
-  setTerrainMeasureLabels,
-} from "./terrain-measure";
+export { setTerrainMeasureBodyNames, setTerrainMeasureLabels } from "./terrain-measure";
 // The Components plugin (the maplibre-gl-components ControlGrid) and the public
 // surface of its standalone sub-controls.
 //
@@ -15,16 +12,8 @@ export {
 // single entry point (opengeos/GeoLibre#2633). Dependencies point one way:
 // this file imports ./components/*, and nothing under ./components/ imports it.
 
-import type {
-  ControlGrid,
-  ControlGridOptions,
-  DefaultControlName,
-} from "maplibre-gl-components";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreMapControlPosition,
-  GeoLibrePlugin,
-} from "../types";
+import type { ControlGrid, ControlGridOptions, DefaultControlName } from "maplibre-gl-components";
+import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
 import { INTERNAL_HELPER_LAYER_PATTERNS } from "./internal-layers";
 import { getStyleMap } from "./style-map";
 import {
@@ -42,11 +31,7 @@ import {
   normalizeHtmlState,
   normalizeLegendState,
 } from "./components/gui-state";
-import {
-  imageProjectState,
-  restoreImagePanels,
-  teardownImageControl,
-} from "./components/image";
+import { imageProjectState, restoreImagePanels, teardownImageControl } from "./components/image";
 import {
   htmlControl,
   htmlPanelVisible,
@@ -135,9 +120,7 @@ let componentsControl: ControlGrid | null = null;
 let pluginActive = false;
 let componentsControlRevision = 0;
 
-const createComponentsControl = async (
-  app: GeoLibreAppAPI
-): Promise<ControlGrid | null> => {
+const createComponentsControl = async (app: GeoLibreAppAPI): Promise<ControlGrid | null> => {
   const constructors = await getComponentsConstructors();
   if (!pluginActive) return null;
   const control = new constructors.ControlGrid(getComponentsOptions(app));
@@ -159,9 +142,7 @@ const createComponentsControl = async (
     [constructors.ZarrLayerControl, "geolibre-zarr-control"],
   ] as const;
   for (const child of control.getControls()) {
-    const themeClass = themedChildren.find(
-      ([Constructor]) => child instanceof Constructor
-    )?.[1];
+    const themeClass = themedChildren.find(([Constructor]) => child instanceof Constructor)?.[1];
     if (themeClass) {
       const onAdd = child.onAdd;
       child.onAdd = (map) => {
@@ -170,12 +151,9 @@ const createComponentsControl = async (
         return element;
       };
     }
-    if (child instanceof constructors.ColorbarGuiControl)
-      themeColorbarControlOutputs(child);
-    if (child instanceof constructors.HtmlGuiControl)
-      themeHtmlControlOutputs(child);
-    if (child instanceof constructors.LegendGuiControl)
-      themeLegendControlOutputs(child);
+    if (child instanceof constructors.ColorbarGuiControl) themeColorbarControlOutputs(child);
+    if (child instanceof constructors.HtmlGuiControl) themeHtmlControlOutputs(child);
+    if (child instanceof constructors.LegendGuiControl) themeLegendControlOutputs(child);
   }
   return control;
 };
@@ -183,12 +161,7 @@ const createComponentsControl = async (
 const createAndMountComponentsControl = (app: GeoLibreAppAPI): void => {
   const revision = ++componentsControlRevision;
   void createComponentsControl(app).then((control) => {
-    if (
-      !pluginActive ||
-      componentsControl ||
-      !control ||
-      revision !== componentsControlRevision
-    ) {
+    if (!pluginActive || componentsControl || !control || revision !== componentsControlRevision) {
       return;
     }
     componentsControl = control;
@@ -226,10 +199,7 @@ export const maplibreComponentsPlugin: GeoLibrePlugin = {
     componentsControl = null;
   },
   getMapControlPosition: () => componentsControlPosition,
-  setMapControlPosition: (
-    app: GeoLibreAppAPI,
-    position: GeoLibreMapControlPosition
-  ) => {
+  setMapControlPosition: (app: GeoLibreAppAPI, position: GeoLibreMapControlPosition) => {
     componentsControlPosition = position;
     if (!componentsControl) return;
     app.removeMapControl(componentsControl);
@@ -261,10 +231,7 @@ function componentsProjectStateSnapshot(): ComponentsProjectState | undefined {
   return Object.keys(state).length > 0 ? state : undefined;
 }
 
-function applyComponentsProjectState(
-  app: GeoLibreAppAPI,
-  state: unknown
-): void {
+function applyComponentsProjectState(app: GeoLibreAppAPI, state: unknown): void {
   const normalized = normalizeComponentsProjectState(state);
   if (normalized?.colorbar?.visible) {
     void restoreColorbarPanel(app, normalized.colorbar);

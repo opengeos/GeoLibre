@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { inflateSync } from "node:zlib";
-import {
-  CZML_SOURCE_KIND,
-  DEFAULT_LAYER_STYLE,
-  type GeoLibreLayer,
-} from "@geolibre/core";
+import { CZML_SOURCE_KIND, DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import type { FeatureCollection, LineString, Polygon } from "geojson";
 import {
   COLOR_RANGE as REGISTRY_COLOR_RANGE,
@@ -36,7 +32,7 @@ function vizLayer(
   over: {
     style?: Record<string, unknown>;
     scenegraph?: Record<string, unknown>;
-  } = {}
+  } = {},
 ): GeoLibreLayer {
   return {
     id: `viz-${layerKind}`,
@@ -95,20 +91,18 @@ describe("deckVizGlobeLayer", () => {
           [null, 40],
           ["", ""],
         ],
-      }
+      },
     );
     const derived = deckVizGlobeLayer(layer);
     assert.ok(derived);
     assert.equal(derived.type, "geojson");
     assert.equal(derived.id, layer.id);
     assert.deepEqual(
-      derived.geojson?.features.map(
-        (f) => (f.geometry as { coordinates: number[] }).coordinates
-      ),
+      derived.geojson?.features.map((f) => (f.geometry as { coordinates: number[] }).coordinates),
       [
         [-74, 40.7],
         [-73.9, 40.8],
-      ]
+      ],
     );
     // The Style panel's fill colour wins over the dialog's, as in 2D.
     assert.equal(derived.style.fillColor, "#ff0000");
@@ -121,11 +115,7 @@ describe("deckVizGlobeLayer", () => {
   });
 
   it("returns the same derived record and data for an unchanged store record", () => {
-    const layer = vizLayer(
-      "scatterplot",
-      { lng: 0, lat: 1 },
-      { rows: [[1, 2]] }
-    );
+    const layer = vizLayer("scatterplot", { lng: 0, lat: 1 }, { rows: [[1, 2]] });
     assert.equal(deckVizGlobeLayer(layer), deckVizGlobeLayer(layer));
     // An opacity drag makes a new store record over the same rows: the
     // FeatureCollection must be reused, or the globe reloads every tick.
@@ -141,7 +131,7 @@ describe("deckVizGlobeLayer", () => {
     const layer = vizLayer(
       "text",
       { lng: "longitude", lat: "latitude", text: "name" },
-      { rows: [{ longitude: 2.35, latitude: 48.85, name: "Paris" }] }
+      { rows: [{ longitude: 2.35, latitude: 48.85, name: "Paris" }] },
     );
     const derived = deckVizGlobeLayer(layer);
     assert.ok(derived);
@@ -164,8 +154,7 @@ describe("deckVizGlobeLayer", () => {
   it("lifts arcs off the ground and keeps lines and great circles on it", () => {
     const rows = [{ lon1: 0, lat1: 0, lon2: 10, lat2: 0 }];
     const arc = deckVizGlobeLayer(vizLayer("arc", OD_MAPPING, { rows }));
-    const coords = (arc?.geojson?.features[0].geometry as LineString)
-      .coordinates;
+    const coords = (arc?.geojson?.features[0].geometry as LineString).coordinates;
     assert.equal(coords.length, 33);
     assert.deepEqual(coords[0], [0, 0, 0]);
     assert.ok(Math.abs(coords[32][0] - 10) < 1e-9);
@@ -174,13 +163,10 @@ describe("deckVizGlobeLayer", () => {
 
     for (const kind of ["line", "great-circle"]) {
       const flat = deckVizGlobeLayer(vizLayer(kind, OD_MAPPING, { rows }));
-      assert.deepEqual(
-        (flat?.geojson?.features[0].geometry as LineString).coordinates,
-        [
-          [0, 0],
-          [10, 0],
-        ]
-      );
+      assert.deepEqual((flat?.geojson?.features[0].geometry as LineString).coordinates, [
+        [0, 0],
+        [10, 0],
+      ]);
     }
   });
 
@@ -197,7 +183,7 @@ describe("deckVizGlobeLayer", () => {
           },
           { vendor: 2, path: [[0, 0]], timestamps: [0] },
         ],
-      }
+      },
     );
     const derived = deckVizGlobeLayer(layer);
     assert.equal(derived?.geojson?.features.length, 1);
@@ -216,9 +202,7 @@ describe("deckVizGlobeLayer", () => {
       { lng: -122.4, lat: 37.78 },
       { lng: -121.0, lat: 37.0 },
     ];
-    const derived = deckVizGlobeLayer(
-      vizLayer("hexagon", { lng: "lng", lat: "lat" }, { rows })
-    );
+    const derived = deckVizGlobeLayer(vizLayer("hexagon", { lng: "lng", lat: "lat" }, { rows }));
     assert.ok(derived);
     const features = derived.geojson?.features ?? [];
     assert.equal(features.length, 2);
@@ -230,10 +214,7 @@ describe("deckVizGlobeLayer", () => {
     assert.equal((top?.geometry as Polygon).coordinates[0].length, 7);
     assert.equal(derived.style.extrusionEnabled, true);
     assert.equal(derived.style.vectorStyleMode, "expression");
-    assert.equal(
-      derived.style.extrusionHeightExpression,
-      '["get","geolibre:elevation"]'
-    );
+    assert.equal(derived.style.extrusionHeightExpression, '["get","geolibre:elevation"]');
   });
 
   it("keeps a flat grid at zero height when extrusion is off", () => {
@@ -241,7 +222,7 @@ describe("deckVizGlobeLayer", () => {
       "grid",
       { lng: "lng", lat: "lat", weight: "w" },
       { rows: [{ lng: 0, lat: 0, w: 5 }] },
-      { style: { extruded: false } }
+      { style: { extruded: false } },
     );
     const derived = deckVizGlobeLayer(layer);
     const props = derived?.geojson?.features[0].properties;
@@ -272,7 +253,7 @@ describe("deckVizGlobeLayer", () => {
       ],
     };
     const derived = deckVizGlobeLayer(
-      vizLayer("geojson", { elevation: "valuePerSqm" }, { geojson })
+      vizLayer("geojson", { elevation: "valuePerSqm" }, { geojson }),
     );
     assert.equal(derived?.geojson, geojson);
     assert.equal(derived?.style.extrusionEnabled, true);
@@ -292,7 +273,7 @@ describe("deckVizGlobeLayer", () => {
           bearing: 0,
           altitude: 5,
         },
-      }
+      },
     );
     const derived = deckVizGlobeLayer(layer);
     assert.ok(derived);
@@ -304,9 +285,8 @@ describe("deckVizGlobeLayer", () => {
     assert.equal(model.scale, 3000);
     assert.equal(model.minimumPixelSize, 0);
     assert.deepEqual(
-      (packets[1].position as { cartographicDegrees: number[] })
-        .cartographicDegrees,
-      [-122.379, 37.6213, 105]
+      (packets[1].position as { cartographicDegrees: number[] }).cartographicDegrees,
+      [-122.379, 37.6213, 105],
     );
     assert.equal(isCesiumSupportedLayerType(derived), true);
   });
@@ -316,7 +296,7 @@ describe("deckVizGlobeLayer", () => {
       "scenegraph",
       { lng: "lng", lat: "lat" },
       { rows: [{ lng: 0, lat: 0 }] },
-      { scenegraph: { modelUrl: "" } }
+      { scenegraph: { modelUrl: "" } },
     );
     assert.deepEqual(deckVizGlobeLayer(layer)?.source.czmlData, []);
   });
@@ -334,7 +314,7 @@ describe("deckVizGlobeLayer", () => {
       "contour",
       { lng: "lng", lat: "lat" },
       { rows },
-      { style: { cellSize: 1000 } }
+      { style: { cellSize: 1000 } },
     );
     assert.equal(isGlobeDeckVizLayer(layer), true);
     assert.equal(isCesiumSupportedLayerType(layer), true);
@@ -342,30 +322,19 @@ describe("deckVizGlobeLayer", () => {
     assert.ok(derived);
     assert.equal(derived.type, "geojson");
     assert.equal(derived.style.vectorStyleMode, "expression");
-    assert.equal(
-      derived.style.vectorStyleExpression,
-      '["get","geolibre:color"]'
-    );
+    assert.equal(derived.style.vectorStyleExpression, '["get","geolibre:color"]');
     assert.equal(derived.style.simpleStyleEnabled, true);
 
     const features = derived.geojson?.features ?? [];
-    assert.ok(
-      features.length >= 3,
-      "expected isolines for all three thresholds"
-    );
+    assert.ok(features.length >= 3, "expected isolines for all three thresholds");
     for (const f of features) {
       assert.equal(f.geometry.type, "LineString");
       assert.ok((f.geometry as LineString).coordinates.length >= 4);
     }
 
     for (const level of CONTOUR_LEVELS) {
-      const matching = features.filter(
-        (f) => f.properties?.threshold === level.threshold
-      );
-      assert.ok(
-        matching.length > 0,
-        `expected contour at threshold ${level.threshold}`
-      );
+      const matching = features.filter((f) => f.properties?.threshold === level.threshold);
+      assert.ok(matching.length > 0, `expected contour at threshold ${level.threshold}`);
       assert.equal(matching[0].properties?.["geolibre:color"], level.color);
       assert.equal(matching[0].properties?.["stroke-width"], level.strokeWidth);
     }
@@ -382,7 +351,7 @@ describe("deckVizGlobeLayer", () => {
       "heatmap",
       { lng: 0, lat: 1, weight: 2 },
       { rows },
-      { style: { radius: 30 } }
+      { style: { radius: 30 } },
     );
     assert.equal(isGlobeDeckVizLayer(layer), true);
     assert.equal(isCesiumSupportedLayerType(layer), true);
@@ -394,34 +363,20 @@ describe("deckVizGlobeLayer", () => {
     assert.equal(isCesiumSupportedLayerType(derived), true);
 
     const url = String(derived.source.url ?? "");
-    assert.ok(
-      url.startsWith("data:image/png;base64,"),
-      "expected PNG data URL"
-    );
+    assert.ok(url.startsWith("data:image/png;base64,"), "expected PNG data URL");
 
     // Verify the PNG bytes are well-formed and decompress cleanly via zlib.
-    const pngBytes = Buffer.from(
-      url.slice("data:image/png;base64,".length),
-      "base64"
-    );
-    assert.deepEqual(
-      [...pngBytes.subarray(0, 8)],
-      [137, 80, 78, 71, 13, 10, 26, 10]
-    );
+    const pngBytes = Buffer.from(url.slice("data:image/png;base64,".length), "base64");
+    assert.deepEqual([...pngBytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
     assert.equal(pngBytes.subarray(12, 16).toString("ascii"), "IHDR");
     const width = pngBytes.readUInt32BE(16);
     const height = pngBytes.readUInt32BE(20);
     assert.ok(width >= 16 && width <= 96);
     assert.ok(height >= 16 && height <= 96);
     const idatStart = 8 + 12 + 13;
-    assert.equal(
-      pngBytes.subarray(idatStart + 4, idatStart + 8).toString("ascii"),
-      "IDAT"
-    );
+    assert.equal(pngBytes.subarray(idatStart + 4, idatStart + 8).toString("ascii"), "IDAT");
     const idatLen = pngBytes.readUInt32BE(idatStart);
-    const inflated = inflateSync(
-      pngBytes.subarray(idatStart + 8, idatStart + 8 + idatLen)
-    );
+    const inflated = inflateSync(pngBytes.subarray(idatStart + 8, idatStart + 8 + idatLen));
     assert.equal(inflated.length, height * (1 + width * 4));
     // At least one pixel has non-zero alpha (the heat peak).
     let maxAlpha = 0;
@@ -432,10 +387,7 @@ describe("deckVizGlobeLayer", () => {
         if (a > maxAlpha) maxAlpha = a;
       }
     }
-    assert.ok(
-      maxAlpha > 150,
-      `expected vivid heat peak, got alpha ${maxAlpha}`
-    );
+    assert.ok(maxAlpha > 150, `expected vivid heat peak, got alpha ${maxAlpha}`);
 
     const bounds = derived.metadata.bounds as [number, number, number, number];
     assert.equal(bounds.length, 4);
@@ -454,7 +406,7 @@ describe("deckVizGlobeLayer", () => {
 
     // Invalid rows yield null rather than a broken image layer.
     const empty = deckVizGlobeLayer(
-      vizLayer("heatmap", { lng: 0, lat: 1 }, { rows: [[null, null]] })
+      vizLayer("heatmap", { lng: 0, lat: 1 }, { rows: [[null, null]] }),
     );
     assert.equal(empty, null);
   });
@@ -469,7 +421,7 @@ describe("deckVizGlobeLayer", () => {
       "screen-grid",
       { lng: 0, lat: 1, weight: 2 },
       { rows },
-      { style: { cellSize: 20, extruded: true } }
+      { style: { cellSize: 20, extruded: true } },
     );
     assert.equal(isGlobeDeckVizLayer(layer), true);
     assert.equal(isCesiumSupportedLayerType(layer), true);
@@ -479,10 +431,7 @@ describe("deckVizGlobeLayer", () => {
     assert.equal(derived.type, "geojson");
     assert.equal(derived.style.extrusionEnabled, false);
     assert.equal(derived.style.vectorStyleMode, "expression");
-    assert.equal(
-      derived.style.vectorStyleExpression,
-      '["get","geolibre:color"]'
-    );
+    assert.equal(derived.style.vectorStyleExpression, '["get","geolibre:color"]');
 
     const features = derived.geojson?.features ?? [];
     assert.equal(features.length, 2);
@@ -495,7 +444,7 @@ describe("deckVizGlobeLayer", () => {
 
     // Single-point screen-grid falls back cleanly to a default cell size.
     const single = deckVizGlobeLayer(
-      vizLayer("screen-grid", { lng: 0, lat: 1 }, { rows: [[0, 0]] })
+      vizLayer("screen-grid", { lng: 0, lat: 1 }, { rows: [[0, 0]] }),
     );
     assert.equal(single?.geojson?.features.length, 1);
   });
@@ -520,7 +469,7 @@ describe("deckVizGlobeLayer", () => {
                     },
                   ],
                 },
-              }
+              },
             )
           : vizLayer(def.kind, { lng: 0, lat: 1 }, { rows: [[0, 0]] });
       assert.equal(isGlobeDeckVizLayer(layer), true, def.kind);
@@ -529,11 +478,7 @@ describe("deckVizGlobeLayer", () => {
   });
 
   it("flags drawable viz kinds as globe-capable before conversion", () => {
-    const layer = vizLayer(
-      "scatterplot",
-      { lng: 0, lat: 1 },
-      { rows: [[0, 0]] }
-    );
+    const layer = vizLayer("scatterplot", { lng: 0, lat: 1 }, { rows: [[0, 0]] });
     assert.equal(isCesiumSupportedLayerType(layer), true);
     // A record with no inline rows has nothing to rewrite, so it stays 2D-only.
     const empty = vizLayer("scatterplot", { lng: 0, lat: 1 });
@@ -545,7 +490,7 @@ describe("deckVizGlobeLayer", () => {
         ...layer,
         metadata: { sourceKind: "deckgl-viz" },
       }),
-      false
+      false,
     );
   });
 });
@@ -576,16 +521,9 @@ describe("deck viz globe geometry helpers", () => {
       2 * (x * y + z * w),
       2 * (x * z - y * w),
     ];
-    const close = (a: number[], b: number[]) =>
-      a.every((v, i) => Math.abs(v - b[i]) < 1e-9);
-    assert.ok(
-      close(rotateX(headingQuaternion(0, 0, 0)), [0, 0, 1]),
-      "bearing 0 faces north"
-    );
-    assert.ok(
-      close(rotateX(headingQuaternion(0, 0, 90)), [0, 1, 0]),
-      "bearing 90 faces east"
-    );
+    const close = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) < 1e-9);
+    assert.ok(close(rotateX(headingQuaternion(0, 0, 0)), [0, 0, 1]), "bearing 0 faces north");
+    assert.ok(close(rotateX(headingQuaternion(0, 0, 90)), [0, 1, 0]), "bearing 90 faces east");
   });
 });
 
@@ -598,7 +536,7 @@ describe("deck viz constants mirrored from the plugin registry", () => {
 
   it("matches the registry's aggregation colour ramp", () => {
     const hex = REGISTRY_COLOR_RANGE.map(
-      (rgb) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("")}`
+      (rgb) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("")}`,
     );
     assert.deepEqual([...COLOR_RANGE], hex);
   });

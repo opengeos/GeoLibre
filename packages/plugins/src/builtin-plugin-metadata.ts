@@ -762,39 +762,31 @@ export const BUILT_IN_PLUGIN_METADATA = [
   },
 ] as const satisfies readonly BuiltInPluginMetadata[];
 
-export type BuiltInPluginId<
-  Category extends BuiltInPluginCategory = BuiltInPluginCategory
-> = Extract<
-  (typeof BUILT_IN_PLUGIN_METADATA)[number],
-  { readonly category: Category }
->["id"];
+export type BuiltInPluginId<Category extends BuiltInPluginCategory = BuiltInPluginCategory> =
+  Extract<(typeof BUILT_IN_PLUGIN_METADATA)[number], { readonly category: Category }>["id"];
 
 /** Resolve menu groups without importing the implementations that belong to them. */
 export function builtInPluginIds<Category extends BuiltInPluginCategory>(
-  category: Category
+  category: Category,
 ): readonly BuiltInPluginId<Category>[] {
   const entries: BuiltInPluginMetadata[] = BUILT_IN_PLUGIN_METADATA.filter(
-    (metadata) => metadata.category === category
+    (metadata) => metadata.category === category,
   );
   // Filtering establishes the id/category association erased by the shared
   // metadata interface used to sort optional group positions.
   return entries
-    .sort(
-      (left, right) => (left.categoryOrder ?? 0) - (right.categoryOrder ?? 0)
-    )
+    .sort((left, right) => (left.categoryOrder ?? 0) - (right.categoryOrder ?? 0))
     .map(({ id }) => id) as BuiltInPluginId<Category>[];
 }
 
 export const DGGS_PLUGIN_IDS = builtInPluginIds("dggs");
 export const WEB_SERVICE_PLUGIN_IDS = builtInPluginIds("web-services");
 const metadataById = new Map<string, BuiltInPluginMetadata>(
-  BUILT_IN_PLUGIN_METADATA.map((metadata) => [metadata.id, metadata])
+  BUILT_IN_PLUGIN_METADATA.map((metadata) => [metadata.id, metadata]),
 );
 
 /** Resolve a known built-in id without loading its implementation. */
-export function builtInPluginMetadata(
-  id: BuiltInPluginId
-): BuiltInPluginMetadata {
+export function builtInPluginMetadata(id: BuiltInPluginId): BuiltInPluginMetadata {
   const metadata = metadataById.get(id);
   if (!metadata) throw new Error(`Unknown built-in plugin '${id}'.`);
   return metadata;
@@ -811,9 +803,7 @@ export function builtInPluginProperties(id: BuiltInPluginId) {
     engines: metadata.engines ? [...metadata.engines] : undefined,
     exclusiveGroup: metadata.exclusiveGroup,
     assistant: metadata.assistant ? { ...metadata.assistant } : undefined,
-    urlParameterNames: metadata.urlParameterNames
-      ? [...metadata.urlParameterNames]
-      : undefined,
+    urlParameterNames: metadata.urlParameterNames ? [...metadata.urlParameterNames] : undefined,
     restoresPanelCollapseState: metadata.restoresPanelCollapseState,
     clearsStateOnProjectLoad: metadata.clearsStateOnProjectLoad,
     sessionScoped: metadata.sessionScoped,
@@ -823,9 +813,8 @@ export function builtInPluginProperties(id: BuiltInPluginId) {
 /** Preserve a factory instance's identity while assigning canonical metadata. */
 export function defineBuiltInPlugin<Plugin extends GeoLibrePlugin>(
   id: BuiltInPluginId,
-  plugin: Plugin
+  plugin: Plugin,
 ): Plugin {
-  if (plugin.id !== id)
-    throw new Error(`The factory for '${id}' returned a different plugin.`);
+  if (plugin.id !== id) throw new Error(`The factory for '${id}' returned a different plugin.`);
   return Object.assign(plugin, builtInPluginProperties(id));
 }

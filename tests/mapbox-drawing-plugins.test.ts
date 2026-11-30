@@ -50,10 +50,7 @@ import { isPluginEngineSupported } from "../packages/plugins/src/types";
 type Handler = (payload?: unknown) => void;
 
 /** A mapbox-gl map reduced to the surface these plugins touch. */
-function makeMapboxMap(
-  canvasContainer: HTMLElement,
-  controlContainer: HTMLElement
-) {
+function makeMapboxMap(canvasContainer: HTMLElement, controlContainer: HTMLElement) {
   const sources = new Map<string, Record<string, unknown>>();
   const layers: Record<string, unknown>[] = [];
   const images = new Map<string, unknown>();
@@ -72,10 +69,7 @@ function makeMapboxMap(
   const assertLive = () => {
     // mapbox-gl's style-reading methods throw on a removed map (its `style`
     // is gone), which is what a renderer swap looks like to a plugin.
-    if (removed)
-      throw new TypeError(
-        "Cannot read properties of undefined (reading 'getOwnLayer')"
-      );
+    if (removed) throw new TypeError("Cannot read properties of undefined (reading 'getOwnLayer')");
   };
   const map = {
     sources,
@@ -114,13 +108,9 @@ function makeMapboxMap(
     getCanvas: () => (removed ? undefined : canvas),
     getCanvasContainer: () => canvasContainer,
     getContainer: () => mapRoot,
-    dragPan: removed
-      ? undefined
-      : { enable: () => calls.push("dragPan.enable") },
+    dragPan: removed ? undefined : { enable: () => calls.push("dragPan.enable") },
     project: (position: [number, number] | { lng: number; lat: number }) => {
-      const [lng, lat] = Array.isArray(position)
-        ? position
-        : [position.lng, position.lat];
+      const [lng, lat] = Array.isArray(position) ? position : [position.lng, position.lat];
       return { x: lng * 2 + 500, y: 300 - lat * 2 };
     },
     unproject: (point: [number, number]) => ({ lng: point[0], lat: point[1] }),
@@ -136,8 +126,7 @@ function makeMapboxMap(
     getPitch: () => 0,
     // mapbox-gl's shape, not MapLibre's `{ type }`.
     getProjection: () => ({ name: "mercator" }),
-    jumpTo: (options: unknown) =>
-      calls.push(`jumpTo:${JSON.stringify(options)}`),
+    jumpTo: (options: unknown) => calls.push(`jumpTo:${JSON.stringify(options)}`),
     triggerRepaint: () => {},
     addSource: (id: string, source: Record<string, unknown>) => {
       assertLive();
@@ -273,15 +262,15 @@ function stubCanvasContext(document: Document): void {
           key === "canvas"
             ? canvas
             : key === "createImageData"
-            ? (width: number, height: number) => ({
-                width,
-                height,
-                data: new Uint8ClampedArray(width * height * 4),
-              })
-            : key === "getImageData"
-            ? () => ({ data: new Uint8ClampedArray(4) })
-            : () => undefined,
-      }
+              ? (width: number, height: number) => ({
+                  width,
+                  height,
+                  data: new Uint8ClampedArray(width * height * 4),
+                })
+              : key === "getImageData"
+                ? () => ({ data: new Uint8ClampedArray(4) })
+                : () => undefined,
+      },
     );
   };
 }
@@ -294,7 +283,7 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
 
   beforeEach(() => {
     const dom = parseHTML(
-      '<html><body><div class="mapboxgl-map"><div class="mapboxgl-canvas-container"></div><div class="mapboxgl-control-container"></div></div></body></html>'
+      '<html><body><div class="mapboxgl-map"><div class="mapboxgl-canvas-container"></div><div class="mapboxgl-control-container"></div></div></body></html>',
     );
     document = dom.document as unknown as Document;
     const previousDocument = globalThis.document;
@@ -308,19 +297,13 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
       document,
       window,
       // The effects engine type-checks its injected <style> element.
-      HTMLStyleElement: (dom.window as unknown as { HTMLStyleElement: unknown })
-        .HTMLStyleElement,
+      HTMLStyleElement: (dom.window as unknown as { HTMLStyleElement: unknown }).HTMLStyleElement,
     });
     stubCanvasContext(document);
-    canvasContainer = document.querySelector(
-      ".mapboxgl-canvas-container"
-    ) as HTMLElement;
-    controlContainer = document.querySelector(
-      ".mapboxgl-control-container"
-    ) as HTMLElement;
+    canvasContainer = document.querySelector(".mapboxgl-canvas-container") as HTMLElement;
+    controlContainer = document.querySelector(".mapboxgl-control-container") as HTMLElement;
     useAppStore.setState({ layers: [] });
-    const previousStyleElement = (globalThis as { HTMLStyleElement?: unknown })
-      .HTMLStyleElement;
+    const previousStyleElement = (globalThis as { HTMLStyleElement?: unknown }).HTMLStyleElement;
     restoreGlobals = () => {
       Object.assign(globalThis, {
         document: previousDocument,
@@ -340,27 +323,15 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
       maplibreDimensionsPlugin,
       maplibreRouteAnimationPlugin,
     ]) {
-      assert.deepEqual(
-        plugin.engines,
-        ["maplibre", "mapbox", "cesium"],
-        plugin.id
-      );
+      assert.deepEqual(plugin.engines, ["maplibre", "mapbox", "cesium"], plugin.id);
     }
     for (const plugin of [maplibreEffectsPlugin, maplibreSunPlugin]) {
-      assert.deepEqual(
-        plugin.engines,
-        ["maplibre", "cesium", "mapbox"],
-        plugin.id
-      );
+      assert.deepEqual(plugin.engines, ["maplibre", "cesium", "mapbox"], plugin.id);
       assert.equal(isPluginEngineSupported(plugin, "mapbox"), true);
     }
     // The weather overlays are store tile layers, which ArcGIS draws too (#2477).
     for (const plugin of [maplibreCloudsPlugin, maplibrePrecipitationPlugin]) {
-      assert.deepEqual(
-        plugin.engines,
-        ["maplibre", "cesium", "mapbox", "arcgis"],
-        plugin.id
-      );
+      assert.deepEqual(plugin.engines, ["maplibre", "cesium", "mapbox", "arcgis"], plugin.id);
       assert.equal(isPluginEngineSupported(plugin, "mapbox"), true);
     }
   });
@@ -369,10 +340,7 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
     const map = makeMapboxMap(canvasContainer, controlContainer);
     const { app } = makeApp(map);
     assert.equal(getStyleMap(app), map);
-    assert.equal(
-      getStyleMap({ getMap: () => null } as unknown as GeoLibreAppAPI),
-      null
-    );
+    assert.equal(getStyleMap({ getMap: () => null } as unknown as GeoLibreAppAPI), null);
   });
 
   it("pins annotation markers to the Mapbox map through project()", () => {
@@ -405,32 +373,17 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
     } as unknown as GeoLibreLayer);
 
     assert.notEqual(maplibreAnnotationsPlugin.activate(app), false);
-    assert.equal(
-      controls.length,
-      1,
-      "the toolbar mounts through addMapControl"
-    );
-    const marker = canvasContainer.querySelector(
-      ".geolibre-pin-marker"
-    ) as HTMLElement;
-    assert.ok(
-      marker,
-      "the pin is a DOM element in the Mapbox canvas container"
-    );
+    assert.equal(controls.length, 1, "the toolbar mounts through addMapControl");
+    const marker = canvasContainer.querySelector(".geolibre-pin-marker") as HTMLElement;
+    assert.ok(marker, "the pin is a DOM element in the Mapbox canvas container");
     assert.ok(marker.classList.contains("mapboxgl-marker"));
     // project([10, 20]) → (520, 260); bottom-anchored.
-    assert.equal(
-      marker.style.transform,
-      "translate(-50%, -100%) translate(520px, 260px)"
-    );
+    assert.equal(marker.style.transform, "translate(-50%, -100%) translate(520px, 260px)");
 
     // The marker follows the camera.
     map.project = () => ({ x: 42, y: 7 });
     map.fire("move");
-    assert.equal(
-      marker.style.transform,
-      "translate(-50%, -100%) translate(42px, 7px)"
-    );
+    assert.equal(marker.style.transform, "translate(-50%, -100%) translate(42px, 7px)");
 
     // Removing the feature removes the element.
     useAppStore.getState().updateLayer("annotations", {
@@ -453,17 +406,11 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
       anchor: "center",
     }).setLngLat([0, 0]);
     assert.equal(element.parentElement, canvasContainer);
-    assert.equal(
-      element.style.transform,
-      "translate(-50%, -50%) translate(500px, 300px)"
-    );
+    assert.equal(element.style.transform, "translate(-50%, -50%) translate(500px, 300px)");
     marker.remove();
     assert.equal(element.parentElement, null);
     map.fire("move");
-    assert.equal(
-      element.style.transform,
-      "translate(-50%, -50%) translate(500px, 300px)"
-    );
+    assert.equal(element.style.transform, "translate(-50%, -50%) translate(500px, 300px)");
   });
 
   it("mounts the Dimensions toolbar and survives a removed map on deactivate", () => {
@@ -489,19 +436,16 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
     assert.ok(map.getSource("geolibre-route-anim-trail-source"));
     assert.ok(
       map.hasImage("geolibre-route-anim-arrow"),
-      "the arrow sprite is added through addImage"
+      "the arrow sprite is added through addImage",
     );
     assert.deepEqual(
       map.layers.map((layer) => layer.type),
-      ["line", "circle", "symbol"]
+      ["line", "circle", "symbol"],
     );
     const marker = map.getSource("geolibre-route-anim-marker-source")!.data as {
       geometry: { coordinates: [number, number] };
     };
-    assert.ok(
-      Math.abs(marker.geometry.coordinates[0] - 0.5) < 0.01,
-      "marker sits halfway"
-    );
+    assert.ok(Math.abs(marker.geometry.coordinates[0] - 0.5) < 0.01, "marker sits halfway");
 
     // A swap tears the map down before the host rebinds; the stale engine's
     // teardown must not take the app down with it.
@@ -531,21 +475,15 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
     const map = makeMapboxMap(canvasContainer, controlContainer);
     const { app } = makeApp(map);
     await maplibreCloudsPlugin.activate(app);
-    const layer = useAppStore
-      .getState()
-      .layers.find((candidate) => candidate.metadata.cloudsLayer);
+    const layer = useAppStore.getState().layers.find((candidate) => candidate.metadata.cloudsLayer);
     assert.ok(layer, "the overlay is a store tile layer");
     const state = getCloudsAnimationState();
-    assert.ok(
-      state.labels.length > 1 && state.index === state.labels.length - 1
-    );
+    assert.ok(state.labels.length > 1 && state.index === state.labels.length - 1);
     setCloudsFrame(0);
     // The frame lands in the store layer's tiles, which the Mapbox engine
     // compiles into its raster source (the instant `setTiles` shortcut targets
     // MapLibre's source id and is a no-op here).
-    const swapped = useAppStore
-      .getState()
-      .layers.find((candidate) => candidate.id === layer.id);
+    const swapped = useAppStore.getState().layers.find((candidate) => candidate.id === layer.id);
     assert.deepEqual(swapped?.source.tiles, [nasaTileUrl(buildDates()[0])]);
     assert.equal(getCloudsAnimationState().index, 0);
     maplibreCloudsPlugin.deactivate(app);
@@ -555,22 +493,12 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
     const map = makeMapboxMap(canvasContainer, controlContainer);
     const { app, cesiumReads } = makeApp(map);
     restoreEffects(app, true);
-    assert.equal(
-      canvasContainer.querySelectorAll(".geolibre-effects-canvas").length,
-      4
-    );
+    assert.equal(canvasContainer.querySelectorAll(".geolibre-effects-canvas").length, 4);
     assert.equal(map.getCanvas()!.style.zIndex, "4");
-    assert.equal(
-      controlContainer.style.zIndex,
-      "5",
-      "mapbox-gl's control container is lifted too"
-    );
+    assert.equal(controlContainer.style.zIndex, "5", "mapbox-gl's control container is lifted too");
     assert.equal(cesiumReads(), 0, "the globe branch is never consulted");
     restoreEffects(app, false);
-    assert.equal(
-      canvasContainer.querySelectorAll(".geolibre-effects-canvas").length,
-      0
-    );
+    assert.equal(canvasContainer.querySelectorAll(".geolibre-effects-canvas").length, 0);
     assert.equal(controlContainer.style.zIndex, "");
   });
 
@@ -592,23 +520,12 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
     frames.shift()!(0);
     assert.equal(frames.length, 0);
     map.fire("render");
-    assert.equal(
-      frames.length,
-      0,
-      "unchanged projection does not wake the effects"
-    );
+    assert.equal(frames.length, 0, "unchanged projection does not wake the effects");
     projection = "globe";
     map.fire("render");
-    assert.equal(
-      frames.length,
-      1,
-      "Mapbox emits render, not projectiontransition"
-    );
+    assert.equal(frames.length, 1, "Mapbox emits render, not projectiontransition");
     restoreEffects(app, false);
-    assert.ok(
-      removedEvents.includes("render"),
-      "teardown removes the render listener"
-    );
+    assert.ok(removedEvents.includes("render"), "teardown removes the render listener");
   });
 
   it("shades the night side and lights the Mapbox map from the sun", () => {
@@ -629,17 +546,11 @@ describe("drawing and environment plugins on a Mapbox-only host", () => {
       assert.equal(map.getLayer("geolibre-sun-night-layer")?.type, "raster");
       assert.ok(
         map.calls.some((call) => call.startsWith("setLight:map")),
-        "setLight drives the flat light"
+        "setLight drives the flat light",
       );
       const [, lightAzimuth, lightPolar] = map.getLight().position as number[];
-      assert.ok(
-        Math.abs(lightAzimuth - 61.528) <= 0.1,
-        `light azimuth ${lightAzimuth}`
-      );
-      assert.ok(
-        Math.abs(lightPolar - (90 - 3.458)) <= 0.05,
-        `light polar ${lightPolar}`
-      );
+      assert.ok(Math.abs(lightAzimuth - 61.528) <= 0.1, `light azimuth ${lightAzimuth}`);
+      assert.ok(Math.abs(lightPolar - (90 - 3.458)) <= 0.05, `light polar ${lightPolar}`);
       assert.equal(cesiumReads(), 0);
       // Reattaching to the same map is a no-op; to a removed one it must not throw.
       reattachSun(app);

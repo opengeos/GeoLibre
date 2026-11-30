@@ -45,9 +45,8 @@ if (!globals.localStorage) {
   };
 }
 
-const { getGeoAgentOptions, patchGeoAgentToolRunner } = await import(
-  "../packages/plugins/src/plugins/maplibre-geoagent"
-);
+const { getGeoAgentOptions, patchGeoAgentToolRunner } =
+  await import("../packages/plugins/src/plugins/maplibre-geoagent");
 
 const RADIANS = Math.PI / 180;
 
@@ -55,7 +54,7 @@ function createCesiumGeoAgentFixture() {
   const width = 800;
   const height = 600;
   const { document, window } = parseHTML(
-    "<html><body><div id='cesium-parent'></div></body></html>"
+    "<html><body><div id='cesium-parent'></div></body></html>",
   );
   const previousDocument = globalThis.document;
   const previousWindow = globalThis.window;
@@ -93,10 +92,7 @@ function createCesiumGeoAgentFixture() {
   const moveEnd = new CesiumEvent();
 
   const projection = {
-    project: (
-      lng: number,
-      lat: number
-    ): { x: number; y: number } | undefined => ({
+    project: (lng: number, lat: number): { x: number; y: number } | undefined => ({
       x: 400 + lng * 10,
       y: 300 - lat * 10,
     }),
@@ -135,7 +131,7 @@ function createCesiumGeoAgentFixture() {
       public y = 0,
       public z = 0,
       public lng = 0,
-      public lat = 0
+      public lat = 0,
     ) {}
     static fromDegrees(lng: number, lat: number) {
       return new FakeCartesian3(lng, lat, 1, lng, lat);
@@ -143,7 +139,7 @@ function createCesiumGeoAgentFixture() {
     static subtract(
       a: FakeCartesian3,
       b: FakeCartesian3,
-      result: FakeCartesian3 = new FakeCartesian3()
+      result: FakeCartesian3 = new FakeCartesian3(),
     ) {
       result.x = a.x - b.x;
       result.y = a.y - b.y;
@@ -292,7 +288,7 @@ describe("CesiumGeoAgentMarker and CesiumGeoAgentPopup lifecycle (#3746)", () =>
 
     // Attach a popup and click the marker to open it.
     const popup = new engine.namespace.Popup().setText(
-      "Golden Gate"
+      "Golden Gate",
     ) as unknown as CesiumGeoAgentPopup;
     marker.setPopup(popup);
     assert.equal(popup.isOpen(), false);
@@ -332,30 +328,19 @@ describe("CesiumGeoAgentMarker and CesiumGeoAgentPopup lifecycle (#3746)", () =>
   });
 
   it("supports standalone CesiumGeoAgentPopup setText, setHTML, setLngLat, addTo, isOpen, remove", () => {
-    const popup = new CesiumGeoAgentPopup(
-      { closeButton: true, offset: 12 },
-      () => fixture.facade
-    );
+    const popup = new CesiumGeoAgentPopup({ closeButton: true, offset: 12 }, () => fixture.facade);
 
     assert.equal(popup.isOpen(), false);
-    popup
-      .setLngLat({ lon: 2, lat: 3 })
-      .setHTML("<strong>Peak</strong>")
-      .addTo(fixture.facade);
+    popup.setLngLat({ lon: 2, lat: 3 }).setHTML("<strong>Peak</strong>").addTo(fixture.facade);
     assert.equal(popup.isOpen(), true);
 
     const strong = fixture.parent.querySelector(".maplibregl-popup strong");
     assert.equal(strong?.textContent, "Peak");
 
     popup.setText("Plain text");
-    assert.equal(
-      fixture.parent.querySelector(".maplibregl-popup strong"),
-      null
-    );
+    assert.equal(fixture.parent.querySelector(".maplibregl-popup strong"), null);
     assert.ok(
-      fixture.parent
-        .querySelector(".maplibregl-popup")
-        ?.textContent?.includes("Plain text")
+      fixture.parent.querySelector(".maplibregl-popup")?.textContent?.includes("Plain text"),
     );
 
     popup.remove();
@@ -367,7 +352,7 @@ describe("CesiumGeoAgentMarker and CesiumGeoAgentPopup lifecycle (#3746)", () =>
     const marker = new CesiumGeoAgentMarker(
       { color: "#0ea5e9" },
       () => fixture.sceneHandle,
-      () => fixture.facade
+      () => fixture.facade,
     );
     marker.setLngLat({ lng: 0, lat: 0 }).addTo(fixture.facade);
     assert.equal(marker.getElement().dataset.color, "#0ea5e9");
@@ -433,12 +418,7 @@ describe("geoagent-layer-sync Cesium conversions (#3746)", () => {
   });
 
   it("converts native image sources into store type='image' layers for CesiumLayerSync", () => {
-    const coordinates: [
-      [number, number],
-      [number, number],
-      [number, number],
-      [number, number]
-    ] = [
+    const coordinates: [[number, number], [number, number], [number, number], [number, number]] = [
       [-80.425, 46.437],
       [-71.516, 46.437],
       [-71.516, 37.936],
@@ -467,7 +447,7 @@ describe("geoagent-layer-sync Cesium conversions (#3746)", () => {
           },
         ],
       },
-      fixture.facade
+      fixture.facade,
     );
 
     assert.equal(layer.type, "image");
@@ -511,11 +491,7 @@ describe("geoagent-layer-sync Cesium conversions (#3746)", () => {
         kind: "native",
         name: "Earthquakes",
         sourceIds: ["quakes-source"],
-        layerIds: [
-          "quakes-clusters",
-          "quakes-cluster-count",
-          "quakes-unclustered",
-        ],
+        layerIds: ["quakes-clusters", "quakes-cluster-count", "quakes-unclustered"],
         layerSpecs: [
           {
             layer: {
@@ -534,7 +510,7 @@ describe("geoagent-layer-sync Cesium conversions (#3746)", () => {
           },
         ],
       },
-      fixture.facade
+      fixture.facade,
     );
 
     assert.equal(layer.type, "geojson");
@@ -602,7 +578,7 @@ describe("geoagent-layer-sync Cesium conversions (#3746)", () => {
           },
         ],
       },
-      fixture.facade
+      fixture.facade,
     );
 
     assert.equal(layer.opacity, 0.7);
@@ -610,10 +586,7 @@ describe("geoagent-layer-sync Cesium conversions (#3746)", () => {
     assert.equal(layer.metadata.customLayerType, "fill");
     // controlLayerMirrors must skip this row so CesiumControlHost draws its
     // shadow-style choropleth graphics while the Layers panel still lists it.
-    assert.deepEqual(
-      controlLayerMirrors([layer], "state-population", "states-source"),
-      []
-    );
+    assert.deepEqual(controlLayerMirrors([layer], "state-population", "states-source"), []);
   });
 
   it("converts vector-tile native layers (add_3d_buildings) into draped vector-tiles store rows", () => {
@@ -643,7 +616,7 @@ describe("geoagent-layer-sync Cesium conversions (#3746)", () => {
           },
         ],
       },
-      fixture.facade
+      fixture.facade,
     );
 
     assert.equal(layer.type, "vector-tiles");
@@ -747,20 +720,14 @@ describe("patchGeoAgentToolRunner visibility and opacity propagation (#3746)", (
       name: "NDVI",
       visible: false,
     });
-    assert.equal(
-      useAppStore.getState().layers.find((l) => l.id === ndviId)?.visible,
-      false
-    );
+    assert.equal(useAppStore.getState().layers.find((l) => l.id === ndviId)?.visible, false);
 
     // Update opacity by overlay name (including clamping).
     await tools.runCommand("set_layer_opacity", {
       name: "NDVI",
       opacity: 0.35,
     });
-    assert.equal(
-      useAppStore.getState().layers.find((l) => l.id === ndviId)?.opacity,
-      0.35
-    );
+    assert.equal(useAppStore.getState().layers.find((l) => l.id === ndviId)?.opacity, 0.35);
 
     // Toggle visibility and opacity by native layer id on a GeoJSON overlay.
     await tools.runCommand("set_layer_visibility", {
@@ -782,11 +749,8 @@ describe("patchGeoAgentToolRunner visibility and opacity propagation (#3746)", (
           name: "Missing",
           visible: true,
         }),
-      /Layer not found/
+      /Layer not found/,
     );
-    assert.equal(
-      useAppStore.getState().layers.find((l) => l.id === ndviId)?.visible,
-      false
-    );
+    assert.equal(useAppStore.getState().layers.find((l) => l.id === ndviId)?.visible, false);
   });
 });

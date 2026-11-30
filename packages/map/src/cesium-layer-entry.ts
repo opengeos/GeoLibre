@@ -13,16 +13,9 @@ import type {
   PointCloudClassStyleMap,
   PointCloudColorScheme,
 } from "./cesium-point-cloud";
-import type {
-  PointCloudAnnotationSnapshot,
-  PointCloudStreamer,
-} from "./cesium-point-cloud-stream";
+import type { PointCloudAnnotationSnapshot, PointCloudStreamer } from "./cesium-point-cloud-stream";
 import type { FeatureStyleResolver } from "./feature-style";
-import {
-  configureClustering,
-  planPointRendering,
-  type PointRenderPlan,
-} from "./cesium-points";
+import { configureClustering, planPointRendering, type PointRenderPlan } from "./cesium-points";
 import type {
   Cesium3DTileset,
   Credit,
@@ -72,21 +65,14 @@ interface CzmlDocumentClock {
 }
 
 /** The document clock of a loaded CZML data source, or undefined without one. */
-export function czmlDocumentClock(
-  handle: unknown
-): CzmlDocumentClock | undefined {
-  return (
-    (handle as { clock?: CzmlDocumentClock } | null | undefined)?.clock ??
-    undefined
-  );
+export function czmlDocumentClock(handle: unknown): CzmlDocumentClock | undefined {
+  return (handle as { clock?: CzmlDocumentClock } | null | undefined)?.clock ?? undefined;
 }
 
 /** The slice of a rendered tile's content the attribute-name discovery reads. */
 export interface TileContentLike {
   featuresLength?: number;
-  getFeature?: (
-    index: number
-  ) => { getPropertyIds?: () => string[] } | undefined;
+  getFeature?: (index: number) => { getPropertyIds?: () => string[] } | undefined;
 }
 
 export interface LayerEntry {
@@ -204,13 +190,10 @@ export interface MovingPointFeatureDescription {
  * there too (Cesium's `I3SDataProvider._fromData` pushes each sublayer's
  * layers into `_layers`), so one pass covers the whole tree.
  */
-export function i3sTilesets(
-  provider: Partial<I3SDataProvider>
-): Cesium3DTileset[] {
+export function i3sTilesets(provider: Partial<I3SDataProvider>): Cesium3DTileset[] {
   const tilesets: Cesium3DTileset[] = [];
   for (const layer of provider.layers ?? []) {
-    if (layer.tileset && !tilesets.includes(layer.tileset))
-      tilesets.push(layer.tileset);
+    if (layer.tileset && !tilesets.includes(layer.tileset)) tilesets.push(layer.tileset);
   }
   return tilesets;
 }
@@ -235,12 +218,8 @@ interface I3sSublayerLike {
  * @param provider The layer's I3S provider.
  * @param layer The store layer.
  */
-export function applyI3sBuildingVisibility(
-  provider: I3SDataProvider,
-  layer: GeoLibreLayer
-): void {
-  const top = (provider as unknown as { sublayers?: I3sSublayerLike[] })
-    .sublayers;
+export function applyI3sBuildingVisibility(provider: I3SDataProvider, layer: GeoLibreLayer): void {
+  const top = (provider as unknown as { sublayers?: I3sSublayerLike[] }).sublayers;
   if (!top?.length) return;
   const state = layer.metadata?.i3sBuilding as I3sBuildingState | undefined;
   let visible: Set<number>;
@@ -254,9 +233,7 @@ export function applyI3sBuildingVisibility(
   const walk = (subs: I3sSublayerLike[]): boolean => {
     let any = false;
     for (const sub of subs) {
-      const show = sub.sublayers?.length
-        ? walk(sub.sublayers)
-        : visible.has(Number(sub.data?.id));
+      const show = sub.sublayers?.length ? walk(sub.sublayers) : visible.has(Number(sub.data?.id));
       if (sub.visibility !== show) sub.visibility = show;
       any ||= show;
     }
@@ -266,9 +243,7 @@ export function applyI3sBuildingVisibility(
 }
 
 /** Whether a tileset (or every tileset of an I3S provider) has loaded its tiles. */
-export function tilesLoaded(
-  handle: Cesium3DTileset | I3SDataProvider
-): boolean {
+export function tilesLoaded(handle: Cesium3DTileset | I3SDataProvider): boolean {
   const provider = handle as Partial<I3SDataProvider>;
   if (Array.isArray(provider.layers)) {
     return i3sTilesets(provider).every((tileset) => tileset.tilesLoaded);
@@ -286,8 +261,7 @@ export function entryKind(layer: GeoLibreLayer): EntryKind {
   if (isCesiumKmlLayer(layer)) return "kml";
   if (isCzmlLayer(layer)) return "czml";
   if (layer.type === "video") return "video";
-  if (hasRenderableGeoJson(layer))
-    return planPointRendering(layer).batched ? "points" : "geojson";
+  if (hasRenderableGeoJson(layer)) return planPointRendering(layer).batched ? "points" : "geojson";
   if (isTilesetLayer(layer)) return "3dtiles";
   if (isDecodedPointCloudLayer(layer)) return "pointcloud";
   return "imagery";

@@ -107,23 +107,17 @@ export function geoAgentOverlayName(layer: GeoLibreLayer): string {
  * "__sky") are map state rather than layers, so both are excluded.
  */
 function isSyncableOverlay(overlay: GeoAgentOverlayRecord): boolean {
-  return (
-    overlay.kind !== "marker" &&
-    !overlay.name.startsWith("__") &&
-    overlay.layerIds.length > 0
-  );
+  return overlay.kind !== "marker" && !overlay.name.startsWith("__") && overlay.layerIds.length > 0;
 }
 
 export function createGeoAgentStoreLayer(
   overlay: GeoAgentOverlayRecord,
-  map?: GeoAgentSyncableMap
+  map?: GeoAgentSyncableMap,
 ): GeoLibreLayer {
   // Native overlays may only reference sources that already exist on the
   // map, so sourceIds can legitimately be empty; omit sourceId rather than
   // leaking `undefined` into the layer.
-  const sourceId = overlay.sourceIds[0]
-    ? { sourceId: overlay.sourceIds[0] }
-    : {};
+  const sourceId = overlay.sourceIds[0] ? { sourceId: overlay.sourceIds[0] } : {};
   const base: GeoLibreLayer = {
     id: geoAgentStoreLayerId(overlay.name),
     name: overlay.name,
@@ -154,12 +148,9 @@ export function createGeoAgentStoreLayer(
     // undefined while loading the fetched FeatureCollection into the map source;
     // read it back from `map.getSource(sourceId).serialize().data` so renderers
     // that draw from the store (CesiumLayerSync) get the features too.
-    const sourceSpec = overlay.data
-      ? undefined
-      : readOverlaySourceSpec(overlay, map);
+    const sourceSpec = overlay.data ? undefined : readOverlaySourceSpec(overlay, map);
     const geojson =
-      extractFeatureCollection(overlay.data) ??
-      extractFeatureCollection(sourceSpec?.data);
+      extractFeatureCollection(overlay.data) ?? extractFeatureCollection(sourceSpec?.data);
     return {
       ...base,
       type: "geojson",
@@ -212,10 +203,7 @@ export function createGeoAgentStoreLayer(
     if (sourceSpec?.type === "geojson") {
       if (sourceSpec.cluster === true) {
         const geojson = extractFeatureCollection(sourceSpec.data);
-        const url =
-          typeof sourceSpec.data === "string"
-            ? stringValue(sourceSpec.data)
-            : undefined;
+        const url = typeof sourceSpec.data === "string" ? stringValue(sourceSpec.data) : undefined;
         return {
           ...base,
           type: "geojson",
@@ -270,8 +258,8 @@ export function createGeoAgentStoreLayer(
             ...(sourceLayers.length === 1
               ? { sourceLayer: sourceLayers[0] }
               : sourceLayers.length > 1
-              ? { sourceLayers }
-              : {}),
+                ? { sourceLayers }
+                : {}),
             ...(minzoom !== undefined ? { minzoom } : {}),
             ...(maxzoom !== undefined ? { maxzoom } : {}),
           },
@@ -322,15 +310,13 @@ export function createGeoAgentStoreLayer(
  */
 export function syncGeoAgentOverlaysToStore(
   overlays: ReadonlyMap<string, GeoAgentOverlayRecord> | undefined,
-  map?: GeoAgentSyncableMap
+  map?: GeoAgentSyncableMap,
 ): void {
   if (!overlays) return;
 
   const activeMap = map ?? syncedTools?.map;
   const syncable = Array.from(overlays.values()).filter(isSyncableOverlay);
-  const syncableIds = new Set(
-    syncable.map((overlay) => geoAgentStoreLayerId(overlay.name))
-  );
+  const syncableIds = new Set(syncable.map((overlay) => geoAgentStoreLayerId(overlay.name)));
 
   syncingOverlaysToStore = true;
   try {
@@ -343,9 +329,7 @@ export function syncGeoAgentOverlaysToStore(
 
     for (const overlay of syncable) {
       const layer = createGeoAgentStoreLayer(overlay, activeMap);
-      const existing = useAppStore
-        .getState()
-        .layers.find((current) => current.id === layer.id);
+      const existing = useAppStore.getState().layers.find((current) => current.id === layer.id);
 
       if (!existing) {
         // addLayer selects the new layer; agent-driven adds happen in the
@@ -374,15 +358,12 @@ export function syncGeoAgentOverlaysToStore(
         typeChanged ||
         JSON.stringify(existing.metadata.nativeLayerIds) !==
           JSON.stringify(layer.metadata.nativeLayerIds) ||
-        JSON.stringify(existing.metadata.sourceIds) !==
-          JSON.stringify(layer.metadata.sourceIds) ||
+        JSON.stringify(existing.metadata.sourceIds) !== JSON.stringify(layer.metadata.sourceIds) ||
         JSON.stringify(existing.source) !== JSON.stringify(layer.source) ||
         existing.metadata.tileUrl !== layer.metadata.tileUrl ||
         existing.metadata.customLayerType !== layer.metadata.customLayerType ||
-        existing.metadata.renderViaControlOverlay !==
-          layer.metadata.renderViaControlOverlay ||
-        existing.metadata[DRAPE_AS_VECTOR_TILES] !==
-          layer.metadata[DRAPE_AS_VECTOR_TILES] ||
+        existing.metadata.renderViaControlOverlay !== layer.metadata.renderViaControlOverlay ||
+        existing.metadata[DRAPE_AS_VECTOR_TILES] !== layer.metadata[DRAPE_AS_VECTOR_TILES] ||
         existing.sourcePath !== layer.sourcePath ||
         geojsonChanged
       ) {
@@ -416,7 +397,7 @@ export function syncGeoAgentOverlaysToStore(
  */
 export function syncGeoAgentCommandLayerState(
   command: "set_layer_visibility" | "set_layer_opacity",
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
 ): boolean {
   const name = stringValue(args.name);
   if (!name) return false;
@@ -449,7 +430,7 @@ export function syncGeoAgentCommandLayerState(
 
 function findStoreLayerForGeoAgentCommand(
   layers: readonly GeoLibreLayer[],
-  name: string
+  name: string,
 ): GeoLibreLayer | undefined {
   const exactGeoAgentId = geoAgentStoreLayerId(name);
   return (
@@ -458,13 +439,13 @@ function findStoreLayerForGeoAgentCommand(
       (layer) =>
         isGeoAgentStoreLayer(layer) &&
         Array.isArray(layer.metadata.nativeLayerIds) &&
-        layer.metadata.nativeLayerIds.includes(name)
+        layer.metadata.nativeLayerIds.includes(name),
     ) ??
     layers.find(
       (layer) =>
         layer.id === name ||
         (Array.isArray(layer.metadata.nativeLayerIds) &&
-          layer.metadata.nativeLayerIds.includes(name))
+          layer.metadata.nativeLayerIds.includes(name)),
     )
   );
 }
@@ -503,11 +484,7 @@ export function wireGeoAgentStoreSync(tools: GeoAgentSyncableTools): void {
   syncedTools = tools;
   storeUnsubscribe ??= useAppStore.subscribe((state, previous) => {
     const activeTools = syncedTools;
-    if (
-      !activeTools ||
-      syncingOverlaysToStore ||
-      state.layers === previous.layers
-    ) {
+    if (!activeTools || syncingOverlaysToStore || state.layers === previous.layers) {
       return;
     }
 
@@ -544,7 +521,7 @@ export function unwireGeoAgentStoreSync(): void {
 function applyGeoAgentCustomLayerState(
   map: GeoAgentSyncableTools["map"],
   layer: GeoLibreLayer,
-  changed: { opacity: boolean; visibility: boolean }
+  changed: { opacity: boolean; visibility: boolean },
 ): void {
   if (!map || (!changed.opacity && !changed.visibility)) return;
 
@@ -558,11 +535,7 @@ function applyGeoAgentCustomLayerState(
 
     if (changed.visibility) {
       try {
-        map.setLayoutProperty(
-          nativeLayerId,
-          "visibility",
-          layer.visible ? "visible" : "none"
-        );
+        map.setLayoutProperty(nativeLayerId, "visibility", layer.visible ? "visible" : "none");
       } catch {
         // Custom layers from external controls may not accept layout updates.
       }
@@ -580,10 +553,9 @@ function applyGeoAgentCustomLayerState(
 
 function readOverlaySourceSpec(
   overlay: GeoAgentOverlayRecord,
-  map?: GeoAgentSyncableMap
+  map?: GeoAgentSyncableMap,
 ): Record<string, unknown> | undefined {
-  const sourceId =
-    overlay.sourceIds[0] ?? stringValue(overlay.layerSpecs?.[0]?.layer.source);
+  const sourceId = overlay.sourceIds[0] ?? stringValue(overlay.layerSpecs?.[0]?.layer.source);
   if (!sourceId) return undefined;
 
   const serialized = map?.getSource?.(sourceId)?.serialize?.();
@@ -603,10 +575,8 @@ function isSourceSpecRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseImageCoordinates(
-  value: unknown
-):
-  | [[number, number], [number, number], [number, number], [number, number]]
-  | undefined {
+  value: unknown,
+): [[number, number], [number, number], [number, number], [number, number]] | undefined {
   if (!Array.isArray(value) || value.length !== 4) return undefined;
   const corners: [number, number][] = [];
   for (const entry of value) {
@@ -616,12 +586,7 @@ function parseImageCoordinates(
     if (lng === undefined || lat === undefined) return undefined;
     corners.push([lng, lat]);
   }
-  return corners as [
-    [number, number],
-    [number, number],
-    [number, number],
-    [number, number]
-  ];
+  return corners as [[number, number], [number, number], [number, number], [number, number]];
 }
 
 function distinctSourceLayers(overlay: GeoAgentOverlayRecord): string[] {
@@ -635,7 +600,7 @@ function distinctSourceLayers(overlay: GeoAgentOverlayRecord): string[] {
 
 function clusterOverlayStyle(
   overlay: GeoAgentOverlayRecord,
-  sourceSpec: Record<string, unknown>
+  sourceSpec: Record<string, unknown>,
 ): GeoLibreLayer["style"] {
   let fillColor = DEFAULT_LAYER_STYLE.fillColor;
   let circleRadius = DEFAULT_LAYER_STYLE.circleRadius;
@@ -655,17 +620,13 @@ function clusterOverlayStyle(
     pointRenderer: "cluster",
     clusterRadius: Math.max(
       1,
-      numberValue(sourceSpec.clusterRadius) ?? DEFAULT_LAYER_STYLE.clusterRadius
+      numberValue(sourceSpec.clusterRadius) ?? DEFAULT_LAYER_STYLE.clusterRadius,
     ),
-    clusterMaxZoom:
-      numberValue(sourceSpec.clusterMaxZoom) ??
-      DEFAULT_LAYER_STYLE.clusterMaxZoom,
+    clusterMaxZoom: numberValue(sourceSpec.clusterMaxZoom) ?? DEFAULT_LAYER_STYLE.clusterMaxZoom,
   };
 }
 
-function vectorNativeOverlayStyle(
-  overlay: GeoAgentOverlayRecord
-): GeoLibreLayer["style"] {
+function vectorNativeOverlayStyle(overlay: GeoAgentOverlayRecord): GeoLibreLayer["style"] {
   let fillColor = DEFAULT_LAYER_STYLE.fillColor;
   let strokeColor = DEFAULT_LAYER_STYLE.strokeColor;
   for (const spec of overlay.layerSpecs ?? []) {
@@ -691,19 +652,14 @@ function vectorNativeOverlayStyle(
  * same keys and defaults as geojsonLayerPaint in maplibre-gl-geoagent, so the
  * store-driven repaint reproduces what the agent drew.
  */
-function geoJsonOverlayStyle(
-  style: Record<string, unknown>
-): GeoLibreLayer["style"] {
-  const color =
-    stringValue(style.color) ?? stringValue(style["line-color"]) ?? "#1c7ed6";
-  const fillColor =
-    stringValue(style["fill-color"]) ?? stringValue(style.fillColor) ?? color;
-  const strokeColor =
-    stringValue(style["line-color"]) ?? stringValue(style.lineColor) ?? color;
+function geoJsonOverlayStyle(style: Record<string, unknown>): GeoLibreLayer["style"] {
+  const color = stringValue(style.color) ?? stringValue(style["line-color"]) ?? "#1c7ed6";
+  const fillColor = stringValue(style["fill-color"]) ?? stringValue(style.fillColor) ?? color;
+  const strokeColor = stringValue(style["line-color"]) ?? stringValue(style.lineColor) ?? color;
   // GeoAgent's geojsonLayerPaint uses `opacity` (not `fill-opacity`) as its
   // primary fill-opacity parameter; `fill-opacity` is an alternate key.
   const fillOpacity = clamp01(
-    numberValue(style.opacity) ?? numberValue(style["fill-opacity"]) ?? 0.35
+    numberValue(style.opacity) ?? numberValue(style["fill-opacity"]) ?? 0.35,
   );
 
   return {
@@ -711,13 +667,10 @@ function geoJsonOverlayStyle(
     fillColor,
     strokeColor,
     fillOpacity,
-    strokeWidth: Math.max(
-      0,
-      numberValue(style["line-width"]) ?? numberValue(style.lineWidth) ?? 2
-    ),
+    strokeWidth: Math.max(0, numberValue(style["line-width"]) ?? numberValue(style.lineWidth) ?? 2),
     circleRadius: Math.max(
       0,
-      numberValue(style["circle-radius"]) ?? numberValue(style.radius) ?? 6
+      numberValue(style["circle-radius"]) ?? numberValue(style.radius) ?? 6,
     ),
   };
 }
@@ -742,9 +695,7 @@ function nativeOverlayOpacity(overlay: GeoAgentOverlayRecord): number {
   return 1;
 }
 
-function extractFeatureCollection(
-  data: unknown
-): FeatureCollection | undefined {
+function extractFeatureCollection(data: unknown): FeatureCollection | undefined {
   if (!data || typeof data !== "object") return undefined;
   const record = data as {
     type?: unknown;
@@ -754,11 +705,7 @@ function extractFeatureCollection(
   if (record.type === "FeatureCollection" && Array.isArray(record.features)) {
     return data as FeatureCollection;
   }
-  if (
-    record.type === "Feature" &&
-    record.geometry &&
-    typeof record.geometry === "object"
-  ) {
+  if (record.type === "Feature" && record.geometry && typeof record.geometry === "object") {
     return {
       type: "FeatureCollection",
       features: [data as Feature],
@@ -767,10 +714,7 @@ function extractFeatureCollection(
   return undefined;
 }
 
-function geojsonEqual(
-  a: FeatureCollection | undefined,
-  b: FeatureCollection | undefined
-): boolean {
+function geojsonEqual(a: FeatureCollection | undefined, b: FeatureCollection | undefined): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   if (a.features.length !== b.features.length) return false;

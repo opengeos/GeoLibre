@@ -7,11 +7,7 @@ import { readMapViewFromCamera } from "./cesium-camera";
 import type { CogTilerModule } from "./cesium-cog-imagery";
 import type { MapLibreDrape } from "./cesium-drape";
 import type { ZarrCesiumModule } from "./cesium-zarr-imagery";
-import type {
-  OpenCopcOptions,
-  LoadEptOptions,
-  LoadLasOptions,
-} from "./cesium-point-cloud";
+import type { OpenCopcOptions, LoadEptOptions, LoadLasOptions } from "./cesium-point-cloud";
 import type { renderFillPatternCanvas } from "./fill-patterns";
 import type { ImageryTileFailure } from "./cesium-imagery-tile-health";
 import type { renderMarkerCanvas } from "./markers";
@@ -84,20 +80,14 @@ export interface CesiumLayerSyncDeps {
    * invisible: the record stays in the Layers panel and the globe simply draws
    * nothing — the shape an Ion asset takes when the account cannot stream it.
    */
-  onLayerError?: (error: {
-    layerId: string;
-    layerName: string;
-    message: string;
-  }) => void;
+  onLayerError?: (error: { layerId: string; layerName: string; message: string }) => void;
   /**
    * Reports one failed imagery tile with the layer's tile tallies so far, so
    * the app can tell a broken URL or a rejected key (every tile fails) from a
    * sparse tile set (some tiles are simply absent). Capped per layer; see
    * `cesium-imagery-tile-health.ts`.
    */
-  onTileFailure?: (
-    failure: ImageryTileFailure & { layerId: string; layerName: string }
-  ) => void;
+  onTileFailure?: (failure: ImageryTileFailure & { layerId: string; layerName: string }) => void;
 }
 
 /**
@@ -117,9 +107,8 @@ export class CesiumLayerSyncBase {
   constructor(
     protected readonly Cesium: CesiumNs,
     protected readonly viewer: CesiumWidget,
-    private readonly readZoom: () => number = () =>
-      readMapViewFromCamera(Cesium, viewer).zoom,
-    protected readonly deps: CesiumLayerSyncDeps = {}
+    private readonly readZoom: () => number = () => readMapViewFromCamera(Cesium, viewer).zoom,
+    protected readonly deps: CesiumLayerSyncDeps = {},
   ) {}
 
   protected destroyed = false;
@@ -162,10 +151,7 @@ export class CesiumLayerSyncBase {
   >();
 
   /** Per-layer Cesium split directions for Layer Swipe (`left` / `right` / `none`). */
-  protected readonly splitDirections = new Map<
-    string,
-    "left" | "right" | "none"
-  >();
+  protected readonly splitDirections = new Map<string, "left" | "right" | "none">();
 
   /** Layers transiently hidden without mutating store visibility (e.g. GeoEditor active sketch). */
   protected readonly suppressedLayers = new Set<string>();
@@ -191,8 +177,6 @@ export class CesiumLayerSyncBase {
 
   protected effectiveOpacity(entry: LayerEntry): number {
     const override = this.storyOpacities.get(entry.layer.id);
-    return override !== undefined
-      ? override.currentOpacity
-      : entry.layer.opacity;
+    return override !== undefined ? override.currentOpacity : entry.layer.opacity;
   }
 }

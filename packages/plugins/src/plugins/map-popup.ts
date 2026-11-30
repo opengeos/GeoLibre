@@ -52,10 +52,7 @@ export interface MapPopupOptions {
  * @param options - Close button, class names and tip offset.
  * @returns A popup; call `setLngLat`, set its content and `addTo` the map.
  */
-export function createMapPopup(
-  map: maplibregl.Map,
-  options: MapPopupOptions = {}
-): MapPopup {
+export function createMapPopup(map: maplibregl.Map, options: MapPopupOptions = {}): MapPopup {
   if (map instanceof maplibregl.Map) {
     const popup = new maplibregl.Popup({
       closeButton: options.closeButton ?? false,
@@ -71,7 +68,7 @@ export function createMapPopup(
         popup
           .getElement()
           ?.querySelector(".maplibregl-popup-close-button")
-          ?.setAttribute("aria-label", label)
+          ?.setAttribute("aria-label", label),
       );
     return popup;
   }
@@ -106,9 +103,7 @@ class ProjectedPopup implements MapPopup {
     this.root = doc.createElement("div");
     this.root.classList.add(...classes(...POPUP_CLASSES));
     if (options.className)
-      this.root.classList.add(
-        ...options.className.split(/\s+/).filter(Boolean)
-      );
+      this.root.classList.add(...options.className.split(/\s+/).filter(Boolean));
     // The stylesheets give `.maplibregl-popup` this placement; set it inline
     // too so the popup is placed even where neither stylesheet is loaded.
     // MapLibre's popup sets the same 240px cap inline, and takes its font
@@ -134,10 +129,7 @@ class ProjectedPopup implements MapPopup {
       const close = doc.createElement("button");
       close.type = "button";
       close.classList.add(...classes("popup-close-button"));
-      close.setAttribute(
-        "aria-label",
-        options.closeButtonLabel ?? "Close popup"
-      );
+      close.setAttribute("aria-label", options.closeButtonLabel ?? "Close popup");
       close.textContent = "×";
       close.addEventListener("click", () => this.remove());
       this.content.appendChild(close);
@@ -146,9 +138,7 @@ class ProjectedPopup implements MapPopup {
   }
 
   setLngLat(lngLat: [number, number] | { lng: number; lat: number }): MapPopup {
-    this.lngLat = Array.isArray(lngLat)
-      ? [lngLat[0], lngLat[1]]
-      : [lngLat.lng, lngLat.lat];
+    this.lngLat = Array.isArray(lngLat) ? [lngLat[0], lngLat[1]] : [lngLat.lng, lngLat.lat];
     this.update();
     return this;
   }

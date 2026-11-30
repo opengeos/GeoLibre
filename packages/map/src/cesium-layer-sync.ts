@@ -41,10 +41,7 @@ import {
 import { needsRebuild } from "./cesium-layer-rebuild";
 import { resolvedRequestHeaders } from "./cesium-imagery-providers";
 import { CesiumLayerSyncEntries } from "./cesium-layer-sync-entries";
-export {
-  type PMTilesRasterHeader,
-  type CesiumLayerSyncDeps,
-} from "./cesium-layer-sync-base";
+export { type PMTilesRasterHeader, type CesiumLayerSyncDeps } from "./cesium-layer-sync-base";
 export { withoutGeoJsonCrs } from "./cesium-geojson-entities";
 export {
   type MovingPointFeatureDescription,
@@ -106,14 +103,11 @@ export interface CesiumPointCloudBridge {
   getRenderElevationRange(layerId: string): [number, number] | null;
   pauseStreaming(layerId: string): () => void;
   isStreamingLoading(layerId: string): boolean;
-  refreshPointColors(
-    layerId: string,
-    customStyles?: PointCloudClassStyleMap
-  ): void;
+  refreshPointColors(layerId: string, customStyles?: PointCloudClassStyleMap): void;
   setColorScheme(
     layerId: string,
     scheme: PointCloudColorScheme,
-    customStyles?: PointCloudClassStyleMap
+    customStyles?: PointCloudClassStyleMap,
   ): void;
   subscribe(listener: () => void): () => void;
 }
@@ -128,11 +122,9 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       listClouds: () => this.listPointClouds(),
       getCloudData: (layerId) => this.getPointCloudData(layerId),
       getRenderZOffset: (layerId) => this.getPointCloudRenderZOffset(layerId),
-      getRenderElevationRange: (layerId) =>
-        this.getPointCloudElevationRange(layerId),
+      getRenderElevationRange: (layerId) => this.getPointCloudElevationRange(layerId),
       pauseStreaming: (layerId) => this.pausePointCloudStreaming(layerId),
-      isStreamingLoading: (layerId) =>
-        this.isPointCloudStreamingLoading(layerId),
+      isStreamingLoading: (layerId) => this.isPointCloudStreamingLoading(layerId),
       refreshPointColors: (layerId, customStyles) =>
         this.refreshPointCloudColors(layerId, customStyles),
       setColorScheme: (layerId, scheme, customStyles) =>
@@ -150,21 +142,15 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     const out: CesiumPointCloudSummary[] = [];
     for (const layer of this.currentLayers) {
       const entry = this.entries.get(layer.id);
-      if (
-        !entry ||
-        entry.kind !== "pointcloud" ||
-        entry.cancelled ||
-        !entry.handle
-      )
-        continue;
+      if (!entry || entry.kind !== "pointcloud" || entry.cancelled || !entry.handle) continue;
       const isStreaming = Boolean(entry.streamer);
       const pointCount = entry.streamer
         ? entry.streamer.pointCount
-        : entry.pointCloudData?.count ?? 0;
+        : (entry.pointCloudData?.count ?? 0);
       const source = pointCloudUrl(entry.layer);
       const wkt = entry.streamer
-        ? entry.streamer.wkt ?? str(entry.layer.metadata?.wkt)
-        : entry.pointCloudData?.wkt ?? str(entry.layer.metadata?.wkt);
+        ? (entry.streamer.wkt ?? str(entry.layer.metadata?.wkt))
+        : (entry.pointCloudData?.wkt ?? str(entry.layer.metadata?.wkt));
       out.push({
         id: entry.layer.id,
         name: entry.layer.name,
@@ -179,13 +165,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
 
   private getPointCloudData(layerId: string): CesiumPointCloudSnapshot | null {
     const entry = this.entries.get(layerId);
-    if (
-      !entry ||
-      entry.kind !== "pointcloud" ||
-      entry.cancelled ||
-      !entry.handle
-    )
-      return null;
+    if (!entry || entry.kind !== "pointcloud" || entry.cancelled || !entry.handle) return null;
     const source = pointCloudUrl(entry.layer);
     const fallbackWkt = str(entry.layer.metadata?.wkt);
     if (entry.streamer) {
@@ -221,9 +201,9 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       positions[i * 3] = lng - originLng;
       positions[i * 3 + 1] = lat - originLat;
       positions[i * 3 + 2] = z;
-      const pos = (
-        i < collection.length ? collection.get(i)?.position : undefined
-      ) as { x?: number; y?: number; z?: number } | undefined;
+      const pos = (i < collection.length ? collection.get(i)?.position : undefined) as
+        | { x?: number; y?: number; z?: number }
+        | undefined;
       if (
         pos &&
         typeof pos.x === "number" &&
@@ -255,8 +235,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       positions,
       classifications: cloud.classifications,
       ...(colors ? { colors, hasRGB: true } : { hasRGB: false }),
-      nodeRanges:
-        total > 0 ? [{ key: "file", offset: 0, start: 0, count: total }] : [],
+      nodeRanges: total > 0 ? [{ key: "file", offset: 0, start: 0, count: total }] : [],
       zMin: cloud.zMin,
       zMax: cloud.zMax,
       ...(wkt ? { wkt } : {}),
@@ -277,15 +256,11 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     if (!entry || entry.kind !== "pointcloud" || entry.cancelled) return 0;
     const rawAlt = Number(entry.layer.source.altitudeOffset);
     const altOffset = Number.isFinite(rawAlt) ? rawAlt : 0;
-    const base = entry.streamer
-      ? entry.streamer.baseHeight
-      : entry.pointCloudBase;
+    const base = entry.streamer ? entry.streamer.baseHeight : entry.pointCloudBase;
     return pointCloudGroundOffset(base, this.globeHasTerrain()) + altOffset;
   }
 
-  private getPointCloudElevationRange(
-    _layerId: string
-  ): [number, number] | null {
+  private getPointCloudElevationRange(_layerId: string): [number, number] | null {
     return null;
   }
 
@@ -306,18 +281,9 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     return Boolean(this.entries.get(layerId)?.streamer?.isLoading);
   }
 
-  private refreshPointCloudColors(
-    layerId: string,
-    customStyles?: PointCloudClassStyleMap
-  ): void {
+  private refreshPointCloudColors(layerId: string, customStyles?: PointCloudClassStyleMap): void {
     const entry = this.entries.get(layerId);
-    if (
-      !entry ||
-      entry.kind !== "pointcloud" ||
-      entry.cancelled ||
-      !entry.handle
-    )
-      return;
+    if (!entry || entry.kind !== "pointcloud" || entry.cancelled || !entry.handle) return;
     if (entry.streamer) {
       entry.streamer.refreshColors(customStyles);
       return;
@@ -325,11 +291,9 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     if (entry.pointCloudData) {
       if (
         entry.pointCloudSnapshot &&
-        entry.pointCloudSnapshot.classifications !==
-          entry.pointCloudData.classifications
+        entry.pointCloudSnapshot.classifications !== entry.pointCloudData.classifications
       ) {
-        entry.pointCloudData.classifications =
-          entry.pointCloudSnapshot.classifications;
+        entry.pointCloudData.classifications = entry.pointCloudSnapshot.classifications;
       }
       this.recolorPlainPointCloud(entry, customStyles);
     }
@@ -338,16 +302,10 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
   private setPointCloudColorScheme(
     layerId: string,
     scheme: PointCloudColorScheme,
-    customStyles?: PointCloudClassStyleMap
+    customStyles?: PointCloudClassStyleMap,
   ): void {
     const entry = this.entries.get(layerId);
-    if (
-      !entry ||
-      entry.kind !== "pointcloud" ||
-      entry.cancelled ||
-      !entry.handle
-    )
-      return;
+    if (!entry || entry.kind !== "pointcloud" || entry.cancelled || !entry.handle) return;
     if (entry.streamer) {
       entry.streamer.setColorScheme(scheme, customStyles);
       return;
@@ -356,20 +314,15 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       entry.pointCloudScheme = scheme;
       if (
         entry.pointCloudSnapshot &&
-        entry.pointCloudSnapshot.classifications !==
-          entry.pointCloudData.classifications
+        entry.pointCloudSnapshot.classifications !== entry.pointCloudData.classifications
       ) {
-        entry.pointCloudData.classifications =
-          entry.pointCloudSnapshot.classifications;
+        entry.pointCloudData.classifications = entry.pointCloudSnapshot.classifications;
       }
       this.recolorPlainPointCloud(entry, customStyles);
     }
   }
 
-  private recolorPlainPointCloud(
-    entry: LayerEntry,
-    customStyles?: PointCloudClassStyleMap
-  ): void {
+  private recolorPlainPointCloud(entry: LayerEntry, customStyles?: PointCloudClassStyleMap): void {
     if (!entry.pointCloudData || !entry.handle) return;
     if (customStyles !== undefined) entry.pointCloudCustomStyles = customStyles;
     recolorPointCloudCollection(
@@ -378,7 +331,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       entry.pointCloudScheme ?? "default",
       this.effectiveOpacity(entry),
       entry.pointCloudCustomStyles,
-      this.Cesium
+      this.Cesium,
     );
     this.viewer.scene?.requestRender?.();
   }
@@ -407,8 +360,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     const errors: string[] = [];
     for (const layer of this.currentLayers) {
       if (!layer.visible || layer.opacity === 0) continue;
-      if (hasGeoJsonCollection(layer) && !layer.geojson?.features.length)
-        continue;
+      if (hasGeoJsonCollection(layer) && !layer.geojson?.features.length) continue;
       // "2D only" kinds (vector files, DuckDB queries, deck.gl heatmaps, ...) are skipped on
       // the globe by design and flagged as such in the layer list, so they are
       // not load failures: reporting them in `errors` would make every capture
@@ -428,9 +380,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       // unusable (no tile template, no image bounds), so without this it would
       // read as pending forever. A bare "geojson" layer is still loading.
       else if (!entry && layer.type !== "geojson" && !isSupported(layer))
-        errors.push(
-          `${layer.name}: missing or unsupported source configuration`
-        );
+        errors.push(`${layer.name}: missing or unsupported source configuration`);
       else if (!entry?.handle) pending.push(layer.name);
       // `allTilesLoaded` is an Event (always truthy); `tilesLoaded` is the flag.
       else if (
@@ -451,7 +401,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
             getBoundingSphere?: (
               entity: unknown,
               allowPartial: boolean,
-              result: unknown
+              result: unknown,
             ) => number | undefined;
           };
           if (typeof display.getBoundingSphere === "function") {
@@ -459,10 +409,8 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
               BoundingSphereState?: { PENDING?: number };
             };
             const pendingState =
-              cesiumAny.BoundingSphereState?.PENDING ??
-              BOUNDING_SPHERE_STATE_PENDING;
-            const scratch = (this.scratchBoundingSphere ??=
-              new this.Cesium.BoundingSphere());
+              cesiumAny.BoundingSphereState?.PENDING ?? BOUNDING_SPHERE_STATE_PENDING;
+            const scratch = (this.scratchBoundingSphere ??= new this.Cesium.BoundingSphere());
             // Rescanned on every poll rather than memoised per entry: a clamped
             // polygon re-enters PENDING whenever new terrain tiles arrive, with
             // no style or filter change to invalidate a cache on, and Cesium's
@@ -471,12 +419,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
             // first pending entity and only runs while a capture is polling.
             for (const entity of ds.entities.values) {
               if (entity.show === false) continue;
-              if (
-                entity.polygon ||
-                entity.polyline ||
-                entity.corridor ||
-                entity.wall
-              ) {
+              if (entity.polygon || entity.polyline || entity.corridor || entity.wall) {
                 const state = display.getBoundingSphere(entity, false, scratch);
                 if (state === pendingState) {
                   pending.push(layer.name);
@@ -495,10 +438,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
         if (!entry.added || !entry.videoReady) {
           pending.push(layer.name);
         }
-      } else if (
-        entry.kind === "imagery" &&
-        !(entry.handle as ImageryLayer).ready
-      )
+      } else if (entry.kind === "imagery" && !(entry.handle as ImageryLayer).ready)
         pending.push(layer.name);
     }
     return { pending, errors };
@@ -520,18 +460,14 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     if (this.unwatchDuckDB || typeof window === "undefined") return;
     const handler = (event: Event) => {
       if (this.destroyed) return;
-      const layerId = (event as CustomEvent<{ layerId?: string }>).detail
-        ?.layerId;
+      const layerId = (event as CustomEvent<{ layerId?: string }>).detail?.layerId;
       const hasDuckDB = this.lastStoreLayers.some(
-        (layer) =>
-          layer.type === "duckdb-query" &&
-          (layerId === undefined || layer.id === layerId)
+        (layer) => layer.type === "duckdb-query" && (layerId === undefined || layer.id === layerId),
       );
       if (hasDuckDB) this.sync(this.lastStoreLayers);
     };
     window.addEventListener("geolibre:duckdb-layer-updated", handler);
-    this.unwatchDuckDB = () =>
-      window.removeEventListener("geolibre:duckdb-layer-updated", handler);
+    this.unwatchDuckDB = () => window.removeEventListener("geolibre:duckdb-layer-updated", handler);
   }
 
   /**
@@ -549,13 +485,11 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     };
     const remove = scene.terrainProviderChanged?.addEventListener(() => {
       for (const entry of this.entries.values()) {
-        if (entry.kind === "3dtiles" && isI3sLayer(entry.layer))
-          this.applyTilesetAltitude(entry);
+        if (entry.kind === "3dtiles" && isI3sLayer(entry.layer)) this.applyTilesetAltitude(entry);
         else if (entry.kind === "pointcloud") this.applyPointCloudGround(entry);
       }
     });
-    this.unwatchTerrain =
-      typeof remove === "function" ? (remove as () => void) : () => {};
+    this.unwatchTerrain = typeof remove === "function" ? (remove as () => void) : () => {};
   }
 
   /**
@@ -566,16 +500,13 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
   private watchEnvironment(): void {
     if (this.unsubscribeEnvironment) return;
     this.unsubscribeEnvironment = useAppStore.subscribe((state, previous) => {
-      if (
-        state.preferences.environmentVariables ===
-        previous.preferences.environmentVariables
-      ) {
+      if (state.preferences.environmentVariables === previous.preferences.environmentVariables) {
         return;
       }
       const stale = [...this.entries.values()].some(
         (entry) =>
           entry.resolvedHeaders !== undefined &&
-          entry.resolvedHeaders !== resolvedRequestHeaders(entry.layer)
+          entry.resolvedHeaders !== resolvedRequestHeaders(entry.layer),
       );
       if (stale) this.sync(this.lastStoreLayers);
     });
@@ -607,7 +538,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     // as the GeoJSON or CZML record it rewrites to (issue #2261), and active
     // DuckDB query layers materialize their GeoArrow rows into GeoJSON.
     const layers = storeLayers.map(
-      (layer) => deckVizGlobeLayer(layer) ?? this.resolveDuckDBLayer(layer)
+      (layer) => deckVizGlobeLayer(layer) ?? this.resolveDuckDBLayer(layer),
     );
     this.restoreHighlight();
     this.currentLayers = layers;
@@ -671,8 +602,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
         // leaves its old source behind unless something forgets it.
         if (
           isCogLayer(existing.layer) &&
-          (!isCogLayer(layer) ||
-            cogSourceUrl(existing.layer) !== cogSourceUrl(layer))
+          (!isCogLayer(layer) || cogSourceUrl(existing.layer) !== cogSourceUrl(layer))
         ) {
           this.forgetCogSource(existing);
         }
@@ -697,9 +627,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     // Draped layers have no entry, yet the drape's stacking position among the
     // native imagery follows the store order too, so they join the key.
     const imageryOrder = layers
-      .filter(
-        (l) => this.entries.get(l.id)?.kind === "imagery" || isDrapedLayer(l)
-      )
+      .filter((l) => this.entries.get(l.id)?.kind === "imagery" || isDrapedLayer(l))
       .map((l) => l.id)
       .join("\n");
     if (imageryRebuilt || imageryOrder !== this.lastImageryOrder) {
@@ -736,8 +664,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       .join("\n");
     if (order === this.lastKmlOverlayOrder) return;
     this.lastKmlOverlayOrder = order;
-    for (const container of containers)
-      container.parentElement?.appendChild(container);
+    for (const container of containers) container.parentElement?.appendChild(container);
   }
 
   /** The KML overlay stacking order {@link reorderKmlOverlays} last asserted. */
@@ -794,9 +721,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     }
     if (this.drape === undefined) {
       this.drape = (this.deps.createDrape ?? (() => MapLibreDrape.create()))();
-      this.drapeError = this.drape
-        ? null
-        : "the globe could not start a MapLibre drape";
+      this.drapeError = this.drape ? null : "the globe could not start a MapLibre drape";
     }
     if (!this.drape) {
       // Leave the slot empty so the next change to a draped layer retries the
@@ -808,7 +733,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     // in place would leave stale tiles on screen.
     this.drape.sync(draped);
     const layer = this.viewer.imageryLayers.addImageryProvider(
-      this.drape.createProvider(this.Cesium)
+      this.drape.createProvider(this.Cesium),
     );
     this.drapeLayer = layer;
     return true;
@@ -834,14 +759,12 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
   setTime(date: Date | string | number): void {
     const d = date instanceof Date ? date : new Date(date);
     if (Number.isNaN(d.getTime())) return;
-    const JulianDate = (
-      this.Cesium as { JulianDate?: { fromDate?: (d: Date) => unknown } }
-    )?.JulianDate;
+    const JulianDate = (this.Cesium as { JulianDate?: { fromDate?: (d: Date) => unknown } })
+      ?.JulianDate;
     if (JulianDate?.fromDate && this.viewer.clock) {
       this.viewer.clock.currentTime = JulianDate.fromDate(d) as never;
     } else if (this.viewer.clock) {
-      (this.viewer.clock as unknown as { currentTime: unknown }).currentTime =
-        d;
+      (this.viewer.clock as unknown as { currentTime: unknown }).currentTime = d;
     }
     this.viewer.scene?.requestRender?.();
   }
@@ -879,9 +802,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
    * Assign per-layer Cesium split directions for Layer Swipe (`left` / `right` / `none`).
    * Passing `null` clears all split assignments and resets every layer to `SplitDirection.NONE`.
    */
-  setLayerSplitDirections(
-    sides: ReadonlyMap<string, "left" | "right" | "none"> | null
-  ): void {
+  setLayerSplitDirections(sides: ReadonlyMap<string, "left" | "right" | "none"> | null): void {
     this.splitDirections.clear();
     if (sides) {
       for (const [id, side] of sides) {
@@ -892,8 +813,9 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     for (const entry of this.entries.values()) {
       if (!entry.handle) continue;
       if (entry.kind === "imagery") {
-        (entry.handle as ImageryLayer).splitDirection =
-          this.cesiumSplitDirection(entry.layer.id) as never;
+        (entry.handle as ImageryLayer).splitDirection = this.cesiumSplitDirection(
+          entry.layer.id,
+        ) as never;
       } else if (entry.kind === "3dtiles") {
         const dir = this.cesiumSplitDirection(entry.layer.id);
         const provider = entry.handle as Partial<I3SDataProvider>;
@@ -908,9 +830,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       }
     }
     if (this.drapeLayer) {
-      const dir = this.drapeTopId
-        ? this.cesiumSplitDirection(this.drapeTopId)
-        : none;
+      const dir = this.drapeTopId ? this.cesiumSplitDirection(this.drapeTopId) : none;
       this.drapeLayer.splitDirection = dir as never;
     }
     this.viewer.scene?.requestRender?.();
@@ -955,8 +875,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
   private destroyEntry(entry: LayerEntry): void {
     entry.cancelled = true;
     // A fit still waiting on this entry has nothing left to frame.
-    if (this.pendingZoomLayerId === entry.layer.id)
-      this.pendingZoomLayerId = null;
+    if (this.pendingZoomLayerId === entry.layer.id) this.pendingZoomLayerId = null;
     entry.abort?.abort();
     if (entry.streamer) {
       entry.streamer.destroy();
@@ -995,9 +914,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       // holds an abort controller for the handler requests still in flight.
       // Read the provider before the layer is destroyed, so the abort never
       // depends on what `destroy()` leaves behind.
-      const provider = imagery.imageryProvider as
-        | { destroy?: () => void }
-        | undefined;
+      const provider = imagery.imageryProvider as { destroy?: () => void } | undefined;
       this.viewer.imageryLayers.remove(imagery, true);
       if (provider instanceof ProtocolImageryProvider) provider.destroy();
       // zarr-cesium aborts its pending chunk reads and drops its tile cache.
@@ -1014,13 +931,12 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       entry.cluster = undefined;
       // A cancelled entry can hold a data source that never reached the scene;
       // `remove` would silently no-op on it.
-      if (entry.added)
-        this.viewer.dataSources.remove(handle as DataSource, true);
+      if (entry.added) this.viewer.dataSources.remove(handle as DataSource, true);
     } else {
       // A tileset, an I3S provider, a point batch, or a point-cloud collection: all
       // scene primitives.
       this.viewer.scene.primitives.remove(
-        handle as Cesium3DTileset | I3SDataProvider | PointPrimitiveCollection
+        handle as Cesium3DTileset | I3SDataProvider | PointPrimitiveCollection,
       );
       if (entry.kind === "pointcloud") {
         entry.pointCloudData = undefined;

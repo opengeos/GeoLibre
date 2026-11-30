@@ -3,10 +3,7 @@ export { SWIPE_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import { useAppStore } from "@geolibre/core";
 import * as maplibregl from "maplibre-gl";
-import type {
-  Map as MapLibreMap,
-  TransformConstrainFunction,
-} from "maplibre-gl";
+import type { Map as MapLibreMap, TransformConstrainFunction } from "maplibre-gl";
 import { provideSwipeLoadState } from "../swipe-load-state";
 import {
   SwipeControl,
@@ -28,10 +25,7 @@ import {
   type SwipeCogRasterSnapshot,
 } from "./components/cog";
 import { SwipeCogMirror } from "./swipe-cog-mirror";
-import {
-  getRasterMainVisibility,
-  setRasterMainVisibility,
-} from "./maplibre-raster";
+import { getRasterMainVisibility, setRasterMainVisibility } from "./maplibre-raster";
 import { setTransientRasterVisibility } from "./raster-layer-sync";
 import { SwipeRasterMirror } from "./swipe-raster-mirror";
 import { resolveDocumentTheme } from "./components/shared";
@@ -86,9 +80,7 @@ function stopWatchingSwipePanel(): void {
  * @returns Whether the panel was found.
  */
 function takeSwipePanel(mapContainer: HTMLElement): boolean {
-  const panel = mapContainer.querySelector<HTMLElement>(
-    ":scope > .swipe-control-panel"
-  );
+  const panel = mapContainer.querySelector<HTMLElement>(":scope > .swipe-control-panel");
   if (!panel) return false;
   swipePanel = panel;
   if (dockContainer) dockContainer.replaceChildren(panel);
@@ -117,10 +109,7 @@ function adoptSwipePanel(app: GeoLibreAppAPI): void {
  *
  * @returns Whether the host accepted the control.
  */
-function mountSwipeControl(
-  app: GeoLibreAppAPI,
-  control: SwipeControl
-): boolean {
+function mountSwipeControl(app: GeoLibreAppAPI, control: SwipeControl): boolean {
   if (!app.addMapControl(control, SWIPE_CONTROL_POSITION)) return false;
   // The dock owns collapsing and closing; collapsing the control would leave an
   // empty dock open.
@@ -135,11 +124,7 @@ function mountSwipeControl(
 let themeObserver: MutationObserver | null = null;
 
 function startThemeSync(): void {
-  if (
-    themeObserver ||
-    typeof MutationObserver === "undefined" ||
-    typeof document === "undefined"
-  ) {
+  if (themeObserver || typeof MutationObserver === "undefined" || typeof document === "undefined") {
     return;
   }
   // The observer fires on any `class` change of <html>; only act on a flip.
@@ -218,11 +203,7 @@ export function getSwipeRasterLoadState(layerId: string) {
   if (!forced) return null;
   const state = swipeControl?.getState();
   // Left-only rasters are not mirrored. Unassigned and both-side rasters are.
-  if (
-    state?.leftLayers.includes(layerId) &&
-    !state.rightLayers.includes(layerId)
-  )
-    return null;
+  if (state?.leftLayers.includes(layerId) && !state.rightLayers.includes(layerId)) return null;
   const result = rasterMirror?.getLoadState(layerId) ?? {
     loading: true,
     error: null,
@@ -284,9 +265,7 @@ function reconcileCogSwipe(): void {
   // Drop bookkeeping for rasters removed from the store while swiping (the loop
   // below only visits still-present rasters, so their entries would otherwise
   // linger until teardown).
-  const rasterIds = new Set(
-    [...rasters, ...maplibreRasters].map((raster) => raster.id)
-  );
+  const rasterIds = new Set([...rasters, ...maplibreRasters].map((raster) => raster.id));
   for (const id of [...cogMainForced.keys()]) {
     if (!rasterIds.has(id)) cogMainForced.delete(id);
   }
@@ -302,16 +281,12 @@ function reconcileCogSwipe(): void {
 
   if (cogMirror) {
     void cogMirror.sync(
-      rasters.filter(
-        (raster) => raster.visible && onComparison(sideFor(raster))
-      )
+      rasters.filter((raster) => raster.visible && onComparison(sideFor(raster))),
     );
   }
   if (rasterMirror) {
     void rasterMirror.sync(
-      maplibreRasters.filter(
-        (raster) => raster.visible && onComparison(sideFor(raster))
-      )
+      maplibreRasters.filter((raster) => raster.visible && onComparison(sideFor(raster))),
     );
   }
 
@@ -388,14 +363,8 @@ function startSwipeIdResolution(app: GeoLibreAppAPI): void {
   handler();
 }
 
-function sameLayerOrder(
-  left: readonly string[],
-  right: readonly string[]
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((id, index) => id === right[index])
-  );
+function sameLayerOrder(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
 }
 
 /**
@@ -410,14 +379,8 @@ function resolveSwipeProjectLayerIds(map: MapLibreMap): void {
 
   // `getLayersOrder` is MapLibre's; a mapbox-gl map has no such method, and the
   // serialized style's layer array is the same order on both engines.
-  const layerOrder =
-    map.getLayersOrder?.() ??
-    (map.getStyle()?.layers ?? []).map(({ id }) => id);
-  if (
-    lastResolvedLayerOrder &&
-    sameLayerOrder(lastResolvedLayerOrder, layerOrder)
-  )
-    return;
+  const layerOrder = map.getLayersOrder?.() ?? (map.getStyle()?.layers ?? []).map(({ id }) => id);
+  if (lastResolvedLayerOrder && sameLayerOrder(lastResolvedLayerOrder, layerOrder)) return;
   // Recorded before the setLeftLayers/setRightLayers below, whose own
   // `setLayoutProperty` calls re-enter this handler through `styledata`.
   lastResolvedLayerOrder = [...layerOrder];
@@ -432,9 +395,7 @@ function resolveSwipeProjectLayerIds(map: MapLibreMap): void {
     // Rasters the COG provider assigns by store id itself, so their ids are
     // already the right ones for the control.
     providerLayerIds: new Set(
-      [...getSwipeCogRasters(), ...getSwipeMaplibreRasters()].map(
-        (raster) => raster.id
-      )
+      [...getSwipeCogRasters(), ...getSwipeMaplibreRasters()].map((raster) => raster.id),
     ),
     contributed: contributedStyleLayerIds,
   };
@@ -443,12 +404,8 @@ function resolveSwipeProjectLayerIds(map: MapLibreMap): void {
   const left = resolveSwipeSideIds(state.leftLayers, options);
   const right = resolveSwipeSideIds(state.rightLayers, options);
 
-  for (const [projectLayerId, styleLayerIds] of [
-    ...left.contributed,
-    ...right.contributed,
-  ]) {
-    const known =
-      contributedStyleLayerIds.get(projectLayerId) ?? new Set<string>();
+  for (const [projectLayerId, styleLayerIds] of [...left.contributed, ...right.contributed]) {
+    const known = contributedStyleLayerIds.get(projectLayerId) ?? new Set<string>();
     for (const styleLayerId of styleLayerIds) known.add(styleLayerId);
     contributedStyleLayerIds.set(projectLayerId, known);
   }
@@ -475,9 +432,7 @@ export const maplibreSwipePlugin: GeoLibrePlugin = {
       return;
     }
     if (!app.registerRightPanel || !app.openRightPanel) return false;
-    const control = new SwipeControl(
-      getSwipeControlOptions(app, savedSwipeState ?? undefined)
-    );
+    const control = new SwipeControl(getSwipeControlOptions(app, savedSwipeState ?? undefined));
     if (!mountSwipeControl(app, control)) return false;
     swipeControl = control;
     startSwipeIdResolution(app);
@@ -530,14 +485,10 @@ export const maplibreSwipePlugin: GeoLibrePlugin = {
     teardownSwipe(app);
   },
   getProjectState: () =>
-    getCesiumSwipeState() ??
-    swipeControl?.getState() ??
-    savedSwipeState ??
-    undefined,
+    getCesiumSwipeState() ?? swipeControl?.getState() ?? savedSwipeState ?? undefined,
   applyProjectState: (app: GeoLibreAppAPI, state: unknown) => {
     const nextState = normalizeSwipeProjectState(state);
-    const currentState =
-      getCesiumSwipeState() ?? swipeControl?.getState() ?? savedSwipeState;
+    const currentState = getCesiumSwipeState() ?? swipeControl?.getState() ?? savedSwipeState;
     if (areSwipeStatesEqual(currentState, nextState)) return false;
 
     savedSwipeState = nextState;
@@ -551,9 +502,7 @@ export const maplibreSwipePlugin: GeoLibrePlugin = {
     if (!swipeControl) return true;
 
     app.removeMapControl(swipeControl);
-    swipeControl = new SwipeControl(
-      getSwipeControlOptions(app, savedSwipeState ?? undefined)
-    );
+    swipeControl = new SwipeControl(getSwipeControlOptions(app, savedSwipeState ?? undefined));
     if (!mountSwipeControl(app, swipeControl)) {
       stopSwipeIdResolution();
       swipeControl = null;
@@ -617,12 +566,11 @@ const followHostCamera: TransformConstrainFunction = (center, zoom) => ({
  * @returns The comparison-map factory for the host's engine.
  */
 export function swipeComparisonMapFactory(
-  app: Pick<GeoLibreAppAPI, "getMapboxGl" | "getMapboxAccessToken"> | null
+  app: Pick<GeoLibreAppAPI, "getMapboxGl" | "getMapboxAccessToken"> | null,
 ): CreateSwipeComparisonMap {
   const mapboxgl = app?.getMapboxGl?.();
   if (!mapboxgl) {
-    return (options) =>
-      new maplibregl.Map({ ...options, transformConstrain: followHostCamera });
+    return (options) => new maplibregl.Map({ ...options, transformConstrain: followHostCamera });
   }
   // mapbox-gl reads its token from the global `mapboxgl.accessToken` unless the
   // constructor is handed one, and GeoLibre passes it per map rather than
@@ -647,9 +595,7 @@ export function swipeComparisonMapFactory(
  * offer sides for rasters that are not on screen. Native style layers swipe
  * normally either way.
  */
-function supportsRasterProvider(
-  app: Pick<GeoLibreAppAPI, "getMapboxGl"> | null
-): boolean {
+function supportsRasterProvider(app: Pick<GeoLibreAppAPI, "getMapboxGl"> | null): boolean {
   return !app?.getMapboxGl?.();
 }
 
@@ -664,10 +610,7 @@ function isFetchableStyleUrl(url: string): boolean {
  * `undefined` everywhere else, which leaves the control fetching `basemapStyle`
  * exactly as it always has.
  */
-function basemapLayerIdsFor(
-  app: GeoLibreAppAPI,
-  basemapStyleUrl: string
-): string[] | undefined {
+function basemapLayerIdsFor(app: GeoLibreAppAPI, basemapStyleUrl: string): string[] | undefined {
   if (isFetchableStyleUrl(basemapStyleUrl)) return undefined;
   const ids = app.getBasemapLayerIds?.() ?? [];
   return ids.length > 0 ? ids : undefined;
@@ -680,7 +623,7 @@ function basemapLayerIdsFor(
  */
 export function getSwipeControlOptions(
   app: GeoLibreAppAPI,
-  previousState?: SwipeState
+  previousState?: SwipeState,
 ): SwipeControlOptions {
   const basemapStyleUrl = app.getActiveBasemap();
   return {
@@ -811,8 +754,7 @@ function normalizeSwipeProjectState(state: unknown): SwipeState | null {
   const candidate = state as Partial<SwipeState>;
 
   return {
-    orientation:
-      candidate.orientation === "horizontal" ? "horizontal" : "vertical",
+    orientation: candidate.orientation === "horizontal" ? "horizontal" : "vertical",
     position: normalizePosition(candidate.position),
     collapsed: normalizeBoolean(candidate.collapsed, false),
     active: normalizeBoolean(candidate.active, true),
@@ -839,7 +781,7 @@ function normalizeLayerIds(layerIds: unknown): string[] {
 
 function areSwipeStatesEqual(
   left: SwipeState | null | undefined,
-  right: SwipeState | null | undefined
+  right: SwipeState | null | undefined,
 ): boolean {
   return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 }
