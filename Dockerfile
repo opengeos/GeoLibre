@@ -133,7 +133,7 @@ ARG TARGETARCH
 # the slim base image does not ship. openssl provides `openssl passwd` used by
 # entrypoint.sh to hash the optional Basic Auth password.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends nginx libexpat1 openssl \
+  && apt-get install -y --no-install-recommends nginx libexpat1 openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && rm -f /etc/nginx/sites-enabled/default
 

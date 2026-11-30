@@ -1494,19 +1494,26 @@ Each response includes `id`, `brokerUrl`, `usageMonth`, `monthRequests`,
 behalf of viewers while enforcing:
 
 - exact `Origin` (or `Referer` origin) allowlist match, plus matching `OPTIONS`
-  CORS preflight;
+  CORS preflight. Because non-browser clients can forge `Origin` and `Referer`,
+  the allowlist is a browser-side control rather than authentication; the
+  monthly cap and rate limits are the spending guardrails;
 - revocation and expiry checks (`403` with `X-GeoLibre-Broker-Status: revoked`
   or `expired`);
 - method allowlist (`405` with `X-GeoLibre-Broker-Status: method-denied`);
 - raw-path traversal blocking and upstream host + path-prefix containment;
-- per-minute rate limit (`429` with `X-GeoLibre-Broker-Status: rate-limited`)
-  and atomic monthly cap (`429` with `X-GeoLibre-Broker-Status: cap-reached` and
-  `X-GeoLibre-Broker-Remaining: 0`);
-- stripped client credentials (`Authorization`, `Cookie`, `Origin`, `Referer`)
-  and stripped upstream `Set-Cookie` / `WWW-Authenticate` headers;
+- per-IP and per-credential sliding-window per-minute rate limits (`429` with
+  `X-GeoLibre-Broker-Status: rate-limited`, enforced per worker process) and an
+  atomic database-enforced monthly cap (`429` with
+  `X-GeoLibre-Broker-Status: cap-reached` and `X-GeoLibre-Broker-Remaining: 0`);
+- stripped client credentials (`Authorization`, `Cookie`, `Origin`, `Referer`),
+  stripped `Connection`-nominated hop-by-hop headers, stripped upstream
+  `Set-Cookie` / `WWW-Authenticate` / `Cache-Control` / broker status headers,
+  and hardened `X-Content-Type-Options: nosniff` + `Content-Security-Policy: sandbox`
+  response headers;
 - manual redirect following (max 5 hops) that rejects any redirect leaving the
   registered upstream host or path prefix (`502` with
-  `X-GeoLibre-Broker-Status: redirect-blocked`).
+  `X-GeoLibre-Broker-Status: redirect-blocked`) and re-checks method allowlist
+  when `303` converts `POST` to `GET`.
 
 ## Compatibility
 

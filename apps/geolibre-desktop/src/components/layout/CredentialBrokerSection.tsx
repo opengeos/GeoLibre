@@ -1,6 +1,6 @@
 import { Button, Input } from "@geolibre/ui";
 import { Check, Copy, KeyRound, Loader2, Plus, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   BrokerUnsupportedError,
@@ -36,6 +36,8 @@ export function CredentialBrokerSection({
   const [submitting, setSubmitting] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const loadRequestIdRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
 
   const [name, setName] = useState("");
   const [upstreamBaseUrl, setUpstreamBaseUrl] = useState("");
@@ -50,8 +52,12 @@ export function CredentialBrokerSection({
   const hasAuth = oauthIssuer !== null || shareToken.trim().length > 0;
 
   const loadCredentials = useCallback(async () => {
+    const requestId = ++loadRequestIdRef.current;
     if (!shareUsable || !hasAuth) {
       setCredentials([]);
+      setUnsupportedHost(null);
+      setError(null);
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -59,31 +65,58 @@ export function CredentialBrokerSection({
     setUnsupportedHost(null);
     try {
       const token = await resolveShareRequestToken(shareToken);
+      if (loadRequestIdRef.current !== requestId) return;
       if (!token) {
         setCredentials([]);
         return;
       }
       const list = await listBrokerCredentials({ token });
+      if (loadRequestIdRef.current !== requestId) return;
       setCredentials(list);
     } catch (err) {
+      if (loadRequestIdRef.current !== requestId) return;
       if (err instanceof BrokerUnsupportedError) {
         setUnsupportedHost(err.host);
       } else {
         setError(err instanceof Error ? err.message : t("settings.env.broker.loadError"));
       }
     } finally {
-      setLoading(false);
+      if (loadRequestIdRef.current === requestId) {
+        setLoading(false);
+      }
     }
   }, [hasAuth, shareToken, shareUsable, t]);
 
   useEffect(() => {
     void loadCredentials();
+    return () => {
+      loadRequestIdRef.current += 1;
+    };
   }, [loadCredentials]);
 
-  const copyText = (id: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const copyText = async (id: string, text: string) => {
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return;
+    }
     setCopiedId(id);
-    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedId((prev) => (prev === id ? null : prev));
+    }, 2000);
   };
 
   const handleCreate = async () => {
@@ -109,6 +142,7 @@ export function CredentialBrokerSection({
           monthlyCap: Number(monthlyCap) || 50000,
         },
       });
+      loadRequestIdRef.current += 1;
       setCredentials((prev) => [created, ...prev]);
       setName("");
       setUpstreamBaseUrl("");
@@ -128,6 +162,7 @@ export function CredentialBrokerSection({
       const token = await resolveShareRequestToken(shareToken);
       if (!token) throw new Error(t("settings.env.broker.signInRequired"));
       const updated = await revokeBrokerCredential({ token, id });
+      loadRequestIdRef.current += 1;
       setCredentials((prev) => prev.map((item) => (item.id === id ? updated : item)));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("settings.env.broker.revokeError"));
@@ -178,7 +213,8 @@ export function CredentialBrokerSection({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  onClick={() => copyText(`env:${route.id}`, route.brokerUrl)}
+                  aria-label={t("settings.env.broker.copyUrl")}
+                  onClick={() => void copyText(`env:${route.id}`, route.brokerUrl)}
                 >
                   {copiedId === `env:${route.id}` ? (
                     <Check className="h-3.5 w-3.5" />
@@ -335,7 +371,7 @@ export function CredentialBrokerSection({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        onClick={() => copyText(item.id, item.brokerUrl)}
+                        onClick={() => void copyText(item.id, item.brokerUrl)}
                       >
                         {copiedId === item.id ? (
                           <Check className="me-1 h-3 w-3" />

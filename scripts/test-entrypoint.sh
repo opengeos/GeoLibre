@@ -32,17 +32,20 @@ ok() { echo "ok - $*"; }
 
 docker build -q -t "$IMAGE" -f - . <<'DOCKERFILE' >/dev/null
 FROM python:3.12-slim-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends nginx openssl curl \
+RUN apt-get update && apt-get install -y --no-install-recommends nginx openssl curl ca-certificates \
   && rm -rf /var/lib/apt/lists/* && rm -f /etc/nginx/sites-enabled/default
 COPY docker/nginx.conf /etc/nginx/nginx.conf.template
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/deployment_policy.py /usr/local/lib/geolibre/deployment_policy.py
 COPY docker/sidecar_policy.py /usr/local/lib/geolibre/sidecar_policy.py
+COPY docker/credential_broker.py /usr/local/lib/geolibre/credential_broker.py
 COPY backend/geolibre_server /opt/geolibre-server
 RUN pip install --no-cache-dir /opt/geolibre-server pytest
 RUN chmod +x /usr/local/bin/entrypoint.sh \
   && printf '# Basic Auth disabled.\n' > /etc/nginx/geolibre-auth.conf \
   && printf '# AI proxy disabled.\n' > /etc/nginx/geolibre-ai-proxy.conf \
+  && printf '# Credential broker http zones disabled.\n' > /etc/nginx/geolibre-broker-http.conf \
+  && printf '# Credential broker proxy disabled.\n' > /etc/nginx/geolibre-broker-proxy.conf \
   && printf '# Sidecar guards disabled.\n' > /etc/nginx/geolibre-sidecar-guards.conf \
   && printf '# Sidecar enabled.\n' > /etc/nginx/geolibre-sidecar-off.conf \
   && mkdir -p /usr/share/nginx/html \
@@ -234,3 +237,27 @@ expect_fail "must contain only [A-Za-z0-9._-]" \
 expect_fail "must be an HTTPS origin without credentials, path, query, or fragment" \
   -e GEOLIBRE_AI_URL=/ai -e GEOLIBRE_AI_PROXY_URL=http://127.0.0.1:9 -e GEOLIBRE_AI_PROXY_TOKEN=test-token
 ok "final AI policy gates the proxy and preserves boot validation"
+
+# 9. credential broker generates valid nginx config and enforces guards ---------
+BROKER_CFG='[{"id":"hdr-route","upstreamBaseUrl":"https://api.mapbox.com/styles/v1/demo","authType":"header","authName":"Authorization","authPrefix":"Bearer ","credentialEnv":"TEST_BROKER_SECRET","allowedOrigins":["https://maps.example.org"]},{"id":"qry-route","upstreamBaseUrl":"https://tile.googleapis.com/v1/3dtiles","authType":"query","authName":"key","credentialEnv":"TEST_BROKER_SECRET","allowedOrigins":["https://maps.example.org"]}]'
+start broker -e "GEOLIBRE_CREDENTIAL_BROKER=$BROKER_CFG" -e "TEST_BROKER_SECRET=secret-value"
+# Unknown route returns 404.
+status_eq broker /broker/unknown 404
+# Bare route and sub-path both match and enforce Origin (403 without allowed Origin).
+status_eq broker /broker/hdr-route 403
+status_eq broker /broker/hdr-route/tiles/0/0/0 403
+# Path traversal and encoded slashes in path return 400.
+status_eq broker "/broker/hdr-route/a%2fb" 400
+status_eq broker "/broker/hdr-route/a..b" 400
+status_eq broker "/broker/hdr-route/a%5cb" 400
+# Client-supplied auth query parameter is rejected with 400 (even with allowed Origin).
+qry_status="$(exec_container broker curl -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://maps.example.org' 'http://127.0.0.1/broker/qry-route?key=spoofed&key=dup')"
+[ "$qry_status" = "400" ] || fail "broker duplicate query auth param: expected 400, got $qry_status"
+# Query strings with encoded slashes (e.g. WMS FORMAT=image%2Fpng) are NOT flagged as bad path.
+wms_status="$(exec_container broker curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1/broker/hdr-route?FORMAT=image%2Fpng')"
+[ "$wms_status" = "403" ] || fail "broker query %2F should reach origin check (403), got $wms_status"
+# Runtime config exposes non-secret manifest only.
+exec_container broker cat /usr/share/nginx/html/geolibre-runtime-config.js | grep -qF 'VITE_GEOLIBRE_BROKER_ROUTES' || fail "broker runtime config missing key"
+exec_container broker cat /usr/share/nginx/html/geolibre-runtime-config.js | grep -qF '/broker/hdr-route' || fail "broker runtime config missing route"
+! exec_container broker cat /usr/share/nginx/html/geolibre-runtime-config.js | grep -qF 'secret-value' || fail "broker runtime config leaked secret"
+ok "credential broker nginx config validates and enforces guards"

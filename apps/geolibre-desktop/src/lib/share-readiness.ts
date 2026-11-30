@@ -594,12 +594,19 @@ async function probeTarget(
 
   try {
     const head = await request("HEAD");
-    const headBroker = head.headers?.get(BROKER_STATUS_HEADER) ?? null;
-    if (headBroker || !RETRY_WITH_RANGED_GET.has(head.status)) {
-      return outcomeForStatus(head.status, headBroker);
+    const headBrokerRaw = head.headers?.get(BROKER_STATUS_HEADER) ?? null;
+    const headBroker = parseBrokerResponseStatus(headBrokerRaw);
+    const isTerminalBrokerStatus =
+      headBroker === "cap-reached" ||
+      headBroker === "expired" ||
+      headBroker === "revoked" ||
+      headBroker === "origin-denied";
+    if (isTerminalBrokerStatus || !RETRY_WITH_RANGED_GET.has(head.status)) {
+      return outcomeForStatus(head.status, headBrokerRaw);
     }
-    // Plenty of object stores and CDNs refuse HEAD while serving GET happily,
-    // so a one-byte ranged GET decides it rather than a false "needs a login".
+    // Plenty of object stores, CDNs, and GET-only broker routes refuse HEAD
+    // while serving GET happily, so a one-byte ranged GET decides it rather
+    // than a false "needs a login" or skipped probe.
     try {
       const ranged = await request("GET");
       return outcomeForStatus(ranged.status, ranged.headers?.get(BROKER_STATUS_HEADER) ?? null);
@@ -607,7 +614,7 @@ async function probeTarget(
       const failure = classifyFetchFailure(error);
       if (failure.kind === "abort") return { status: "unchecked", reason: "aborted" };
       if (failure.kind === "timeout") return { status: "unchecked", reason: "timeout" };
-      return outcomeForStatus(head.status, headBroker);
+      return outcomeForStatus(head.status, headBrokerRaw);
     }
   } catch (error) {
     const failure = classifyFetchFailure(error);

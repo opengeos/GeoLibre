@@ -5,6 +5,9 @@ from __future__ import annotations
 import sqlite3
 from datetime import UTC, datetime
 
+import json
+import logging
+
 import httpx
 import pytest
 from conftest import PUBLIC_URL, TestClock
@@ -198,7 +201,7 @@ def test_broker_proxy_header_and_query_injection_and_sanitization(tmp_path):
         assert pre_bad.status_code == 403
         assert "access-control-allow-origin" not in pre_bad.headers
 
-        # Header auth strips client Authorization/Cookie/Origin and strips Set-Cookie/WWW-Authenticate.
+        # Header auth strips client auth/cookies and upstream Set-Cookie/WWW-Authenticate.
         resp = client.get(
             f"/broker/{header_cred['id']}/tiles/0/0/0?foo=bar",
             headers={
@@ -366,13 +369,16 @@ def test_broker_rate_limit_monthly_cap_rollover_expiry_and_revocation(tmp_path):
         {"upstreamBaseUrl": "https://localhost/tiles/"},
         {"upstreamBaseUrl": "https://user:pass@api.mapbox.com/v1/"},
         {"upstreamBaseUrl": "https://api.mapbox.com:8443/v1/"},
+        {"upstreamBaseUrl": "https://api.mapbox.com:99999/v1/"},
         {"upstreamBaseUrl": "https://api.mapbox.com/v1/?token=abc"},
         {"upstreamBaseUrl": "https://api.mapbox.com/v1/../secret"},
         {"authType": "header", "authName": "Host"},
         {"authType": "header", "authName": "Cookie"},
+        {"authType": "header", "credential": "non-ascii-é"},
         {"authType": "query", "authName": "bad name!"},
         {"credential": "bad\r\nheader"},
         {"allowedOrigins": ["https://web.geolibre.app/path"]},
+        {"allowedOrigins": ["https://web.geolibre.app:99999"]},
         {"allowedOrigins": ["http://example.com"]},
         {"allowedOrigins": ["*"]},
         {"expiresAt": "2020-01-01T00:00:00Z"},
@@ -406,3 +412,167 @@ def test_broker_refuses_registration_without_secret_keys(tmp_path, monkeypatch):
             json=_register_payload(),
         )
         assert resp.status_code == 503
+
+
+def test_broker_hardening_ports_cookies_logs_streaming_and_headers(
+    tmp_path, monkeypatch, caplog
+):
+    from geolibre_server_api import broker as broker_mod
+
+    seen_requests: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_requests.append(req)
+        if req.url.path.endswith("/set-cookie"):
+            return httpx.Response(
+                200,
+                content=b"ok",
+                headers={
+                    "Set-Cookie": "upstream_sess=leakme; Path=/",
+                    "Connection": "X-Hop-Secret",
+                    "X-Hop-Secret": "drop-me",
+                    "X-GeoLibre-Broker-Status": "spoofed",
+                    "Cache-Control": "public, max-age=99999",
+                    "Content-Type": "text/html",
+                },
+            )
+        if req.url.path.endswith("/huge"):
+            return httpx.Response(200, content=b"x" * 2048)
+        if req.url.path.endswith("/redir-303"):
+            return httpx.Response(
+                303, headers={"Location": "https://api.mapbox.com:443/styles/v1/demo/final"}
+            )
+        return httpx.Response(200, content=b"ok")
+
+    clock = TestClock(1_760_000_000)
+    app = _make_broker_app(tmp_path, clock, handler)
+    caplog.set_level(logging.INFO, logger="httpx")
+
+    with TestClient(app, base_url=PUBLIC_URL) as client:
+        token = create_account_and_token(client, "alice")
+
+        # Explicit :443 on upstreamBaseUrl and allowedOrigins is accepted and normalized.
+        q_cred = client.post(
+            "/api/broker/credentials",
+            headers=auth_header(token),
+            json=_register_payload(
+                upstreamBaseUrl="https://api.mapbox.com:443/styles/v1/demo",
+                authType="query",
+                authName="access_token",
+                authPrefix="",
+                credential="pk.never-log-me",
+                allowedOrigins=["https://web.geolibre.app:443"],
+            ),
+        )
+        assert q_cred.status_code == 201
+        q_id = q_cred.json()["id"]
+        assert q_cred.json()["upstreamBaseUrl"] == "https://api.mapbox.com/styles/v1/demo"
+        assert q_cred.json()["allowedOrigins"] == ["https://web.geolibre.app"]
+
+        # Malformed Origin port returns 403 (not 500).
+        bad_port = client.get(
+            f"/broker/{q_id}/set-cookie",
+            headers={"Origin": "https://web.geolibre.app:99999"},
+        )
+        assert bad_port.status_code == 403
+
+        # Upstream Set-Cookie, Connection-nominated headers, spoofed status, and
+        # Cache-Control are stripped; security headers are set; query secret is not logged.
+        ok = client.get(
+            f"/broker/{q_id}/set-cookie?Access_Token=spoof&name=hello%20world",
+            headers={
+                "Origin": "https://web.geolibre.app:443",
+                "Connection": "Range",
+                "Range": "bytes=0-10",
+            },
+        )
+        assert ok.status_code == 200
+        assert "set-cookie" not in ok.headers
+        assert "x-hop-secret" not in ok.headers
+        assert "x-geolibre-broker-status" not in ok.headers
+        assert ok.headers["cache-control"] == "private, no-store"
+        assert ok.headers["x-content-type-options"] == "nosniff"
+        assert ok.headers["content-security-policy"] == "sandbox"
+        assert "range" not in seen_requests[0].headers
+        assert str(seen_requests[0].url) == (
+            "https://api.mapbox.com/styles/v1/demo/set-cookie"
+            "?name=hello%20world&access_token=pk.never-log-me"
+        )
+        assert "pk.never-log-me" not in caplog.text
+
+        # Second request must not replay the upstream cookie from the first response.
+        ok2 = client.get(
+            f"/broker/{q_id}/next%20tile",
+            headers={"Origin": "https://web.geolibre.app"},
+        )
+        assert ok2.status_code == 200
+        assert "cookie" not in seen_requests[-1].headers
+        assert seen_requests[-1].url.raw_path.startswith(
+            b"/styles/v1/demo/next%20tile?"
+        )
+
+        # Encoded '?' and '#' in path are rejected.
+        for bad_path in (f"/broker/{q_id}/a%3fb", f"/broker/{q_id}/a%23b"):
+            r = client.get(bad_path, headers={"Origin": "https://web.geolibre.app"})
+            assert r.status_code == 400
+
+        # Streaming response limit rejects oversized upstream bodies.
+        monkeypatch.setattr(broker_mod, "MAX_PROXY_RESPONSE_BODY_BYTES", 512)
+        huge = client.get(f"/broker/{q_id}/huge", headers={"Origin": "https://web.geolibre.app"})
+        assert huge.status_code == 502
+
+        # POST-only credential rejects 303 redirect to GET and rejects >1 MiB body before quota.
+        post_cred = client.post(
+            "/api/broker/credentials",
+            headers=auth_header(token),
+            json=_register_payload(
+                allowedMethods=["POST"],
+                monthlyCap=2,
+            ),
+        ).json()
+        pid = post_cred["id"]
+        monkeypatch.setattr(broker_mod, "MAX_PROXY_REQUEST_BODY_BYTES", 16)
+        too_big = client.post(
+            f"/broker/{pid}/upload",
+            headers={"Origin": "https://web.geolibre.app"},
+            content=b"01234567890123456789",
+        )
+        assert too_big.status_code == 413
+        # Quota must remain untouched after 413.
+        info = client.get(f"/api/broker/credentials/{pid}", headers=auth_header(token)).json()
+        assert info["monthRequests"] == 0
+
+        redir303 = client.post(
+            f"/broker/{pid}/redir-303",
+            headers={"Origin": "https://web.geolibre.app"},
+            content=b"ok",
+        )
+        assert redir303.status_code == 405
+        assert redir303.headers["x-geolibre-broker-status"] == "method-denied"
+
+        # Existing account named 'broker' is not shadowed by /broker/brk_* proxy routes.
+        broker_user_token = create_account_and_token(client, "broker")
+        proj = client.post(
+            "/api/projects",
+            headers=auth_header(broker_user_token),
+            json={
+                "filename": "my-map.json",
+                "visibility": "public",
+                "content": json.dumps({"title": "My Map", "layers": []}),
+            },
+        )
+        assert proj.status_code == 201, proj.text
+        slug = proj.json()["project"]["slug"]
+        raw_proj = client.get(f"/broker/{slug}.geolibre.json")
+        assert raw_proj.status_code == 200
+
+
+def test_build_broker_transport_ignores_oidc_allowed_networks(monkeypatch):
+    from geolibre_server_api.broker import build_broker_transport
+
+    monkeypatch.setenv("GEOLIBRE_OIDC_ALLOWED_NETWORKS", "127.0.0.0/8,10.0.0.0/8")
+    transport = build_broker_transport()
+    try:
+        assert transport._pool._network_backend._allowed == ()
+    finally:
+        transport.close()

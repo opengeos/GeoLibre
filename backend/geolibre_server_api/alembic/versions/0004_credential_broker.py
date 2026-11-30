@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 revision: str = "0004_credential_broker"
 down_revision: str | Sequence[str] | None = "0003_encrypt_idp_secrets"
@@ -18,11 +18,7 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
-def upgrade() -> None:
-    """Create the broker_credentials table and indexes."""
-    bind = op.get_bind()
-    if sa.inspect(bind).has_table("broker_credentials"):
-        return
+def _create_broker_table() -> None:
     op.create_table(
         "broker_credentials",
         sa.Column("id", sa.String(40), primary_key=True),
@@ -52,14 +48,43 @@ def upgrade() -> None:
         sa.Column("created_at", sa.String(64), nullable=False),
         sa.Column("updated_at", sa.String(64), nullable=False),
     )
-    op.create_index("ix_broker_credentials_owner_id", "broker_credentials", ["owner_id"])
-    op.create_index(
-        "ix_broker_credentials_owner_created",
-        "broker_credentials",
-        ["owner_id", "created_at"],
-    )
+
+
+def upgrade() -> None:
+    """Create the broker_credentials table and indexes."""
+    if context.is_offline_mode():
+        _create_broker_table()
+        op.create_index("ix_broker_credentials_owner_id", "broker_credentials", ["owner_id"])
+        op.create_index(
+            "ix_broker_credentials_owner_created",
+            "broker_credentials",
+            ["owner_id", "created_at"],
+        )
+        return
+
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    if not inspector.has_table("broker_credentials"):
+        _create_broker_table()
+        existing_indexes: set[str] = set()
+    else:
+        existing_indexes = {
+            idx["name"]
+            for idx in inspector.get_indexes("broker_credentials")
+            if idx.get("name")
+        }
+
+    if "ix_broker_credentials_owner_id" not in existing_indexes:
+        op.create_index("ix_broker_credentials_owner_id", "broker_credentials", ["owner_id"])
+    if "ix_broker_credentials_owner_created" not in existing_indexes:
+        op.create_index(
+            "ix_broker_credentials_owner_created",
+            "broker_credentials",
+            ["owner_id", "created_at"],
+        )
 
 
 def downgrade() -> None:
     """Drop the broker_credentials table."""
-    op.drop_table("broker_credentials")
+    if context.is_offline_mode() or sa.inspect(op.get_bind()).has_table("broker_credentials"):
+        op.drop_table("broker_credentials")

@@ -64,7 +64,12 @@ from geolibre_server_api.auth import (
     token_digest,
 )
 from geolibre_server_api.auth_models import OAUTH_INDEXES, Account, Base
-from geolibre_server_api.broker import build_broker_router
+from geolibre_server_api.broker import (
+    BROKER_ID_PREFIX,
+    build_broker_http_client,
+    build_broker_router,
+    build_broker_transport,
+)
 from geolibre_server_api.broker_models import BROKER_INDEXES, BrokerCredential
 from geolibre_server_api.collab_identity import (
     COLLAB_IDENTITY_SECRET_ENV,
@@ -805,7 +810,7 @@ class PathCORSMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
-        if path.startswith("/broker/"):
+        if path.startswith(f"/broker/{BROKER_ID_PREFIX}"):
             # Broker routes enforce per-registration origin allowlists and CORS.
             await self.app(scope, receive, send)
         elif path.startswith("/oauth/") or path.startswith(
@@ -1093,8 +1098,8 @@ def create_app(
     # Outbound identity-provider and credential-broker HTTP; lives for the process.
     idp_transport = oidc_transport or build_transport()
     app.state.oidc_http = build_http_client(idp_transport)
-    broker_http_transport = broker_transport or build_transport()
-    app.state.broker_http = build_http_client(broker_http_transport)
+    broker_http_transport = broker_transport or build_broker_transport()
+    app.state.broker_http = build_broker_http_client(broker_http_transport)
     # A declared Content-Length past the largest thing any route accepts is
     # rejected before the body is read at all. Without this, the JSON `content`
     # routes let Pydantic materialize the whole payload in memory *before*

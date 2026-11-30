@@ -240,6 +240,27 @@ describe("share readiness and layer failure notifications for brokered layers", 
       reason: "share.readinessReasonBrokerUnavailable",
       advice: "share.readinessAdviceBrokerUnavailable",
     });
+
+    // A GET-only broker route returns 405 method-denied on HEAD and must fall back to ranged GET.
+    const seenMethods: string[] = [];
+    const getOnlyReport = await checkShareReadiness(
+      { layers: [layer] },
+      {
+        fetchImpl: async (_url, init) => {
+          const method = init?.method ?? "GET";
+          seenMethods.push(method);
+          if (method === "HEAD") {
+            return new Response("method denied", {
+              status: 405,
+              headers: { [BROKER_STATUS_HEADER]: "method-denied" },
+            });
+          }
+          return new Response("ok", { status: 200 });
+        },
+      },
+    );
+    assert.deepEqual(seenMethods, ["HEAD", "GET"]);
+    assert.equal(getOnlyReport.problems.length, 0);
   });
 
   it("shows a persistent warning toast when a layer hits its broker cap or is revoked", () => {

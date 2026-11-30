@@ -15,6 +15,7 @@
 import type { GeoLibreLayer } from "@geolibre/core";
 import { mapboxSourceId, sourceId } from "@geolibre/map/style-layer-ids";
 import type { MapDiagnosticEvent } from "@geolibre/map";
+import type { BrokerResponseStatus } from "./credential-broker";
 
 /** HTTP statuses that mean "no data here" for a tile rather than a failure. */
 export const EMPTY_TILE_STATUSES: ReadonlySet<number> = new Set([204, 404]);
@@ -43,8 +44,6 @@ export function mapDiagnosticLevel(event: MapDiagnosticEvent): "error" | "warnin
  * open ocean does not trip it before any populated tile has loaded.
  */
 export const MISSING_TILES_THRESHOLD = 12;
-
-import type { BrokerResponseStatus } from "./credential-broker";
 
 /**
  * What a layer's failure should be reported as.

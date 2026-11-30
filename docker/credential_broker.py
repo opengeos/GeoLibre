@@ -12,8 +12,9 @@ Generated files:
 
 Every route enforces the same non-open-proxy invariants as the Worker and
 reference server: HTTPS public upstream host + path prefix, method allowlist,
-optional origin/referer allowlist, path-traversal guard, stripped client and
-upstream credentials, ``proxy_redirect off``, and per-route rate limiting.
+required origin/referer allowlist, path-traversal guard, stripped client and
+upstream credentials, verified upstream TLS, blocked upstream redirects, and
+per-route rate limiting.
 """
 
 from __future__ import annotations
@@ -84,35 +85,46 @@ def _validate_path(pathname: str) -> str:
         or "\x00" in pathname
         or "\r" in pathname
         or "\n" in pathname
+        or "?" in pathname
+        or "#" in pathname
         or "%2e" in lower
         or "%2f" in lower
         or "%5c" in lower
         or "%00" in lower
+        or "%3f" in lower
+        or "%23" in lower
         or any(seg == ".." for seg in pathname.split("/"))
     ):
         _fail("upstreamBaseUrl path contains unsafe characters or traversal.")
     return pathname
 
 
-def _validate_upstream(raw: Any) -> tuple[str, str, str]:
+def _validate_upstream(raw: Any) -> tuple[str, str, str, str, str]:
+    """Return ``(exact_url, slash_url, host, host_authority, exact_path)``."""
     if not isinstance(raw, str) or not raw.strip():
         _fail("broker route upstreamBaseUrl must be a non-empty HTTPS URL.")
-    parsed = urlsplit(raw.strip())
+    try:
+        parsed = urlsplit(raw.strip())
+        port = parsed.port
+    except ValueError:
+        _fail(f"broker route upstreamBaseUrl is not a valid URL: {raw!r}.")
     if parsed.scheme != "https":
         _fail(f"broker route upstreamBaseUrl must use https://: {raw!r}.")
     if parsed.username or parsed.password:
         _fail("broker route upstreamBaseUrl must not contain credentials.")
-    if parsed.port is not None:
+    if port not in (None, 443):
         _fail("broker route upstreamBaseUrl must use the default HTTPS port.")
     if parsed.query or parsed.fragment:
         _fail("broker route upstreamBaseUrl must not include a query string or fragment.")
     host = (parsed.hostname or "").lower()
     if not host or _is_private_host(host):
         _fail(f"broker route upstreamBaseUrl must target a public HTTPS host: {raw!r}.")
-    path = _validate_path(parsed.path or "/")
-    if not path.endswith("/"):
-        path = path + "/"
-    return urlunsplit(("https", host, path, "", "")), host, path
+    exact_path = _validate_path(parsed.path or "/")
+    slash_path = exact_path if exact_path.endswith("/") else exact_path + "/"
+    host_authority = f"[{host}]" if ":" in host else host
+    exact_url = urlunsplit(("https", host_authority, exact_path, "", ""))
+    slash_url = urlunsplit(("https", host_authority, slash_path, "", ""))
+    return exact_url, slash_url, host, host_authority, exact_path
 
 
 def _validate_origin(raw: Any) -> str:
@@ -121,20 +133,24 @@ def _validate_origin(raw: Any) -> str:
     value = raw.strip()
     if value.endswith("/"):
         _fail(f"broker route allowedOrigins entry must not have a trailing slash: {raw!r}.")
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        _fail(f"broker route allowedOrigins entry is invalid: {raw!r}.")
     if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
         _fail(f"broker route allowedOrigins entry must be a bare origin: {raw!r}.")
     host = (parsed.hostname or "").lower()
     if not host:
         _fail(f"broker route allowedOrigins entry is invalid: {raw!r}.")
     if parsed.scheme == "https":
-        pass
+        default_port = 443
     elif parsed.scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
-        pass
+        default_port = 80
     else:
         _fail(f"broker route allowedOrigins must use https:// (or http://localhost): {raw!r}.")
     host_part = f"[{host}]" if ":" in host else host
-    port_part = f":{parsed.port}" if parsed.port is not None else ""
+    port_part = f":{port}" if port is not None and port != default_port else ""
     return f"{parsed.scheme}://{host_part}{port_part}"
 
 
@@ -155,7 +171,9 @@ def _validate_route(entry: Any, env: dict[str, str], seen_ids: set[str]) -> dict
         _fail(f"duplicate broker route id: {route_id!r}.")
     seen_ids.add(route_id)
 
-    upstream_url, upstream_host, upstream_path = _validate_upstream(entry.get("upstreamBaseUrl"))
+    upstream_exact_url, upstream_slash_url, upstream_host, upstream_authority, upstream_path = (
+        _validate_upstream(entry.get("upstreamBaseUrl"))
+    )
 
     auth_type = entry.get("authType")
     if auth_type not in ("header", "query"):
@@ -197,6 +215,13 @@ def _validate_route(entry: Any, env: dict[str, str], seen_ids: set[str]) -> dict
     for field_name, field_value in (("authPrefix", auth_prefix), ("credential", secret)):
         if any(ch in field_value for ch in ("\r", "\n", "\x00")):
             _fail(f"broker route {route_id!r}: {field_name} must not contain control characters.")
+        if auth_type == "header" and (
+            not field_value.isascii()
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in field_value)
+        ):
+            _fail(
+                f"broker route {route_id!r}: {field_name} for header auth must be printable ASCII."
+            )
 
     raw_methods = entry.get("allowedMethods", ["GET", "HEAD"])
     if not isinstance(raw_methods, list) or not raw_methods:
@@ -210,16 +235,15 @@ def _validate_route(entry: Any, env: dict[str, str], seen_ids: set[str]) -> dict
             methods.append(upper)
 
     raw_origins = entry.get("allowedOrigins")
+    if not isinstance(raw_origins, list) or not raw_origins:
+        _fail(f"broker route {route_id!r}: allowedOrigins must be a non-empty list of origins.")
     origins: list[str] = []
-    if raw_origins is not None:
-        if not isinstance(raw_origins, list) or not raw_origins:
-            _fail(f"broker route {route_id!r}: allowedOrigins must be a non-empty list when set.")
-        seen_origins: set[str] = set()
-        for item in raw_origins:
-            origin = _validate_origin(item)
-            if origin not in seen_origins:
-                seen_origins.add(origin)
-                origins.append(origin)
+    seen_origins: set[str] = set()
+    for item in raw_origins:
+        origin = _validate_origin(item)
+        if origin not in seen_origins:
+            seen_origins.add(origin)
+            origins.append(origin)
 
     rate_limit = entry.get("rateLimitPerMinute", 120)
     if (
@@ -229,13 +253,16 @@ def _validate_route(entry: Any, env: dict[str, str], seen_ids: set[str]) -> dict
         or rate_limit > MAX_RATE_LIMIT_PER_MINUTE
     ):
         _fail(
-            f"broker route {route_id!r}: rateLimitPerMinute must be an integer between 1 and {MAX_RATE_LIMIT_PER_MINUTE}."
+            f"broker route {route_id!r}: rateLimitPerMinute must be between 1 and "
+            f"{MAX_RATE_LIMIT_PER_MINUTE}."
         )
 
     return {
         "id": route_id,
-        "upstreamBaseUrl": upstream_url,
+        "upstreamBaseUrl": upstream_exact_url,
+        "upstreamSlashUrl": upstream_slash_url,
         "upstreamHost": upstream_host,
+        "upstreamAuthority": upstream_authority,
         "upstreamPath": upstream_path,
         "authType": auth_type,
         "authName": auth_name,
@@ -310,6 +337,16 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
         '    default "$";',
         "}",
         "",
+        "map $request_uri $geolibre_broker_raw_path {",
+        "    default $request_uri;",
+        '    "~^([^?]+)\\?" $1;',
+        "}",
+        "",
+        "map $geolibre_broker_raw_path $geolibre_broker_bad_path {",
+        "    default 0;",
+        '    "~*(\\.\\.|%2e|%2f|%5c|%00|%3f|%23|\\x5c)" 1;',
+        "}",
+        "",
         "map $http_referer $geolibre_broker_referer_origin {",
         '    default "";',
         '    "~^(https?://[^/]+)" $1;',
@@ -324,14 +361,23 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
 
     server_lines = [
         "# Credential broker server-context proxy locations (generated at boot).",
-        "error_page 429 = @geolibre_broker_rate_limited;",
         "location @geolibre_broker_rate_limited {",
         "    types {}",
         "    default_type application/json;",
         '    add_header X-GeoLibre-Broker-Status "rate-limited" always;',
         '    add_header Retry-After "60" always;',
         '    add_header Cache-Control "no-store" always;',
+        '    add_header X-Content-Type-Options "nosniff" always;',
         '    return 429 \'{"error":"broker rate limit exceeded","code":"rate_limited"}\';',
+        "}",
+        "",
+        "location @geolibre_broker_redirect_blocked {",
+        "    types {}",
+        "    default_type application/json;",
+        '    add_header X-GeoLibre-Broker-Status "redirect-blocked" always;',
+        '    add_header Cache-Control "no-store" always;',
+        '    add_header X-Content-Type-Options "nosniff" always;',
+        '    return 502 \'{"error":"upstream redirect blocked by broker policy"}\';',
         "}",
         "",
     ]
@@ -344,17 +390,18 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
         burst = max(5, min(60, rate // 2))
 
         http_lines.append(f"limit_req_zone $binary_remote_addr zone={zone_name}:2m rate={rate}r/m;")
-        if route["allowedOrigins"]:
-            http_lines.append(f"map $geolibre_broker_caller_origin {origin_var} {{")
-            http_lines.append("    default 0;")
-            for origin in route["allowedOrigins"]:
-                http_lines.append(f'    "{origin}" 1;')
-            http_lines.append("}")
+        http_lines.append(f"map $geolibre_broker_caller_origin {origin_var} {{")
+        http_lines.append("    default 0;")
+        for origin in route["allowedOrigins"]:
+            http_lines.append(f'    "{origin}" 1;')
+        http_lines.append("}")
         http_lines.append("")
 
         methods_directive = " ".join(route["allowedMethods"])
         host = route["upstreamHost"]
-        upstream_url = route["upstreamBaseUrl"]
+        host_authority = route["upstreamAuthority"]
+        upstream_exact_url = route["upstreamBaseUrl"]
+        upstream_slash_url = route["upstreamSlashUrl"]
         header_auth_lines: list[str] = []
         query_auth_lines: list[str] = []
 
@@ -364,32 +411,34 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
         else:
             param = route["authName"]
             encoded_val = quote(f"{route['authPrefix']}{route['secret']}", safe="")
-            # Strip any client-supplied auth parameter before injecting the broker's secret.
+            # Refuse any client-supplied auth parameter (prevents duplicate-param smuggling).
+            escaped_param = re.escape(param)
             query_auth_lines.extend(
                 [
-                    f'    if ($args ~* "^(.*&)?{re.escape(param)}=[^&]*&?(.*)$") {{ set $args $1$2; }}',
+                    f'    if ($args ~* "(?:^|&){escaped_param}=") {{',
+                    '        add_header X-GeoLibre-Broker-Status "bad-request" always;',
+                    (
+                        "        return 400 "
+                        '\'{"error":"broker auth parameter is managed server-side"}\';'
+                    ),
+                    "    }",
                     f'    if ($args != "") {{ set $args "$args&{param}={encoded_val}"; }}',
                     f'    if ($args = "") {{ set $args "{param}={encoded_val}"; }}',
                 ]
             )
 
-        origin_guard_lines: list[str] = []
-        if route["allowedOrigins"]:
-            origin_guard_lines.extend(
-                [
-                    f"    if ({origin_var} = 0) {{",
-                    '        add_header X-GeoLibre-Broker-Status "origin-denied" always;',
-                    '        return 403 \'{"error":"origin not allowed by broker policy"}\';',
-                    "    }",
-                ]
-            )
+        origin_guard_lines = [
+            f"    if ({origin_var} = 0) {{",
+            '        add_header X-GeoLibre-Broker-Status "origin-denied" always;',
+            '        return 403 \'{"error":"origin not allowed by broker policy"}\';',
+            "    }",
+        ]
 
-        server_lines.extend(
-            [
-                f"location ^~ /broker/{route_id}/ {{",
+        def _location_block(location_expr: str, proxy_target: str) -> list[str]:
+            return [
+                f"location {location_expr} {{",
                 "    default_type application/json;",
-                # Block path traversal and encoded slashes/dots before proxying.
-                '    if ($request_uri ~* "(\\.\\.|%2e|%2f|%5c|\\\\)") {',
+                "    if ($geolibre_broker_bad_path = 1) {",
                 '        add_header X-GeoLibre-Broker-Status "bad-request" always;',
                 '        return 400 \'{"error":"invalid broker request path"}\';',
                 "    }",
@@ -399,12 +448,17 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
                 "    }",
                 f"    limit_req zone={zone_name} burst={burst} nodelay;",
                 "    limit_req_status 429;",
+                "    error_page 429 = @geolibre_broker_rate_limited;",
+                "    error_page 301 302 303 307 308 = @geolibre_broker_redirect_blocked;",
                 *query_auth_lines,
-                f"    proxy_pass {upstream_url};",
+                f"    proxy_pass {proxy_target};",
                 "    proxy_http_version 1.1;",
                 "    proxy_ssl_server_name on;",
                 f"    proxy_ssl_name {host};",
-                f"    proxy_set_header Host {host};",
+                "    proxy_ssl_verify on;",
+                "    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;",
+                "    proxy_ssl_verify_depth 2;",
+                f"    proxy_set_header Host {host_authority};",
                 '    proxy_set_header Authorization "";',
                 '    proxy_set_header Cookie "";',
                 '    proxy_set_header Origin "";',
@@ -413,15 +467,25 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
                 '    proxy_set_header X-Forwarded-For "";',
                 *header_auth_lines,
                 "    proxy_redirect off;",
+                "    proxy_intercept_errors on;",
                 "    proxy_hide_header Set-Cookie;",
                 "    proxy_hide_header WWW-Authenticate;",
                 "    proxy_hide_header Proxy-Authenticate;",
+                "    proxy_hide_header Cache-Control;",
+                "    proxy_hide_header X-GeoLibre-Broker-Status;",
+                "    proxy_hide_header Content-Security-Policy;",
+                "    proxy_hide_header X-Content-Type-Options;",
+                '    add_header Cache-Control "private, no-store" always;',
+                '    add_header X-Content-Type-Options "nosniff" always;',
+                '    add_header Content-Security-Policy "sandbox" always;',
                 "    proxy_connect_timeout 10s;",
                 "    proxy_read_timeout 60s;",
                 "}",
                 "",
             ]
-        )
+
+        server_lines.extend(_location_block(f"= /broker/{route_id}", upstream_exact_url))
+        server_lines.extend(_location_block(f"^~ /broker/{route_id}/", upstream_slash_url))
 
     server_lines.extend(
         [

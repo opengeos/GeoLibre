@@ -49,17 +49,26 @@ def test_header_and_query_routes_generate_hardened_nginx_configs(tmp_path):
         _sample_route(),
         _sample_route(
             id="google-3d",
-            upstreamBaseUrl="https://tile.googleapis.com/v1/3dtiles/",
+            upstreamBaseUrl="https://tile.googleapis.com:443/v1/3dtiles",
             authType="query",
             authName="key",
             authPrefix="",
             credentialEnv="GOOGLE_KEY",
-            allowedOrigins=None,
+            allowedOrigins=["https://maps.example.org:443"],
             rateLimitPerMinute=60,
         ),
+        _sample_route(
+            id="ipv6-route",
+            upstreamBaseUrl="https://[2001:4860:4860::8888]/tiles",
+            authType="header",
+            authName="X-Api-Key",
+            authPrefix="",
+            credential="v6-secret",
+            credentialEnv=None,
+            allowedOrigins=["https://maps.example.org"],
+            rateLimitPerMinute=30,
+        ),
     ]
-    # Remove None key to test optional allowedOrigins.
-    del routes[1]["allowedOrigins"]
 
     env = {
         "GEOLIBRE_CREDENTIAL_BROKER": json.dumps(routes),
@@ -75,6 +84,7 @@ def test_header_and_query_routes_generate_hardened_nginx_configs(tmp_path):
     assert "MAPBOX_SECRET" not in manifest_text
     assert "sk.abc" not in manifest_text
     assert "AIza" not in manifest_text
+    assert "v6-secret" not in manifest_text
     assert manifest == [
         {
             "id": "mapbox-sat",
@@ -84,32 +94,53 @@ def test_header_and_query_routes_generate_hardened_nginx_configs(tmp_path):
         {
             "id": "google-3d",
             "brokerUrl": "/broker/google-3d",
-            "upstreamBaseUrl": "https://tile.googleapis.com/v1/3dtiles/",
+            "upstreamBaseUrl": "https://tile.googleapis.com/v1/3dtiles",
+        },
+        {
+            "id": "ipv6-route",
+            "brokerUrl": "/broker/ipv6-route",
+            "upstreamBaseUrl": "https://[2001:4860:4860::8888]/tiles",
         },
     ]
 
     http_text = http_conf.read_text()
     assert 'default "$";' in http_text
+    assert "map $request_uri $geolibre_broker_raw_path" in http_text
+    assert "map $geolibre_broker_raw_path $geolibre_broker_bad_path" in http_text
     assert "limit_req_zone $binary_remote_addr zone=geolibre_broker_0:2m rate=120r/m;" in http_text
     assert "limit_req_zone $binary_remote_addr zone=geolibre_broker_1:2m rate=60r/m;" in http_text
     assert '"https://maps.example.org" 1;' in http_text
 
     proxy_text = proxy_conf.read_text()
+    assert "location = /broker/mapbox-sat {" in proxy_text
     assert "location ^~ /broker/mapbox-sat/ {" in proxy_text
     assert "proxy_pass https://api.mapbox.com/styles/v1/demo/;" in proxy_text
     assert (
         'proxy_set_header Authorization "Bearer sk.abc${geolibre_broker_dollar}123\\"quoted";'
         in proxy_text
     )
+    assert "proxy_ssl_verify on;" in proxy_text
+    assert "proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;" in proxy_text
     assert "proxy_redirect off;" in proxy_text
+    assert "proxy_intercept_errors on;" in proxy_text
+    assert "error_page 301 302 303 307 308 = @geolibre_broker_redirect_blocked;" in proxy_text
+    assert "location @geolibre_broker_redirect_blocked {" in proxy_text
     assert "proxy_hide_header Set-Cookie;" in proxy_text
     assert "proxy_hide_header WWW-Authenticate;" in proxy_text
     assert 'proxy_set_header Cookie "";' in proxy_text
     assert "limit_except GET HEAD {" in proxy_text
     assert "if ($geolibre_broker_origin_ok_0 = 0)" in proxy_text
 
+    assert "location = /broker/google-3d {" in proxy_text
+    assert "proxy_pass https://tile.googleapis.com/v1/3dtiles;" in proxy_text
     assert "location ^~ /broker/google-3d/ {" in proxy_text
+    assert "proxy_pass https://tile.googleapis.com/v1/3dtiles/;" in proxy_text
+    assert 'if ($args ~* "(?:^|&)key=")' in proxy_text
     assert "key=AIza%2BSecret%2FKey%3D" in proxy_text
+
+    # IPv6 literal host keeps brackets in proxy_pass and Host header.
+    assert "proxy_pass https://[2001:4860:4860::8888]/tiles;" in proxy_text
+    assert "proxy_set_header Host [2001:4860:4860::8888];" in proxy_text
 
 
 def test_file_based_broker_config(tmp_path):
@@ -128,13 +159,18 @@ def test_file_based_broker_config(tmp_path):
         _sample_route(upstreamBaseUrl="http://api.mapbox.com/v1/"),
         _sample_route(upstreamBaseUrl="https://127.0.0.1/tiles/"),
         _sample_route(upstreamBaseUrl="https://api.mapbox.com:8443/v1/"),
+        _sample_route(upstreamBaseUrl="https://api.mapbox.com:99999/v1/"),
         _sample_route(upstreamBaseUrl="https://api.mapbox.com/v1/?key=1"),
         _sample_route(upstreamBaseUrl="https://api.mapbox.com/v1/../secret"),
         _sample_route(authType="header", authName="Cookie"),
         _sample_route(authType="header", authName="Host"),
+        _sample_route(authType="header", credential="non-ascii-é", credentialEnv=None),
         _sample_route(authType="query", authName="bad name"),
         _sample_route(allowedMethods=["DELETE"]),
+        _sample_route(allowedOrigins=None),
+        _sample_route(allowedOrigins=[]),
         _sample_route(allowedOrigins=["https://maps.example.org/path"]),
+        _sample_route(allowedOrigins=["https://maps.example.org:99999"]),
         _sample_route(allowedOrigins=["*"]),
         _sample_route(rateLimitPerMinute=0),
         _sample_route(credential="a\r\nb", credentialEnv=None),
