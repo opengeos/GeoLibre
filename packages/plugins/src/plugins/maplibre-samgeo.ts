@@ -16,7 +16,7 @@ import proj4 from "proj4";
 import type { Map as MapLibreMap } from "maplibre-gl";
 import { useAppStore, withGeoKeysDatumShift } from "@geolibre/core";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
-import { getControlMap } from "./style-map";
+import { getControlMap, isCesiumHost } from "./style-map";
 
 const PANEL_ID = "samgeo-segmentation-panel";
 const PROMPT_SOURCE = "samgeo-prompt-source";
@@ -471,12 +471,19 @@ type BoxDrawOutcome = "added" | "empty" | "antimeridian";
 
 /**
  * Whether dragging between two longitudes crosses the antimeridian (+/-180 deg).
- * Detects both wrapped coordinates (e.g. Cesium jumping from 179 to -179, span > 180)
- * and unwrapped coordinates (e.g. MapLibre continuing from 179 to 181).
+ * On wrapped globe pointer input (Cesium, where longitudes wrap at +/-180), a
+ * span > 180 deg indicates crossing the antimeridian. On 2D unwrapped
+ * coordinates (`unproject()`), only classify a crossing when the ordered
+ * interval strictly contains an odd multiple of 180 deg so wide 2D drags such
+ * as -100 to +100 remain valid.
  */
-function crossesAntimeridian(startLng: number, endLng: number): boolean {
+function crossesAntimeridian(
+  startLng: number,
+  endLng: number,
+  wrappedLongitudes = false,
+): boolean {
   if (!Number.isFinite(startLng) || !Number.isFinite(endLng)) return false;
-  if (Math.abs(endLng - startLng) > 180) return true;
+  if (wrappedLongitudes && Math.abs(endLng - startLng) > 180) return true;
   const minLng = Math.min(startLng, endLng);
   const maxLng = Math.max(startLng, endLng);
   const firstCrossing = Math.floor((minLng + 180) / 360) * 360 + 180;
@@ -489,6 +496,7 @@ function beginBoxDraw(
 ): (() => void) | null {
   const map = getControlMap(appRef);
   if (!map) return null;
+  const wrappedLongitudes = isCesiumHost(appRef) || appRef?.getCesiumControlMap?.() === map;
   const canvas = map.getCanvas();
   let start: [number, number] | null = null;
   let crossedAntimeridian = false;
@@ -508,7 +516,7 @@ function beginBoxDraw(
   };
   const setBox = (end: [number, number]) => {
     if (!start) return;
-    if (crossesAntimeridian(start[0], end[0])) {
+    if (crossesAntimeridian(start[0], end[0], wrappedLongitudes)) {
       crossedAntimeridian = true;
       promptBox = null;
       updatePromptOverlay(map);

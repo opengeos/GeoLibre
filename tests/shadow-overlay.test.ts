@@ -250,4 +250,44 @@ describe("ArcGIS shadow overlay", () => {
       ["strip-poly"],
     );
   });
+
+  it("does not invent a closing segment across unprojected polygon vertices in screen-box queries", () => {
+    const box = { minX: 0, minY: 0, maxX: 10, maxY: 10 };
+    // Ring starts/ends at hidden vertex [100, 100]; visible vertices go (-10, 5) -> (5, 30) -> (20, 5).
+    // Connecting the last projected vertex (20, 5) back to (-10, 5) would falsely cross [0, 0]-[10, 10].
+    const polyStyle: OverlayStyle = {
+      sources: {
+        s: {
+          type: "geojson",
+          data: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                id: "behind-horizon-poly",
+                properties: {},
+                geometry: {
+                  type: "Polygon",
+                  coordinates: [
+                    [
+                      [100, 100],
+                      [-10, 5],
+                      [5, 30],
+                      [20, 5],
+                      [100, 100],
+                    ],
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+      layers: [{ id: "fills", type: "fill", source: "s", paint: { "fill-color": "#0f0" } }],
+    };
+    const project = ([x, y]: [number, number]) =>
+      x === 100 && y === 100 ? { x: -1e6, y: -1e6 } : { x, y };
+    const graphics = shadowOverlayGraphics(polyStyle, 4, never);
+    assert.deepEqual(pickOverlayGraphicsInScreenBox(graphics, project, box, null, "fills"), []);
+  });
 });

@@ -200,6 +200,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
   },
   deactivate: (app: GeoLibreAppAPI) => {
     activeHost = null;
+    clearAllCesiumGeoJsonRetryTimers();
     if (!timeSliderControl) return;
     savedConfig = configBeforeRemoval.get(timeSliderControl) ?? timeSliderControl.getConfig();
     detachStoreSync?.();
@@ -245,6 +246,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
         detachStoreSync?.();
         app.removeMapControl(timeSliderControl);
         timeSliderControl = null;
+        clearAllCesiumGeoJsonRetryTimers();
         removeAllTimeSliderStoreLayers();
         return maplibreTimeSliderPlugin.activate(app) !== false;
       }
@@ -1242,6 +1244,8 @@ const cesiumGeoJsonCache = new Map<string, FeatureCollection>();
 const cesiumGeoJsonInFlight = new Map<string, number>();
 /** Bounded retry state for failed remote GeoJSON fetches keyed by `${sourceId}|${url}`. */
 const cesiumGeoJsonFailures = new Map<string, { attempts: number; nextRetryAt: number }>();
+/** Pending backoff retry timers for failed remote GeoJSON fetches keyed by `${sourceId}|${url}`. */
+const cesiumGeoJsonRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Currently active URL per source id so URL swaps invalidate older fetches. */
 const cesiumGeoJsonActiveUrl = new Map<string, string>();
 /** Generation counter per source id to invalidate stale in-flight GeoJSON fetches. */
@@ -1276,7 +1280,24 @@ function normalizeGeoJsonObject(value: unknown): FeatureCollection | null {
   return null;
 }
 
-/** Drop cached/pending/failed GeoJSON entries for `id`, optionally preserving `keepKey`. */
+/** Cancel and remove a scheduled GeoJSON retry timer for `key`. */
+function cancelCesiumGeoJsonRetryTimer(key: string): void {
+  const timer = cesiumGeoJsonRetryTimers.get(key);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    cesiumGeoJsonRetryTimers.delete(key);
+  }
+}
+
+/** Cancel every scheduled Cesium GeoJSON retry timer (used on plugin teardown). */
+function clearAllCesiumGeoJsonRetryTimers(): void {
+  for (const timer of cesiumGeoJsonRetryTimers.values()) {
+    clearTimeout(timer);
+  }
+  cesiumGeoJsonRetryTimers.clear();
+}
+
+/** Drop cached/pending/failed GeoJSON entries and retry timers for `id`, optionally preserving `keepKey`. */
 function clearCesiumGeoJsonEntries(id: string, keepKey?: string): void {
   const prefix = `${id}|`;
   for (const key of [...cesiumGeoJsonCache.keys()]) {
@@ -1294,6 +1315,11 @@ function clearCesiumGeoJsonEntries(id: string, keepKey?: string): void {
       cesiumGeoJsonFailures.delete(key);
     }
   }
+  for (const key of [...cesiumGeoJsonRetryTimers.keys()]) {
+    if (key.startsWith(prefix) && key !== keepKey) {
+      cancelCesiumGeoJsonRetryTimer(key);
+    }
+  }
 }
 
 /** Drop Cesium-mirrored GeoJSON caches for a removed source id. */
@@ -1305,16 +1331,23 @@ function forgetCesiumGeoJson(id: string): void {
 }
 
 /** Fetch a URL-backed GeoJSON dock source on Cesium with bounded retry and re-sync when it lands. */
-function ensureCesiumGeoJson(control: TimeSliderControl, id: string, url: string): void {
+function ensureCesiumGeoJson(
+  control: TimeSliderControl,
+  id: string,
+  url: string,
+  fromRetryTimer = false,
+): void {
   const key = `${id}|${url}`;
   if (cesiumGeoJsonCache.has(key) || cesiumGeoJsonInFlight.has(key)) return;
   const failure = cesiumGeoJsonFailures.get(key);
   if (
     failure &&
-    (failure.attempts >= CESIUM_GEOJSON_MAX_ATTEMPTS || Date.now() < failure.nextRetryAt)
+    (failure.attempts >= CESIUM_GEOJSON_MAX_ATTEMPTS ||
+      (!fromRetryTimer && Date.now() < failure.nextRetryAt))
   ) {
     return;
   }
+  cancelCesiumGeoJsonRetryTimer(key);
   const generation = cesiumGeoJsonGeneration.get(id) ?? 0;
   cesiumGeoJsonInFlight.set(key, generation);
   void (async () => {
@@ -1332,6 +1365,7 @@ function ensureCesiumGeoJson(control: TimeSliderControl, id: string, url: string
         return;
       }
       succeeded = true;
+      cancelCesiumGeoJsonRetryTimer(key);
       cesiumGeoJsonFailures.delete(key);
       cesiumGeoJsonCache.set(key, fc);
       syncStoreLayers(control);
@@ -1348,10 +1382,29 @@ function ensureCesiumGeoJson(control: TimeSliderControl, id: string, url: string
         cesiumGeoJsonActiveUrl.get(id) === url
       ) {
         const attempts = (cesiumGeoJsonFailures.get(key)?.attempts ?? 0) + 1;
+        const nextRetryAt = Date.now() + CESIUM_GEOJSON_RETRY_BASE_MS * 2 ** (attempts - 1);
         cesiumGeoJsonFailures.set(key, {
           attempts,
-          nextRetryAt: Date.now() + CESIUM_GEOJSON_RETRY_BASE_MS * 2 ** (attempts - 1),
+          nextRetryAt,
         });
+        if (attempts < CESIUM_GEOJSON_MAX_ATTEMPTS) {
+          cancelCesiumGeoJsonRetryTimer(key);
+          const delay = Math.max(0, nextRetryAt - Date.now());
+          const timer = setTimeout(() => {
+            if (cesiumGeoJsonRetryTimers.get(key) === timer) {
+              cesiumGeoJsonRetryTimers.delete(key);
+            }
+            if (
+              timeSliderControl !== control ||
+              (cesiumGeoJsonGeneration.get(id) ?? 0) !== generation ||
+              cesiumGeoJsonActiveUrl.get(id) !== url
+            ) {
+              return;
+            }
+            ensureCesiumGeoJson(control, id, url, true);
+          }, delay);
+          cesiumGeoJsonRetryTimers.set(key, timer);
+        }
       }
     }
   })();
@@ -1696,6 +1749,7 @@ function addOrUpdateStoreLayer(layer: GeoLibreLayer): void {
     metadata: layer.metadata,
     name: layer.name,
     source: layer.source,
+    type: layer.type,
   };
   if (layer.geojson !== undefined || existingLayer.geojson !== undefined) {
     patch.geojson = layer.geojson;
@@ -1708,6 +1762,7 @@ function addOrUpdateStoreLayer(layer: GeoLibreLayer): void {
 
 function shouldUpdateStoreLayer(existingLayer: GeoLibreLayer, nextLayer: GeoLibreLayer): boolean {
   return (
+    existingLayer.type !== nextLayer.type ||
     existingLayer.name !== nextLayer.name ||
     existingLayer.geojson !== nextLayer.geojson ||
     JSON.stringify(existingLayer.timeFilter ?? null) !==

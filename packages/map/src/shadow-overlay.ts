@@ -448,36 +448,36 @@ function polygonRingsIntersectBox(
   maxX: number,
   maxY: number,
 ): boolean {
-  if (!rings.length) return false;
+  if (!rings.length || !rings[0].length) return false;
   const projectedRings: ScreenPoint[][] = [];
   let allValid = true;
   for (const ring of rings) {
-    if (!ring.length) continue;
-    const projected: ScreenPoint[] = [];
-    let prev: ScreenPoint | null = null;
-    for (const pos of ring) {
-      const curr = project([pos[0], pos[1]]);
+    let n = ring.length;
+    if (n > 1 && ring[0][0] === ring[n - 1][0] && ring[0][1] === ring[n - 1][1]) {
+      n -= 1;
+    }
+    if (n === 0) continue;
+    const projected: Array<ScreenPoint | null> = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const curr = project([ring[i][0], ring[i][1]]);
       if (!isValidScreenPoint(curr)) {
         allValid = false;
-        prev = null;
+        projected[i] = null;
         continue;
       }
       if (pointInScreenBox(curr, minX, minY, maxX, maxY)) return true;
-      if (prev && segmentIntersectsBox(prev, curr, minX, minY, maxX, maxY)) return true;
-      projected.push(curr);
-      prev = curr;
+      projected[i] = curr;
     }
-    if (projected.length >= 2) {
-      const first = projected[0];
-      const last = projected[projected.length - 1];
-      if (
-        (first.x !== last.x || first.y !== last.y) &&
-        segmentIntersectsBox(last, first, minX, minY, maxX, maxY)
-      ) {
-        return true;
+    if (n >= 2) {
+      for (let i = 0; i < n; i++) {
+        const a = projected[i];
+        const b = projected[(i + 1) % n];
+        if (a && b && segmentIntersectsBox(a, b, minX, minY, maxX, maxY)) {
+          return true;
+        }
       }
     }
-    projectedRings.push(projected);
+    if (allValid) projectedRings.push(projected as ScreenPoint[]);
   }
   if (!allValid || !projectedRings.length || projectedRings[0].length < 3) return false;
   // When no vertex or edge intersects the box, the polygon intersects iff the

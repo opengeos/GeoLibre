@@ -719,6 +719,146 @@ describe("Cesium Mapillary & Directions plugins", () => {
 
       maplibreMapillaryPlugin.deactivate(harness.app);
     });
+
+    it("tracks pending globe sequence fetches by sequence ID and tile coordinate", async () => {
+      const harness = createCesiumHarness(doc, parent, {
+        "access-token": "MLY|tile-seq-test",
+      });
+      activeHost = harness.host;
+      activeApp = harness.app;
+
+      const facade = harness.host.getControlMap() as maplibregl.Map;
+      const tileA = lngLatToSlippyTile(-74.006, 40.7128, 14);
+      const tileB = lngLatToSlippyTile(-73.95, 40.7128, 14);
+      assert.notEqual(
+        `${tileA.z}/${tileA.x}/${tileA.y}`,
+        `${tileB.z}/${tileB.x}/${tileB.y}`,
+        "test points must fall in distinct z14 tiles",
+      );
+
+      const mvtTileA = encodeMvtTile(
+        {
+          sequence: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: {
+                  type: "LineString",
+                  coordinates: [
+                    [-74.0065, 40.7125],
+                    [-74.0055, 40.7131],
+                  ],
+                },
+                properties: { id: "seq-long" },
+              },
+            ],
+          },
+        },
+        tileA,
+      );
+      const mvtTileB = encodeMvtTile(
+        {
+          sequence: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: {
+                  type: "LineString",
+                  coordinates: [
+                    [-73.951, 40.7125],
+                    [-73.949, 40.7131],
+                  ],
+                },
+                properties: { id: "seq-long" },
+              },
+            ],
+          },
+        },
+        tileB,
+      );
+
+      const pendingByUrl = new Map<string, (res: Response) => void>();
+      const requestedUrls: string[] = [];
+      globalThis.fetch = ((input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        return new Promise<Response>((resolve) => {
+          pendingByUrl.set(url, resolve);
+        });
+      }) as typeof fetch;
+
+      assert.notEqual(maplibreMapillaryPlugin.activate(harness.app), false);
+
+      // 1. First image in seq-long (tile A) starts a fetch for tile A.
+      __applyCurrentImageForTests({
+        lngLat: { lng: -74.006, lat: 40.7128 },
+        sequenceId: "seq-long",
+      });
+      await flush(5);
+      assert.equal(requestedUrls.length, 1);
+      assert.ok(requestedUrls[0].includes(`/${tileA.z}/${tileA.x}/${tileA.y}`));
+
+      // 2. Another image in seq-long within the SAME tile A reuses the pending fetch.
+      __applyCurrentImageForTests({
+        lngLat: { lng: -74.0059, lat: 40.7129 },
+        sequenceId: "seq-long",
+      });
+      await flush(5);
+      assert.equal(
+        requestedUrls.length,
+        1,
+        "moving to another image in the same tile reuses the pending fetch",
+      );
+
+      // 3. Moving to an image in seq-long in a DIFFERENT tile B supersedes tile A's fetch.
+      __applyCurrentImageForTests({
+        lngLat: { lng: -73.95, lat: 40.7128 },
+        sequenceId: "seq-long",
+      });
+      await flush(5);
+      assert.equal(
+        requestedUrls.length,
+        2,
+        "moving to a different tile of the same sequence starts a new fetch",
+      );
+      assert.ok(requestedUrls[1].includes(`/${tileB.z}/${tileB.x}/${tileB.y}`));
+
+      const readOverlayFeatures = () => {
+        const style = facade.getStyle();
+        return (
+          (
+            style.sources["geolibre-mapillary-selected-sequence"] as {
+              data?: GeoJSON.FeatureCollection;
+            }
+          )?.data?.features ?? []
+        );
+      };
+
+      // Resolving the superseded tile A response must be ignored.
+      pendingByUrl.get(requestedUrls[0])!(new Response(new Uint8Array(mvtTileA), { status: 200 }));
+      await flush(10);
+      assert.equal(
+        readOverlayFeatures().length,
+        0,
+        "stale tile A response must not populate the overlay after superseding",
+      );
+
+      // Resolving the current tile B response highlights seq-long in tile B.
+      pendingByUrl.get(requestedUrls[1])!(new Response(new Uint8Array(mvtTileB), { status: 200 }));
+      await flush(10);
+      const features = readOverlayFeatures();
+      assert.equal(features.length, 1);
+      assert.equal(features[0].properties?.id, "seq-long");
+      const firstCoord = (features[0].geometry as GeoJSON.LineString).coordinates[0];
+      assert.ok(
+        firstCoord[0] > -73.96 && firstCoord[0] < -73.94,
+        `expected tile B geometry near -73.95, got ${firstCoord[0]}`,
+      );
+
+      maplibreMapillaryPlugin.deactivate(harness.app);
+    });
   });
 
   describe("Directions plugin on Cesium control facade", () => {

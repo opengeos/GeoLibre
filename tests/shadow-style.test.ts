@@ -209,6 +209,50 @@ describe("shadow style", () => {
     assert.deepEqual((again.geometry as GeoJSON.Point).coordinates, [10, 20]);
     assert.deepEqual(again.properties.nested, { label: "original" });
   });
+
+  it("notifies onSourceDataChange and resolves URL-backed GeoJSON in querySourceFeatures", () => {
+    const mutated: string[] = [];
+    const remoteData = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          id: "u1",
+          properties: { kind: "city", meta: { pop: 100 } },
+          geometry: { type: "Point", coordinates: [1, 2] },
+        },
+        {
+          type: "Feature",
+          id: "u2",
+          properties: { kind: "town", meta: { pop: 10 } },
+          geometry: { type: "Point", coordinates: [3, 4] },
+        },
+      ],
+    };
+    const style = createShadowStyle({
+      fire: () => {},
+      self: () => style,
+      onSourceDataChange: (id) => mutated.push(id),
+      resolveSourceData: (id, spec) =>
+        id === "remote" && spec.data === "https://example.test/places.geojson"
+          ? remoteData
+          : undefined,
+    });
+    style.addSource("remote", { type: "geojson", data: "https://example.test/places.geojson" });
+    style.getSource("remote")!.setData("https://example.test/places.geojson");
+    assert.deepEqual(mutated, ["remote", "remote"]);
+
+    const cities = style.querySourceFeatures("remote", {
+      filter: ["==", ["get", "kind"], "city"],
+    });
+    assert.equal(cities.length, 1);
+    assert.equal(cities[0].id, "u1");
+    (cities[0].properties.meta as { pop: number }).pop = 999;
+    assert.equal(remoteData.features[0].properties.meta.pop, 100);
+
+    style.removeSource("remote");
+    assert.deepEqual(mutated, ["remote", "remote", "remote"]);
+  });
 });
 
 describe("store-derived style layer ids", () => {

@@ -282,15 +282,24 @@ export function installCesiumInteractions(
         ): item is {
           layer: (typeof candidates)[number];
           result: NonNullable<Awaited<ReturnType<typeof identifyPixelAt>>>;
-        } => item !== null && !layerHidden(latest, item.layer.id),
+        } =>
+          item !== null &&
+          !layerHidden(latest, item.layer.id) &&
+          (target !== IDENTIFY_ALL_LAYERS_ID ||
+            identifyAllIncludes(item.layer.id, latest.identifyLayerIds)),
       );
       if (!pixelHits.length) return;
       for (const { layer: pixelLayer, result } of pixelHits) {
-        const configured = resolvePopupMaxWidth(pixelLayer.popup);
+        const liveLayer = latest.layers.find((l) => l.id === pixelLayer.id) ?? pixelLayer;
+        const configured = resolvePopupMaxWidth(liveLayer.popup);
         if (configured !== undefined) widest = Math.max(widest ?? configured, configured);
-        popupLayerIds.push(pixelLayer.id);
+        popupLayerIds.push(liveLayer.id);
         content.append(
-          createIdentifyPopupElement(pixelLayer.name, pixelIdentifyProperties(result)),
+          createIdentifyPopupElement(liveLayer.name, pixelIdentifyProperties(result), undefined, {
+            popup: liveLayer.popup,
+            fieldVisibility: liveLayer.fieldVisibility,
+            zoom: engine.readView().zoom,
+          }),
         );
       }
       popupResizeObserver?.disconnect();

@@ -226,6 +226,10 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       }
     }
     const wkt = cloud.wkt ?? fallbackWkt;
+    const sourceOffsets =
+      cloud.sourceOffsets && cloud.sourceOffsets.length >= total
+        ? cloud.sourceOffsets.subarray(0, total)
+        : undefined;
     const snapshot: CesiumPointCloudSnapshot = {
       id: entry.layer.id,
       name: entry.layer.name,
@@ -236,6 +240,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       classifications: cloud.classifications,
       ...(colors ? { colors, hasRGB: true } : { hasRGB: false }),
       nodeRanges: total > 0 ? [{ key: "file", offset: 0, start: 0, count: total }] : [],
+      ...(sourceOffsets ? { sourceOffsets } : {}),
       zMin: cloud.zMin,
       zMax: cloud.zMax,
       ...(wkt ? { wkt } : {}),

@@ -25,7 +25,10 @@ import {
   pointCloudAnnotationPlugin,
   setPointCloudPrelabelRunner,
 } from "../packages/plugins/src/plugins/point-cloud-annotation/index";
-import { PointLabelStore } from "../packages/plugins/src/plugins/point-cloud-annotation/label-store";
+import {
+  PointLabelStore,
+  decodeNodeEdits,
+} from "../packages/plugins/src/plugins/point-cloud-annotation/label-store";
 import {
   resolveExportCrs,
   writeLas,
@@ -1330,6 +1333,235 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
       );
     } finally {
       pointCloudAnnotationPlugin.applyProjectState?.(app, undefined);
+      sync.destroy();
+    }
+  });
+
+  it("maps saved labels, full-file exports, and Cesium replays to original indices when noise points precede labelled points", async () => {
+    const Cesium = makeFakeCesium();
+    const fake = makeFakeViewer(Cesium);
+
+    // 1. Plain LAS: noise points (classes 7 and 18) precede the target point (index 3, class 5).
+    const rawLasPoints = [
+      { x: -123.07, y: 44.05, z: 50, cls: 2 },
+      { x: -123.071, y: 44.051, z: 55, cls: 7 }, // low noise -> dropped on Cesium
+      { x: -123.072, y: 44.052, z: 60, cls: 18 }, // high noise -> dropped on Cesium
+      { x: -123.073, y: 44.053, z: 65, cls: 5 }, // target point at raw file index 3
+    ];
+    const lasBytes = makeClassifiedLas(rawLasPoints);
+
+    // Verify preview thinning (stride > 1) also records original file indices.
+    const thinned = await loadLasPointCloud("https://example.com/thinned.las", {
+      budget: 2,
+      fetchBytes: async () => lasBytes,
+      projector: async () => (x, y, z) => [x, y, z],
+    });
+    assert.deepEqual([...thinned.sourceOffsets!], [0]);
+
+    // 2. COPC: noise points at raw node indices 1 (class 7) and 3 (class 18) precede targets 2 and 4.
+    const rawCopcClasses = [2, 7, 6, 18, 5];
+    const copcWithNoise: CopcModule = {
+      Copc: {
+        create: async () => ({
+          header: {
+            scale: [0.01, 0.01, 0.01],
+            offset: [0, 0, 0],
+            pointCount: rawCopcClasses.length,
+            min: [-123.08, 44.04, 100],
+            max: [-123.06, 44.06, 150],
+          },
+          info: { rootHierarchyPage: { pageOffset: 0, pageLength: 1 } },
+          wkt: 'PROJCS["Test"]',
+        }),
+        loadHierarchyPage: async () => ({
+          nodes: {
+            "0-0-0-0": {
+              pointCount: rawCopcClasses.length,
+              pointDataOffset: 0,
+              pointDataLength: 1,
+            },
+          },
+          pages: {},
+        }),
+        loadPointDataView: async () => ({
+          pointCount: rawCopcClasses.length,
+          dimensions: {
+            X: {},
+            Y: {},
+            Z: {},
+            Red: {},
+            Green: {},
+            Blue: {},
+            Classification: {},
+          },
+          getter: (name: string) => (i: number) => {
+            if (name === "X") return -123.07 + i * 0.0001;
+            if (name === "Y") return 44.05 + i * 0.0001;
+            if (name === "Z") return 100 + i * 10;
+            if (name === "Classification") return rawCopcClasses[i];
+            return 50;
+          },
+        }),
+      },
+    };
+
+    const lasUrl = "https://example.com/noise-plain.las";
+    const copcUrl = "https://example.com/noise-node.copc.laz";
+    const sync = new CesiumLayerSync(Cesium as never, fake.viewer as never, () => 15, {
+      lasOptions: {
+        fetchBytes: async () => lasBytes,
+        projector: async () => (x, y, z) => [x, y, z],
+      },
+      copcOptions: {
+        copc: copcWithNoise,
+        projector: async () => (x, y) => [x, y],
+        lazPerf: async () => ({}),
+      },
+    });
+
+    try {
+      sync.sync([
+        makeLayer({ id: "las-noise", name: "Noise LAS", source: { url: lasUrl } }),
+        makeLayer({ id: "copc-noise", name: "Noise COPC", source: { url: copcUrl } }),
+      ]);
+      for (let i = 0; i < 8; i++) await flush();
+
+      // Plain LAS snapshot records original file offsets [0, 3].
+      const lasSnap = sync.pointClouds.getCloudData("las-noise");
+      assert.ok(lasSnap);
+      assert.deepEqual([...lasSnap.classifications], [2, 5]);
+      assert.deepEqual([...lasSnap.sourceOffsets!], [0, 3]);
+
+      // Relabel retained point 1 (original file index 3) to Building (6) and instance 42.
+      lasSnap.classifications[1] = 6;
+      const lasStore = new PointLabelStore();
+      assert.equal(lasStore.record(lasUrl, lasSnap, [1]), 1);
+      assert.equal(lasStore.recordInstances(lasUrl, lasSnap, Uint32Array.from([0, 42]), [1]), 1);
+
+      const encodedLas = lasStore.encode();
+      assert.ok(encodedLas);
+      const lasFileEdits = decodeNodeEdits(
+        encodedLas.sources.find((s) => s.url === lasUrl)!.nodes.file,
+      );
+      assert.deepEqual([...lasFileEdits.entries()], [[3, 6]]);
+      const lasInstEdits = decodeNodeEdits(
+        encodedLas.instances!.find((s) => s.url === lasUrl)!.nodes.file,
+        undefined,
+        undefined,
+        true,
+      );
+      assert.deepEqual([...lasInstEdits.entries()], [[3, 42]]);
+
+      // Apply full-file edits directly to a copy of the original LAS 1.2 bytes.
+      const exportedLas = new Uint8Array(lasBytes);
+      const lasView = new DataView(exportedLas.buffer);
+      const pointOffset = lasView.getUint32(96, true);
+      const recordLength = lasView.getUint16(105, true);
+      for (const [origIndex, code] of lasFileEdits) {
+        lasView.setUint8(pointOffset + origIndex * recordLength + 15, code & 0x1f);
+      }
+      const exportedLasClasses = rawLasPoints.map((_, i) =>
+        lasView.getUint8(pointOffset + i * recordLength + 15),
+      );
+      assert.deepEqual(
+        exportedLasClasses,
+        [2, 7, 18, 6],
+        "plain LAS full-file export relabels original index 3 and leaves noise indices 1 and 2 untouched",
+      );
+
+      // Replay onto a fresh Cesium plain LAS snapshot (including an edit targeting dropped noise index 1).
+      const replayLasStore = new PointLabelStore();
+      replayLasStore.load(encodedLas);
+      // Add an edit at dropped noise index 1 (as if saved from 2D) to verify Cesium skips it cleanly.
+      replayLasStore.record(
+        lasUrl,
+        {
+          classifications: new Uint8Array([2, 9, 18, 6]),
+          nodeRanges: [{ key: "file", start: 0, count: 4 }],
+        },
+        [1],
+      );
+      const freshLasClasses = new Uint8Array([2, 5]);
+      const freshLasCloud = {
+        classifications: freshLasClasses,
+        nodeRanges: [{ key: "file", start: 0, count: 2 }],
+        sourceOffsets: Uint32Array.from([0, 3]),
+      };
+      assert.equal(replayLasStore.apply(lasUrl, freshLasCloud), 1);
+      assert.deepEqual([...freshLasClasses], [2, 6]);
+      const freshLasInstances = new Uint32Array(2);
+      assert.equal(replayLasStore.applyInstances(lasUrl, freshLasCloud, freshLasInstances), 1);
+      assert.deepEqual([...freshLasInstances], [0, 42]);
+
+      // COPC snapshot records original node offsets [0, 2, 4].
+      const copcSnap = sync.pointClouds.getCloudData("copc-noise");
+      assert.ok(copcSnap);
+      assert.deepEqual([...copcSnap.classifications], [2, 6, 5]);
+      assert.deepEqual([...copcSnap.sourceOffsets!], [0, 2, 4]);
+
+      // Relabel retained points 1 (raw 2 -> class 9) and 2 (raw 4 -> class 6).
+      copcSnap.classifications[1] = 9;
+      copcSnap.classifications[2] = 6;
+      const copcStore = new PointLabelStore();
+      assert.equal(copcStore.record(copcUrl, copcSnap, [1, 2]), 2);
+      const encodedCopc = copcStore.encode();
+      assert.ok(encodedCopc);
+      const copcNodeEdits = decodeNodeEdits(
+        encodedCopc.sources.find((s) => s.url === copcUrl)!.nodes["0-0-0-0"],
+      );
+      assert.deepEqual(
+        [...copcNodeEdits.entries()],
+        [
+          [2, 9],
+          [4, 6],
+        ],
+      );
+
+      // Apply full-file COPC node edits to all 5 raw points in node "0-0-0-0".
+      const exportedCopcClasses = [...rawCopcClasses];
+      for (const [origIndex, code] of copcNodeEdits) {
+        exportedCopcClasses[origIndex] = code;
+      }
+      assert.deepEqual(
+        exportedCopcClasses,
+        [2, 7, 9, 18, 6],
+        "COPC full-file export relabels original node indices 2 and 4 and leaves noise indices 1 and 3 untouched",
+      );
+
+      // Live Cesium replay via plugin project state onto a freshly reloaded COPC cloud.
+      sync.sync([]);
+      const globe = {
+        Cesium,
+        viewer: fake.viewer,
+        scene: fake.viewer.scene,
+        camera: fake.viewer.camera,
+        clock: fake.viewer.clock,
+        canvas: fake.viewer.scene.canvas,
+        primary: true,
+        requestRender: () => fake.viewer.scene.requestRender(),
+        registerMovingPointLayer: () => () => {},
+        readView: () => ({ center: [-123.07, 44.05], zoom: 15, bearing: 0, pitch: 0 }),
+        pointClouds: sync.pointClouds,
+      } as unknown as CesiumSceneHandle;
+      const app = {
+        getMap: () => null,
+        getMapboxMap: () => null,
+        getCesiumScene: () => globe,
+      } as unknown as GeoLibreAppAPI;
+
+      pointCloudAnnotationPlugin.applyProjectState?.(app, encodedCopc);
+      sync.sync([makeLayer({ id: "copc-noise", name: "Noise COPC", source: { url: copcUrl } })]);
+      for (let i = 0; i < 8; i++) await flush();
+
+      const replayedCopc = sync.pointClouds.getCloudData("copc-noise");
+      assert.ok(replayedCopc);
+      assert.deepEqual(
+        [...replayedCopc.classifications],
+        [2, 9, 6],
+        "live Cesium replay maps saved original offsets back to the right retained points",
+      );
+      pointCloudAnnotationPlugin.applyProjectState?.(app, undefined);
+    } finally {
       sync.destroy();
     }
   });

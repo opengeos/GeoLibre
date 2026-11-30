@@ -525,4 +525,131 @@ describe("Cesium SamGeo plugin (#3749)", () => {
       | undefined;
     assert.equal(afterSource?.data?.features.length ?? 0, 0);
   });
+
+  it("allows wide -100 to +100 box drags on 2D while still rejecting 170 to 190 on 2D", () => {
+    const canvas2d = dom.document.createElement("canvas");
+    const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const sources = new Map<string, { data: FeatureCollection; setData: (d: FeatureCollection) => void }>();
+    const layers = new Set<string>();
+    const toggle = () => {
+      let enabled = true;
+      return {
+        isEnabled: () => enabled,
+        disable: () => {
+          enabled = false;
+        },
+        enable: () => {
+          enabled = true;
+        },
+      };
+    };
+    const fake2dMap = {
+      getCanvas: () => canvas2d,
+      dragPan: toggle(),
+      boxZoom: toggle(),
+      dragRotate: toggle(),
+      on: (type: string, fn: (...args: unknown[]) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      once: (type: string, fn: (...args: unknown[]) => void) => {
+        const wrap = (...args: unknown[]) => {
+          listeners.get(type)?.delete(wrap);
+          fn(...args);
+        };
+        const set = listeners.get(type) ?? new Set();
+        set.add(wrap);
+        listeners.set(type, set);
+      },
+      off: (type: string, fn: (...args: unknown[]) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+      fire: (type: string, payload: unknown) => {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn(payload);
+      },
+      getSource: (id: string) => sources.get(id),
+      addSource: (id: string, def: { data: FeatureCollection }) => {
+        const src = {
+          data: def.data,
+          setData: (next: FeatureCollection) => {
+            src.data = next;
+          },
+        };
+        sources.set(id, src);
+      },
+      removeSource: (id: string) => sources.delete(id),
+      getLayer: (id: string) => (layers.has(id) ? { id } : undefined),
+      addLayer: (def: { id: string }) => layers.add(def.id),
+      removeLayer: (id: string) => layers.delete(id),
+    };
+
+    const panels = new Map<string, GeoLibreRightPanelRegistration>();
+    const panelElements = new Map<string, HTMLElement>();
+    const cleanups = new Map<string, () => void>();
+    const app2d = {
+      getMap: () => fake2dMap,
+      getMapboxMap: () => null,
+      getArcgisControlMap: () => null,
+      getCesiumScene: () => null,
+      getCesiumControlMap: () => null,
+      registerRightPanel: (registration: GeoLibreRightPanelRegistration) => {
+        panels.set(registration.id, registration);
+        return () => panels.delete(registration.id);
+      },
+      openRightPanel: (id: string) => {
+        const container = dom.document.createElement("div");
+        panelElements.set(id, container);
+        const cleanup = panels.get(id)?.render(container);
+        if (typeof cleanup === "function") cleanups.set(id, cleanup);
+        return panels.has(id);
+      },
+      closeRightPanel: (id: string) => {
+        cleanups.get(id)?.();
+        cleanups.delete(id);
+        panelElements.delete(id);
+      },
+    } as unknown as GeoLibreAppAPI;
+
+    try {
+      maplibreSamGeoPlugin.activate(app2d);
+      const panel = panelElements.get("samgeo-segmentation-panel");
+      assert.ok(panel);
+
+      const modeSelect = panel.querySelector<HTMLSelectElement>('[data-testid="samgeo-mode"]');
+      assert.ok(modeSelect);
+      modeSelect.value = "box";
+      modeSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+
+      const clickDrawBox = () => {
+        const btn = [...panel.querySelectorAll("button")].find((b) =>
+          b.textContent?.includes("Draw box"),
+        );
+        assert.ok(btn);
+        btn.click();
+      };
+
+      // 1. Valid wide 2D drag from -100 to +100 (200-degree span across the prime meridian) must succeed.
+      clickDrawBox();
+      fake2dMap.fire("mousedown", { lngLat: { lng: -100, lat: 10 }, originalEvent: { button: 0 } });
+      fake2dMap.fire("mousemove", { lngLat: { lng: 100, lat: 20 } });
+      fake2dMap.fire("mouseup", { lngLat: { lng: 100, lat: 20 } });
+
+      const wideData = sources.get("samgeo-prompt-source")?.data;
+      assert.equal(wideData?.features.length, 1, "wide -100..+100 2D drag must produce a box");
+      assert.equal(wideData?.features[0]?.geometry.type, "Polygon");
+
+      // 2. Unwrapped 2D drag from 170 to 190 crosses 180 deg and must still be rejected.
+      clickDrawBox();
+      fake2dMap.fire("mousedown", { lngLat: { lng: 170, lat: 10 }, originalEvent: { button: 0 } });
+      fake2dMap.fire("mousemove", { lngLat: { lng: 190, lat: 20 } });
+      fake2dMap.fire("mouseup", { lngLat: { lng: 190, lat: 20 } });
+
+      const status = panel.querySelector('[data-testid="samgeo-status"]');
+      assert.match(status?.textContent ?? "", /antimeridian/i);
+      assert.equal(sources.get("samgeo-prompt-source")?.data.features.length ?? 0, 0);
+    } finally {
+      maplibreSamGeoPlugin.deactivate?.(app2d);
+    }
+  });
 });

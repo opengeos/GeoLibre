@@ -53,6 +53,11 @@ export interface PointCloudAnnotationSnapshot {
   hasRGB?: boolean;
   /** Contiguous point ranges per octree node (or `"file"` for plain LAS/LAZ). */
   nodeRanges: PointCloudNodeRange[];
+  /**
+   * Original 0-based point index within each point's source node (or file)
+   * before noise or non-finite points were filtered out during decoding.
+   */
+  sourceOffsets?: Uint32Array;
   zMin: number;
   zMax: number;
   wkt?: string;
@@ -423,6 +428,7 @@ export class PointCloudStreamer {
     }> = [];
     let total = 0;
     let hasRGB = false;
+    let hasSourceOffsets = false;
     let zMin = Number.POSITIVE_INFINITY;
     let zMax = Number.NEGATIVE_INFINITY;
     let originLng = 0;
@@ -434,6 +440,9 @@ export class PointCloudStreamer {
       entries.push({ key, node, primitives });
       total += node.count;
       if (node.colors) hasRGB = true;
+      if (node.sourceOffsets && node.sourceOffsets.length >= node.count) {
+        hasSourceOffsets = true;
+      }
       if (!hasOrigin) {
         originLng = node.positions[0];
         originLat = node.positions[1];
@@ -450,10 +459,15 @@ export class PointCloudStreamer {
     const classifications = new Uint8Array(total);
     const ecefPositions = new Float64Array(total * 3);
     const colors = hasRGB ? new Uint8Array(total * 4) : undefined;
+    const sourceOffsets = hasSourceOffsets ? new Uint32Array(total) : undefined;
     const nodeRanges: PointCloudNodeRange[] = [];
     let offset = 0;
     for (const { key, node, primitives } of entries) {
       nodeRanges.push({ key, offset, start: offset, count: node.count });
+      const nodeSourceOffsets =
+        node.sourceOffsets && node.sourceOffsets.length >= node.count
+          ? node.sourceOffsets
+          : undefined;
       for (let i = 0; i < node.count; i++) {
         const idx = offset + i;
         const lng = node.positions[i * 3];
@@ -463,6 +477,9 @@ export class PointCloudStreamer {
         positions[idx * 3 + 1] = lat - originLat;
         positions[idx * 3 + 2] = z;
         classifications[idx] = node.classifications ? node.classifications[i] : 1;
+        if (sourceOffsets) {
+          sourceOffsets[idx] = nodeSourceOffsets ? nodeSourceOffsets[i] : i;
+        }
         const pos = primitives[i]?.position as { x?: number; y?: number; z?: number } | undefined;
         if (
           pos &&
@@ -508,6 +525,7 @@ export class PointCloudStreamer {
       classifications,
       ...(colors ? { colors, hasRGB: true } : { hasRGB: false }),
       nodeRanges,
+      ...(sourceOffsets ? { sourceOffsets } : {}),
       zMin,
       zMax,
       ...((this.wkt ?? meta?.fallbackWkt) ? { wkt: this.wkt ?? meta?.fallbackWkt } : {}),

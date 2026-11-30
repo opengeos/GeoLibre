@@ -441,6 +441,116 @@ describe("CesiumControlHost recording facade", () => {
     assert.deepEqual(framed, [[-10, -5, 10, 5]]);
     host.destroy();
   });
+
+  it("forwards optional terrain exaggeration through the setTerrain hook without bypassing it", () => {
+    const viewer = makeViewer(doc);
+    (viewer.scene as unknown as { verticalExaggeration: number }).verticalExaggeration = 1;
+    const calls: Array<{ enabled: boolean; exaggeration: number | undefined }> = [];
+    const { host, map } = mount(viewer, {
+      identify: () => [],
+      fitBounds: () => {},
+      setTerrain: (enabled: boolean, exaggeration?: number) => {
+        calls.push({ enabled, exaggeration });
+      },
+    });
+    map.setTerrain({ exaggeration: 2.5 });
+    map.setTerrain({});
+    map.setTerrain(null);
+    assert.deepEqual(calls, [
+      { enabled: true, exaggeration: 2.5 },
+      { enabled: true, exaggeration: undefined },
+      { enabled: false, exaggeration: undefined },
+    ]);
+    // With a setTerrain hook wired, the host delegates exaggeration to the engine hook.
+    assert.equal(
+      (viewer.scene as unknown as { verticalExaggeration: number }).verticalExaggeration,
+      1,
+    );
+    host.destroy();
+  });
+
+  it("retries failed remote GeoJSON only on explicit source reload and validates GeoJSON structure", async () => {
+    const viewer = makeViewer(doc);
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    const responses: Array<() => Promise<Response>> = [
+      // 1st attempt: malformed FeatureCollection (features is an object, not an array).
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => ({ type: "FeatureCollection", features: {} }),
+        }) as Response,
+      // 2nd attempt (after explicit setData(sameUrl)): valid FeatureCollection.
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                id: "retry-1",
+                properties: { tag: "ok", nested: { count: 1 } },
+                geometry: square,
+              },
+            ],
+          }),
+        }) as Response,
+    ];
+    globalThis.fetch = (async () => {
+      const responder = responses[calls] ?? responses[responses.length - 1];
+      calls++;
+      return responder();
+    }) as typeof fetch;
+    try {
+      const { host, map } = mount(viewer);
+      const url = "https://example.test/retry.geojson";
+      map.addSource("remote", { type: "geojson", data: url });
+      map.addLayer({
+        id: "remote-fill",
+        type: "fill",
+        source: "remote",
+        paint: { "fill-color": "#0ea5e9", "fill-opacity": 0.5 },
+      });
+      await flush();
+      await flush();
+      assert.equal(calls, 1);
+      // Malformed payload is rejected and not cached as loaded.
+      assert.equal(viewer.dataSources.length, 0);
+      assert.deepEqual(map.querySourceFeatures("remote"), []);
+
+      // Ordinary redraws (paint change, refreshOverlay) must not refetch a failed URL.
+      map.setPaintProperty("remote-fill", "fill-opacity", 0.8);
+      host.refreshOverlay();
+      await flush();
+      await flush();
+      assert.equal(calls, 1);
+
+      // Explicit same-URL reload clears the error cache entry and retries.
+      map.getSource("remote").setData(url);
+      await flush();
+      await flush();
+      await flush();
+      assert.equal(calls, 2);
+      assert.equal(viewer.dataSources.length, 1);
+      const overlay = viewer.dataSources.get(0) as Cesium.CustomDataSource;
+      assert.equal(overlay.entities.values.length, 1);
+
+      // Loaded URL-backed GeoJSON is queryable via querySourceFeatures with detached clones.
+      const queried = map.querySourceFeatures("remote", {
+        filter: ["==", ["get", "tag"], "ok"],
+      });
+      assert.equal(queried.length, 1);
+      assert.equal(queried[0].id, "retry-1");
+      (queried[0].properties.nested as { count: number }).count = 99;
+      assert.deepEqual(map.querySourceFeatures("remote")[0].properties.nested, { count: 1 });
+      host.destroy();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
 describe("restoreCompatibilityMouseEvents", () => {

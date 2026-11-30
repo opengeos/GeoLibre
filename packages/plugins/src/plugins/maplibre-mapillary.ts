@@ -176,7 +176,8 @@ let settingsButtonEl: HTMLButtonElement | null = null;
 // An image the user clicked before the viewer finished mounting.
 let pendingImageId: string | null = null;
 let highlightedSequenceId: string | null = null;
-let pendingGlobeSequenceId: string | null = null;
+/** Pending globe sequence highlight keyed by `${sequenceId}|${z}/${x}/${y}`. */
+let pendingGlobeSequenceKey: string | null = null;
 let globeSequenceToken = 0;
 
 let clickHandler: ((event: MapLayerMouseEvent) => void) | null = null;
@@ -599,7 +600,7 @@ function removeCoverage(activeMap: MapLibreMap): void {
   globePickToken += 1;
   globeSequenceToken += 1;
   highlightedSequenceId = null;
-  pendingGlobeSequenceId = null;
+  pendingGlobeSequenceKey = null;
   resetGlobeTileSession();
   appRef?.unregisterExternalNativeLayer?.(LINES_STORE_LAYER_ID);
   appRef?.unregisterExternalNativeLayer?.(POINTS_STORE_LAYER_ID);
@@ -665,26 +666,36 @@ function setSelectedSequenceOverlay(features: GeoJSON.Feature[]): void {
   raiseSelectionLayers();
 }
 
-/** Fetch the tile around `lngLat` on the globe and highlight `sequenceId` if still current. */
-function resolveGlobeSequenceHighlight(
+/** Compute the slippy tile and pending-fetch key for a globe sequence highlight. */
+function globeSequenceTileTarget(
   activeMap: MapLibreMap,
   sequenceId: string,
   lngLat: { lng: number; lat: number },
-): void {
-  const token = activeToken();
-  if (!token) return;
+): { tile: SlippyTileCoord; key: string } {
   const zoom = Math.min(
     COVERAGE_MAX_ZOOM,
     Math.max(SEQUENCE_MIN_ZOOM, Math.floor(activeMap.getZoom())),
   );
   const tile = lngLatToSlippyTile(lngLat.lng, lngLat.lat, zoom);
+  return { tile, key: `${sequenceId}|${tile.z}/${tile.x}/${tile.y}` };
+}
+
+/** Fetch `tile` on the globe and highlight `sequenceId` if still current. */
+function resolveGlobeSequenceHighlight(
+  activeMap: MapLibreMap,
+  sequenceId: string,
+  tile: SlippyTileCoord,
+  pendingKey: string,
+): void {
+  const token = activeToken();
+  if (!token) return;
   const seqToken = ++globeSequenceToken;
-  pendingGlobeSequenceId = sequenceId;
+  pendingGlobeSequenceKey = pendingKey;
   void fetchGlobeCoverageTile(token, tile).then((tileData) => {
     if (seqToken !== globeSequenceToken || map !== activeMap || !isGlobeMode) {
       return;
     }
-    pendingGlobeSequenceId = null;
+    pendingGlobeSequenceKey = null;
     if (!tileData) return;
     const features = extractMapillarySequenceFeatures(tileData, tile, sequenceId);
     if (features.length > 0) {
@@ -704,20 +715,26 @@ function highlightSequence(
   if (isGlobeMode) {
     if (sequenceFeatures !== undefined) {
       globeSequenceToken += 1;
-      pendingGlobeSequenceId = null;
+      pendingGlobeSequenceKey = null;
       highlightedSequenceId = sequenceFeatures.length > 0 ? sequenceId : null;
       setSelectedSequenceOverlay(sequenceFeatures);
     } else if (!sequenceId) {
       globeSequenceToken += 1;
-      pendingGlobeSequenceId = null;
+      pendingGlobeSequenceKey = null;
       highlightedSequenceId = null;
       setSelectedSequenceOverlay([]);
-    } else if (sequenceId !== highlightedSequenceId && sequenceId !== pendingGlobeSequenceId) {
-      globeSequenceToken += 1;
-      pendingGlobeSequenceId = null;
-      highlightedSequenceId = null;
-      setSelectedSequenceOverlay([]);
-      if (lngLat) resolveGlobeSequenceHighlight(map, sequenceId, lngLat);
+    } else if (sequenceId !== highlightedSequenceId) {
+      const target = lngLat ? globeSequenceTileTarget(map, sequenceId, lngLat) : null;
+      const alreadyPending = target
+        ? pendingGlobeSequenceKey === target.key
+        : pendingGlobeSequenceKey !== null && pendingGlobeSequenceKey.startsWith(`${sequenceId}|`);
+      if (!alreadyPending) {
+        globeSequenceToken += 1;
+        pendingGlobeSequenceKey = null;
+        highlightedSequenceId = null;
+        setSelectedSequenceOverlay([]);
+        if (target) resolveGlobeSequenceHighlight(map, sequenceId, target.tile, target.key);
+      }
     }
     return;
   }
@@ -1265,7 +1282,7 @@ export const maplibreMapillaryPlugin: GeoLibrePlugin = {
     settingsButtonEl = null;
     pendingImageId = null;
     highlightedSequenceId = null;
-    pendingGlobeSequenceId = null;
+    pendingGlobeSequenceKey = null;
     globeSequenceToken += 1;
     resetGlobeTileSession();
     const activeMap = map ?? getControlMap(app);

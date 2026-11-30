@@ -1050,12 +1050,14 @@ function heatmapImage(rows: Row[], mapping: FieldMapping, radius: number): Heatm
     const rawWeight = weighted ? readNumber(row, weightKey) : 1;
     const weight = Number.isFinite(rawWeight) ? Math.max(0, rawWeight) : 0;
     if (weight <= 0) continue;
-    points.push({ lng: pos[0], lat: pos[1], weight });
+    const lng = pos[0] >= -180 && pos[0] <= 180 ? pos[0] : normalizeLng(pos[0]);
+    const lat = pos[1];
+    points.push({ lng, lat, weight });
     if (weight > maxWeight) maxWeight = weight;
-    if (pos[0] < minLng) minLng = pos[0];
-    if (pos[0] > maxLng) maxLng = pos[0];
-    if (pos[1] < minLat) minLat = pos[1];
-    if (pos[1] > maxLat) maxLat = pos[1];
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
   }
   if (points.length === 0) return null;
 

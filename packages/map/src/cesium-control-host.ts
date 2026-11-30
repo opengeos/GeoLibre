@@ -68,6 +68,49 @@ const LAYER_POINTER = {
 /** Pixels of slack a click on an overlay point or line is given, as on ArcGIS. */
 const HIT_TOLERANCE_PX = 4;
 
+const GEOJSON_COORDINATE_GEOMETRIES = new Set([
+  "Point",
+  "MultiPoint",
+  "LineString",
+  "MultiLineString",
+  "Polygon",
+  "MultiPolygon",
+]);
+
+function isValidGeoJsonGeometry(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as { type?: unknown; coordinates?: unknown; geometries?: unknown };
+  if (typeof record.type !== "string") return false;
+  if (record.type === "GeometryCollection") {
+    return (
+      Array.isArray(record.geometries) &&
+      record.geometries.every((geom) => isValidGeoJsonGeometry(geom))
+    );
+  }
+  return GEOJSON_COORDINATE_GEOMETRIES.has(record.type) && Array.isArray(record.coordinates);
+}
+
+function isValidGeoJsonFeature(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as { type?: unknown; geometry?: unknown };
+  if (record.type !== "Feature") return false;
+  return record.geometry === null || isValidGeoJsonGeometry(record.geometry);
+}
+
+/** Validate that a fetched JSON payload has valid GeoJSON structure before caching it. */
+function isValidGeoJson(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as { type?: unknown; features?: unknown };
+  if (record.type === "FeatureCollection") {
+    return (
+      Array.isArray(record.features) &&
+      record.features.every((item) => isValidGeoJsonFeature(item))
+    );
+  }
+  if (record.type === "Feature") return isValidGeoJsonFeature(value);
+  return isValidGeoJsonGeometry(value);
+}
+
 /**
  * How far the pointer may move between press and release and still count as a
  * click, as MapLibre's `clickTolerance` (3 px by default). The browser fires
@@ -102,6 +145,8 @@ class CesiumMapFacade extends maplibregl.Evented {
     const { peek, ...shadow } = createShadowStyle({
       fire: (type, data) => this.fire(type, data),
       self: () => this,
+      onSourceDataChange: (sourceId) => host.handleSourceDataChange(sourceId),
+      resolveSourceData: (sourceId, spec) => host.resolveCachedGeoJson(sourceId, spec),
     });
     this.peekStyle = peek;
     const images = new Set<string>();
@@ -723,7 +768,7 @@ export interface CesiumControlHostHooks {
   ) => IdentifiedFeature[];
   /** Frame a west/south/east/north extent (`CesiumEngine.fitBounds`). */
   fitBounds: (bounds: [number, number, number, number]) => void;
-  /** Toggle globe terrain and optional exaggeration (`CesiumEngine.setTerrainEnabled`). */
+  /** Toggle globe terrain and optional exaggeration (`CesiumEngine.setTerrainEnabled` / `setTerrainExaggeration`). */
   setTerrain?: (enabled: boolean, exaggeration?: number) => void;
 }
 
@@ -843,12 +888,41 @@ export class CesiumControlHost {
 
   /** Toggle globe terrain and optional vertical exaggeration through the engine. */
   setTerrain(enabled: boolean, exaggeration?: number): void {
-    this.hooks.setTerrain?.(enabled, exaggeration);
+    if (this.hooks.setTerrain) {
+      this.hooks.setTerrain(enabled, exaggeration);
+      if (!this.viewer.isDestroyed?.()) this.viewer.scene?.requestRender?.();
+      return;
+    }
     const scene = this.viewer.isDestroyed?.() ? null : this.viewer.scene;
     if (scene && exaggeration !== undefined && "verticalExaggeration" in scene) {
       (scene as { verticalExaggeration: number }).verticalExaggeration = exaggeration;
       scene.requestRender?.();
     }
+  }
+
+  /** Clear a failed or stale URL GeoJSON cache entry after an explicit source mutation. */
+  handleSourceDataChange(sourceId: string): void {
+    const cached = this.urlGeoJsonCache.get(sourceId);
+    if (!cached) return;
+    const source = this.facade?.peekStyle().sources[sourceId];
+    const currentUrl =
+      source?.type === "geojson" && typeof source.data === "string" ? source.data.trim() : "";
+    if (cached.status === "error" || !currentUrl || currentUrl !== cached.url) {
+      cached.abort.abort();
+      this.urlGeoJsonCache.delete(sourceId);
+    }
+  }
+
+  /** Return loaded remote GeoJSON data for `querySourceFeatures` on a URL-backed source. */
+  resolveCachedGeoJson(sourceId: string, spec: Record<string, unknown>): unknown {
+    if (spec.type !== "geojson" || typeof spec.data !== "string") return spec.data;
+    const url = spec.data.trim();
+    if (!url) return undefined;
+    const cached = this.urlGeoJsonCache.get(sourceId);
+    if (cached && cached.url === url && cached.status === "loaded") {
+      return cached.data;
+    }
+    return undefined;
   }
 
   /**
@@ -999,7 +1073,7 @@ export class CesiumControlHost {
         })
         .then((json: unknown) => {
           if (this.destroyed || this.urlGeoJsonCache.get(sourceId) !== entry) return;
-          if (!json || typeof json !== "object") {
+          if (!isValidGeoJson(json)) {
             entry.status = "error";
             return;
           }

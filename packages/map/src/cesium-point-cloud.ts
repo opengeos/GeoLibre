@@ -70,6 +70,8 @@ export interface DecodedPointCloud {
   colors: Uint8Array | null;
   /** Per-point ASPRS classification code (0–255), when the source carries Classification. */
   classifications?: Uint8Array;
+  /** Original 0-based point index within the source file or octree node before noise/invalid points were dropped. */
+  sourceOffsets?: Uint32Array;
   /** The source CRS WKT, when present. */
   wkt?: string;
   /** Metres per source vertical unit applied during decoding, when known. */
@@ -947,6 +949,7 @@ export async function loadLasPointCloud(
   const colors = hasColor ? new Uint8Array(planned * 3) : null;
   const getClass = classificationGetter(view);
   const classifications = getClass ? new Uint8Array(planned) : undefined;
+  const sourceOffsets = new Uint32Array(planned);
   const x = view.getter("X");
   const y = view.getter("Y");
   const z = view.getter("Z");
@@ -971,6 +974,7 @@ export async function loadLasPointCloud(
     if (classifications && classCode !== undefined) {
       classifications[count] = classCode & 0xff;
     }
+    sourceOffsets[count] = i;
     count++;
   }
   return {
@@ -981,6 +985,7 @@ export async function loadLasPointCloud(
           classifications: count === planned ? classifications : classifications.subarray(0, count),
         }
       : {}),
+    sourceOffsets: count === planned ? sourceOffsets : sourceOffsets.subarray(0, count),
     ...(crs.wkt ? { wkt: crs.wkt } : {}),
     ...(project.verticalScale !== undefined ? { verticalScale: project.verticalScale } : {}),
     count,
@@ -1164,6 +1169,7 @@ function decodeView(view: LasPointView, project: LasProjector, wkt?: string): De
   const colors = hasColor ? new Uint8Array(view.pointCount * 3) : null;
   const getClass = classificationGetter(view);
   const classifications = getClass ? new Uint8Array(view.pointCount) : undefined;
+  const sourceOffsets = new Uint32Array(view.pointCount);
   const x = view.getter("X");
   const y = view.getter("Y");
   const z = view.getter("Z");
@@ -1188,6 +1194,7 @@ function decodeView(view: LasPointView, project: LasProjector, wkt?: string): De
     if (classifications && classCode !== undefined) {
       classifications[count] = classCode & 0xff;
     }
+    sourceOffsets[count] = i;
     count++;
   }
   return {
@@ -1199,6 +1206,8 @@ function decodeView(view: LasPointView, project: LasProjector, wkt?: string): De
             count === view.pointCount ? classifications : classifications.subarray(0, count),
         }
       : {}),
+    sourceOffsets:
+      count === view.pointCount ? sourceOffsets : sourceOffsets.subarray(0, count),
     ...(wkt ? { wkt } : {}),
     ...(project.verticalScale !== undefined ? { verticalScale: project.verticalScale } : {}),
     count,

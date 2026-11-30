@@ -537,6 +537,19 @@ describe("deckVizGlobeLayer", () => {
     assert.ok(globalResolved);
     assert.equal(globalResolved[0], -180);
     assert.equal(globalResolved[2], 180);
+
+    // Unwrapped longitudes outside [-180, 180] (e.g. 270 -> -90) normalize before
+    // bounds calculation and splatting instead of collapsing to empty bounds.
+    const unwrappedHeat = deckVizGlobeLayer(
+      vizLayer("heatmap", { lng: 0, lat: 1 }, { rows: [[270, 0]] }),
+    );
+    assert.ok(unwrappedHeat);
+    const unwrappedBounds = unwrappedHeat.metadata.bounds as [number, number, number, number];
+    assert.ok(
+      unwrappedBounds[0] < -90 && unwrappedBounds[2] > -90,
+      `expected bounds around -90, got ${unwrappedBounds.join(",")}`,
+    );
+    assert.ok(unwrappedBounds[0] >= -180 && unwrappedBounds[2] <= 180);
   });
 
   it("supports and converts all 14 deck.gl registry layer kinds on the Cesium globe", () => {

@@ -523,4 +523,94 @@ describe("CesiumEngine Layer Control (#3739)", () => {
       host.destroy();
     }
   });
+
+  it("handles failed layer-control mount without storing a nonexistent control", () => {
+    const { viewer, Cesium, host } = setupCesiumDom();
+    const engine = new CesiumEngine(Cesium, viewer);
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      host.addControl = () => false;
+      assert.equal(engine.mountLayerControl(), false);
+      const internal = engine as unknown as { layerControlHost: { isMounted(): boolean } };
+      assert.equal(internal.layerControlHost.isMounted(), false);
+    } finally {
+      console.warn = originalWarn;
+      engine.destroy();
+      host.destroy();
+    }
+  });
+
+  it("sizes identifyInScreenBox strictly in drawing-buffer pixels while keeping identifyAtScreen aperture", () => {
+    const { viewer, Cesium, host } = setupCesiumDom();
+    const calls: Array<{
+      center: { x: number; y: number };
+      width: number | undefined;
+      height: number | undefined;
+    }> = [];
+    Object.defineProperties(viewer.canvas, {
+      clientWidth: { configurable: true, value: 400 },
+      clientHeight: { configurable: true, value: 300 },
+      width: { configurable: true, value: 800 },
+      height: { configurable: true, value: 600 },
+    });
+    (viewer.scene as unknown as Record<string, unknown>).drillPick = (
+      center: { x: number; y: number },
+      _limit: unknown,
+      width?: number,
+      height?: number,
+    ) => {
+      calls.push({ center, width, height });
+      return [];
+    };
+    const engine = new CesiumEngine(Cesium, viewer);
+    try {
+      // 2x HiDPI: a 4x6 CSS px box scales to 8x12 drawing-buffer px (not floored to 12 px).
+      engine.identifyInScreenBox({ minX: 10, minY: 20, maxX: 14, maxY: 26 });
+      // A 0x0 CSS px box uses the 1 px minimum needed to sample a pixel.
+      engine.identifyInScreenBox({ minX: 50, minY: 50, maxX: 50, maxY: 50 });
+      // Point pick keeps the 12 px aperture.
+      engine.identifyAtScreen({ x: 20, y: 30 } as never);
+
+      assert.equal(calls.length, 3);
+      assert.deepEqual(calls[0], { center: { x: 12, y: 23 }, width: 8, height: 12 });
+      assert.deepEqual(calls[1], { center: { x: 50, y: 50 }, width: 1, height: 1 });
+      assert.deepEqual(calls[2], { center: { x: 20, y: 30 }, width: 12, height: 12 });
+
+      // Missing drawing-buffer dimensions fall back to a 1x scale.
+      Object.defineProperties(viewer.canvas, {
+        width: { configurable: true, value: 0 },
+        height: { configurable: true, value: 0 },
+      });
+      engine.identifyInScreenBox({ minX: 10, minY: 20, maxX: 14, maxY: 26 });
+      assert.deepEqual(calls[3], { center: { x: 12, y: 23 }, width: 4, height: 6 });
+    } finally {
+      engine.destroy();
+      host.destroy();
+    }
+  });
+
+  it("skips getCesiumScene().setCameraView while the scene is morphing", () => {
+    const { viewer, Cesium, host } = setupCesiumDom();
+    let lookAtCalls = 0;
+    let renderCalls = 0;
+    (viewer.camera as unknown as Record<string, unknown>).lookAt = () => {
+      lookAtCalls++;
+    };
+    (viewer.scene as unknown as Record<string, unknown>).requestRender = () => {
+      renderCalls++;
+    };
+    const engine = new CesiumEngine(Cesium, viewer);
+    try {
+      const handle = engine.getCesiumScene()!;
+      assert.ok(handle?.setCameraView);
+      viewer.scene.mode = Cesium.SceneMode.MORPHING;
+      handle.setCameraView!({ center: [10, 20], zoom: 5, bearing: 0, pitch: 0 });
+      assert.equal(lookAtCalls, 0);
+      assert.equal(renderCalls, 0);
+    } finally {
+      engine.destroy();
+      host.destroy();
+    }
+  });
 });

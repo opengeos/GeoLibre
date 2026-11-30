@@ -435,7 +435,9 @@ export class CesiumEngine implements MapEngine {
         {
           getMap: () => this.getControlMap(),
           addControl: (control, position) => {
-            this.addControl(control, position);
+            if (!this.addControl(control, position)) {
+              throw new Error("CesiumEngine: failed to mount layer control.");
+            }
           },
           removeControl: (control) => this.removeControl(control),
           getLayers: () => this.layers,
@@ -979,14 +981,22 @@ export class CesiumEngine implements MapEngine {
     const maxX = Math.min(canvasWidth, Math.max(box.minX, box.maxX));
     const minY = Math.max(0, Math.min(box.minY, box.maxY));
     const maxY = Math.min(canvasHeight, Math.max(box.minY, box.maxY));
-    if (maxX < minX || maxY < minY) return [];
+    if (!(maxX >= minX) || !(maxY >= minY)) return [];
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     const center = this.Cesium.Cartesian2
       ? new this.Cesium.Cartesian2(cx, cy)
       : ({ x: cx, y: cy } as Cartesian2);
-    const width = Math.max(FEATURE_PICK_APERTURE_PX, Math.ceil(maxX - minX));
-    const height = Math.max(FEATURE_PICK_APERTURE_PX, Math.ceil(maxY - minY));
+    const scaleX =
+      canvasWidth > 0 && Number.isFinite(viewer.canvas.width) && viewer.canvas.width > 0
+        ? viewer.canvas.width / canvasWidth
+        : 1;
+    const scaleY =
+      canvasHeight > 0 && Number.isFinite(viewer.canvas.height) && viewer.canvas.height > 0
+        ? viewer.canvas.height / canvasHeight
+        : 1;
+    const width = Math.max(1, Math.ceil((maxX - minX) * scaleX));
+    const height = Math.max(1, Math.ceil((maxY - minY) * scaleY));
     return this.drillPickFeatures(viewer, center, width, height, layerId);
   }
 
@@ -1659,7 +1669,7 @@ export class CesiumEngine implements MapEngine {
         this.layerSync.registerMovingPointLayer(layerId, collection, descriptions),
       readView: () => this.readView(),
       setCameraView: (view) => {
-        if (viewer.isDestroyed()) return;
+        if (viewer.isDestroyed() || viewer.scene.mode === this.Cesium.SceneMode.MORPHING) return;
         applyMapViewToCamera(this.Cesium, viewer, view);
         this.supersedePlacement();
         viewer.scene.requestRender();

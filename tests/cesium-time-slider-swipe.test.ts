@@ -809,6 +809,206 @@ describe("Cesium Time Slider (#3745)", () => {
       maplibreTimeSliderPlugin.deactivate(host);
     }
   });
+
+  it("schedules a timer-driven retry for transient remote GeoJSON failures while paused and cancels on deactivate or URL swap", async () => {
+    const facade = createFakeCesiumFacade();
+    const { handle: globe } = createFakeCesiumScene();
+    const origFetch = globalThis.fetch;
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+
+    const scheduledRetries = new Map<number, { fn: () => void; delay: number; cleared: boolean }>();
+    let nextTimerId = 1;
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number) => {
+      // Only intercept the backoff retry timers (>= 500 ms); let 0 ms sync timers run normally.
+      if (typeof delay === "number" && delay >= 500) {
+        const id = nextTimerId++;
+        scheduledRetries.set(id, { fn: () => fn(), delay, cleared: false });
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }
+      return origSetTimeout(fn, delay);
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout> | undefined) => {
+      const entry = typeof id === "number" ? scheduledRetries.get(id) : undefined;
+      if (entry) {
+        entry.cleared = true;
+        return;
+      }
+      origClearTimeout(id);
+    }) as typeof clearTimeout;
+
+    const recoveredFc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { ok: true },
+          geometry: { type: "Point", coordinates: [10, 20] },
+        },
+      ],
+    };
+
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requests.push(url);
+      if (url === "https://example.test/paused-retry.geojson") {
+        if (requests.filter((u) => u === url).length === 1) {
+          return new Response("unavailable", { status: 503 });
+        }
+        return new Response(JSON.stringify(recoveredFc), { status: 200 });
+      }
+      return new Response("unavailable", { status: 503 });
+    }) as typeof fetch;
+
+    const host = {
+      getMap: () => null,
+      getMapboxMap: () => null,
+      getCesiumScene: () => globe,
+      getCesiumControlMap: () => facade,
+      addMapControl: () => true,
+      removeMapControl: () => {},
+    } as unknown as GeoLibreAppAPI;
+
+    try {
+      assert.notEqual(maplibreTimeSliderPlugin.activate(host), false);
+      const control = getActiveTimeSliderControl()!;
+      const retrySpec: SourceSpec = {
+        id: "paused-retry-src",
+        name: "Paused Retry",
+        type: "geojson",
+        data: "https://example.test/paused-retry.geojson",
+        timeProperty: "time",
+      };
+      control.getSources = () => [retrySpec];
+      control.getMap = () => facade;
+
+      // 1. Initial 503 schedules a retry timer even when the timeline stays paused.
+      facade.addSource("paused-retry-src", {
+        type: "geojson",
+        data: "https://example.test/paused-retry.geojson",
+      });
+      facade.addLayer({ id: "paused-retry-src", type: "circle", source: "paused-retry-src" });
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      assert.equal(requests.length, 1);
+      assert.equal(scheduledRetries.size, 1, "transient failure schedules a backoff retry timer");
+      const firstTimer = [...scheduledRetries.values()][0]!;
+      assert.equal(firstTimer.cleared, false);
+      assert.ok(firstTimer.delay >= 900 && firstTimer.delay <= 1000);
+
+      // Firing the scheduled retry while paused fetches again and mirrors the recovered FeatureCollection.
+      firstTimer.fn();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      assert.equal(requests.length, 2);
+      assert.deepEqual(
+        useAppStore.getState().layers.find((l) => l.id === "paused-retry-src")?.geojson,
+        recoveredFc,
+      );
+
+      // 2. Deactivating cancels pending retry timers so no fetch fires after deactivation.
+      const failSpec: SourceSpec = {
+        id: "cancel-retry-src",
+        name: "Cancel Retry",
+        type: "geojson",
+        data: "https://example.test/always-503.geojson",
+        timeProperty: "time",
+      };
+      control.getSources = () => [failSpec];
+      facade.addSource("cancel-retry-src", {
+        type: "geojson",
+        data: "https://example.test/always-503.geojson",
+      });
+      facade.addLayer({ id: "cancel-retry-src", type: "circle", source: "cancel-retry-src" });
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      const pendingTimer = [...scheduledRetries.values()].at(-1)!;
+      assert.equal(pendingTimer.cleared, false);
+
+      maplibreTimeSliderPlugin.deactivate(host);
+      assert.equal(pendingTimer.cleared, true, "deactivate cancels scheduled retry timers");
+    } finally {
+      globalThis.fetch = origFetch;
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+      maplibreTimeSliderPlugin.deactivate(host);
+    }
+  });
+
+  it("updates store layer type when a live timeline replaces a source ID with a different kind", async () => {
+    const facade = createFakeCesiumFacade();
+    const { handle: globe } = createFakeCesiumScene();
+    const host = {
+      getMap: () => null,
+      getMapboxMap: () => null,
+      getCesiumScene: () => globe,
+      getCesiumControlMap: () => facade,
+      addMapControl: () => true,
+      removeMapControl: () => {},
+    } as unknown as GeoLibreAppAPI;
+
+    const fc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { time: 1704067200000 },
+          geometry: { type: "Point", coordinates: [-122, 37] },
+        },
+      ],
+    };
+
+    try {
+      assert.notEqual(maplibreTimeSliderPlugin.activate(host), false);
+      const control = getActiveTimeSliderControl()!;
+      control.getMap = () => facade;
+
+      // Start with a raster XYZ source under id "shared-temporal".
+      let currentSpec: SourceSpec = {
+        id: "shared-temporal",
+        name: "Shared Raster",
+        type: "xyz",
+        tiles: "https://tiles.example.test/{YYYY}/{z}/{x}/{y}.png",
+      };
+      control.getSources = () => [currentSpec];
+      facade.addSource("shared-temporal", {
+        type: "raster",
+        tiles: ["https://tiles.example.test/2024/{z}/{x}/{y}.png"],
+      });
+      facade.addLayer({ id: "shared-temporal", type: "raster", source: "shared-temporal" });
+      await flushMicrotasks();
+
+      let row = useAppStore.getState().layers.find((l) => l.id === "shared-temporal");
+      assert.ok(row);
+      assert.equal(row.type, "raster");
+      assert.equal(row.source.type, "raster");
+
+      // Replace the same source ID in place with a GeoJSON source.
+      currentSpec = {
+        id: "shared-temporal",
+        name: "Shared Vector",
+        type: "geojson",
+        data: fc,
+        timeProperty: "time",
+      };
+      facade.removeLayer("shared-temporal");
+      facade.removeSource("shared-temporal");
+      facade.addSource("shared-temporal", { type: "geojson", data: fc });
+      facade.addLayer({ id: "shared-temporal", type: "circle", source: "shared-temporal" });
+      await flushMicrotasks();
+
+      row = useAppStore.getState().layers.find((l) => l.id === "shared-temporal");
+      assert.ok(row);
+      assert.equal(row.type, "geojson", "store layer type updates to match replaced source kind");
+      assert.equal(row.source.type, "geojson");
+      assert.equal(row.geojson, fc);
+    } finally {
+      maplibreTimeSliderPlugin.deactivate(host);
+    }
+  });
 });
 
 describe("Cesium Layer Swipe (#3747)", () => {

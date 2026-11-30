@@ -75,6 +75,10 @@ export interface ShadowStyleMethods {
 export interface ShadowStyleHost {
   fire: (type: string, data?: Record<string, unknown>) => void;
   self: () => unknown;
+  /** Called synchronously when a source is added, removed, or has `setData` invoked. */
+  onSourceDataChange?: (sourceId: string) => void;
+  /** Optional resolver for externally loaded source data (such as cached URL-backed GeoJSON). */
+  resolveSourceData?: (sourceId: string, spec: Record<string, unknown>) => unknown;
 }
 
 /**
@@ -137,12 +141,13 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
   };
 
   const sourceView = (id: string, spec: Record<string, unknown>): ShadowSource => {
-    const update = (patch: Record<string, unknown>) => {
+    const update = (patch: Record<string, unknown>, dataChanged = false) => {
       // Merge into the recorded spec, not the one this view was built from; a
       // view of a removed source is detached, as a removed MapLibre source is.
       const current = sources.get(id);
       if (!current) return sourceView(id, spec);
       sources.set(id, { ...current, ...patch });
+      if (dataChanged) host.onSourceDataChange?.(id);
       changed(id);
       return sourceView(id, sources.get(id)!);
     };
@@ -152,7 +157,7 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
       type: String(spec.type),
       // The live entry, as a held MapLibre source reflects later edits.
       serialize: () => structuredClone(sources.get(id) ?? spec) as unknown as SourceSpecification,
-      setData: (data) => update({ data }),
+      setData: (data) => update({ data }, true),
       setTiles: (tiles) => update({ tiles: [...tiles] }),
       setUrl: (url) => update({ url }),
       setCoordinates: (coordinates) => update({ coordinates }),
@@ -213,6 +218,7 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
     addSource: (id, spec) => {
       if (sources.has(id)) return fail(`Source "${id}" already exists.`);
       sources.set(id, { ...(spec as unknown as Record<string, unknown>) });
+      host.onSourceDataChange?.(id);
       changed(id);
       return host.self();
     },
@@ -226,6 +232,7 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
       if (user)
         return fail(`Source "${id}" cannot be removed while layer "${user.id}" is using it.`);
       sources.delete(id);
+      host.onSourceDataChange?.(id);
       changed();
       return host.self();
     },
@@ -254,7 +261,8 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
         return fail(`Cannot add layer "${layer.id}" before non-existing layer "${beforeId}".`);
       }
       layers.splice(at, 0, structuredClone(recorded));
-      changed();
+      if (inlineSource) host.onSourceDataChange?.(layer.id);
+      changed(inlineSource ? layer.id : undefined);
       return host.self();
     },
     getLayer: (id) => {
@@ -308,11 +316,17 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
     querySourceFeatures: (sourceId, params) => {
       const spec = sources.get(sourceId);
       if (!spec || spec.type !== "geojson") return [];
-      const raw = spec.data as { type?: string; features?: Feature[] } | undefined;
+      const resolvedData =
+        typeof spec.data === "string" && host.resolveSourceData
+          ? host.resolveSourceData(sourceId, spec)
+          : spec.data;
+      const raw = resolvedData as { type?: string; features?: Feature[] } | undefined;
       if (!raw || typeof raw !== "object") return [];
       const list: Feature[] =
         raw.type === "FeatureCollection"
-          ? (raw.features ?? []).filter(Boolean)
+          ? Array.isArray(raw.features)
+            ? raw.features.filter(Boolean)
+            : []
           : raw.type === "Feature"
             ? [raw as Feature]
             : typeof raw.type === "string"

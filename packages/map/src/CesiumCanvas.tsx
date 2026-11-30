@@ -443,8 +443,9 @@ export const CesiumCanvas = memo(function CesiumCanvas({
             identify: (lngLat, layerId) => engine.identifyFeatures(lngLat, layerId),
             identifyBox: (box, layerId) => engine.identifyInScreenBox(box, layerId),
             fitBounds: (bounds) => engine.fitBounds(bounds),
-            setTerrain: (enabled) => {
+            setTerrain: (enabled, exaggeration) => {
               engine.setTerrainEnabled(enabled);
+              if (exaggeration !== undefined) engine.setTerrainExaggeration(exaggeration);
             },
           });
           controlHostRef.current = host;

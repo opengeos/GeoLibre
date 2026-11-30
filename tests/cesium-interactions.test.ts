@@ -467,3 +467,69 @@ it("combines vector and multiple pixel layer results in Identify all, skipping n
   assert.deepEqual(queried, ["px-top", "px-mid", "px-low"]);
   assert.equal(f.document.querySelectorAll(".geolibre-identify-popup-root").length, 2);
 });
+
+it("filters pixel hits removed from identifyLayerIds mid-flight and applies layer popup config", async () => {
+  const f = setup();
+  f.setIdentifyHits(false);
+  const pixelA: GeoLibreLayer = {
+    id: "px-a",
+    name: "Pixel A",
+    type: "image",
+    source: {},
+    metadata: { pixelIdentify: true },
+    visible: true,
+    opacity: 1,
+    style: { ...DEFAULT_LAYER_STYLE },
+    popup: {
+      click: true,
+      hover: false,
+      titleExpression: '["concat", "Custom Pixel ", ["get", "Band 1"]]',
+    },
+    fieldVisibility: {
+      Date: "hidden",
+    },
+  };
+  const pixelB: GeoLibreLayer = {
+    id: "px-b",
+    name: "Pixel B",
+    type: "image",
+    source: {},
+    metadata: { pixelIdentify: true },
+    visible: true,
+    opacity: 1,
+    style: { ...DEFAULT_LAYER_STYLE },
+    popup: { click: true, hover: false },
+  };
+  useAppStore.setState({
+    layers: [pixelA, pixelB],
+    identifyLayerId: IDENTIFY_ALL_LAYERS_ID,
+    identifyLayerIds: null,
+  });
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  (globalThis.window as unknown as Record<string, unknown>).__GEOLIBRE_TIME_SLIDER__ = {
+    identifyPixelAt: async (layerId: string) => {
+      await gate;
+      return {
+        date: "2025-01-01",
+        bands: [{ index: 1, value: layerId === "px-a" ? 42 : 99, isNodata: false }],
+      };
+    },
+  };
+
+  f.click();
+  // Remove px-b from the Identify-all inclusion set before the async pixel query settles.
+  useAppStore.setState({ identifyLayerIds: ["px-a"] });
+  release();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  const roots = f.document.querySelectorAll(".geolibre-identify-popup-root");
+  assert.equal(roots.length, 1);
+  const text = roots[0].textContent ?? "";
+  assert.ok(text.includes("Custom Pixel 42"), `expected custom title in "${text}"`);
+  assert.ok(text.includes("Band 1"), `expected visible Band 1 row in "${text}"`);
+  assert.ok(!text.includes("2025-01-01"), `expected hidden Date field omitted in "${text}"`);
+});
