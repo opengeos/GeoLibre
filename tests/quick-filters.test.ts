@@ -197,6 +197,15 @@ describe("compileQuickFilters", () => {
     );
   });
 
+  it("excludes blanks from numeric ranges that include zero", () => {
+    const rows = [{}, { pop: null }, { pop: "" }, { pop: 0 }, { pop: "0" }];
+    const kept = keptRows(
+      [{ id: "a", field: "pop", kind: "range", min: 0, max: 0 }],
+      rows,
+    );
+    assert.deepEqual(kept, [{ pop: 0 }, { pop: "0" }]);
+  });
+
   it("leaves an open side open", () => {
     const kept = keptRows([{ id: "a", field: "pop", kind: "range", min: 700_000 }], CITIES);
     assert.deepEqual(
