@@ -11,22 +11,22 @@ client and upstream credentials.
 
 from __future__ import annotations
 
+import contextvars
 import ipaddress
 import json
 import logging
 import re
 import secrets
 import threading
-import time
+import zlib
 from datetime import UTC, datetime
+from http.cookiejar import CookieJar
 from typing import Literal
 from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit, urlunsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from httpx._client import BoundSyncStream, request_context
-from httpx._types import SyncByteStream
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session
@@ -43,7 +43,30 @@ from geolibre_server_api.broker_models import BrokerCredential
 from geolibre_server_api.egress import GuardedTransport, _internal
 from geolibre_server_api.proxy_identity import client_ip
 
-_httpx_logger = logging.getLogger("httpx")
+_in_broker_outbound: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_in_broker_outbound", default=False
+)
+
+
+class _BrokerHttpxRedactingFilter(logging.Filter):
+    """Strip query strings from httpx INFO logs emitted during broker requests."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _in_broker_outbound.get() and isinstance(record.args, tuple):
+            record.args = tuple(
+                arg.copy_with(query=None) if isinstance(arg, httpx.URL) else arg
+                for arg in record.args
+            )
+        return True
+
+
+def _install_httpx_redacting_filter() -> None:
+    httpx_logger = logging.getLogger("httpx")
+    if not any(isinstance(f, _BrokerHttpxRedactingFilter) for f in httpx_logger.filters):
+        httpx_logger.addFilter(_BrokerHttpxRedactingFilter())
+
+
+_install_httpx_redacting_filter()
 
 AuthType = Literal["header", "query"]
 AllowedMethod = Literal["GET", "HEAD", "POST"]
@@ -123,60 +146,17 @@ STRIPPED_UPSTREAM_RESPONSE_HEADERS = frozenset(
 PRIVATE_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".intranet", ".home.arpa")
 
 
-class _NoOpCookies(httpx.Cookies):
-    """Cookie jar that never stores or replays cookies across proxied requests."""
+class _NoOpCookieJar(CookieJar):
+    """Stdlib CookieJar that never stores or replays cookies across proxied requests."""
 
-    def extract_cookies(self, response: httpx.Response) -> None:  # noqa: ARG002
+    def set_cookie(self, cookie) -> None:  # noqa: ARG002
         return None
 
-    def set_cookie_header(self, request: httpx.Request) -> None:  # noqa: ARG002
+    def extract_cookies(self, response, request) -> None:  # noqa: ARG002
         return None
 
-
-class _BrokerHttpClient(httpx.Client):
-    """Outbound HTTP client for the credential broker.
-
-    Disables cookie persistence across requests and strips query parameters
-    from httpx's INFO request log so query-injected API keys never leak to logs.
-    """
-
-    def __init__(self, transport: httpx.BaseTransport) -> None:
-        super().__init__(
-            transport=transport,
-            timeout=UPSTREAM_TIMEOUT_SECONDS,
-            follow_redirects=False,
-            trust_env=False,
-            cookies=_NoOpCookies(),
-        )
-
-    def _send_single_request(self, request: httpx.Request) -> httpx.Response:
-        transport = self._transport_for_url(request.url)
-        start = time.perf_counter()
-
-        if not isinstance(request.stream, SyncByteStream):
-            raise RuntimeError(
-                "Attempted to send an async request with a sync Client instance."
-            )
-
-        with request_context(request=request):
-            response = transport.handle_request(request)
-
-        assert isinstance(response.stream, SyncByteStream)
-
-        response.request = request
-        response.stream = BoundSyncStream(response.stream, response=response, start=start)
-        response.default_encoding = self._default_encoding
-
-        redacted_url = request.url.copy_with(query=None)
-        _httpx_logger.info(
-            'HTTP Request: %s %s "%s %d %s"',
-            request.method,
-            redacted_url,
-            response.http_version,
-            response.status_code,
-            response.reason_phrase,
-        )
-        return response
+    def add_cookie_header(self, request) -> None:  # noqa: ARG002
+        return None
 
 
 def build_broker_transport() -> httpx.HTTPTransport:
@@ -191,7 +171,14 @@ def build_broker_transport() -> httpx.HTTPTransport:
 
 def build_broker_http_client(transport: httpx.BaseTransport) -> httpx.Client:
     """Create the process-wide credential-broker HTTP client over *transport*."""
-    return _BrokerHttpClient(transport)
+    _install_httpx_redacting_filter()
+    return httpx.Client(
+        transport=transport,
+        timeout=UPSTREAM_TIMEOUT_SECONDS,
+        follow_redirects=False,
+        trust_env=False,
+        cookies=_NoOpCookieJar(),
+    )
 
 
 class BrokerCredentialCreate(BaseModel):
@@ -592,17 +579,20 @@ class _MinuteRateLimiter:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._hits: dict[str, list[int]] = {}
+        self._last_cleanup = 0
 
     def allow(self, bucket_key: str, limit: int, now_epoch: int) -> tuple[bool, int]:
         cutoff = now_epoch - 60
         with self._lock:
-            if len(self._hits) > 2048:
-                for stale in [k for k, v in self._hits.items() if not v or v[-1] <= cutoff]:
+            if len(self._hits) > 2048 and now_epoch - self._last_cleanup >= 30:
+                self._last_cleanup = now_epoch
+                stale_keys = [k for k, v in self._hits.items() if not v or max(v) <= cutoff]
+                for stale in stale_keys:
                     del self._hits[stale]
             recent = [stamp for stamp in self._hits.get(bucket_key, []) if stamp > cutoff]
             if len(recent) >= limit:
                 self._hits[bucket_key] = recent
-                retry_after = max(1, 60 - (now_epoch - recent[0]))
+                retry_after = max(1, 60 - (now_epoch - min(recent)))
                 return False, retry_after
             recent.append(now_epoch)
             self._hits[bucket_key] = recent
@@ -618,6 +608,40 @@ def _connection_nominated_headers(header_values: list[str]) -> set[str]:
             if name and name != "close" and name != "keep-alive":
                 nominated.add(name)
     return nominated
+
+
+def _read_bounded_upstream_body(
+    upstream_response: httpx.Response, max_bytes: int
+) -> bytes | None:
+    """Stream-read an upstream response up to *max_bytes* without unbounded decompression."""
+    if upstream_response.is_stream_consumed:
+        data = upstream_response.content
+        return data if len(data) <= max_bytes else None
+    encoding = (upstream_response.headers.get("content-encoding") or "").strip().lower()
+    buf = bytearray()
+    if encoding in ("", "identity"):
+        for chunk in upstream_response.iter_raw():
+            if len(buf) + len(chunk) > max_bytes:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+    if encoding in ("gzip", "x-gzip", "deflate"):
+        decompressor = zlib.decompressobj(zlib.MAX_WBITS | 32)
+        try:
+            for chunk in upstream_response.iter_raw():
+                remaining = max_bytes - len(buf)
+                out = decompressor.decompress(chunk, remaining + 1)
+                if len(buf) + len(out) > max_bytes or decompressor.unconsumed_tail:
+                    return None
+                buf.extend(out)
+            tail = decompressor.flush()
+            if len(buf) + len(tail) > max_bytes:
+                return None
+            buf.extend(tail)
+        except zlib.error:
+            return None
+        return bytes(buf)
+    return None
 
 
 async def _read_bounded_request_body(
@@ -639,13 +663,21 @@ async def _read_bounded_request_body(
     return bytes(buf), False
 
 
-def _extract_wire_rest_path(raw_wire_path: str, credential_id: str) -> str | None:
-    """Return the raw wire suffix after ``/broker/<credential_id>``."""
+def _extract_wire_rest_path(
+    raw_wire_path: str, credential_id: str, root_path: str = ""
+) -> str | None:
+    """Return the raw wire suffix after ``<root_path>/broker/<credential_id>``."""
+    trimmed_root = root_path.rstrip("/")
+    rel_path = raw_wire_path
+    if trimmed_root and (
+        raw_wire_path == trimmed_root or raw_wire_path.startswith(trimmed_root + "/")
+    ):
+        rel_path = raw_wire_path[len(trimmed_root) :] or "/"
     prefix = f"/broker/{credential_id}"
-    if raw_wire_path == prefix:
+    if rel_path == prefix:
         return ""
-    if raw_wire_path.startswith(prefix + "/"):
-        return raw_wire_path[len(prefix) + 1 :]
+    if rel_path.startswith(prefix + "/"):
+        return rel_path[len(prefix) + 1 :]
     return None
 
 
@@ -740,7 +772,11 @@ def build_broker_router(base_url: str) -> APIRouter:
         rows = session.scalars(
             select(BrokerCredential)
             .where(BrokerCredential.owner_id == principal.account.id)
-            .order_by(BrokerCredential.created_at.desc(), BrokerCredential.id.desc())
+            .order_by(
+                case((BrokerCredential.revoked_at.is_(None), 0), else_=1),
+                BrokerCredential.created_at.desc(),
+                BrokerCredential.id.desc(),
+            )
             .limit(limit)
             .offset(offset)
         ).all()
@@ -967,7 +1003,7 @@ def build_broker_router(base_url: str) -> APIRouter:
             cors_origin = caller_origin if origin_allowed else None
 
             if request.method == "OPTIONS":
-                if not origin_allowed or row.revoked_at is not None:
+                if not origin_allowed:
                     return _broker_error(403, "origin not allowed", "origin-denied", origin=None)
                 return Response(
                     status_code=204, headers=_cors_headers_for(cors_origin, allowed_methods)
@@ -1011,24 +1047,28 @@ def build_broker_router(base_url: str) -> APIRouter:
                 return _broker_error(
                     400, "invalid broker request path", "bad-request", origin=cors_origin
                 )
-            wire_rest_path = _extract_wire_rest_path(raw_wire_path, credential_id)
+            wire_rest_path = _extract_wire_rest_path(
+                raw_wire_path, credential_id, str(request.scope.get("root_path") or "")
+            )
             if wire_rest_path is None:
                 return _broker_error(
                     400, "invalid broker request path", "bad-request", origin=cors_origin
                 )
-
-            target_url = build_upstream_target_url(
-                base_url=row.upstream_base_url,
-                expected_host=row.upstream_host,
-                expected_prefix=row.upstream_path_prefix,
-                rest_path=wire_rest_path,
-                raw_query=request.url.query,
-                auth_type=row.auth_type,
-                auth_name=row.auth_name,
-                auth_prefix=row.auth_prefix,
-                secret=row.encrypted_secret,
-            )
-            if target_url is None:
+            # Validate path joining before quota admission so bad paths never spend quota.
+            if (
+                build_upstream_target_url(
+                    base_url=row.upstream_base_url,
+                    expected_host=row.upstream_host,
+                    expected_prefix=row.upstream_path_prefix,
+                    rest_path=wire_rest_path,
+                    raw_query=request.url.query,
+                    auth_type="header",
+                    auth_name=row.auth_name,
+                    auth_prefix="",
+                    secret="check",
+                )
+                is None
+            ):
                 return _broker_error(
                     400, "invalid broker request path", "bad-request", origin=cors_origin
                 )
@@ -1080,6 +1120,18 @@ def build_broker_router(base_url: str) -> APIRouter:
             current_month = _current_month(now_epoch)
             quota_ok, remaining = _atomic_consume_monthly_quota(session, row.id, current_month)
             if not quota_ok:
+                latest = session.get(BrokerCredential, row.id, populate_existing=True)
+                if latest is None:
+                    return _broker_error(
+                        404, "broker credential not found", "not-found", origin=cors_origin
+                    )
+                if latest.revoked_at is not None or not latest.encrypted_secret:
+                    return _broker_error(
+                        403,
+                        "broker credential has been revoked",
+                        "revoked",
+                        origin=cors_origin,
+                    )
                 return _broker_error(
                     429,
                     "monthly request cap reached for this brokered credential",
@@ -1089,15 +1141,38 @@ def build_broker_router(base_url: str) -> APIRouter:
                     code="cap_reached",
                 )
 
+            # Capture one consistent snapshot after quota admission so initial URL and
+            # any redirect hops always use the same credential secret.
             auth_type = row.auth_type
             auth_name = row.auth_name
             auth_prefix = row.auth_prefix
             secret = row.encrypted_secret
             expected_host = row.upstream_host
             expected_prefix = row.upstream_path_prefix
+            upstream_base_url = row.upstream_base_url
+
+        if not secret:
+            return _broker_error(
+                403, "broker credential has been revoked", "revoked", origin=cors_origin
+            )
+        target_url = build_upstream_target_url(
+            base_url=upstream_base_url,
+            expected_host=expected_host,
+            expected_prefix=expected_prefix,
+            rest_path=wire_rest_path,
+            raw_query=request.url.query,
+            auth_type=auth_type,
+            auth_name=auth_name,
+            auth_prefix=auth_prefix,
+            secret=secret,
+        )
+        if target_url is None:
+            return _broker_error(
+                400, "invalid broker request path", "bad-request", origin=cors_origin
+            )
 
         req_hop_by_hop = _connection_nominated_headers(request.headers.getlist("connection"))
-        upstream_headers: dict[str, str] = {}
+        upstream_headers: dict[str, str] = {"accept-encoding": "identity"}
         for header_name in SAFE_FORWARD_REQUEST_HEADERS:
             if header_name in req_hop_by_hop:
                 continue
@@ -1116,6 +1191,7 @@ def build_broker_router(base_url: str) -> APIRouter:
         current_method = request.method
         current_body = body_bytes if request.method == "POST" else None
 
+        token = _in_broker_outbound.set(True)
         try:
             for _hop in range(MAX_REDIRECT_HOPS + 1):
                 with http_client.stream(
@@ -1127,17 +1203,18 @@ def build_broker_router(base_url: str) -> APIRouter:
                     timeout=UPSTREAM_TIMEOUT_SECONDS,
                 ) as upstream_response:
                     if upstream_response.status_code not in REDIRECT_STATUSES:
-                        body_buf = bytearray()
+                        body_out: bytes | None = None
                         if current_method != "HEAD":
-                            for chunk in upstream_response.iter_bytes():
-                                if len(body_buf) + len(chunk) > MAX_PROXY_RESPONSE_BODY_BYTES:
-                                    return _broker_error(
-                                        502,
-                                        "upstream response too large",
-                                        "upstream-error",
-                                        origin=cors_origin,
-                                    )
-                                body_buf.extend(chunk)
+                            body_out = _read_bounded_upstream_body(
+                                upstream_response, MAX_PROXY_RESPONSE_BODY_BYTES
+                            )
+                            if body_out is None:
+                                return _broker_error(
+                                    502,
+                                    "upstream response too large",
+                                    "upstream-error",
+                                    origin=cors_origin,
+                                )
                         resp_hop_by_hop = _connection_nominated_headers(
                             upstream_response.headers.get_list("connection")
                         )
@@ -1154,11 +1231,14 @@ def build_broker_router(base_url: str) -> APIRouter:
                         response_headers["X-Content-Type-Options"] = "nosniff"
                         response_headers["Content-Security-Policy"] = "sandbox"
                         response_headers[BROKER_REMAINING_HEADER] = str(remaining)
-                        return Response(
-                            content=bytes(body_buf) if current_method != "HEAD" else b"",
+                        resp = Response(
+                            content=body_out,
                             status_code=upstream_response.status_code,
                             headers=response_headers,
                         )
+                        if current_method == "HEAD" and "content-length" in resp.headers:
+                            del resp.headers["content-length"]
+                        return resp
 
                     location = upstream_response.headers.get("location")
                     status_code = upstream_response.status_code
@@ -1212,6 +1292,8 @@ def build_broker_router(base_url: str) -> APIRouter:
             return _broker_error(
                 502, "upstream service unreachable", "upstream-error", origin=cors_origin
             )
+        finally:
+            _in_broker_outbound.reset(token)
 
     @router.api_route(
         f"/broker/{BROKER_ID_PREFIX}{{credential_suffix}}",

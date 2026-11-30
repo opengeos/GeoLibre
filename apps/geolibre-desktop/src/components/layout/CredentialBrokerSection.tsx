@@ -148,6 +148,7 @@ export function CredentialBrokerSection({
       setUpstreamBaseUrl("");
       setSecret("");
       setShowForm(false);
+      void loadCredentials();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("settings.env.broker.createError"));
     } finally {
@@ -163,6 +164,7 @@ export function CredentialBrokerSection({
       if (!token) throw new Error(t("settings.env.broker.signInRequired"));
       const updated = await revokeBrokerCredential({ token, id });
       loadRequestIdRef.current += 1;
+      setLoading(false);
       setCredentials((prev) => prev.map((item) => (item.id === id ? updated : item)));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("settings.env.broker.revokeError"));

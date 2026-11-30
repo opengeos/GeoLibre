@@ -59,7 +59,7 @@ def test_header_and_query_routes_generate_hardened_nginx_configs(tmp_path):
         ),
         _sample_route(
             id="ipv6-route",
-            upstreamBaseUrl="https://[2001:4860:4860::8888]/tiles",
+            upstreamBaseUrl="https://[2001:4860:4860::8888]/odata/$metadata",
             authType="header",
             authName="X-Api-Key",
             authPrefix="",
@@ -99,7 +99,7 @@ def test_header_and_query_routes_generate_hardened_nginx_configs(tmp_path):
         {
             "id": "ipv6-route",
             "brokerUrl": "/broker/ipv6-route",
-            "upstreamBaseUrl": "https://[2001:4860:4860::8888]/tiles",
+            "upstreamBaseUrl": "https://[2001:4860:4860::8888]/odata/%24metadata",
         },
     ]
 
@@ -128,18 +128,23 @@ def test_header_and_query_routes_generate_hardened_nginx_configs(tmp_path):
     assert "proxy_hide_header Set-Cookie;" in proxy_text
     assert "proxy_hide_header WWW-Authenticate;" in proxy_text
     assert 'proxy_set_header Cookie "";' in proxy_text
-    assert "limit_except GET HEAD {" in proxy_text
+    assert "limit_except OPTIONS GET HEAD {" in proxy_text
     assert "if ($geolibre_broker_origin_ok_0 = 0)" in proxy_text
 
     assert "location = /broker/google-3d {" in proxy_text
     assert "proxy_pass https://tile.googleapis.com/v1/3dtiles;" in proxy_text
     assert "location ^~ /broker/google-3d/ {" in proxy_text
     assert "proxy_pass https://tile.googleapis.com/v1/3dtiles/;" in proxy_text
-    assert 'if ($args ~* "(?:^|&)key=")' in proxy_text
+    assert 'if ($args ~* "(?:^|&)(?:key|[^&=]*%[0-9a-f]{2}[^&=]*)=")' in proxy_text
     assert "key=AIza%2BSecret%2FKey%3D" in proxy_text
+    assert "if ($request_method = OPTIONS)" in proxy_text
+    assert (
+        "add_header Access-Control-Allow-Origin $geolibre_broker_caller_origin always;"
+        in proxy_text
+    )
 
-    # IPv6 literal host keeps brackets in proxy_pass and Host header.
-    assert "proxy_pass https://[2001:4860:4860::8888]/tiles;" in proxy_text
+    # IPv6 literal host keeps brackets and encodes literal '$' in upstream path.
+    assert "proxy_pass https://[2001:4860:4860::8888]/odata/%24metadata;" in proxy_text
     assert "proxy_set_header Host [2001:4860:4860::8888];" in proxy_text
 
 

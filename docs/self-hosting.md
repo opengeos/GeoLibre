@@ -512,7 +512,10 @@ against a private, authenticated, same-origin host:
   or `query` credential from `credentialEnv` (recommended) or inline
   `credential`, and enforces a required `allowedOrigins` allowlist,
   `allowedMethods`, path-traversal checks, verified upstream TLS, blocked
-  upstream redirects, and `rateLimitPerMinute` directly in nginx. Secrets stay
+  upstream redirects, and `rateLimitPerMinute` directly in nginx. Prefer
+  `header` auth over `query` auth on container routes whenever the upstream
+  supports it, because nginx error logs can record upstream query URLs on
+  upstream failures. Secrets stay
   server-side; only the non-secret `/broker/<id>` route list is exposed to the
   app in `geolibre-runtime-config.js`.
 

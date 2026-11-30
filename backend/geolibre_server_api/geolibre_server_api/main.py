@@ -810,10 +810,15 @@ class PathCORSMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
-        if path.startswith(f"/broker/{BROKER_ID_PREFIX}"):
+        root_path = (scope.get("root_path") or "").rstrip("/")
+        if root_path and (path == root_path or path.startswith(root_path + "/")):
+            rel_path = path[len(root_path) :] or "/"
+        else:
+            rel_path = path
+        if rel_path.startswith(f"/broker/{BROKER_ID_PREFIX}"):
             # Broker routes enforce per-registration origin allowlists and CORS.
             await self.app(scope, receive, send)
-        elif path.startswith("/oauth/") or path.startswith(
+        elif rel_path.startswith("/oauth/") or rel_path.startswith(
             "/.well-known/oauth-authorization-server"
         ):
             await self.oauth(scope, receive, send)

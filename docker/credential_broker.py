@@ -119,7 +119,7 @@ def _validate_upstream(raw: Any) -> tuple[str, str, str, str, str]:
     host = (parsed.hostname or "").lower()
     if not host or _is_private_host(host):
         _fail(f"broker route upstreamBaseUrl must target a public HTTPS host: {raw!r}.")
-    exact_path = _validate_path(parsed.path or "/")
+    exact_path = _validate_path(parsed.path or "/").replace("$", "%24")
     slash_path = exact_path if exact_path.endswith("/") else exact_path + "/"
     host_authority = f"[{host}]" if ":" in host else host
     exact_url = urlunsplit(("https", host_authority, exact_path, "", ""))
@@ -397,7 +397,16 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
         http_lines.append("}")
         http_lines.append("")
 
-        methods_directive = " ".join(route["allowedMethods"])
+        methods_directive = " ".join(["OPTIONS", *route["allowedMethods"]])
+        cors_methods = ", ".join(["OPTIONS", *route["allowedMethods"]])
+        head_guard_lines: list[str] = []
+        if "HEAD" not in route["allowedMethods"]:
+            head_guard_lines = [
+                "    if ($request_method = HEAD) {",
+                '        add_header X-GeoLibre-Broker-Status "method-denied" always;',
+                '        return 405 \'{"error":"method not allowed by broker policy"}\';',
+                "    }",
+            ]
         host = route["upstreamHost"]
         host_authority = route["upstreamAuthority"]
         upstream_exact_url = route["upstreamBaseUrl"]
@@ -411,11 +420,13 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
         else:
             param = route["authName"]
             encoded_val = quote(f"{route['authPrefix']}{route['secret']}", safe="")
-            # Refuse any client-supplied auth parameter (prevents duplicate-param smuggling).
+            # Refuse client-supplied auth params or percent-encoded query parameter names
+            # (prevents duplicate-param smuggling such as ?k%65y=other).
             escaped_param = re.escape(param)
+            query_guard_re = f"(?:^|&)(?:{escaped_param}|[^&=]*%[0-9a-f]{{2}}[^&=]*)="
             query_auth_lines.extend(
                 [
-                    f'    if ($args ~* "(?:^|&){escaped_param}=") {{',
+                    f'    if ($args ~* "{query_guard_re}") {{',
                     '        add_header X-GeoLibre-Broker-Status "bad-request" always;',
                     (
                         "        return 400 "
@@ -432,6 +443,17 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
             '        add_header X-GeoLibre-Broker-Status "origin-denied" always;',
             '        return 403 \'{"error":"origin not allowed by broker policy"}\';',
             "    }",
+            "    if ($request_method = OPTIONS) {",
+            '        add_header Vary "Origin" always;',
+            "        add_header Access-Control-Allow-Origin $geolibre_broker_caller_origin always;",
+            f'        add_header Access-Control-Allow-Methods "{cors_methods}" always;',
+            (
+                '        add_header Access-Control-Allow-Headers '
+                '"Range, Accept, Content-Type, If-None-Match, If-Modified-Since" always;'
+            ),
+            '        add_header Access-Control-Max-Age "86400" always;',
+            "        return 204;",
+            "    }",
         ]
 
         def _location_block(location_expr: str, proxy_target: str) -> list[str]:
@@ -443,6 +465,7 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
                 '        return 400 \'{"error":"invalid broker request path"}\';',
                 "    }",
                 *origin_guard_lines,
+                *head_guard_lines,
                 f"    limit_except {methods_directive} {{",
                 "        deny all;",
                 "    }",
@@ -475,6 +498,19 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
                 "    proxy_hide_header X-GeoLibre-Broker-Status;",
                 "    proxy_hide_header Content-Security-Policy;",
                 "    proxy_hide_header X-Content-Type-Options;",
+                "    proxy_hide_header Access-Control-Allow-Origin;",
+                "    proxy_hide_header Access-Control-Allow-Credentials;",
+                "    proxy_hide_header Access-Control-Allow-Methods;",
+                "    proxy_hide_header Access-Control-Allow-Headers;",
+                "    proxy_hide_header Access-Control-Expose-Headers;",
+                "    proxy_hide_header Vary;",
+                '    add_header Vary "Origin" always;',
+                "    add_header Access-Control-Allow-Origin $geolibre_broker_caller_origin always;",
+                (
+                    '    add_header Access-Control-Expose-Headers '
+                    '"X-GeoLibre-Broker-Status, X-GeoLibre-Broker-Remaining, Retry-After, '
+                    'Content-Range, Content-Length, ETag" always;'
+                ),
                 '    add_header Cache-Control "private, no-store" always;',
                 '    add_header X-Content-Type-Options "nosniff" always;',
                 '    add_header Content-Security-Policy "sandbox" always;',

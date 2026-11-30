@@ -1465,7 +1465,7 @@ Management routes require authentication (`read:projects` for reads,
 
 | Method | Path | Scope | Description |
 | --- | --- | --- | --- |
-| `GET` | `/api/broker/credentials` | `read:projects` | List the caller's registrations with current-month usage and status |
+| `GET` | `/api/broker/credentials` | `read:projects` | List the caller's registrations with current-month usage and status (supports `limit` 1..200, default 100, and `offset`, active first then newest first; advance `offset` until a short or empty page to read all history) |
 | `POST` | `/api/broker/credentials` | `write:projects` | Register an upstream credential and receive an opaque `brokerUrl` |
 | `GET` | `/api/broker/credentials/:id` | `read:projects` | Fetch one registration and its usage (owner only) |
 | `PATCH` | `/api/broker/credentials/:id` | `write:projects` | Update label, origins, methods, limits, expiry, or rotate the secret |

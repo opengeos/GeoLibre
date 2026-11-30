@@ -239,20 +239,29 @@ expect_fail "must be an HTTPS origin without credentials, path, query, or fragme
 ok "final AI policy gates the proxy and preserves boot validation"
 
 # 9. credential broker generates valid nginx config and enforces guards ---------
-BROKER_CFG='[{"id":"hdr-route","upstreamBaseUrl":"https://api.mapbox.com/styles/v1/demo","authType":"header","authName":"Authorization","authPrefix":"Bearer ","credentialEnv":"TEST_BROKER_SECRET","allowedOrigins":["https://maps.example.org"]},{"id":"qry-route","upstreamBaseUrl":"https://tile.googleapis.com/v1/3dtiles","authType":"query","authName":"key","credentialEnv":"TEST_BROKER_SECRET","allowedOrigins":["https://maps.example.org"]}]'
+BROKER_CFG='[{"id":"hdr-route","upstreamBaseUrl":"https://api.mapbox.com/styles/v1/demo","authType":"header","authName":"Authorization","authPrefix":"Bearer ","credentialEnv":"TEST_BROKER_SECRET","allowedOrigins":["https://maps.example.org"],"allowedMethods":["GET"]},{"id":"qry-route","upstreamBaseUrl":"https://tile.googleapis.com/v1/3dtiles","authType":"query","authName":"key","credentialEnv":"TEST_BROKER_SECRET","allowedOrigins":["https://maps.example.org"]}]'
 start broker -e "GEOLIBRE_CREDENTIAL_BROKER=$BROKER_CFG" -e "TEST_BROKER_SECRET=secret-value"
 # Unknown route returns 404.
 status_eq broker /broker/unknown 404
 # Bare route and sub-path both match and enforce Origin (403 without allowed Origin).
 status_eq broker /broker/hdr-route 403
 status_eq broker /broker/hdr-route/tiles/0/0/0 403
+# Allowed OPTIONS preflight returns 204 with Access-Control-Allow-Origin.
+opt_headers="$(exec_container broker curl -si -X OPTIONS -H 'Origin: https://maps.example.org' 'http://127.0.0.1/broker/hdr-route/tiles/0/0/0')"
+grep -q '^HTTP/1.1 204' <<<"$opt_headers" || fail "broker OPTIONS preflight status: $opt_headers"
+grep -qi '^access-control-allow-origin: https://maps.example.org' <<<"$opt_headers" || fail "broker OPTIONS missing ACAO"
+# GET-only route rejects HEAD with 405.
+head_status="$(exec_container broker curl -sS -I -o /dev/null -w '%{http_code}' -H 'Origin: https://maps.example.org' 'http://127.0.0.1/broker/hdr-route/tiles/0/0/0')"
+[ "$head_status" = "405" ] || fail "broker GET-only HEAD: expected 405, got $head_status"
 # Path traversal and encoded slashes in path return 400.
 status_eq broker "/broker/hdr-route/a%2fb" 400
 status_eq broker "/broker/hdr-route/a..b" 400
 status_eq broker "/broker/hdr-route/a%5cb" 400
-# Client-supplied auth query parameter is rejected with 400 (even with allowed Origin).
+# Client-supplied auth query parameter (literal or percent-encoded) is rejected with 400.
 qry_status="$(exec_container broker curl -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://maps.example.org' 'http://127.0.0.1/broker/qry-route?key=spoofed&key=dup')"
 [ "$qry_status" = "400" ] || fail "broker duplicate query auth param: expected 400, got $qry_status"
+enc_qry_status="$(exec_container broker curl -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://maps.example.org' 'http://127.0.0.1/broker/qry-route?k%65y=spoofed')"
+[ "$enc_qry_status" = "400" ] || fail "broker encoded query auth param: expected 400, got $enc_qry_status"
 # Query strings with encoded slashes (e.g. WMS FORMAT=image%2Fpng) are NOT flagged as bad path.
 wms_status="$(exec_container broker curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1/broker/hdr-route?FORMAT=image%2Fpng')"
 [ "$wms_status" = "403" ] || fail "broker query %2F should reach origin check (403), got $wms_status"

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import sqlite3
-from datetime import UTC, datetime
-
+import asyncio
 import json
 import logging
+import sqlite3
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from geolibre_server_api.main import FileStorage, create_app
 from helpers import account as create_account_and_token
 from helpers import auth as auth_header
+from starlette.requests import Request as StarletteRequest
 
 
 def _make_broker_app(tmp_path, clock: TestClock, handler):
@@ -420,6 +421,14 @@ def test_broker_hardening_ports_cookies_logs_streaming_and_headers(
     from geolibre_server_api import broker as broker_mod
 
     seen_requests: list[httpx.Request] = []
+    stream_chunks_read = 0
+
+    class _ChunkedStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal stream_chunks_read
+            for _ in range(10):
+                stream_chunks_read += 1
+                yield b"x" * 200
 
     def handler(req: httpx.Request) -> httpx.Response:
         seen_requests.append(req)
@@ -437,12 +446,12 @@ def test_broker_hardening_ports_cookies_logs_streaming_and_headers(
                 },
             )
         if req.url.path.endswith("/huge"):
-            return httpx.Response(200, content=b"x" * 2048)
+            return httpx.Response(200, stream=_ChunkedStream())
         if req.url.path.endswith("/redir-303"):
             return httpx.Response(
                 303, headers={"Location": "https://api.mapbox.com:443/styles/v1/demo/final"}
             )
-        return httpx.Response(200, content=b"ok")
+        return httpx.Response(200, content=b"ok", headers={"Content-Length": "1024"})
 
     clock = TestClock(1_760_000_000)
     app = _make_broker_app(tmp_path, clock, handler)
@@ -516,12 +525,21 @@ def test_broker_hardening_ports_cookies_logs_streaming_and_headers(
             r = client.get(bad_path, headers={"Origin": "https://web.geolibre.app"})
             assert r.status_code == 400
 
-        # Streaming response limit rejects oversized upstream bodies.
+        # HEAD response must not fabricate Content-Length: 0.
+        head_ok = client.head(
+            f"/broker/{q_id}/next%20tile",
+            headers={"Origin": "https://web.geolibre.app"},
+        )
+        assert head_ok.status_code == 200
+        assert head_ok.headers.get("content-length") != "0"
+
+        # Streaming response limit stops reading chunks once the limit is crossed.
         monkeypatch.setattr(broker_mod, "MAX_PROXY_RESPONSE_BODY_BYTES", 512)
         huge = client.get(f"/broker/{q_id}/huge", headers={"Origin": "https://web.geolibre.app"})
         assert huge.status_code == 502
+        assert stream_chunks_read < 10
 
-        # POST-only credential rejects 303 redirect to GET and rejects >1 MiB body before quota.
+        # POST-only credential rejects 303 redirect to GET and rejects >limit streamed body.
         post_cred = client.post(
             "/api/broker/credentials",
             headers=auth_header(token),
@@ -532,15 +550,45 @@ def test_broker_hardening_ports_cookies_logs_streaming_and_headers(
         ).json()
         pid = post_cred["id"]
         monkeypatch.setattr(broker_mod, "MAX_PROXY_REQUEST_BODY_BYTES", 16)
+
+        def _chunked_post():
+            for _ in range(10):
+                yield b"0123456789"
+
         too_big = client.post(
             f"/broker/{pid}/upload",
             headers={"Origin": "https://web.geolibre.app"},
-            content=b"01234567890123456789",
+            content=_chunked_post(),
         )
         assert too_big.status_code == 413
         # Quota must remain untouched after 413.
         info = client.get(f"/api/broker/credentials/{pid}", headers=auth_header(token)).json()
         assert info["monthRequests"] == 0
+
+        # Direct ASGI stream check verifies _read_bounded_request_body stops pulling chunks.
+        pulled = 0
+
+        async def _chunked_receive():
+            nonlocal pulled
+            pulled += 1
+            return {"type": "http.request", "body": b"0123456789", "more_body": pulled < 10}
+
+        fake_req = StarletteRequest(
+            {"type": "http", "method": "POST", "path": "/broker/x", "headers": []},
+            receive=_chunked_receive,
+        )
+        body_out, too_large = asyncio.run(broker_mod._read_bounded_request_body(fake_req, 16))
+        assert body_out is None
+        assert too_large is True
+        assert pulled == 2
+
+        # ASGI root_path is stripped cleanly when extracting wire suffix.
+        assert (
+            broker_mod._extract_wire_rest_path(
+                f"/maps/broker/{q_id}/next%20tile", q_id, root_path="/maps"
+            )
+            == "next%20tile"
+        )
 
         redir303 = client.post(
             f"/broker/{pid}/redir-303",
