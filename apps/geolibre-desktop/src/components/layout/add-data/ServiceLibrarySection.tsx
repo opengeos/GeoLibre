@@ -94,24 +94,18 @@ export function ServiceLibrarySection({
   const importInputRef = useRef<HTMLInputElement>(null);
   const categoryListId = `service-categories-${kind}`;
 
-  const entries = useMemo(
-    () => {
-      void deploymentPolicyRevision;
-      return listServices(kind, userEntries, hiddenBuiltinIds);
-    },
-    [kind, userEntries, hiddenBuiltinIds, deploymentPolicyRevision],
-  );
+  const entries = useMemo(() => {
+    void deploymentPolicyRevision;
+    return listServices(kind, userEntries, hiddenBuiltinIds);
+  }, [kind, userEntries, hiddenBuiltinIds, deploymentPolicyRevision]);
   // Zero when the deployment turns built-ins off: restoring could show nothing.
-  const hiddenBuiltinCount = useMemo(
-    () => {
-      void deploymentPolicyRevision;
-      return builtinsHidden()
-        ? 0
-        : BUILTIN_SERVICES.filter((entry) => entry.kind === kind && hiddenBuiltinIds.has(entry.id))
-            .length;
-    },
-    [kind, hiddenBuiltinIds, deploymentPolicyRevision],
-  );
+  const hiddenBuiltinCount = useMemo(() => {
+    void deploymentPolicyRevision;
+    return builtinsHidden()
+      ? 0
+      : BUILTIN_SERVICES.filter((entry) => entry.kind === kind && hiddenBuiltinIds.has(entry.id))
+          .length;
+  }, [kind, hiddenBuiltinIds, deploymentPolicyRevision]);
   const groups = useMemo(() => groupByCategory(entries), [entries]);
   const categories = useMemo(() => serviceCategories(entries), [entries]);
   const selectedEntry = entries.find((entry) => entry.id === selectedId) ?? null;

@@ -304,8 +304,7 @@ export function createGroupDeploymentPolicyController(
   deps: GroupPolicyControllerDeps = {},
 ): GroupPolicyController {
   const fetchPolicy = deps.fetchPolicy ?? fetchEffectiveGroupPolicy;
-  const syncRuntime =
-    deps.syncRuntime ?? (() => syncRuntimeForActivePolicy());
+  const syncRuntime = deps.syncRuntime ?? (() => syncRuntimeForActivePolicy());
 
   let generation = 0;
   let activeController: AbortController | null = null;

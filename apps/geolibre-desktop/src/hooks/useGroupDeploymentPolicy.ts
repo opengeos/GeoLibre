@@ -10,11 +10,7 @@ import { notify } from "../lib/notify";
 import { resolveShareRequestToken, useShareOAuthStore } from "../lib/share-oauth";
 import { toggleablePluginIds } from "../lib/ui-profile";
 import { useDesktopSettingsStore } from "./useDesktopSettings";
-import {
-  getRegisteredPluginIds,
-  initGeoLensDefaultUrl,
-  initOverpassEndpoint,
-} from "./usePlugins";
+import { getRegisteredPluginIds, initGeoLensDefaultUrl, initOverpassEndpoint } from "./usePlugins";
 import { reconcileUiProfileForActivePolicy } from "../lib/ui-profile-reconcile";
 
 /**
@@ -38,9 +34,7 @@ export function useGroupDeploymentPolicy(): void {
           onPolicyApplied: async () => {
             initGeoLensDefaultUrl();
             initOverpassEndpoint();
-            const pluginIds = toggleablePluginIds(
-              getRegisteredPluginIds().map((id) => ({ id })),
-            );
+            const pluginIds = toggleablePluginIds(getRegisteredPluginIds().map((id) => ({ id })));
             await reconcileUiProfileForActivePolicy(pluginIds);
           },
         });

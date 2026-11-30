@@ -156,7 +156,8 @@ afterEach(() => {
 describe("validateStrictDeploymentPolicy", () => {
   it("accepts a complete valid v1 policy document", () => {
     const res = validateStrictDeploymentPolicy({
-      $schema: "https://raw.githubusercontent.com/opengeos/GeoLibre/main/schema/deployment.schema.json",
+      $schema:
+        "https://raw.githubusercontent.com/opengeos/GeoLibre/main/schema/deployment.schema.json",
       ...VIEWER_POLICY,
     });
     assert.equal(res.ok, true);
@@ -220,7 +221,10 @@ describe("deployment-env base vs group policy", () => {
       assert.equal(active.plugins?.fileAccess, undefined);
       assert.equal(active.sharing?.shareUrl, "https://projects.corp.example");
       assert.deepEqual(active.capabilities, ["data:add"]);
-      assert.equal(warnings.some((w) => w.includes("plugins.fileAccess")), true);
+      assert.equal(
+        warnings.some((w) => w.includes("plugins.fileAccess")),
+        true,
+      );
 
       // Restoring null returns cleanly to the base policy.
       setGroupDeploymentPolicy(null);
@@ -346,7 +350,10 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
       "data:add",
       "export:data",
     ]);
-    assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.level, "intermediate");
+    assert.equal(
+      useDesktopSettingsStore.getState().desktopSettings.uiProfile.level,
+      "intermediate",
+    );
     assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.locked, false);
     assert.equal(builtinsHidden(), false);
     assert.deepEqual(
@@ -419,7 +426,10 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
     );
     // Plugin policy enforces Viewer's allow/block/sideload rules.
     assert.equal(evaluatePlugin("viewer-plugin", "registry", getDeploymentPolicy()).allowed, true);
-    assert.equal(evaluatePlugin("analyst-plugin", "registry", getDeploymentPolicy()).allowed, false);
+    assert.equal(
+      evaluatePlugin("analyst-plugin", "registry", getDeploymentPolicy()).allowed,
+      false,
+    );
     assert.equal(evaluatePlugin("viewer-plugin", "zip", getDeploymentPolicy()).allowed, false);
     // Regional basemaps disabled by Viewer policy.
     assert.equal(useAppStore.getState().regionalBasemapPolicy, "block");
@@ -459,7 +469,10 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
       "data:add",
       "export:data",
     ]);
-    assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.level, "intermediate");
+    assert.equal(
+      useDesktopSettingsStore.getState().desktopSettings.uiProfile.level,
+      "intermediate",
+    );
     assert.equal(isGroupPolicyUiProfileActive(), false);
     assert.deepEqual(
       readDeploymentServices().map((s) => s.id),
@@ -499,7 +512,10 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
     assert.equal(getGroupDeploymentPolicy(), null);
     assert.equal(controller.getActiveAssignment(), null);
     assert.equal(isGroupPolicyUiProfileActive(), false);
-    assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.level, "intermediate");
+    assert.equal(
+      useDesktopSettingsStore.getState().desktopSettings.uiProfile.level,
+      "intermediate",
+    );
     assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.locked, false);
     assert.deepEqual(
       readDeploymentServices().map((s) => s.id),
