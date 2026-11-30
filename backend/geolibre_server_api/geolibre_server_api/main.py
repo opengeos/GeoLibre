@@ -64,6 +64,13 @@ from geolibre_server_api.auth import (
     token_digest,
 )
 from geolibre_server_api.auth_models import OAUTH_INDEXES, Account, Base
+from geolibre_server_api.broker import (
+    BROKER_ID_PREFIX,
+    build_broker_http_client,
+    build_broker_router,
+    build_broker_transport,
+)
+from geolibre_server_api.broker_models import BROKER_INDEXES, BrokerCredential
 from geolibre_server_api.collab_identity import (
     COLLAB_IDENTITY_SECRET_ENV,
     build_collab_identity_router,
@@ -783,6 +790,7 @@ class PathCORSMiddleware:
     """
 
     def __init__(self, app, api_origins, api_credentials, oauth_origins):
+        self.app = app
         self.api = CORSMiddleware(
             app,
             allow_origins=api_origins,
@@ -802,7 +810,17 @@ class PathCORSMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
-        if path.startswith("/oauth/") or path.startswith("/.well-known/oauth-authorization-server"):
+        root_path = (scope.get("root_path") or "").rstrip("/")
+        if root_path and (path == root_path or path.startswith(root_path + "/")):
+            rel_path = path[len(root_path) :] or "/"
+        else:
+            rel_path = path
+        if rel_path.startswith(f"/broker/{BROKER_ID_PREFIX}"):
+            # Broker routes enforce per-registration origin allowlists and CORS.
+            await self.app(scope, receive, send)
+        elif rel_path.startswith("/oauth/") or rel_path.startswith(
+            "/.well-known/oauth-authorization-server"
+        ):
             await self.oauth(scope, receive, send)
         else:
             await self.api(scope, receive, send)
@@ -845,22 +863,34 @@ def _prepare_stored_secrets(engine, base_url: str) -> bool:
     plaintext_allowed = not production and plaintext_secrets_enabled()
     try:
         ciphers = secret_ciphers()
-        table = OrganizationIdentityProvider.__table__
-        if inspect(engine).has_table(table.name):
+        secret_columns = (
+            (
+                OrganizationIdentityProvider.__table__,
+                OrganizationIdentityProvider.__table__.c.client_secret,
+                "organization identity provider secret(s)",
+            ),
+            (
+                BrokerCredential.__table__,
+                BrokerCredential.__table__.c.encrypted_secret,
+                "broker credential secret(s)",
+            ),
+        )
+        inspector = inspect(engine)
+        for table, column, label in secret_columns:
+            if not inspector.has_table(table.name):
+                continue
             with engine.begin() as connection:
                 if ciphers is None and not plaintext_allowed:
                     stored = connection.scalar(
-                        select(func.count())
-                        .select_from(table)
-                        .where(table.c.client_secret.is_not(None))
+                        select(func.count()).select_from(table).where(column.is_not(None))
                     )
                     if stored:
                         raise SecretKeyError(
-                            f"{SECRET_KEYS_ENV} is required: {stored} organization identity "
-                            "provider secret(s) are stored. Only loopback development may "
+                            f"{SECRET_KEYS_ENV} is required: {stored} {label} "
+                            "are stored. Only loopback development may "
                             "opt out with GEOLIBRE_ALLOW_PLAINTEXT_SECRETS=1"
                         )
-                reencrypt_stored_secrets(connection, table, table.c.client_secret)
+                reencrypt_stored_secrets(connection, table, column)
     except SecretKeyError as exc:
         engine.dispose()
         raise RuntimeError(str(exc)) from exc
@@ -911,6 +941,7 @@ def create_app(
     clock: Callable[[], int] | None = None,
     *,
     oidc_transport: httpx.BaseTransport | None = None,
+    broker_transport: httpx.BaseTransport | None = None,
     allow_self_registration: bool | None = None,
     user_storage_quota_bytes: int | None = None,
     org_storage_quota_bytes: int | None = None,
@@ -962,6 +993,8 @@ def create_app(
         # Nor the federated identity indexes to a table from an earlier release.
         for index in FEDERATED_IDENTITY_INDEXES:
             index.create(engine, checkfirst=True)
+        for index in BROKER_INDEXES:
+            index.create(engine, checkfirst=True)
     db_inspector = inspect(engine)
     if skip_ddl and not db_inspector.has_table("projects"):
         engine.dispose()
@@ -1012,9 +1045,11 @@ def create_app(
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
-            # Drops pooled IdP connections; the pool reconnects on demand, so a
+            # Drops pooled IdP/broker connections; the pool reconnects on demand, so a
             # restarted app (tests re-enter the lifespan) keeps working.
             idp_transport.close()
+            if broker_http_transport is not idp_transport:
+                broker_http_transport.close()
 
     object_storage = storage or make_storage()
     if inspect(engine).has_table("project_version_usage") and inspect(engine).has_table("versions"):
@@ -1065,9 +1100,11 @@ def create_app(
     # True when a key is required but missing: the admin API then
     # refuses to store a new identity-provider secret.
     app.state.secrets_unprotected = secrets_unprotected
-    # Outbound identity-provider HTTP; lives for the process.
+    # Outbound identity-provider and credential-broker HTTP; lives for the process.
     idp_transport = oidc_transport or build_transport()
     app.state.oidc_http = build_http_client(idp_transport)
+    broker_http_transport = broker_transport or build_broker_transport()
+    app.state.broker_http = build_broker_http_client(broker_http_transport)
     # A declared Content-Length past the largest thing any route accepts is
     # rejected before the body is read at all. Without this, the JSON `content`
     # routes let Pydantic materialize the whole payload in memory *before*
@@ -1129,22 +1166,16 @@ def create_app(
     # order of registration, and with the body limit outermost its 413 returned
     # without CORS headers, leaving a browser unable to read the documented
     # error body.
-    if oauth_config is not None:
-        app.add_middleware(
-            PathCORSMiddleware,
-            api_origins=["*"] if wildcard else origins,
-            api_credentials=not wildcard,
-            oauth_origins=sorted(oauth_origins),
-        )
-    else:
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=["*"] if wildcard else origins,
-            allow_credentials=not wildcard,
-            allow_methods=["*"],
-            allow_headers=["Authorization", "Content-Type"],
-            expose_headers=["WWW-Authenticate"],
-        )
+    # Always use PathCORSMiddleware so /broker/* enforces per-registration
+    # origin allowlists instead of inheriting a wildcard API CORS policy.
+    app.add_middleware(
+        PathCORSMiddleware,
+        api_origins=["*"] if wildcard else origins,
+        api_credentials=not wildcard,
+        oauth_origins=sorted(oauth_origins)
+        if oauth_config is not None
+        else (["*"] if wildcard else origins),
+    )
 
     @app.get("/health")
     def health():
@@ -1197,6 +1228,7 @@ def create_app(
     app.include_router(build_lifecycle_router())
     app.include_router(build_enterprise_admin_router())
     app.include_router(build_scim_router())
+    app.include_router(build_broker_router(base_url))
     app.include_router(
         build_collab_identity_router(
             # Verbatim: the relay HMACs with the exact same bytes.

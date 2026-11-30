@@ -503,6 +503,21 @@ against a private, authenticated, same-origin host:
   leave `GEOLIBRE_POSTGIS_HOSTS` and `GEOLIBRE_MSSQL_HOSTS` unset unless you need
   those endpoints; SQL Server also requires a derived image with pyodbc and
   ODBC Driver 18 installed.
+- **Self-hosted credential broker.** To share or embed maps backed by keyed
+  upstream services without exposing API keys to browsers (and without depending
+  on `share.geolibre.app`), set `GEOLIBRE_CREDENTIAL_BROKER` (a JSON array of
+  route objects) or `GEOLIBRE_CREDENTIAL_BROKER_FILE` (path to a mounted JSON
+  file) on the web container. Each entry binds an `id` at `/broker/<id>` and
+  `/broker/<id>/` to an exact public HTTPS `upstreamBaseUrl`, injects a `header`
+  or `query` credential from `credentialEnv` (recommended) or inline
+  `credential`, and enforces a required `allowedOrigins` allowlist,
+  `allowedMethods`, path-traversal checks, verified upstream TLS, blocked
+  upstream redirects, and `rateLimitPerMinute` directly in nginx. Prefer
+  `header` auth over `query` auth on container routes whenever the upstream
+  supports it, because nginx error logs can record upstream query URLs on
+  upstream failures. Secrets stay
+  server-side; only the non-secret `/broker/<id>` route list is exposed to the
+  app in `geolibre-runtime-config.js`.
 
 ## Reducing outbound requests
 

@@ -147,6 +147,16 @@ export function readinessCopyKeys(item: Pick<ShareReadinessItem, "status" | "rea
         reason: "share.readinessReasonAuthRequired",
         advice: "share.readinessAdviceCredential",
       } as const;
+    case "broker-cap-reached":
+      return {
+        reason: "share.readinessReasonBrokerCapReached",
+        advice: "share.readinessAdviceBrokerCapReached",
+      } as const;
+    case "broker-unavailable":
+      return {
+        reason: "share.readinessReasonBrokerUnavailable",
+        advice: "share.readinessAdviceBrokerUnavailable",
+      } as const;
     case "cors":
       return {
         reason: "share.readinessReasonCors",

@@ -1449,6 +1449,72 @@ documented above. It is exclusive to OAuth consent, never available to
 personal tokens; it grants no project read or write access. `admin:org`
 remains reserved and is rejected.
 
+## Credential broker
+
+Shared and embedded projects must never carry service credentials. A compatible
+server may implement the credential broker so authors register an upstream key
+once and point shared project layers at an opaque `/broker/:id` URL instead of
+exposing secrets to viewers.
+
+### Management endpoints
+
+Management routes require authentication (`read:projects` for reads,
+`write:projects` for mutations). Secrets are encrypted at rest
+(`GEOLIBRE_SECRET_KEYS` on the reference server; `BROKER_ENCRYPTION_KEY` on
+`share.geolibre.app`), never returned after creation, and erased on revocation.
+
+| Method | Path | Scope | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/broker/credentials` | `read:projects` | List the caller's registrations with current-month usage and status (supports `limit` 1..200, default 100, and `offset`, active first then newest first; advance `offset` until a short or empty page to read all history) |
+| `POST` | `/api/broker/credentials` | `write:projects` | Register an upstream credential and receive an opaque `brokerUrl` |
+| `GET` | `/api/broker/credentials/:id` | `read:projects` | Fetch one registration and its usage (owner only) |
+| `PATCH` | `/api/broker/credentials/:id` | `write:projects` | Update label, origins, methods, limits, expiry, or rotate the secret |
+| `DELETE` | `/api/broker/credentials/:id` | `write:projects` | Revoke the registration and erase its stored secret |
+
+`POST /api/broker/credentials` accepts:
+
+- `name` (1 to 100 characters)
+- `upstreamBaseUrl` (public HTTPS URL on default port 443, no userinfo, query,
+  fragment, or path traversal)
+- `authType` (`"header"` or `"query"`), `authName`, optional `authPrefix`, and
+  `credential`
+- `allowedOrigins` (1 to 20 exact browser origins; HTTPS or loopback HTTP)
+- `allowedMethods` (subset of `GET`, `HEAD`, `POST`; defaults to `["GET", "HEAD"]`)
+- `rateLimitPerMinute` (1 to 10,000; default 120)
+- `monthlyCap` (1 to 10,000,000; default 50,000)
+- `expiresAt` (optional future UTC ISO-8601 timestamp)
+
+Each response includes `id`, `brokerUrl`, `usageMonth`, `monthRequests`,
+`totalRequests`, `capReached`, and `status` (`"active"`, `"cap_reached"`,
+`"expired"`, or `"revoked"`).
+
+### Anonymous proxy endpoint
+
+`GET`/`HEAD`/`POST` `/broker/:id` and `/broker/:id/*` execute anonymously on
+behalf of viewers while enforcing:
+
+- exact `Origin` (or `Referer` origin) allowlist match, plus matching `OPTIONS`
+  CORS preflight. Because non-browser clients can forge `Origin` and `Referer`,
+  the allowlist is a browser-side control rather than authentication; the
+  monthly cap and rate limits are the spending guardrails;
+- revocation and expiry checks (`403` with `X-GeoLibre-Broker-Status: revoked`
+  or `expired`);
+- method allowlist (`405` with `X-GeoLibre-Broker-Status: method-denied`);
+- raw-path traversal blocking and upstream host + path-prefix containment;
+- per-IP and per-credential sliding-window per-minute rate limits (`429` with
+  `X-GeoLibre-Broker-Status: rate-limited`, enforced per worker process) and an
+  atomic database-enforced monthly cap (`429` with
+  `X-GeoLibre-Broker-Status: cap-reached` and `X-GeoLibre-Broker-Remaining: 0`);
+- stripped client credentials (`Authorization`, `Cookie`, `Origin`, `Referer`),
+  stripped `Connection`-nominated hop-by-hop headers, stripped upstream
+  `Set-Cookie` / `WWW-Authenticate` / `Cache-Control` / broker status headers,
+  and hardened `X-Content-Type-Options: nosniff` + `Content-Security-Policy: sandbox`
+  response headers;
+- manual redirect following (max 5 hops) that rejects any redirect leaving the
+  registered upstream host or path prefix (`502` with
+  `X-GeoLibre-Broker-Status: redirect-blocked`) and re-checks method allowlist
+  when `303` converts `POST` to `GET`.
+
 ## Compatibility
 
 The API is additive within version 1. Implementations must not repurpose fields

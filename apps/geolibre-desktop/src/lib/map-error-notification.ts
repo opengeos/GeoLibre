@@ -15,6 +15,7 @@
 import type { GeoLibreLayer } from "@geolibre/core";
 import { mapboxSourceId, sourceId } from "@geolibre/map/style-layer-ids";
 import type { MapDiagnosticEvent } from "@geolibre/map";
+import type { BrokerResponseStatus } from "./credential-broker";
 
 /** HTTP statuses that mean "no data here" for a tile rather than a failure. */
 export const EMPTY_TILE_STATUSES: ReadonlySet<number> = new Set([204, 404]);
@@ -52,8 +53,16 @@ export const MISSING_TILES_THRESHOLD = 12;
  * - `tilesMissing`: every tile so far was "not found" (a warning).
  * - `rateLimited`: the server throttled requests (HTTP 429); the layer works,
  *   but some tiles may be missing until it lets requests through (a warning).
+ * - `brokerCapReached`: a brokered credential hit its monthly request cap.
+ * - `brokerUnavailable`: a brokered credential was revoked, expired, or blocked by origin policy.
  */
-export type LayerFailureKind = "failed" | "accessDenied" | "tilesMissing" | "rateLimited";
+export type LayerFailureKind =
+  | "failed"
+  | "accessDenied"
+  | "tilesMissing"
+  | "rateLimited"
+  | "brokerCapReached"
+  | "brokerUnavailable";
 
 /** A layer to tell the user about, and how. */
 export interface LayerFailureNotice {
@@ -61,6 +70,8 @@ export interface LayerFailureNotice {
   kind: LayerFailureKind;
   /** The HTTP status behind an `accessDenied` notice, when known. */
   status?: number;
+  /** The credential broker status header when a broker rejected the request. */
+  brokerStatus?: BrokerResponseStatus;
 }
 
 /**

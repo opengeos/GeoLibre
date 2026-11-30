@@ -146,6 +146,12 @@ location ^~ /ai {
 EOF
 fi
 
+# Optional self-hosted credential broker routes (/broker/<id>/..., issue #1679).
+# Generates nginx rate-limit zones, origin guards, and reverse-proxy blocks with
+# credentials injected server-side. set -e stops boot on any invalid route.
+python /usr/local/lib/geolibre/credential_broker.py
+chmod 640 /etc/nginx/geolibre-broker-http.conf /etc/nginx/geolibre-broker-proxy.conf
+
 # Runtime config the app reads at load (index.html pulls it in before the
 # bundle). Written on every boot, after the optional blocks above have exported
 # their values, so toggling any of these env vars across restarts takes effect.
@@ -161,6 +167,7 @@ import sys
 # The env validators live next to the policy builder so GEOLIBRE_* variables and
 # the matching deployment.json fields cannot disagree about what is valid.
 sys.path.insert(0, "/usr/local/lib/geolibre")
+from credential_broker import load_broker_routes, public_route_manifest
 from deployment_policy import (
     builtin_services_hidden,
     normalize_collab_url,
@@ -183,6 +190,13 @@ browser_globals = {}
 if os.environ.get("GEOLIBRE_AI_URL"):
     deployment["VITE_GEOLIBRE_AI_URL"] = os.environ["GEOLIBRE_AI_URL"]
     deployment["VITE_GEOLIBRE_AI_MODEL"] = os.environ["GEOLIBRE_AI_MODEL"]
+
+# Publish non-secret broker route references (/broker/<id>) when configured.
+broker_manifest = public_route_manifest(load_broker_routes())
+if broker_manifest:
+    deployment["VITE_GEOLIBRE_BROKER_ROUTES"] = json.dumps(
+        broker_manifest, separators=(",", ":"), allow_nan=False
+    )
 
 # Optional deployment service catalog. Read the mounted file on every startup;
 # only the catalog fields are public, never the file path or other keys.

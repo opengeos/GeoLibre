@@ -455,6 +455,8 @@ export interface NetworkResponseObservation {
   url: string;
   method: string;
   status: number;
+  /** Optional `X-GeoLibre-Broker-Status` header from a credential broker. */
+  brokerStatus?: string | null;
 }
 
 const networkResponseObservers = new Set<(observation: NetworkResponseObservation) => void>();
@@ -557,7 +559,14 @@ export function installDiagnosticsCapture(): () => void {
         status: response.status,
         url,
       });
-      if (!opaque) emitNetworkResponse({ url, method, status: response.status });
+      if (!opaque) {
+        emitNetworkResponse({
+          url,
+          method,
+          status: response.status,
+          brokerStatus: response.headers?.get("x-geolibre-broker-status") ?? null,
+        });
+      }
       return response;
     } catch (error) {
       const isAbort =

@@ -8,6 +8,7 @@ import { projectCredentialsInKeychain } from "../../../lib/project-credentials";
 import { supportsShareOAuth, useShareOAuthStore } from "../../../lib/share-oauth";
 import { resolveShareHost, shareHostLabel } from "../../../lib/share-geolibre";
 import { CredentialStorageNotice } from "../CredentialStorageNotice";
+import { CredentialBrokerSection } from "../CredentialBrokerSection";
 import { ShareAccountSection } from "../ShareAccountSection";
 import { createDraftId } from "./settings-draft";
 import { useSettingsDraft } from "./SettingsDraftContext";
@@ -442,6 +443,12 @@ export function EnvironmentSection({
           })}
         </div>
       )}
+
+      <CredentialBrokerSection
+        shareHost={shareHost}
+        shareToken={draftDesktopSettings.shareToken}
+        shareUsable={shareTokenUsable}
+      />
     </div>
   );
 }
