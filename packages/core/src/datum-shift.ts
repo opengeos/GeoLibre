@@ -126,6 +126,18 @@ const SHIFTS: DatumShift[] = [
     towgs84: "-162.619,-276.959,-161.764,0.067753,-2.24365,-1.15883,-1.09425",
   },
   {
+    // The Israeli TM Grid on either datum. EPSG's "Israel 1993 to WGS 84 (2)"
+    // (EPSG:9676, coordinate frame, 0.5 m) and "WGS 84 to IG05/12 Intermediate
+    // CRS" (EPSG:9189, its exact inverse, 0.1 m) are the same 7 parameters,
+    // written here in proj4's position-vector signs. Not IG05 (6984), a
+    // different datum.
+    datum: "Israel 1993 / IG05/12 Intermediate",
+    datums: [6141, 1144],
+    names: ["Israel", "Israel_1993", "IG05(2012)_Intermediate_Datum", "IG05_12_Intermediate_Datum"],
+    crs: [4141, 2039, 6990, 6991],
+    towgs84: "23.772,17.49,17.859,-0.3132,-1.85274,1.67299,-5.4262",
+  },
+  {
     // A conterminous-US mean, so only the UTM zones over it (10 N to 19 N),
     // not the geographic CRS or the datum, which span all of North America.
     datum: "NAD27 (conterminous US mean)",
