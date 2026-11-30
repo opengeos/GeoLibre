@@ -415,9 +415,7 @@ def test_broker_refuses_registration_without_secret_keys(tmp_path, monkeypatch):
         assert resp.status_code == 503
 
 
-def test_broker_hardening_ports_cookies_logs_streaming_and_headers(
-    tmp_path, monkeypatch, caplog
-):
+def test_broker_hardening_ports_cookies_logs_streaming_and_headers(tmp_path, monkeypatch, caplog):
     from geolibre_server_api import broker as broker_mod
 
     seen_requests: list[httpx.Request] = []
@@ -516,9 +514,7 @@ def test_broker_hardening_ports_cookies_logs_streaming_and_headers(
         )
         assert ok2.status_code == 200
         assert "cookie" not in seen_requests[-1].headers
-        assert seen_requests[-1].url.raw_path.startswith(
-            b"/styles/v1/demo/next%20tile?"
-        )
+        assert seen_requests[-1].url.raw_path.startswith(b"/styles/v1/demo/next%20tile?")
 
         # Encoded '?' and '#' in path are rejected.
         for bad_path in (f"/broker/{q_id}/a%3fb", f"/broker/{q_id}/a%23b"):

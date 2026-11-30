@@ -644,9 +644,7 @@ def _read_bounded_upstream_body(
     return None
 
 
-async def _read_bounded_request_body(
-    request: Request, max_bytes: int
-) -> tuple[bytes | None, bool]:
+async def _read_bounded_request_body(request: Request, max_bytes: int) -> tuple[bytes | None, bool]:
     """Stream-read a POST body up to *max_bytes*, returning ``(bytes, too_large)``."""
     raw_len = request.headers.get("content-length")
     if raw_len is not None:
