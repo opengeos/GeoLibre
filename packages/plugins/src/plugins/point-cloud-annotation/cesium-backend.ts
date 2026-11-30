@@ -10,10 +10,7 @@ import type {
   CesiumSceneHandle,
   PointCloudClassStyleMap,
 } from "@geolibre/map";
-import type {
-  PointPrimitiveCollection,
-  PolylineCollection,
-} from "@cesium/engine";
+import type { PointPrimitiveCollection, PolylineCollection } from "@cesium/engine";
 import type { GeoLibreAppAPI } from "../../types";
 import { isCesiumHost } from "../style-map";
 import { classDefinition, getCustomClasses } from "./classes";
@@ -52,9 +49,7 @@ export function getCesiumGlobe(app: GeoLibreAppAPI): CesiumSceneHandle | null {
  * Returns the Cesium point-cloud bridge when running on the Cesium globe and
  * the scene handle exposes one, else `null`.
  */
-export function getCesiumPointCloudBridge(
-  app: GeoLibreAppAPI
-): CesiumPointCloudBridge | null {
+export function getCesiumPointCloudBridge(app: GeoLibreAppAPI): CesiumPointCloudBridge | null {
   return getCesiumGlobe(app)?.pointClouds ?? null;
 }
 
@@ -67,7 +62,7 @@ export function hasCesiumTilesetPointCloud(
     type?: string;
     source?: Record<string, unknown>;
     sourcePath?: string;
-  }>
+  }>,
 ): boolean {
   return layers.some((layer) => {
     if (layer.type !== "lidar") return false;
@@ -76,11 +71,7 @@ export function hasCesiumTilesetPointCloud(
       (typeof layer.sourcePath === "string" && layer.sourcePath) ||
       "";
     const path = raw.split(/[?#]/)[0].toLowerCase();
-    return (
-      path.endsWith(".json") &&
-      path !== "ept.json" &&
-      !path.endsWith("/ept.json")
-    );
+    return path.endsWith(".json") && path !== "ept.json" && !path.endsWith("/ept.json");
   });
 }
 
@@ -89,7 +80,7 @@ export function hasCesiumTilesetPointCloud(
  * from user-defined custom classes and any hidden classification codes.
  */
 export function buildCesiumClassStyles(
-  hiddenClasses?: ReadonlySet<number>
+  hiddenClasses?: ReadonlySet<number>,
 ): PointCloudClassStyleMap {
   const styles: PointCloudClassStyleMap = {};
   for (const entry of getCustomClasses()) {
@@ -134,7 +125,7 @@ const WGS84_RADII_Z = 6356752.314245179;
 export function createCesiumOffsetProjector(
   globe: CesiumSceneHandle,
   origin: readonly [number, number, number],
-  zOffset = 0
+  zOffset = 0,
 ): OffsetProjector {
   const C = globe.Cesium;
   const scene = globe.scene;
@@ -182,7 +173,7 @@ export function createCesiumOffsetProjector(
         lat0 + dLat,
         z0 + z + extraZ,
         undefined,
-        scratchWorld
+        scratchWorld,
       ) ?? scratchWorld;
     if (!world) return false;
     if (checkHorizon && cameraPos) {
@@ -211,13 +202,8 @@ export function createCesiumOffsetProjector(
         }
       }
     }
-    const win = C.SceneTransforms.worldToWindowCoordinates(
-      scene,
-      world,
-      scratchWindow
-    );
-    if (!win || !Number.isFinite(win.x) || !Number.isFinite(win.y))
-      return false;
+    const win = C.SceneTransforms.worldToWindowCoordinates(scene, world, scratchWindow);
+    if (!win || !Number.isFinite(win.x) || !Number.isFinite(win.y)) return false;
     out[0] = win.x;
     out[1] = win.y;
     return true;
@@ -228,7 +214,7 @@ export function createCesiumOffsetProjector(
 function makeLineMaterial(
   C: CesiumSceneHandle["Cesium"],
   rgb: readonly [number, number, number],
-  alpha = 1
+  alpha = 1,
 ): unknown {
   const color = new C.Color(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, alpha);
   if (typeof C.Material?.fromType === "function") {
@@ -253,13 +239,10 @@ export class CesiumSelectionHighlight {
       pointCount: number;
     },
     indices: Uint32Array,
-    zOffset: number
+    zOffset: number,
   ): void {
     if (this.globe.viewer?.isDestroyed?.()) return;
-    const loaded = Math.min(
-      data.pointCount,
-      Math.floor(data.positions.length / 3)
-    );
+    const loaded = Math.min(data.pointCount, Math.floor(data.positions.length / 3));
     if (indices.length === 0 || loaded === 0) {
       this.clear();
       return;
@@ -281,7 +264,7 @@ export class CesiumSelectionHighlight {
         position: C.Cartesian3.fromDegrees(
           lng0 + data.positions[i * 3],
           lat0 + data.positions[i * 3 + 1],
-          data.positions[i * 3 + 2] + lift
+          data.positions[i * 3 + 2] + lift,
         ),
         pixelSize: 4,
         color: yellow,
@@ -318,11 +301,7 @@ export class CesiumCuboidOverlay {
   constructor(private readonly globe: CesiumSceneHandle) {}
 
   /** Redraws every cuboid wireframe; highlights `selectedId` in yellow. */
-  update(
-    objects: readonly CesiumCuboidItem[],
-    selectedId: number | null,
-    zOffset: number
-  ): void {
+  update(objects: readonly CesiumCuboidItem[], selectedId: number | null, zOffset: number): void {
     if (this.globe.viewer?.isDestroyed?.()) return;
     if (objects.length === 0) {
       this.clear();
@@ -338,12 +317,10 @@ export class CesiumCuboidOverlay {
     const lift = Number.isFinite(zOffset) ? zOffset : 0;
     for (const object of objects) {
       const corners = cuboidCorners(object.box).map(([lng, lat, z]) =>
-        C.Cartesian3.fromDegrees(lng, lat, z + lift)
+        C.Cartesian3.fromDegrees(lng, lat, z + lift),
       );
       const isSelected = object.id === selectedId;
-      const rgb = isSelected
-        ? ACTIVE_CUBOID_COLOR
-        : classDefinition(object.classCode).color;
+      const rgb = isSelected ? ACTIVE_CUBOID_COLOR : classDefinition(object.classCode).color;
       const material = makeLineMaterial(C, rgb, 1);
       const width = isSelected ? 3 : 2;
       for (const [a, b] of CUBOID_EDGES) {
@@ -389,7 +366,7 @@ export class CesiumVectorOverlay {
   update(
     objects: readonly CesiumVectorItem[],
     draft: { kind: CesiumVectorKind; points: CesiumVectorVertex[] } | null,
-    zOffset: number
+    zOffset: number,
   ): void {
     if (this.globe.viewer?.isDestroyed?.()) return;
     const hasDraft = Boolean(draft && draft.points.length > 0);
@@ -412,7 +389,7 @@ export class CesiumVectorOverlay {
     const addPath = (
       pts: readonly CesiumVectorVertex[],
       closed: boolean,
-      rgb: readonly [number, number, number]
+      rgb: readonly [number, number, number],
     ) => {
       const ring = closed && pts.length >= 3 ? [...pts, pts[0]] : pts;
       for (let i = 1; i < ring.length; i++) {
@@ -430,8 +407,7 @@ export class CesiumVectorOverlay {
 
     for (const object of objects) {
       const rgb = classDefinition(object.classCode).color;
-      if (object.kind !== "keypoint")
-        addPath(object.points, object.kind === "polygon", rgb);
+      if (object.kind !== "keypoint") addPath(object.points, object.kind === "polygon", rgb);
       const pixelSize = object.kind === "keypoint" ? 9 : 6;
       for (const p of object.points) {
         pointItems.push({
@@ -485,12 +461,7 @@ export class CesiumVectorOverlay {
         this.points.add({
           position: item.position as never,
           pixelSize: item.pixelSize,
-          color: new C.Color(
-            item.rgb[0] / 255,
-            item.rgb[1] / 255,
-            item.rgb[2] / 255,
-            1
-          ),
+          color: new C.Color(item.rgb[0] / 255, item.rgb[1] / 255, item.rgb[2] / 255, 1),
           outlineColor: white,
           outlineWidth: 1,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,

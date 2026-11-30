@@ -1,19 +1,11 @@
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
-import {
-  DEFAULT_LAYER_STYLE,
-  type GeoLibreLayer,
-  useAppStore,
-} from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, useAppStore } from "@geolibre/core";
 import type { Feature, FeatureCollection, Position } from "geojson";
 // A value (not type-only) namespace import: v6 has no default export (see the
 // identical note in maplibre-annotations.ts).
 import * as maplibregl from "maplibre-gl";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreMapControlPosition,
-  GeoLibrePlugin,
-} from "../types";
+import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
 import { DIMENSIONS_PLUGIN_ID } from "../plugin-ids";
 import { getControlMap } from "./style-map";
 import {
@@ -115,11 +107,7 @@ export function metersToUnit(meters: number, unit: DimensionUnit): number {
 }
 
 /** Format a distance in meters as `"<value> <unit>"` in the given unit. */
-export function formatDistance(
-  meters: number,
-  unit: DimensionUnit,
-  decimals = 2
-): string {
+export function formatDistance(meters: number, unit: DimensionUnit, decimals = 2): string {
   return `${metersToUnit(meters, unit).toFixed(decimals)} ${unit}`;
 }
 
@@ -163,16 +151,15 @@ export function flattenFeatureVertices(feature: Feature): Position[] {
 /** Resolve a tie's current vertex position from the live layer list, or null if it can no longer be resolved. */
 export function resolveTiePosition(
   tie: DimensionTie,
-  layers: readonly GeoLibreLayer[]
+  layers: readonly GeoLibreLayer[],
 ): Position | null {
   const layer = layers.find((candidate) => candidate.id === tie.layerId);
   if (!layer) return null;
   const features = layer.geojson?.features as Feature[] | undefined;
   if (!features) return null;
   const feature =
-    (tie.featureId !== null
-      ? features.find((f) => f.id === tie.featureId)
-      : undefined) ?? features[tie.featureIndex];
+    (tie.featureId !== null ? features.find((f) => f.id === tie.featureId) : undefined) ??
+    features[tie.featureIndex];
   if (!feature) return null;
   const vertices = flattenFeatureVertices(feature);
   return vertices[tie.vertexIndex] ?? null;
@@ -196,7 +183,7 @@ export interface ParsedAssociativeDimension {
  * throw calling `.some` on a non-array `ties`) into the rebuild.
  */
 export function parseAssociativeDimension(
-  props: Record<string, unknown> | undefined
+  props: Record<string, unknown> | undefined,
 ): ParsedAssociativeDimension | null {
   const rawKind = props?.__dimension;
   const kind: DimensionTool | null =
@@ -205,11 +192,7 @@ export function parseAssociativeDimension(
   const expectedPointCount = kind === "angular" ? 3 : 2;
 
   const ties = props?.ties;
-  if (
-    !Array.isArray(ties) ||
-    ties.length !== expectedPointCount ||
-    !ties.some(Boolean)
-  ) {
+  if (!Array.isArray(ties) || ties.length !== expectedPointCount || !ties.some(Boolean)) {
     return null;
   }
 
@@ -222,7 +205,7 @@ export function parseAssociativeDimension(
         !Array.isArray(point) ||
         point.length < 2 ||
         !Number.isFinite(point[0]) ||
-        !Number.isFinite(point[1])
+        !Number.isFinite(point[1]),
     )
   ) {
     return null;
@@ -294,10 +277,7 @@ interface SnapResult {
   tie: DimensionTie;
 }
 
-function resolveSnap(
-  map: maplibregl.Map,
-  point: maplibregl.Point
-): SnapResult | null {
+function resolveSnap(map: maplibregl.Map, point: maplibregl.Point): SnapResult | null {
   if (!snapEnabled) return null;
   buildSnapCache();
   if (!snapCache.length) return null;
@@ -312,10 +292,7 @@ function resolveSnap(
   }
   if (!best) return null;
   return {
-    lngLat: new maplibregl.LngLat(
-      best.candidate.lngLat[0],
-      best.candidate.lngLat[1]
-    ),
+    lngLat: new maplibregl.LngLat(best.candidate.lngLat[0], best.candidate.lngLat[1]),
     tie: best.candidate.tie,
   };
 }
@@ -361,12 +338,11 @@ function arrowheadFeature(
   map: maplibregl.Map,
   from: Position,
   to: Position,
-  color: string
+  color: string,
 ): Feature | null {
   const fromPx = map.project(from as [number, number]);
   const toPx = map.project(to as [number, number]);
-  if (!isValidProjectedPoint(fromPx) || !isValidProjectedPoint(toPx))
-    return null;
+  if (!isValidProjectedPoint(fromPx) || !isValidProjectedPoint(toPx)) return null;
   const dx = toPx.x - fromPx.x;
   const dy = toPx.y - fromPx.y;
   const length = Math.hypot(dx, dy);
@@ -383,12 +359,12 @@ function arrowheadFeature(
   const left = toLngLat(
     map,
     baseX + perpX * ARROW_HALF_WIDTH_PX,
-    baseY + perpY * ARROW_HALF_WIDTH_PX
+    baseY + perpY * ARROW_HALF_WIDTH_PX,
   );
   const right = toLngLat(
     map,
     baseX - perpX * ARROW_HALF_WIDTH_PX,
-    baseY - perpY * ARROW_HALF_WIDTH_PX
+    baseY - perpY * ARROW_HALF_WIDTH_PX,
   );
   if (!isValidPosition(tip) || !left || !right) return null;
   return {
@@ -406,10 +382,7 @@ function arrowheadFeature(
   };
 }
 
-function lineStringFeature(
-  coordinates: Position[],
-  properties: Record<string, unknown>
-): Feature {
+function lineStringFeature(coordinates: Position[], properties: Record<string, unknown>): Feature {
   return {
     type: "Feature",
     geometry: { type: "LineString", coordinates },
@@ -428,15 +401,11 @@ export function buildLinearDimensionFeatures(
   width: number,
   dimensionId: string,
   tie1: DimensionTie | null,
-  tie2: DimensionTie | null
+  tie2: DimensionTie | null,
 ): Feature[] {
   const p1px = map.project(p1 as [number, number]);
   const p2px = map.project(p2 as [number, number]);
-  if (
-    !isValidProjectedPoint(p1px) ||
-    !isValidProjectedPoint(p2px) ||
-    !Number.isFinite(offsetPx)
-  ) {
+  if (!isValidProjectedPoint(p1px) || !isValidProjectedPoint(p2px) || !Number.isFinite(offsetPx)) {
     return [];
   }
   const dx = p2px.x - p1px.x;
@@ -448,20 +417,12 @@ export function buildLinearDimensionFeatures(
   const perpX = -uy;
   const perpY = ux;
 
-  const o1 = toLngLat(
-    map,
-    p1px.x + perpX * offsetPx,
-    p1px.y + perpY * offsetPx
-  );
-  const o2 = toLngLat(
-    map,
-    p2px.x + perpX * offsetPx,
-    p2px.y + perpY * offsetPx
-  );
+  const o1 = toLngLat(map, p1px.x + perpX * offsetPx, p1px.y + perpY * offsetPx);
+  const o2 = toLngLat(map, p2px.x + perpX * offsetPx, p2px.y + perpY * offsetPx);
   const labelPos = toLngLat(
     map,
     (p1px.x + p2px.x) / 2 + perpX * offsetPx,
-    (p1px.y + p2px.y) / 2 + perpY * offsetPx
+    (p1px.y + p2px.y) / 2 + perpY * offsetPx,
   );
   if (!o1 || !o2 || !labelPos) return [];
 
@@ -496,10 +457,9 @@ export function buildLinearDimensionFeatures(
     __dimensionPart: "line",
     ...lineProps,
   });
-  const heads = [
-    arrowheadFeature(map, o2, o1, color),
-    arrowheadFeature(map, o1, o2, color),
-  ].filter((head): head is Feature => head !== null);
+  const heads = [arrowheadFeature(map, o2, o1, color), arrowheadFeature(map, o1, o2, color)].filter(
+    (head): head is Feature => head !== null,
+  );
   for (const head of heads) {
     Object.assign(head.properties as Record<string, unknown>, {
       dimensionId,
@@ -542,7 +502,7 @@ export function buildAngularDimensionFeatures(
   dimensionId: string,
   tie1: DimensionTie | null,
   tieVertex: DimensionTie | null,
-  tie3: DimensionTie | null
+  tie3: DimensionTie | null,
 ): Feature[] {
   const vpx = map.project(vertex as [number, number]);
   const p1px = map.project(p1 as [number, number]);
@@ -611,7 +571,7 @@ export function buildAngularDimensionFeatures(
       map,
       arcCoords[arcCoords.length - 2] ?? arcCoords[arcCoords.length - 1],
       arcCoords[arcCoords.length - 1],
-      color
+      color,
     ),
   ].filter((head): head is Feature => head !== null);
   for (const head of heads) {
@@ -626,7 +586,7 @@ export function buildAngularDimensionFeatures(
   const labelPos = toLngLat(
     map,
     vpx.x + Math.cos(midT) * (arcRadiusPx + LABEL_RADIUS_PADDING_PX),
-    vpx.y + Math.sin(midT) * (arcRadiusPx + LABEL_RADIUS_PADDING_PX)
+    vpx.y + Math.sin(midT) * (arcRadiusPx + LABEL_RADIUS_PADDING_PX),
   );
   if (!labelPos) return [];
   const label: Feature = {
@@ -719,10 +679,7 @@ export const maplibreDimensionsPlugin: GeoLibrePlugin = {
     appApi = null;
   },
   getMapControlPosition: () => dimensionsPosition,
-  setMapControlPosition: (
-    app: GeoLibreAppAPI,
-    position: GeoLibreMapControlPosition
-  ) => {
+  setMapControlPosition: (app: GeoLibreAppAPI, position: GeoLibreMapControlPosition) => {
     if (!toolbarControl) {
       dimensionsPosition = position;
       return;
@@ -833,11 +790,8 @@ class DimensionToolbarControl implements maplibregl.IControl {
 
   onAdd(): HTMLElement {
     const container = document.createElement("div");
-    container.className =
-      "maplibregl-ctrl maplibregl-ctrl-group geolibre-dimensions-control";
-    this.relabelers = [
-      () => container.setAttribute("aria-label", labels.toolbar),
-    ];
+    container.className = "maplibregl-ctrl maplibregl-ctrl-group geolibre-dimensions-control";
+    this.relabelers = [() => container.setAttribute("aria-label", labels.toolbar)];
 
     const collapseButton = document.createElement("button");
     collapseButton.type = "button";
@@ -849,9 +803,7 @@ class DimensionToolbarControl implements maplibregl.IControl {
       this.syncCollapsedState();
       this.relabel();
     });
-    this.applyLabel(collapseButton, () =>
-      this.collapsed ? labels.expand : labels.collapse
-    );
+    this.applyLabel(collapseButton, () => (this.collapsed ? labels.expand : labels.collapse));
     container.appendChild(collapseButton);
 
     const toolsContainer = document.createElement("div");
@@ -927,30 +879,27 @@ class DimensionToolbarControl implements maplibregl.IControl {
       this.relabel();
     });
     renderWidth();
-    this.applyLabel(
-      width,
-      () => `${labels.width}: ${widthOptionLabel(strokeWidth)}`
-    );
+    this.applyLabel(width, () => `${labels.width}: ${widthOptionLabel(strokeWidth)}`);
     toolsContainer.appendChild(width);
 
     const newLayer = this.makeActionButton(
       () => labels.newLayer,
       '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/><rect x="3" y="3" width="18" height="18" rx="2"/></svg>',
-      () => createDimensionLayer()
+      () => createDimensionLayer(),
     );
     toolsContainer.appendChild(newLayer);
 
     const deleteLast = this.makeActionButton(
       () => labels.deleteLast,
       '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-1"/></svg>',
-      () => deleteLastDimension()
+      () => deleteLastDimension(),
     );
     toolsContainer.appendChild(deleteLast);
 
     const clearAll = this.makeActionButton(
       () => labels.clearAll,
       '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/></svg>',
-      () => clearAllDimensions()
+      () => clearAllDimensions(),
     );
     toolsContainer.appendChild(clearAll);
 
@@ -987,7 +936,7 @@ class DimensionToolbarControl implements maplibregl.IControl {
   private makeActionButton(
     getLabel: () => string,
     icon: string,
-    onClick: () => void
+    onClick: () => void,
   ): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
@@ -1053,8 +1002,7 @@ function bindMap(map: maplibregl.Map): void {
   map.on("mousemove", handleMouseMove);
   map.getCanvas().addEventListener("keydown", handleKeyDown, { capture: true });
   storeUnsub = useAppStore.subscribe((state, previous) => {
-    if (state.layers !== previous.layers)
-      recomputeAssociativeDimensions(state.layers);
+    if (state.layers !== previous.layers) recomputeAssociativeDimensions(state.layers);
   });
 }
 
@@ -1105,11 +1053,7 @@ function handleClick(event: maplibregl.MapMouseEvent): void {
   }
 }
 
-function handleLinearClick(
-  map: maplibregl.Map,
-  point: Position,
-  tie: DimensionTie | null
-): void {
+function handleLinearClick(map: maplibregl.Map, point: Position, tie: DimensionTie | null): void {
   if (pendingPoints.length === 0) {
     pendingPoints = [point];
     pendingTies = [tie];
@@ -1123,12 +1067,7 @@ function handleLinearClick(
   // Third click: free placement of the dimension line's offset. Its own snap
   // (if the cursor lands near a vertex) is discarded — only its screen
   // position feeds the offset below, no tie is recorded for it.
-  const offsetPx = signedPerpendicularOffsetPx(
-    map,
-    pendingPoints[0],
-    pendingPoints[1],
-    point
-  );
+  const offsetPx = signedPerpendicularOffsetPx(map, pendingPoints[0], pendingPoints[1], point);
   const features = buildLinearDimensionFeatures(
     map,
     pendingPoints[0],
@@ -1139,18 +1078,14 @@ function handleLinearClick(
     strokeWidth,
     nextDimensionId(),
     pendingTies[0] ?? null,
-    pendingTies[1] ?? null
+    pendingTies[1] ?? null,
   );
   appendDimensionFeatures(features);
   resetDrawState();
   clearPreview(map);
 }
 
-function handleAngularClick(
-  map: maplibregl.Map,
-  point: Position,
-  tie: DimensionTie | null
-): void {
+function handleAngularClick(map: maplibregl.Map, point: Position, tie: DimensionTie | null): void {
   if (pendingPoints.length === 0) {
     pendingPoints = [point];
     pendingTies = [tie];
@@ -1179,7 +1114,7 @@ function handleAngularClick(
     nextDimensionId(),
     pendingTies[0] ?? null,
     pendingTies[1] ?? null,
-    tie
+    tie,
   );
   appendDimensionFeatures(features);
   resetDrawState();
@@ -1191,7 +1126,7 @@ function signedPerpendicularOffsetPx(
   map: maplibregl.Map,
   p1: Position,
   p2: Position,
-  point: Position
+  point: Position,
 ): number {
   const p1px = map.project(p1 as [number, number]);
   const p2px = map.project(p2 as [number, number]);
@@ -1255,7 +1190,7 @@ function handleMouseMove(event: maplibregl.MapMouseEvent): void {
       previewId,
       null,
       null,
-      null
+      null,
     );
     setPreview(map, { type: "FeatureCollection", features });
     return;
@@ -1286,7 +1221,7 @@ function handleMouseMove(event: maplibregl.MapMouseEvent): void {
     strokeWidth,
     previewId,
     null,
-    null
+    null,
   );
   setPreview(map, { type: "FeatureCollection", features });
 }
@@ -1296,9 +1231,7 @@ function handleMouseMove(event: maplibregl.MapMouseEvent): void {
 // ---------------------------------------------------------------------------
 
 function setPreview(map: maplibregl.Map, data: FeatureCollection): void {
-  const existing = map.getSource(PREVIEW_SOURCE_ID) as
-    | maplibregl.GeoJSONSource
-    | undefined;
+  const existing = map.getSource(PREVIEW_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
   if (existing) {
     updateGeoJsonSourceData(existing, data);
     return;
@@ -1349,12 +1282,9 @@ function clearPreview(map: maplibregl.Map): void {
   // removed mapbox-gl map throws from `getLayer` (its style is gone); there is
   // nothing left to clear from it either way.
   try {
-    if (map.getLayer(PREVIEW_TEXT_LAYER_ID))
-      map.removeLayer(PREVIEW_TEXT_LAYER_ID);
-    if (map.getLayer(PREVIEW_LINE_LAYER_ID))
-      map.removeLayer(PREVIEW_LINE_LAYER_ID);
-    if (map.getLayer(PREVIEW_FILL_LAYER_ID))
-      map.removeLayer(PREVIEW_FILL_LAYER_ID);
+    if (map.getLayer(PREVIEW_TEXT_LAYER_ID)) map.removeLayer(PREVIEW_TEXT_LAYER_ID);
+    if (map.getLayer(PREVIEW_LINE_LAYER_ID)) map.removeLayer(PREVIEW_LINE_LAYER_ID);
+    if (map.getLayer(PREVIEW_FILL_LAYER_ID)) map.removeLayer(PREVIEW_FILL_LAYER_ID);
     if (map.getSource(PREVIEW_SOURCE_ID)) map.removeSource(PREVIEW_SOURCE_ID);
   } catch {
     // Already torn down with the map.
@@ -1369,9 +1299,7 @@ function isDimensionLayer(layer: GeoLibreLayer): boolean {
   return layer.metadata.sourceKind === DIMENSIONS_SOURCE_KIND;
 }
 
-function findDimensionLayer(
-  layers: GeoLibreLayer[]
-): GeoLibreLayer | undefined {
+function findDimensionLayer(layers: GeoLibreLayer[]): GeoLibreLayer | undefined {
   const selectedId = useAppStore.getState().selectedLayerId;
   const selected = layers.find((layer) => layer.id === selectedId);
   if (selected && isDimensionLayer(selected)) {
@@ -1410,9 +1338,7 @@ function appendDimensionFeatures(features: Feature[]): void {
 function createDimensionLayer(features: Feature[] = []): string {
   const store = useAppStore.getState();
   const id = crypto.randomUUID();
-  const names = new Set(
-    store.layers.filter(isDimensionLayer).map((layer) => layer.name)
-  );
+  const names = new Set(store.layers.filter(isDimensionLayer).map((layer) => layer.name));
   let ordinal = 1;
   let name = labels.layerName;
   while (names.has(name)) {
@@ -1445,14 +1371,12 @@ function deleteLastDimension(): void {
   if (!layer || !features || features.length === 0) return;
 
   const last = features[features.length - 1];
-  const groupId = (last.properties as Record<string, unknown> | null)
-    ?.dimensionId;
+  const groupId = (last.properties as Record<string, unknown> | null)?.dimensionId;
   const remaining =
     typeof groupId === "string"
       ? features.filter(
           (feature) =>
-            (feature.properties as Record<string, unknown> | null)
-              ?.dimensionId !== groupId
+            (feature.properties as Record<string, unknown> | null)?.dimensionId !== groupId,
         )
       : features.slice(0, -1);
 
@@ -1470,8 +1394,7 @@ function deleteLastDimension(): void {
 function countDimensionGroups(features: Feature[]): number {
   const ids = new Set<string>();
   for (const feature of features) {
-    const id = (feature.properties as Record<string, unknown> | null)
-      ?.dimensionId;
+    const id = (feature.properties as Record<string, unknown> | null)?.dimensionId;
     if (typeof id === "string") ids.add(id);
   }
   return ids.size;
@@ -1481,9 +1404,7 @@ function clearAllDimensions(): void {
   const store = useAppStore.getState();
   const layer = findDimensionLayer(store.layers);
   if (!layer) return;
-  const count = countDimensionGroups(
-    (layer.geojson?.features as Feature[] | undefined) ?? []
-  );
+  const count = countDimensionGroups((layer.geojson?.features as Feature[] | undefined) ?? []);
   // Nothing to lose: don't prompt over an empty (just-created) layer.
   if (count > 0 && !window.confirm(labels.confirmClearAll(count))) return;
   store.removeLayer(layer.id);
@@ -1508,13 +1429,12 @@ function positionsEqual(a: Position, b: Position): boolean {
  */
 export function spliceRebuiltDimensionGroups(
   features: Feature[],
-  rebuiltByGroup: ReadonlyMap<string, Feature[]>
+  rebuiltByGroup: ReadonlyMap<string, Feature[]>,
 ): Feature[] {
   const emitted = new Set<string>();
   const next: Feature[] = [];
   for (const feature of features) {
-    const id = (feature.properties as Record<string, unknown> | null)
-      ?.dimensionId;
+    const id = (feature.properties as Record<string, unknown> | null)?.dimensionId;
     if (typeof id === "string" && rebuiltByGroup.has(id)) {
       if (emitted.has(id)) continue;
       emitted.add(id);
@@ -1543,8 +1463,7 @@ function recomputeAssociativeDimensions(layers: GeoLibreLayer[]): void {
 
     const groups = new Map<string, Feature[]>();
     for (const feature of features) {
-      const id = (feature.properties as Record<string, unknown> | null)
-        ?.dimensionId;
+      const id = (feature.properties as Record<string, unknown> | null)?.dimensionId;
       if (typeof id !== "string") continue;
       const group = groups.get(id);
       if (group) group.push(feature);
@@ -1554,9 +1473,7 @@ function recomputeAssociativeDimensions(layers: GeoLibreLayer[]): void {
     const rebuiltByGroup = new Map<string, Feature[]>();
     for (const [dimensionId, parts] of groups) {
       const label = parts.find(
-        (part) =>
-          (part.properties as Record<string, unknown> | null)
-            ?.__dimensionPart === "label"
+        (part) => (part.properties as Record<string, unknown> | null)?.__dimensionPart === "label",
       );
       if (!label) continue;
       const props = label.properties as Record<string, unknown> | undefined;
@@ -1569,10 +1486,7 @@ function recomputeAssociativeDimensions(layers: GeoLibreLayer[]): void {
         if (!tie) return point;
         return resolveTiePosition(tie, layers) ?? point;
       });
-      if (
-        resolved.every((point, index) => positionsEqual(point, points[index]))
-      )
-        continue;
+      if (resolved.every((point, index) => positionsEqual(point, points[index]))) continue;
 
       const color = (props!.color as string) ?? strokeColor;
       const width = (props!.width as number) ?? strokeWidth;
@@ -1590,7 +1504,7 @@ function recomputeAssociativeDimensions(layers: GeoLibreLayer[]): void {
               dimensionId,
               ties[0] ?? null,
               ties[1] ?? null,
-              ties[2] ?? null
+              ties[2] ?? null,
             )
           : buildLinearDimensionFeatures(
               map,
@@ -1602,7 +1516,7 @@ function recomputeAssociativeDimensions(layers: GeoLibreLayer[]): void {
               width,
               dimensionId,
               ties[0] ?? null,
-              ties[1] ?? null
+              ties[1] ?? null,
             );
       if (rebuilt.length) rebuiltByGroup.set(dimensionId, rebuilt);
     }

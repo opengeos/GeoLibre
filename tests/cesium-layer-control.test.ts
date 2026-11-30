@@ -66,7 +66,7 @@ function makeFakeCesium() {
 
 function setupCesiumDom() {
   const { document, window } = parseHTML(
-    "<html><body><div id='cesium-container'><div class='cesium-widget'><canvas></canvas></div></div></body></html>"
+    "<html><body><div id='cesium-container'><div class='cesium-widget'><canvas></canvas></div></div></body></html>",
   );
   Object.assign(globalThis, {
     document,
@@ -218,42 +218,21 @@ describe("CesiumEngine Layer Control (#3739)", () => {
       // Secondary panes never mount, toggle, or reposition the layer control.
       assert.equal(pane.mountLayerControl(), false);
       assert.equal(pane.setBuiltInControlVisible("layer-control", true), false);
-      assert.equal(
-        pane.setBuiltInControlVisible("layer-control", false),
-        false
-      );
-      assert.equal(
-        pane.setBuiltInControlPosition("layer-control", "bottom-left"),
-        false
-      );
-      assert.equal(
-        pane.getBuiltInControlPosition("layer-control"),
-        "top-right"
-      );
+      assert.equal(pane.setBuiltInControlVisible("layer-control", false), false);
+      assert.equal(pane.setBuiltInControlPosition("layer-control", "bottom-left"), false);
+      assert.equal(pane.getBuiltInControlPosition("layer-control"), "top-right");
 
       // Primary globe mounts layer control in top-right by default.
       assert.equal(primary.mountLayerControl(), true);
-      assert.equal(
-        primary.getBuiltInControlPosition("layer-control"),
-        "top-right"
-      );
-      const topRight = host
-        .getContainer()
-        .querySelector(".maplibregl-ctrl-top-right")!;
+      assert.equal(primary.getBuiltInControlPosition("layer-control"), "top-right");
+      const topRight = host.getContainer().querySelector(".maplibregl-ctrl-top-right")!;
       assert.ok(topRight.querySelector(LAYER_CONTROL_SELECTOR));
 
       primary.syncLayers(layers);
 
       // MapLibre style-editor gear buttons are hidden on Cesium (no style document).
-      assert.equal(
-        container.querySelectorAll(".layer-control-style-button").length,
-        0
-      );
-      assert.equal(
-        container.querySelectorAll(".layer-control-background-legend-button")
-          .length,
-        0
-      );
+      assert.equal(container.querySelectorAll(".layer-control-style-button").length, 0);
+      assert.equal(container.querySelectorAll(".layer-control-background-legend-button").length, 0);
     } finally {
       pane.destroy();
       primary.destroy();
@@ -449,45 +428,43 @@ describe("CesiumEngine Layer Control (#3739)", () => {
 
       // Layer visibility toggle in panel updates the store.
       const roadsCheckbox = container.querySelector(
-        '.layer-control-item[data-layer-id="roads"] .layer-control-checkbox'
+        '.layer-control-item[data-layer-id="roads"] .layer-control-checkbox',
       ) as HTMLInputElement;
       assert.ok(roadsCheckbox);
       assert.equal(roadsCheckbox.checked, true);
       roadsCheckbox.checked = false;
       roadsCheckbox.dispatchEvent(new Event("change"));
       assert.equal(
-        useAppStore.getState().layers.find((layer) => layer.id === "roads")
-          ?.visible,
-        false
+        useAppStore.getState().layers.find((layer) => layer.id === "roads")?.visible,
+        false,
       );
 
       // Store visibility update syncs back into the panel.
       useAppStore.getState().setLayerVisibility("roads", true);
       engine.syncLayers(useAppStore.getState().layers);
       const syncedRoadsCheckbox = container.querySelector(
-        '.layer-control-item[data-layer-id="roads"] .layer-control-checkbox'
+        '.layer-control-item[data-layer-id="roads"] .layer-control-checkbox',
       ) as HTMLInputElement;
       assert.equal(syncedRoadsCheckbox.checked, true);
 
       // Layer opacity slider in panel updates the store.
       const roadsSlider = container.querySelector(
-        '.layer-control-item[data-layer-id="roads"] .layer-control-opacity'
+        '.layer-control-item[data-layer-id="roads"] .layer-control-opacity',
       ) as HTMLInputElement;
       assert.ok(roadsSlider);
       roadsSlider.value = "0.4";
       roadsSlider.dispatchEvent(new Event("input"));
       assert.equal(
-        useAppStore.getState().layers.find((layer) => layer.id === "roads")
-          ?.opacity,
-        0.4
+        useAppStore.getState().layers.find((layer) => layer.id === "roads")?.opacity,
+        0.4,
       );
 
       // Background visibility & opacity round-trip through the store and engine.
       const bgCheckbox = container.querySelector(
-        '.layer-control-item[data-layer-id="Background"] .layer-control-checkbox'
+        '.layer-control-item[data-layer-id="Background"] .layer-control-checkbox',
       ) as HTMLInputElement;
       const bgSlider = container.querySelector(
-        '.layer-control-item[data-layer-id="Background"] .layer-control-opacity'
+        '.layer-control-item[data-layer-id="Background"] .layer-control-opacity',
       ) as HTMLInputElement;
       assert.ok(bgCheckbox);
       assert.ok(bgSlider);
@@ -523,21 +500,15 @@ describe("CesiumEngine Layer Control (#3739)", () => {
       ).layerControlHost.control;
 
       // Verify inferred symbol types for Cesium layers without native style layers.
-      assert.equal(
-        control.customLayerRegistry?.getSymbolType("polygons"),
-        "fill"
-      );
+      assert.equal(control.customLayerRegistry?.getSymbolType("polygons"), "fill");
       assert.equal(control.customLayerRegistry?.getSymbolType("roads"), "line");
-      assert.equal(
-        control.customLayerRegistry?.getSymbolType("imagery"),
-        "raster"
-      );
+      assert.equal(control.customLayerRegistry?.getSymbolType("imagery"), "raster");
 
       // Move "polygons" from bottom to top of the panel.
       control.onLayerReorder?.(["polygons", "imagery", "roads"]);
       assert.deepEqual(
         useAppStore.getState().layers.map((layer) => layer.id),
-        ["roads", "imagery", "polygons"]
+        ["roads", "imagery", "polygons"],
       );
       engine.syncLayers(useAppStore.getState().layers);
       assert.deepEqual(rowIds(), ["polygons", "imagery", "roads"]);
@@ -554,13 +525,10 @@ describe("CesiumEngine Layer Control (#3739)", () => {
           };
         }
       ).layerControlHost.control;
-      assert.equal(
-        latestControl.customLayerRegistry?.removeLayer("imagery"),
-        true
-      );
+      assert.equal(latestControl.customLayerRegistry?.removeLayer("imagery"), true);
       assert.deepEqual(
         useAppStore.getState().layers.map((layer) => layer.id),
-        ["roads", "polygons"]
+        ["roads", "polygons"],
       );
       engine.syncLayers(useAppStore.getState().layers);
       assert.deepEqual(rowIds(), ["polygons", "roads"]);
@@ -585,14 +553,9 @@ describe("CesiumEngine Layer Control (#3739)", () => {
       };
       host.addControl(trailingControl, "top-right");
 
-      const topRight = host
-        .getContainer()
-        .querySelector(".maplibregl-ctrl-top-right")!;
+      const topRight = host.getContainer().querySelector(".maplibregl-ctrl-top-right")!;
       assert.equal(topRight.children[0].matches(LAYER_CONTROL_SELECTOR), true);
-      assert.equal(
-        topRight.children[1].classList.contains("trailing-sentinel"),
-        true
-      );
+      assert.equal(topRight.children[1].classList.contains("trailing-sentinel"), true);
 
       // Adding a store layer rebuilds the control via refresh(); it must stay before the trailing control.
       const nextLayers = [geojsonLayer({ id: "l1", name: "Layer 1" })];
@@ -600,10 +563,7 @@ describe("CesiumEngine Layer Control (#3739)", () => {
       engine.syncLayers(nextLayers);
 
       assert.equal(topRight.children[0].matches(LAYER_CONTROL_SELECTOR), true);
-      assert.equal(
-        topRight.children[1].classList.contains("trailing-sentinel"),
-        true
-      );
+      assert.equal(topRight.children[1].classList.contains("trailing-sentinel"), true);
     } finally {
       engine.destroy();
       host.destroy();

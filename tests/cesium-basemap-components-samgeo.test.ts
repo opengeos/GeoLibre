@@ -24,30 +24,20 @@ import type {
   GeoLibreRightPanelRegistration,
 } from "../packages/plugins/src/types";
 
-const dom = parseHTML(
-  "<html><body><div id='cesium-parent'></div></body></html>"
-);
+const dom = parseHTML("<html><body><div id='cesium-parent'></div></body></html>");
 const globals = globalThis as unknown as Record<string, unknown>;
-for (const key of [
-  "document",
-  "window",
-  "HTMLElement",
-  "Event",
-  "MouseEvent",
-  "Node",
-]) {
+for (const key of ["document", "window", "HTMLElement", "Event", "MouseEvent", "Node"]) {
   if (globals[key] === undefined) {
     globals[key] =
       key === "window"
         ? dom.window
-        : (dom as unknown as Record<string, unknown>)[key] ??
-          (dom.window as unknown as Record<string, unknown>)[key];
+        : ((dom as unknown as Record<string, unknown>)[key] ??
+          (dom.window as unknown as Record<string, unknown>)[key]);
   }
 }
 
-const selectProto = (
-  dom.window as unknown as { HTMLSelectElement: { prototype: object } }
-).HTMLSelectElement.prototype;
+const selectProto = (dom.window as unknown as { HTMLSelectElement: { prototype: object } })
+  .HTMLSelectElement.prototype;
 Object.defineProperty(selectProto, "value", {
   configurable: true,
   get(this: Element) {
@@ -58,8 +48,7 @@ Object.defineProperty(selectProto, "value", {
   },
 });
 
-globals.requestAnimationFrame ??= (callback: () => void) =>
-  setTimeout(callback, 0);
+globals.requestAnimationFrame ??= (callback: () => void) => setTimeout(callback, 0);
 globals.MutationObserver ??= class {
   observe() {}
   disconnect() {}
@@ -123,7 +112,7 @@ function createCesiumHostFixture() {
     getCesiumControlMap: () => controlMap,
     addMapControl: (
       control: IControl,
-      position?: "top-left" | "top-right" | "bottom-left" | "bottom-right"
+      position?: "top-left" | "top-right" | "bottom-left" | "bottom-right",
     ) => {
       host.addControl(control, position);
       addedControls.push(control);
@@ -199,8 +188,7 @@ describe("Cesium Basemaps plugin (#3744)", () => {
   });
 
   afterEach(() => {
-    if (getActiveBasemapControl())
-      maplibreBasemapControlPlugin.deactivate?.(fixture.app);
+    if (getActiveBasemapControl()) maplibreBasemapControlPlugin.deactivate?.(fixture.app);
     fixture.dispose();
     useAppStore.setState({ layers: [], regionalBasemapPolicy: "allow" });
   });
@@ -244,16 +232,12 @@ describe("Cesium Basemaps plugin (#3744)", () => {
       "protomaps-contrast",
       "mapbox-traffic",
     ]) {
-      assert.equal(
-        ids.has(id),
-        false,
-        `expected Cesium catalog to exclude ${id}`
-      );
+      assert.equal(ids.has(id), false, `expected Cesium catalog to exclude ${id}`);
     }
 
     assert.deepEqual(
       catalog.map((b) => b.id),
-      DEFAULT_BASEMAPS.filter(isCesiumSupportedBasemap).map((b) => b.id)
+      DEFAULT_BASEMAPS.filter(isCesiumSupportedBasemap).map((b) => b.id),
     );
   });
 
@@ -263,11 +247,7 @@ describe("Cesium Basemaps plugin (#3744)", () => {
     const control = getActiveBasemapControl()!;
     const providers = new Set(control.getBasemaps().map((b) => b.provider));
     for (const blocked of ["amap", "tencent", "tianditu"]) {
-      assert.equal(
-        providers.has(blocked),
-        false,
-        `expected ${blocked} to be blocked`
-      );
+      assert.equal(providers.has(blocked), false, `expected ${blocked} to be blocked`);
     }
     assert.ok(providers.has("openstreetmap"));
     assert.ok(providers.has("openfreemap"));
@@ -287,20 +267,15 @@ describe("Cesium Basemaps plugin (#3744)", () => {
     assert.ok(Array.isArray(source.tiles) && source.tiles.length > 0);
     assert.ok(
       source.tiles[0]!.includes("secret-tomtom-key"),
-      `expected resolved key in tile URL, got: ${source.tiles[0]}`
+      `expected resolved key in tile URL, got: ${source.tiles[0]}`,
     );
     assert.equal(source.tiles[0]!.includes("{api-key}"), false);
     assert.equal(registered.metadata?.sourceKind, "maplibre-basemap-control");
 
     // Switching to a Cesium-translated style basemap unregisters the raster and updates the active basemap.
     await control.setBasemap("openfreemap-dark");
-    assert.deepEqual(fixture.unregisteredNativeLayers, [
-      "basemap-tomtom-traffic-flow-relative",
-    ]);
-    assert.equal(
-      fixture.getActiveBasemap(),
-      "https://tiles.openfreemap.org/styles/dark"
-    );
+    assert.deepEqual(fixture.unregisteredNativeLayers, ["basemap-tomtom-traffic-flow-relative"]);
+    assert.equal(fixture.getActiveBasemap(), "https://tiles.openfreemap.org/styles/dark");
   });
 });
 
@@ -365,10 +340,7 @@ describe("Cesium Components plugin (#3753)", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     assert.equal(receivedOptions.length, 1);
-    assert.deepEqual(
-      receivedOptions[0]!.defaultControls,
-      CESIUM_COMPONENT_CONTROL_NAMES
-    );
+    assert.deepEqual(receivedOptions[0]!.defaultControls, CESIUM_COMPONENT_CONTROL_NAMES);
     assert.equal(receivedOptions[0]!.rows, 3);
     assert.equal(receivedOptions[0]!.columns, 4);
     assert.equal(fixture.addedControls.length, 1);
@@ -384,11 +356,7 @@ describe("Cesium Components plugin (#3753)", () => {
       "terrain",
       "pmtilesLayer",
     ]) {
-      assert.equal(
-        cesiumControls.has(excluded as never),
-        false,
-        `${excluded} should be excluded`
-      );
+      assert.equal(cesiumControls.has(excluded as never), false, `${excluded} should be excluded`);
     }
   });
 
@@ -404,7 +372,7 @@ describe("Cesium Components plugin (#3753)", () => {
         right: 500,
         width: 500,
         height: 400,
-      } as DOMRect);
+      }) as DOMRect;
     panel.getBoundingClientRect = () =>
       ({
         top: 100,
@@ -413,7 +381,7 @@ describe("Cesium Components plugin (#3753)", () => {
         right: 620,
         width: 570,
         height: 420,
-      } as DOMRect);
+      }) as DOMRect;
 
     constrainGuiPanelToViewport("#cesium-gui-panel");
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -442,9 +410,7 @@ describe("Cesium SamGeo plugin (#3749)", () => {
     const panel = fixture.panelElements.get("samgeo-segmentation-panel");
     assert.ok(panel, "SamGeo panel should open on Cesium");
 
-    const modeSelect = panel.querySelector<HTMLSelectElement>(
-      '[data-testid="samgeo-mode"]'
-    );
+    const modeSelect = panel.querySelector<HTMLSelectElement>('[data-testid="samgeo-mode"]');
     assert.ok(modeSelect);
 
     // 1. Point prompt mode.
@@ -452,9 +418,7 @@ describe("Cesium SamGeo plugin (#3749)", () => {
     modeSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
 
     const buttons = [...panel.querySelectorAll("button")];
-    const fgButton = buttons.find((b) =>
-      b.textContent?.includes("Foreground point")
-    );
+    const fgButton = buttons.find((b) => b.textContent?.includes("Foreground point"));
     assert.ok(fgButton, "foreground point button should render");
     fgButton.click();
 
@@ -462,9 +426,9 @@ describe("Cesium SamGeo plugin (#3749)", () => {
     fixture.controlMap.fire("click", { lngLat: { lng: -122.4, lat: 37.75 } });
     assert.equal(fixture.canvas.style.cursor, "");
 
-    const pointSource = fixture.controlMap.getStyle().sources[
-      "samgeo-prompt-source"
-    ] as { data?: FeatureCollection } | undefined;
+    const pointSource = fixture.controlMap.getStyle().sources["samgeo-prompt-source"] as
+      | { data?: FeatureCollection }
+      | undefined;
     assert.ok(pointSource?.data);
     assert.equal(pointSource.data.features.length, 1);
     assert.equal(pointSource.data.features[0]!.geometry.type, "Point");
@@ -479,7 +443,7 @@ describe("Cesium SamGeo plugin (#3749)", () => {
     assert.equal(fixture.controlMap.dragPan.isEnabled(), true);
 
     const drawBoxButton = [...panel.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Draw box")
+      b.textContent?.includes("Draw box"),
     );
     assert.ok(drawBoxButton, "draw box button should render");
     drawBoxButton.click();
@@ -502,25 +466,19 @@ describe("Cesium SamGeo plugin (#3749)", () => {
     assert.equal(fixture.screenSpaceCameraController.enableRotate, true);
     assert.equal(fixture.controlMap.dragRotate.isEnabled(), false);
 
-    const boxSource = fixture.controlMap.getStyle().sources[
-      "samgeo-prompt-source"
-    ] as { data?: FeatureCollection } | undefined;
+    const boxSource = fixture.controlMap.getStyle().sources["samgeo-prompt-source"] as
+      | { data?: FeatureCollection }
+      | undefined;
     assert.ok(boxSource?.data);
     assert.equal(boxSource.data.features.length, 1);
     assert.equal(boxSource.data.features[0]!.geometry.type, "Polygon");
 
     // 3. Deactivate removes the prompt overlay cleanly.
     maplibreSamGeoPlugin.deactivate?.(fixture.app);
-    assert.equal(
-      fixture.controlMap.getSource("samgeo-prompt-source"),
-      undefined
-    );
+    assert.equal(fixture.controlMap.getSource("samgeo-prompt-source"), undefined);
     assert.equal(fixture.controlMap.getLayer("samgeo-prompt-fill"), undefined);
     assert.equal(fixture.controlMap.getLayer("samgeo-prompt-line"), undefined);
-    assert.equal(
-      fixture.controlMap.getLayer("samgeo-prompt-points"),
-      undefined
-    );
+    assert.equal(fixture.controlMap.getLayer("samgeo-prompt-points"), undefined);
   });
 
   it("rejects an antimeridian-crossing box drag on Cesium instead of creating a 358-degree box", () => {

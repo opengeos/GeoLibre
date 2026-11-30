@@ -33,30 +33,18 @@ const RAMP_STOPS = 256;
 const zarrProviders = new WeakSet<object>();
 
 /** Whether `provider` is a Zarr imagery provider built by {@link createZarrImageryProvider}. */
-export function isZarrImageryProvider(
-  provider: unknown
-): provider is ZarrLayerProvider {
-  return (
-    typeof provider === "object" &&
-    provider !== null &&
-    zarrProviders.has(provider)
-  );
+export function isZarrImageryProvider(provider: unknown): provider is ZarrLayerProvider {
+  return typeof provider === "object" && provider !== null && zarrProviders.has(provider);
 }
 
 function spatialDimensions(layer: GeoLibreLayer): {
   lat?: string;
   lon?: string;
 } {
-  const spatial = layer.source.spatialDimensions as
-    | { lat?: unknown; lon?: unknown }
-    | undefined;
+  const spatial = layer.source.spatialDimensions as { lat?: unknown; lon?: unknown } | undefined;
   return {
-    ...(typeof spatial?.lat === "string" && spatial.lat
-      ? { lat: spatial.lat }
-      : {}),
-    ...(typeof spatial?.lon === "string" && spatial.lon
-      ? { lon: spatial.lon }
-      : {}),
+    ...(typeof spatial?.lat === "string" && spatial.lat ? { lat: spatial.lat } : {}),
+    ...(typeof spatial?.lon === "string" && spatial.lon ? { lon: spatial.lon } : {}),
   };
 }
 
@@ -66,21 +54,9 @@ function spatialDimensions(layer: GeoLibreLayer): {
  * from zarr-maps-tiling (matched case-insensitively, as it does);
  * `tests/cesium-zarr-imagery.test.ts` compares the two so drift fails CI.
  */
-export const ZARR_DIMENSION_ALIASES: Readonly<
-  Record<"time" | "elevation", readonly string[]>
-> = {
+export const ZARR_DIMENSION_ALIASES: Readonly<Record<"time" | "elevation", readonly string[]>> = {
   time: ["time", "t", "Time", "time_counter"],
-  elevation: [
-    "depth",
-    "z",
-    "Depth",
-    "level",
-    "lev",
-    "deptht",
-    "elevation",
-    "depthu",
-    "depthv",
-  ],
+  elevation: ["depth", "z", "Depth", "level", "lev", "deptht", "elevation", "depthu", "depthv"],
 };
 
 /**
@@ -109,10 +85,7 @@ function recognisedKey(name: string): string | undefined {
 function extraDimensions(layer: GeoLibreLayer): string[] {
   const spatial = spatialDimensions(layer);
   return Object.keys(storeSelector(layer))
-    .filter(
-      (name) =>
-        name !== spatial.lat && name !== spatial.lon && !recognisedKey(name)
-    )
+    .filter((name) => name !== spatial.lat && name !== spatial.lon && !recognisedKey(name))
     .sort();
 }
 
@@ -146,15 +119,11 @@ export interface ZarrGlobeProjection {
  * @throws When the layer names a CRS that cannot be resolved to a proj4 definition.
  */
 export async function resolveZarrGlobeProjection(
-  layer: GeoLibreLayer
+  layer: GeoLibreLayer,
 ): Promise<ZarrGlobeProjection> {
-  const proj4 =
-    typeof layer.source.proj4 === "string" ? layer.source.proj4.trim() : "";
-  const rawCrs =
-    typeof layer.source.crs === "string" ? layer.source.crs.trim() : "";
-  const epsgMatch = /^(?:(?:EPSG:|urn:ogc:def:crs:EPSG::))?(\d+)$/i.exec(
-    rawCrs
-  );
+  const proj4 = typeof layer.source.proj4 === "string" ? layer.source.proj4.trim() : "";
+  const rawCrs = typeof layer.source.crs === "string" ? layer.source.crs.trim() : "";
+  const epsgMatch = /^(?:(?:EPSG:|urn:ogc:def:crs:EPSG::))?(\d+)$/i.exec(rawCrs);
   const epsgCode = epsgMatch ? Number(epsgMatch[1]) : null;
   let normalizedCrs: string | null = null;
   if (
@@ -165,11 +134,7 @@ export async function resolveZarrGlobeProjection(
     normalizedCrs = "EPSG:4326";
   } else if (epsgCode === 3857 || epsgCode === 900913 || epsgCode === 102100) {
     normalizedCrs = "EPSG:3857";
-  } else if (
-    epsgCode !== null &&
-    Number.isSafeInteger(epsgCode) &&
-    epsgCode > 0
-  ) {
+  } else if (epsgCode !== null && Number.isSafeInteger(epsgCode) && epsgCode > 0) {
     normalizedCrs = `EPSG:${epsgCode}`;
   } else if (rawCrs) {
     normalizedCrs = rawCrs;
@@ -191,7 +156,7 @@ export async function resolveZarrGlobeProjection(
     }
   }
   throw new Error(
-    `The 3D globe could not resolve CRS "${rawCrs}" for this Zarr layer; supply a proj4 definition`
+    `The 3D globe could not resolve CRS "${rawCrs}" for this Zarr layer; supply a proj4 definition`,
   );
 }
 
@@ -208,9 +173,7 @@ export async function resolveZarrGlobeProjection(
  * @returns An integer terrain level >= 1 when `source.minZoom` is a finite
  *   positive number, else `undefined`.
  */
-export function zarrGlobeMinimumTerrainLevel(
-  layer: GeoLibreLayer
-): number | undefined {
+export function zarrGlobeMinimumTerrainLevel(layer: GeoLibreLayer): number | undefined {
   const minZoom = layer.source.minZoom;
   if (typeof minZoom === "number" && Number.isFinite(minZoom) && minZoom > 0) {
     return Math.max(1, Math.ceil(minZoom));
@@ -231,7 +194,7 @@ export function zarrGlobeMinimumTerrainLevel(
  *   for the dimension names it recognises, else the store's own name.
  */
 export function zarrGlobeSelectors(
-  selector: Record<string, unknown>
+  selector: Record<string, unknown>,
 ): Record<string, ZarrSelectorsProps> {
   const result: Record<string, ZarrSelectorsProps> = {};
   for (const [dimension, value] of Object.entries(selector)) {
@@ -272,8 +235,7 @@ export function zarrGlobeScale(layer: GeoLibreLayer): [number, number] {
   const clim = layer.source.clim;
   if (Array.isArray(clim) && clim.length === 2) {
     const [min, max] = clim.map(Number);
-    if (Number.isFinite(min) && Number.isFinite(max) && max > min)
-      return [min, max];
+    if (Number.isFinite(min) && Number.isFinite(max) && max > min) return [min, max];
   }
   return [0, 1];
 }
@@ -292,17 +254,15 @@ export function zarrGlobeScale(layer: GeoLibreLayer): [number, number] {
  */
 export function zarrGlobeColors(
   Cesium: CesiumNs,
-  layer: GeoLibreLayer
+  layer: GeoLibreLayer,
 ): [number, number, number][] {
   const colormap = layer.source.colormap;
   const css =
     Array.isArray(colormap) && colormap.length > 0
       ? colormap.map(String)
       : interpolateRampColors(
-          typeof colormap === "string" && colormap.trim()
-            ? colormap.trim()
-            : "viridis",
-          RAMP_STOPS
+          typeof colormap === "string" && colormap.trim() ? colormap.trim() : "viridis",
+          RAMP_STOPS,
         );
   const colors: [number, number, number][] = [];
   for (const value of css) {
@@ -354,11 +314,7 @@ export function zarrOpenSignature(layer: GeoLibreLayer): string {
  */
 export function zarrRenderSignature(layer: GeoLibreLayer): string {
   const source = layer.source;
-  return JSON.stringify([
-    source.selector ?? null,
-    source.clim ?? null,
-    source.colormap ?? null,
-  ]);
+  return JSON.stringify([source.selector ?? null, source.clim ?? null, source.colormap ?? null]);
 }
 
 /**
@@ -384,12 +340,8 @@ let warnedColorInjection = false;
  *
  * @returns Whether the ramp was applied.
  */
-function applyColors(
-  provider: ZarrLayerProvider,
-  colors: [number, number, number][]
-): boolean {
-  const renderer = (provider as unknown as { source?: TileRendererInternals })
-    .source;
+function applyColors(provider: ZarrLayerProvider, colors: [number, number, number][]): boolean {
+  const renderer = (provider as unknown as { source?: TileRendererInternals }).source;
   if (
     !renderer?.colorScale ||
     typeof renderer.colorScale !== "object" ||
@@ -397,9 +349,7 @@ function applyColors(
   ) {
     if (!warnedColorInjection) {
       warnedColorInjection = true;
-      console.warn(
-        "[zarr] zarr-cesium internals changed; the globe draws its default ramp"
-      );
+      console.warn("[zarr] zarr-cesium internals changed; the globe draws its default ramp");
     }
     return false;
   }
@@ -423,24 +373,18 @@ export function applyZarrRender(
   Cesium: CesiumNs,
   provider: ZarrLayerProvider,
   prev: GeoLibreLayer | undefined,
-  next: GeoLibreLayer
+  next: GeoLibreLayer,
 ): boolean {
-  if (prev && zarrRenderSignature(prev) === zarrRenderSignature(next))
-    return false;
+  if (prev && zarrRenderSignature(prev) === zarrRenderSignature(next)) return false;
   const selectors = zarrGlobeSelectors(storeSelector(next));
   if (prev) {
     for (const name of Object.keys(storeSelector(prev)).map(selectorKey)) {
-      if (!(name in selectors))
-        selectors[name] = { selected: 0, type: "index" };
+      if (!(name in selectors)) selectors[name] = { selected: 0, type: "index" };
     }
   }
   let changed = provider.updateSelectors(selectors);
   changed = provider.updateStyle({ scale: zarrGlobeScale(next) }) || changed;
-  if (
-    !prev ||
-    JSON.stringify(prev.source.colormap) !==
-      JSON.stringify(next.source.colormap)
-  ) {
+  if (!prev || JSON.stringify(prev.source.colormap) !== JSON.stringify(next.source.colormap)) {
     changed = applyColors(provider, zarrGlobeColors(Cesium, next)) || changed;
   }
   return changed;
@@ -465,12 +409,11 @@ export function applyZarrRender(
 export async function createZarrImageryProvider(
   Cesium: CesiumNs,
   zarrCesium: ZarrCesiumModule,
-  layer: GeoLibreLayer
+  layer: GeoLibreLayer,
 ): Promise<ImageryProvider> {
   const source = layer.source;
   const url = typeof source.url === "string" ? source.url.trim() : "";
-  const variable =
-    typeof source.variable === "string" ? source.variable.trim() : "";
+  const variable = typeof source.variable === "string" ? source.variable.trim() : "";
   if (!variable) throw new Error("A Zarr variable is required");
   const projection = await resolveZarrGlobeProjection(layer);
   const headers = zarrRequestHeaders(layer);

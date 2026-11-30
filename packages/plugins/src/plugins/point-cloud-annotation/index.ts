@@ -10,11 +10,7 @@ import type { CesiumPointCloudBridge, CesiumSceneHandle } from "@geolibre/map";
 import { COORDINATE_SYSTEM } from "@deck.gl/core";
 import { PointCloudLayer } from "@deck.gl/layers";
 import type { LidarControl } from "maplibre-gl-components";
-import type {
-  ColorScheme,
-  LidarControlEventHandler,
-  PointCloudData,
-} from "maplibre-gl-lidar";
+import type { ColorScheme, LidarControlEventHandler, PointCloudData } from "maplibre-gl-lidar";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../../types";
 import { getControlMap } from "../style-map";
 import { getLidarControl, openLidarLayerPanel } from "../components/lidar";
@@ -40,12 +36,7 @@ import {
   setCustomClasses,
   toHexColor,
 } from "./classes";
-import {
-  CuboidSection,
-  encodeCuboids,
-  loadCuboids,
-  type CuboidObject,
-} from "./cuboid-panel";
+import { CuboidSection, encodeCuboids, loadCuboids, type CuboidObject } from "./cuboid-panel";
 import {
   VectorSection,
   encodeVectors,
@@ -55,11 +46,7 @@ import {
   type Vertex,
 } from "./vectors-panel";
 import { LabelHistory } from "./history";
-import {
-  PointLabelStore,
-  type LabelledCloud,
-  type RangedCloud,
-} from "./label-store";
+import { PointLabelStore, type LabelledCloud, type RangedCloud } from "./label-store";
 import {
   buildSegmentsLabel,
   safeFileStem,
@@ -118,7 +105,7 @@ export type PointCloudAnnotationFileSaver = (
     extension: string;
     mimeType: string;
     description: string;
-  }
+  },
 ) => Promise<string | null>;
 
 let fileSaver: PointCloudAnnotationFileSaver | null = null;
@@ -146,9 +133,7 @@ let labelWriter: PointCloudLabelWriter | null = null;
  *
  * @param writer - The writer, or null to hide the option.
  */
-export function setPointCloudLabelWriter(
-  writer: PointCloudLabelWriter | null
-): void {
+export function setPointCloudLabelWriter(writer: PointCloudLabelWriter | null): void {
   labelWriter = writer;
 }
 
@@ -158,9 +143,7 @@ export function setPointCloudLabelWriter(
  *
  * @param runner - The runner, or null to hide pre-labelling.
  */
-export function setPointCloudPrelabelRunner(
-  runner: PrelabelRunner | null
-): void {
+export function setPointCloudPrelabelRunner(runner: PrelabelRunner | null): void {
   prelabelRunner = runner;
 }
 
@@ -170,19 +153,12 @@ export function setPointCloudPrelabelRunner(
  * @param saver - The saver, or null to fall back to a browser download.
  */
 export function setPointCloudAnnotationFileSaver(
-  saver: PointCloudAnnotationFileSaver | null
+  saver: PointCloudAnnotationFileSaver | null,
 ): void {
   fileSaver = saver;
 }
 
-type Tool =
-  | "pan"
-  | "box"
-  | "lasso"
-  | "polygon"
-  | "brush"
-  | "autobox"
-  | "vector";
+type Tool = "pan" | "box" | "lasso" | "polygon" | "brush" | "autobox" | "vector";
 
 let lazEncoder: Promise<LazEncoder> | null = null;
 
@@ -237,11 +213,7 @@ function pinnedClouds(control: LidarControl | null): Set<string> {
 function canLoadFullDetail(control: LidarControl, id: string): boolean {
   const info = control.getPointClouds().find((cloud) => cloud.id === id);
   const ranges = getCloudData(control, id)?.nodeRanges ?? [];
-  return Boolean(
-    info &&
-      /\.copc\./i.test(info.source) &&
-      ranges.some((r) => r.key !== "file")
-  );
+  return Boolean(info && /\.copc\./i.test(info.source) && ranges.some((r) => r.key !== "file"));
 }
 
 interface Session {
@@ -273,13 +245,9 @@ function tr(
   app: GeoLibreAppAPI,
   key: string,
   fallback: string,
-  params?: Record<string, string | number>
+  params?: Record<string, string | number>,
 ): string {
-  return createPluginTranslator(app, POINT_CLOUD_ANNOTATION_PLUGIN_ID)(
-    key,
-    fallback,
-    params
-  );
+  return createPluginTranslator(app, POINT_CLOUD_ANNOTATION_PLUGIN_ID)(key, fallback, params);
 }
 
 function className(app: GeoLibreAppAPI, code: number): string {
@@ -298,11 +266,8 @@ function className(app: GeoLibreAppAPI, code: number): string {
 function applyClassStyles(control: LidarControl | null): void {
   control?.setClassificationStyles(
     Object.fromEntries(
-      getCustomClasses().map((entry) => [
-        entry.code,
-        { name: entry.name, color: entry.color },
-      ])
-    )
+      getCustomClasses().map((entry) => [entry.code, { name: entry.name, color: entry.color }]),
+    ),
   );
 }
 
@@ -311,7 +276,7 @@ const numberFormat = new Intl.NumberFormat();
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   text?: string,
-  style?: string
+  style?: string,
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -351,22 +316,14 @@ function numberInput(placeholder: string): HTMLInputElement {
 }
 
 function section(title: string): { root: HTMLElement; heading: HTMLElement } {
-  const root = el(
-    "div",
-    undefined,
-    "display:flex;flex-direction:column;gap:6px;"
-  );
+  const root = el("div", undefined, "display:flex;flex-direction:column;gap:6px;");
   const heading = el("div", title, "font-weight:600;");
   root.append(heading);
   return { root, heading };
 }
 
 function row(...children: HTMLElement[]): HTMLElement {
-  const node = el(
-    "div",
-    undefined,
-    "display:flex;gap:6px;align-items:center;flex-wrap:wrap;"
-  );
+  const node = el("div", undefined, "display:flex;gap:6px;align-items:center;flex-wrap:wrap;");
   node.append(...children);
   return node;
 }
@@ -376,27 +333,18 @@ function swatch(color: [number, number, number]): HTMLElement {
     "span",
     undefined,
     `display:inline-block;width:12px;height:12px;border-radius:2px;flex:none;border:1px solid hsl(var(--border));background:rgb(${color.join(
-      ","
-    )});`
+      ",",
+    )});`,
   );
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  return (
-    target.isContentEditable ||
-    ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)
-  );
+  return target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName);
 }
 
-function downloadBytes(
-  bytes: Uint8Array,
-  name: string,
-  mimeType: string
-): void {
-  const url = URL.createObjectURL(
-    new Blob([bytes as BlobPart], { type: mimeType })
-  );
+function downloadBytes(bytes: Uint8Array, name: string, mimeType: string): void {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType }));
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = name;
@@ -408,8 +356,7 @@ function downloadBytes(
 function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   const map = getControlMap(app);
   const cesiumGlobe = (): CesiumSceneHandle | null => getCesiumGlobe(app);
-  const cesiumBridge = (): CesiumPointCloudBridge | null =>
-    getCesiumPointCloudBridge(app);
+  const cesiumBridge = (): CesiumPointCloudBridge | null => getCesiumPointCloudBridge(app);
   const isCesium = (): boolean => Boolean(cesiumGlobe());
   let boundCesiumBridge: CesiumPointCloudBridge | null = null;
   let unsubscribeCesiumBridge: (() => void) | null = null;
@@ -448,11 +395,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   container.style.cssText =
     "display:flex;flex-direction:column;gap:12px;padding:10px;box-sizing:border-box;height:100%;overflow:auto;font-size:12px;color:hsl(var(--foreground));";
 
-  const hint = el(
-    "div",
-    undefined,
-    "line-height:1.4;color:hsl(var(--muted-foreground));"
-  );
+  const hint = el("div", undefined, "line-height:1.4;color:hsl(var(--muted-foreground));");
   hint.dataset.testid = "pc-annotation-hint";
   const status = el("div", "", "line-height:1.4;min-height:1.4em;");
   status.setAttribute("role", "status");
@@ -475,7 +418,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   setup.root.append(
     cloudSelect,
     row(startButton, openLidarButton),
-    row(fullDetailButton, releaseDetailButton)
+    row(fullDetailButton, releaseDetailButton),
   );
 
   // Tools.
@@ -495,34 +438,19 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   brushSize.step = "1";
   brushSize.value = String(brushRadius * 2);
   brushSize.style.width = "5em";
-  const brushSizeLabel = el(
-    "label",
-    "",
-    "display:flex;gap:6px;align-items:center;"
-  );
+  const brushSizeLabel = el("label", "", "display:flex;gap:6px;align-items:center;");
   const brushSizeText = el("span");
   brushSizeLabel.append(brushSizeText, brushSize);
   panButton.dataset.tool = "pan";
   boxButton.dataset.tool = "box";
   lassoButton.dataset.tool = "lasso";
   const modeSelect = select();
-  const toolHint = el(
-    "div",
-    "",
-    "line-height:1.4;color:hsl(var(--muted-foreground));"
-  );
+  const toolHint = el("div", "", "line-height:1.4;color:hsl(var(--muted-foreground));");
   tools.root.append(
-    row(
-      panButton,
-      boxButton,
-      lassoButton,
-      polygonButton,
-      brushButton,
-      autoBoxButton
-    ),
+    row(panButton, boxButton, lassoButton, polygonButton, brushButton, autoBoxButton),
     brushSizeLabel,
     modeSelect,
-    toolHint
+    toolHint,
   );
 
   // Filters.
@@ -530,11 +458,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   const minZ = numberInput("");
   const maxZ = numberInput("");
   const onlyClassSelect = select();
-  const zRow = el(
-    "div",
-    undefined,
-    "display:grid;grid-template-columns:1fr 1fr;gap:6px;"
-  );
+  const zRow = el("div", undefined, "display:grid;grid-template-columns:1fr 1fr;gap:6px;");
   zRow.append(minZ, maxZ);
   filters.root.append(zRow, onlyClassSelect);
 
@@ -547,16 +471,8 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   liftSelectButton.dataset.testid = "pc-annotation-lift-select";
   const liftInstancesButton = button("");
   liftInstancesButton.dataset.testid = "pc-annotation-lift-instances";
-  const liftNote = el(
-    "div",
-    "",
-    "line-height:1.4;color:hsl(var(--muted-foreground));"
-  );
-  lift.root.append(
-    liftLayerSelect,
-    row(liftSelectButton, liftInstancesButton),
-    liftNote
-  );
+  const liftNote = el("div", "", "line-height:1.4;color:hsl(var(--muted-foreground));");
+  lift.root.append(liftLayerSelect, row(liftSelectButton, liftInstancesButton), liftNote);
 
   // Assign.
   const assign = section("");
@@ -575,18 +491,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   undoButton.dataset.testid = "pc-annotation-undo";
   redoButton.dataset.testid = "pc-annotation-redo";
   // User-defined classes (codes 19-255) with their own name and colour.
-  const customDetails = el(
-    "details",
-    undefined,
-    "display:flex;flex-direction:column;gap:6px;"
-  );
+  const customDetails = el("details", undefined, "display:flex;flex-direction:column;gap:6px;");
   customDetails.dataset.testid = "pc-annotation-custom-classes";
   const customSummary = el("summary", "", "cursor:pointer;");
-  const customList = el(
-    "div",
-    undefined,
-    "display:flex;flex-direction:column;gap:4px;"
-  );
+  const customList = el("div", undefined, "display:flex;flex-direction:column;gap:4px;");
   const customCode = numberInput("");
   customCode.min = String(CUSTOM_CLASS_MIN);
   customCode.max = String(CUSTOM_CLASS_MAX);
@@ -603,36 +511,27 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   customColor.type = "color";
   customColor.value = "#e11d48";
   customColor.dataset.testid = "pc-annotation-custom-color";
-  customColor.style.cssText =
-    "width:2.5em;height:2em;padding:0;border:0;background:transparent;";
+  customColor.style.cssText = "width:2.5em;height:2em;padding:0;border:0;background:transparent;";
   const customAdd = button("");
   customAdd.dataset.testid = "pc-annotation-custom-add";
   customDetails.append(
     customSummary,
     customList,
-    row(customCode, customName, customColor, customAdd)
+    row(customCode, customName, customColor, customAdd),
   );
   assign.root.append(
     selectedCount,
     targetSelect,
     row(applyButton, newObjectButton, clearButton),
     row(undoButton, redoButton),
-    customDetails
+    customDetails,
   );
 
   // Objects (instances): points grouped under one id, like one car or tree.
   const objects = section("");
-  const objectsList = el(
-    "div",
-    undefined,
-    "display:flex;flex-direction:column;gap:2px;"
-  );
+  const objectsList = el("div", undefined, "display:flex;flex-direction:column;gap:2px;");
   objectsList.dataset.testid = "pc-annotation-objects";
-  const objectsEmpty = el(
-    "div",
-    "",
-    "line-height:1.4;color:hsl(var(--muted-foreground));"
-  );
+  const objectsEmpty = el("div", "", "line-height:1.4;color:hsl(var(--muted-foreground));");
   objects.root.append(objectsList, objectsEmpty);
 
   // Pre-label with a Whitebox classifier.
@@ -642,14 +541,9 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   const prelabelOnlyUnclassified = el("input");
   prelabelOnlyUnclassified.type = "checkbox";
   prelabelOnlyUnclassified.checked = true;
-  prelabelOnlyUnclassified.dataset.testid =
-    "pc-annotation-prelabel-only-unclassified";
+  prelabelOnlyUnclassified.dataset.testid = "pc-annotation-prelabel-only-unclassified";
   const prelabelOnlyText = el("span");
-  const prelabelOnlyLabel = el(
-    "label",
-    undefined,
-    "display:flex;gap:6px;align-items:center;"
-  );
+  const prelabelOnlyLabel = el("label", undefined, "display:flex;gap:6px;align-items:center;");
   prelabelOnlyLabel.append(prelabelOnlyUnclassified, prelabelOnlyText);
   const prelabelButton = button("");
   prelabelButton.dataset.testid = "pc-annotation-prelabel-run";
@@ -657,11 +551,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
 
   // Class summary.
   const summary = section("");
-  const summaryList = el(
-    "div",
-    undefined,
-    "display:flex;flex-direction:column;gap:2px;"
-  );
+  const summaryList = el("div", undefined, "display:flex;flex-direction:column;gap:2px;");
   summaryList.dataset.testid = "pc-annotation-classes";
   summary.root.append(summaryList);
 
@@ -675,26 +565,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   const exportSegmentsButton = button("");
   exportLasButton.dataset.testid = "pc-annotation-export-las";
   exportSegmentsButton.dataset.testid = "pc-annotation-export-segments";
-  const exportNote = el(
-    "div",
-    "",
-    "line-height:1.4;color:hsl(var(--muted-foreground));"
-  );
+  const exportNote = el("div", "", "line-height:1.4;color:hsl(var(--muted-foreground));");
   // Full file: the GeoLibre server rewrites a local copy of the cloud with every
   // saved label applied, beyond the points a session has loaded.
-  const fullFile = el(
-    "details",
-    undefined,
-    "display:flex;flex-direction:column;gap:6px;"
-  );
+  const fullFile = el("details", undefined, "display:flex;flex-direction:column;gap:6px;");
   fullFile.dataset.testid = "pc-annotation-full-file";
   fullFile.hidden = true;
   const fullFileSummary = el("summary", "", "cursor:pointer;");
-  const fullFileNote = el(
-    "div",
-    "",
-    "line-height:1.4;color:hsl(var(--muted-foreground));"
-  );
+  const fullFileNote = el("div", "", "line-height:1.4;color:hsl(var(--muted-foreground));");
   const pathInput = (testid: string) => {
     const input = el("input");
     input.type = "text";
@@ -707,22 +585,11 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   const fullFileOutput = pathInput("pc-annotation-full-file-output");
   const fullFileWrite = button("");
   fullFileWrite.dataset.testid = "pc-annotation-full-file-write";
-  fullFile.append(
-    fullFileSummary,
-    fullFileNote,
-    fullFileInput,
-    fullFileOutput,
-    fullFileWrite
-  );
+  fullFile.append(fullFileSummary, fullFileNote, fullFileInput, fullFileOutput, fullFileWrite);
   exportSection.root.append(
-    row(
-      exportLasButton,
-      exportLazButton,
-      exportNpyButton,
-      exportSegmentsButton
-    ),
+    row(exportLasButton, exportLazButton, exportNpyButton, exportSegmentsButton),
     exportNote,
-    fullFile
+    fullFile,
   );
 
   const cuboids = new CuboidSection(
@@ -741,8 +608,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
             }
           : null,
       data: () => activeData(),
-      classifications: () =>
-        session ? liveClassifications(session.cloudId) : undefined,
+      classifications: () => (session ? liveClassifications(session.cloudId) : undefined),
       selection: () => session?.selection ?? new Uint32Array(0),
       setSelection: (indices) => {
         if (!session) return;
@@ -754,7 +620,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       className: (code) => className(app, code),
       protectedClasses: () =>
         new Set([
-          ...(isCesium() ? [] : control()?.getHiddenClassifications() ?? []),
+          ...(isCesium() ? [] : (control()?.getHiddenClassifications() ?? [])),
           ...lockedClasses,
         ]),
       assignClass: (indices, code) => assignPoints(indices, code),
@@ -766,35 +632,21 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
             description: "JSON",
             extensions: [name.split(".").pop() ?? "json"],
           });
-        else
-          downloadBytes(
-            new TextEncoder().encode(text),
-            name,
-            "application/json"
-          );
+        else downloadBytes(new TextEncoder().encode(text), name, "application/json");
       },
       ...(isCesium()
         ? {
             createProjector: (origin: readonly [number, number, number]) => {
               const globe = cesiumGlobe();
-              return globe
-                ? createCesiumOffsetProjector(globe, origin, 0)
-                : null;
+              return globe ? createCesiumOffsetProjector(globe, origin, 0) : null;
             },
-            zOffset: () =>
-              session
-                ? cesiumBridge()?.getRenderZOffset(session.cloudId) ?? 0
-                : 0,
+            zOffset: () => (session ? (cesiumBridge()?.getRenderZOffset(session.cloudId) ?? 0) : 0),
             renderCuboids: (
               objects: readonly CuboidObject[],
               selectedId: number | null,
-              zOffset: number
+              zOffset: number,
             ) => {
-              ensureCesiumOverlays()?.cuboids.update(
-                objects,
-                selectedId,
-                zOffset
-              );
+              ensureCesiumOverlays()?.cuboids.update(objects, selectedId, zOffset);
             },
             clearCuboids: () => {
               cesiumCuboids?.clear();
@@ -802,7 +654,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           }
         : {}),
     },
-    button
+    button,
   );
   const vectors = new VectorSection(
     {
@@ -820,13 +672,12 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
             }
           : null,
       data: () => activeData(),
-      classifications: () =>
-        session ? liveClassifications(session.cloudId) : undefined,
+      classifications: () => (session ? liveClassifications(session.cloudId) : undefined),
       targetClass: () => targetClass,
       className: (code) => className(app, code),
       protectedClasses: () =>
         new Set([
-          ...(isCesium() ? [] : control()?.getHiddenClassifications() ?? []),
+          ...(isCesium() ? [] : (control()?.getHiddenClassifications() ?? [])),
           ...lockedClasses,
         ]),
       activateTool: () => setTool("vector"),
@@ -840,34 +691,21 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
             description: name.endsWith(".geojson") ? "GeoJSON" : "JSON",
             extensions: [name.split(".").pop() ?? "json"],
           });
-        else
-          downloadBytes(
-            new TextEncoder().encode(text),
-            name,
-            "application/json"
-          );
+        else downloadBytes(new TextEncoder().encode(text), name, "application/json");
       },
       ...(isCesium()
         ? {
             createProjector: (origin: readonly [number, number, number]) => {
               const globe = cesiumGlobe();
-              return globe
-                ? createCesiumOffsetProjector(globe, origin, 0)
-                : null;
+              return globe ? createCesiumOffsetProjector(globe, origin, 0) : null;
             },
-            zOffset: () =>
-              session
-                ? cesiumBridge()?.getRenderZOffset(session.cloudId) ?? 0
-                : 0,
+            zOffset: () => (session ? (cesiumBridge()?.getRenderZOffset(session.cloudId) ?? 0) : 0),
             elevationRange: () =>
-              session
-                ? cesiumBridge()?.getRenderElevationRange(session.cloudId) ??
-                  null
-                : null,
+              session ? (cesiumBridge()?.getRenderElevationRange(session.cloudId) ?? null) : null,
             renderVectors: (
               objects: readonly VectorObject[],
               draft: { kind: VectorKind; points: Vertex[] } | null,
-              zOffset: number
+              zOffset: number,
             ) => {
               ensureCesiumOverlays()?.vectors.update(objects, draft, zOffset);
             },
@@ -877,7 +715,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           }
         : {}),
     },
-    button
+    button,
   );
   const sessionSections = [
     tools.root,
@@ -897,8 +735,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     status.textContent = text;
   };
 
-  const control = (): LidarControl | null =>
-    isCesium() ? null : getLidarControl();
+  const control = (): LidarControl | null => (isCesium() ? null : getLidarControl());
 
   const activeData = (): PointCloudData | null => {
     if (!session) return null;
@@ -912,8 +749,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
 
   const liveClassifications = (cloudId: string): Uint8Array | undefined => {
     const data = isCesium()
-      ? ((cesiumBridge()?.getCloudData(cloudId) ??
-          null) as unknown as PointCloudData | null)
+      ? ((cesiumBridge()?.getCloudData(cloudId) ?? null) as unknown as PointCloudData | null)
       : (() => {
           const ctl = control();
           return ctl ? getCloudData(ctl, cloudId) : null;
@@ -974,31 +810,18 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         return;
       }
       const zOffset = cesiumBridge()?.getRenderZOffset(session.cloudId) ?? 0;
-      ensureCesiumOverlays()?.highlight.update(
-        data,
-        session.selection,
-        zOffset
-      );
+      ensureCesiumOverlays()?.highlight.update(data, session.selection, zOffset);
       return;
     }
     const ctl = control();
     const overlay = ctl?.getDeckOverlay();
-    if (
-      !ctl ||
-      !data ||
-      !overlay ||
-      !session ||
-      session.selection.length === 0
-    ) {
+    if (!ctl || !data || !overlay || !session || session.selection.length === 0) {
       removeHighlight();
       return;
     }
     // Only indices the live buffers still cover (defensive: selections are
     // computed against the live data just before this runs).
-    const loaded = Math.min(
-      data.pointCount,
-      Math.floor(data.positions.length / 3)
-    );
+    const loaded = Math.min(data.pointCount, Math.floor(data.positions.length / 3));
     const indices = session.selection.filter((index) => index < loaded);
     const zOffset = getRenderZOffset(ctl);
     const positions = new Float32Array(indices.length * 3);
@@ -1029,7 +852,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         parameters: { depthTest: false } as Record<string, unknown>,
         updateTriggers: { getPosition: [indices] },
       }),
-      { overlay: true }
+      { overlay: true },
     );
   };
 
@@ -1038,52 +861,37 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     target: HTMLSelectElement,
     codes: number[],
     selected: number | null,
-    anyLabel?: string
+    anyLabel?: string,
   ) => {
     target.replaceChildren();
     if (anyLabel !== undefined) target.append(new Option(anyLabel, ""));
     for (const code of codes)
-      target.append(
-        new Option(`${code} · ${className(app, code)}`, String(code))
-      );
+      target.append(new Option(`${code} · ${className(app, code)}`, String(code)));
     target.value = selected === null ? "" : String(selected);
   };
 
   // Lowest free code for a new custom class (user range first).
   const nextCustomCode = (): number | null => {
     const used = new Set(getCustomClasses().map((entry) => entry.code));
-    for (let code = 64; code <= CUSTOM_CLASS_MAX; code++)
-      if (!used.has(code)) return code;
-    for (let code = CUSTOM_CLASS_MIN; code < 64; code++)
-      if (!used.has(code)) return code;
+    for (let code = 64; code <= CUSTOM_CLASS_MAX; code++) if (!used.has(code)) return code;
+    for (let code = CUSTOM_CLASS_MIN; code < 64; code++) if (!used.has(code)) return code;
     return null;
   };
 
   const renderCustomClasses = () => {
     const classes = getCustomClasses();
-    customSummary.textContent = tr(
-      app,
-      "customClasses",
-      "Custom classes ({{count}})",
-      {
-        count: classes.length,
-      }
-    );
+    customSummary.textContent = tr(app, "customClasses", "Custom classes ({{count}})", {
+      count: classes.length,
+    });
     customList.replaceChildren();
     for (const entry of classes) {
-      const item = el(
-        "div",
-        undefined,
-        "display:flex;gap:6px;align-items:center;"
-      );
+      const item = el("div", undefined, "display:flex;gap:6px;align-items:center;");
       item.dataset.customCode = String(entry.code);
       const label = el("span", `${entry.code} · ${entry.name}`, "flex:1;");
       const remove = button(tr(app, "customRemove", "Remove"));
       remove.style.padding = "1px 6px";
       remove.addEventListener("click", () => {
-        setCustomClasses(
-          getCustomClasses().filter((item) => item.code !== entry.code)
-        );
+        setCustomClasses(getCustomClasses().filter((item) => item.code !== entry.code));
         if (targetClass === entry.code) targetClass = 1;
         onCustomClassesChanged();
       });
@@ -1120,21 +928,12 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const code = Number(customCode.value);
     const name = customName.value.trim();
     const color = parseHexColor(customColor.value);
-    if (
-      !Number.isInteger(code) ||
-      code < CUSTOM_CLASS_MIN ||
-      code > CUSTOM_CLASS_MAX
-    ) {
+    if (!Number.isInteger(code) || code < CUSTOM_CLASS_MIN || code > CUSTOM_CLASS_MAX) {
       setStatus(
-        tr(
-          app,
-          "customCodeInvalid",
-          "A custom class code must be {{min}}-{{max}}.",
-          {
-            min: CUSTOM_CLASS_MIN,
-            max: CUSTOM_CLASS_MAX,
-          }
-        )
+        tr(app, "customCodeInvalid", "A custom class code must be {{min}}-{{max}}.", {
+          min: CUSTOM_CLASS_MIN,
+          max: CUSTOM_CLASS_MAX,
+        }),
       );
       return;
     }
@@ -1151,39 +950,27 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     customCode.value = "";
     onCustomClassesChanged();
     targetSelect.value = String(code);
-    setStatus(
-      tr(app, "customAdded", "Added class {{code}} · {{name}}.", { code, name })
-    );
+    setStatus(tr(app, "customAdded", "Added class {{code}} · {{name}}.", { code, name }));
   };
 
   const renderSummary = () => {
     summaryList.replaceChildren();
     const data = activeData();
-    const classifications = session
-      ? liveClassifications(session.cloudId)
-      : undefined;
+    const classifications = session ? liveClassifications(session.cloudId) : undefined;
     if (!data || !classifications) return;
     const counts = countClasses(classifications, data.pointCount);
     for (const [code, count] of counts) {
-      const entry = el(
-        "div",
-        undefined,
-        "display:flex;gap:4px;align-items:center;"
-      );
+      const entry = el("div", undefined, "display:flex;gap:4px;align-items:center;");
       entry.dataset.code = String(code);
       const pick = el(
         "button",
         undefined,
-        "display:flex;flex:1;gap:6px;align-items:center;padding:2px 4px;border:0;background:transparent;color:inherit;cursor:pointer;text-align:start;min-width:0;"
+        "display:flex;flex:1;gap:6px;align-items:center;padding:2px 4px;border:0;background:transparent;color:inherit;cursor:pointer;text-align:start;min-width:0;",
       );
       pick.type = "button";
       pick.title = tr(app, "useAsTarget", "Use as the class to assign");
       const label = el("span", `${code} · ${className(app, code)}`, "flex:1;");
-      const value = el(
-        "span",
-        numberFormat.format(count),
-        "font-variant-numeric:tabular-nums;"
-      );
+      const value = el("span", numberFormat.format(count), "font-variant-numeric:tabular-nums;");
       pick.append(swatch(classDefinition(code).color), label, value);
       pick.addEventListener("click", () => {
         targetClass = code;
@@ -1193,7 +980,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       const lock = el(
         "button",
         locked ? tr(app, "locked", "Locked") : tr(app, "lock", "Lock"),
-        locked ? ACTIVE_TOOL_STYLE : BUTTON_STYLE
+        locked ? ACTIVE_TOOL_STYLE : BUTTON_STYLE,
       );
       lock.type = "button";
       lock.style.padding = "1px 6px";
@@ -1202,7 +989,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       lock.title = tr(
         app,
         "lockHint",
-        "Locked classes are never selected, so their points keep their class."
+        "Locked classes are never selected, so their points keep their class.",
       );
       lock.addEventListener("click", () => {
         if (lockedClasses.has(code)) lockedClasses.delete(code);
@@ -1216,12 +1003,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     // Relabelling every point of the filtered class removes it from the list;
     // drop the filter too, or later selections would silently match nothing.
     if (onlyClass !== null && !counts.has(onlyClass)) onlyClass = null;
-    fillClassOptions(
-      onlyClassSelect,
-      presentCodes,
-      onlyClass,
-      tr(app, "anyClass", "Any class")
-    );
+    fillClassOptions(onlyClassSelect, presentCodes, onlyClass, tr(app, "anyClass", "Any class"));
   };
 
   // The Z range, class filter and protected classes every selection applies:
@@ -1230,18 +1012,17 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     // Blank or unparseable means "no bound" rather than a NaN that would
     // silently disable the filter.
     const readZ = (input: HTMLInputElement) => {
-      const value =
-        input.value.trim() === "" ? Number.NaN : Number(input.value);
+      const value = input.value.trim() === "" ? Number.NaN : Number(input.value);
       return Number.isFinite(value) ? value : null;
     };
     const range = isCesium()
       ? session
-        ? cesiumBridge()?.getRenderElevationRange(session.cloudId) ?? null
+        ? (cesiumBridge()?.getRenderElevationRange(session.cloudId) ?? null)
         : null
       : ctl
-      ? getRenderElevationRange(ctl)
-      : null;
-    const hidden = isCesium() ? [] : ctl?.getHiddenClassifications() ?? [];
+        ? getRenderElevationRange(ctl)
+        : null;
+    const hidden = isCesium() ? [] : (ctl?.getHiddenClassifications() ?? []);
     return {
       minZ: Math.max(readZ(minZ) ?? -Infinity, range?.[0] ?? -Infinity),
       maxZ: Math.min(readZ(maxZ) ?? Infinity, range?.[1] ?? Infinity),
@@ -1253,13 +1034,8 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   // Vector layers with polygon features, for lifting onto points. Memoized
   // per GeoJSON object: the store's layers change on every opacity or
   // visibility edit, but a layer's geometry rarely does.
-  const polygonCache = new WeakMap<
-    GeoJSON.FeatureCollection,
-    LngLatPolygon[]
-  >();
-  const polygonsOf = (
-    collection: GeoJSON.FeatureCollection | undefined
-  ): LngLatPolygon[] => {
+  const polygonCache = new WeakMap<GeoJSON.FeatureCollection, LngLatPolygon[]>();
+  const polygonsOf = (collection: GeoJSON.FeatureCollection | undefined): LngLatPolygon[] => {
     if (!collection) return [];
     let polygons = polygonCache.get(collection);
     if (!polygons) {
@@ -1269,27 +1045,20 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     return polygons;
   };
   const polygonLayers = () =>
-    useAppStore
-      .getState()
-      .layers.filter((layer) => polygonsOf(layer.geojson).length > 0);
+    useAppStore.getState().layers.filter((layer) => polygonsOf(layer.geojson).length > 0);
 
   let liftLayerKey: string | null = null;
   const renderLiftLayers = () => {
     // Rebuild only when the polygon layers or their names change.
-    const key = JSON.stringify(
-      polygonLayers().map((layer) => [layer.id, layer.name])
-    );
+    const key = JSON.stringify(polygonLayers().map((layer) => [layer.id, layer.name]));
     if (key === liftLayerKey) return;
     liftLayerKey = key;
     const previous = liftLayerSelect.value;
     liftLayerSelect.replaceChildren();
     const layers = polygonLayers();
-    for (const layer of layers)
-      liftLayerSelect.append(new Option(layer.name, layer.id));
+    for (const layer of layers) liftLayerSelect.append(new Option(layer.name, layer.id));
     if (layers.length === 0) {
-      liftLayerSelect.append(
-        new Option(tr(app, "liftNoLayers", "No polygon layers"), "")
-      );
+      liftLayerSelect.append(new Option(tr(app, "liftNoLayers", "No polygon layers"), ""));
     } else if (layers.some((layer) => layer.id === previous)) {
       liftLayerSelect.value = previous;
     }
@@ -1306,9 +1075,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   } | null => {
     const ctl = control();
     const data = activeData();
-    const layer = polygonLayers().find(
-      (entry) => entry.id === liftLayerSelect.value
-    );
+    const layer = polygonLayers().find((entry) => entry.id === liftLayerSelect.value);
     if ((!isCesium() && !ctl) || !data || !session || !layer) return null;
     const polygons = selectPointsInPolygons(
       {
@@ -1318,16 +1085,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       },
       data.coordinateOrigin,
       polygonsOf(layer.geojson),
-      selectionFilters(ctl)
+      selectionFilters(ctl),
     );
     return { polygons, layerName: layer.name };
   };
 
   // Each point belongs to at most one polygon, so the union is a concatenation.
   const concatIndices = (groups: readonly Uint32Array[]): Uint32Array => {
-    const out = new Uint32Array(
-      groups.reduce((sum, group) => sum + group.length, 0)
-    );
+    const out = new Uint32Array(groups.reduce((sum, group) => sum + group.length, 0));
     let at = 0;
     for (const group of groups) {
       out.set(group, at);
@@ -1350,12 +1115,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         "Selected {{count}} points inside {{polygons}} polygons of {{layer}}.",
         {
           count: numberFormat.format(picked.length),
-          polygons: numberFormat.format(
-            lifted.polygons.filter((p) => p.length > 0).length
-          ),
+          polygons: numberFormat.format(lifted.polygons.filter((p) => p.length > 0).length),
           layer: lifted.layerName,
-        }
-      )
+        },
+      ),
     );
   };
 
@@ -1371,7 +1134,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       ids,
       lifted.polygons,
       targetClass,
-      firstId
+      firstId,
     );
     recordLabels(concatIndices(lifted.polygons), true);
     refreshAfterEdit(session.cloudId);
@@ -1385,8 +1148,8 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           name: className(app, targetClass),
           layer: lifted.layerName,
           count: numberFormat.format(result.points),
-        }
-      )
+        },
+      ),
     );
   };
 
@@ -1394,15 +1157,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     objectsList.replaceChildren();
     const data = activeData();
     const ids = session ? sessionInstances(session.cloudId) : undefined;
-    const classifications = session
-      ? liveClassifications(session.cloudId)
-      : undefined;
+    const classifications = session ? liveClassifications(session.cloudId) : undefined;
     const count = data?.pointCount ?? 0;
     // Point count and the most common class of each object.
-    const stats = new Map<
-      number,
-      { points: number; classes: Map<number, number> }
-    >();
+    const stats = new Map<number, { points: number; classes: Map<number, number> }>();
     if (ids && classifications) {
       for (let i = 0; i < Math.min(count, ids.length); i++) {
         const id = ids[i];
@@ -1413,10 +1171,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           stats.set(id, entry);
         }
         entry.points++;
-        entry.classes.set(
-          classifications[i],
-          (entry.classes.get(classifications[i]) ?? 0) + 1
-        );
+        entry.classes.set(classifications[i], (entry.classes.get(classifications[i]) ?? 0) + 1);
       }
     }
     objects.heading.textContent = tr(app, "objects", "Instances ({{count}})", {
@@ -1427,16 +1182,12 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         ? tr(
             app,
             "objectsEmpty",
-            "Select points and press New instance (N) to group them as one instance of an object, such as a car or a tree."
+            "Select points and press New instance (N) to group them as one instance of an object, such as a car or a tree.",
           )
         : "";
     for (const [id, entry] of [...stats].sort((a, b) => a[0] - b[0])) {
       const code = [...entry.classes].sort((a, b) => b[1] - a[1])[0][0];
-      const item = el(
-        "div",
-        undefined,
-        "display:flex;gap:4px;align-items:center;"
-      );
+      const item = el("div", undefined, "display:flex;gap:4px;align-items:center;");
       item.dataset.instance = String(id);
       const label = el(
         "span",
@@ -1445,7 +1196,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           name: className(app, code),
           count: numberFormat.format(entry.points),
         }),
-        "flex:1;min-width:0;"
+        "flex:1;min-width:0;",
       );
       const pick = button(tr(app, "objectSelect", "Select"));
       pick.style.padding = "1px 6px";
@@ -1457,7 +1208,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       remove.title = tr(
         app,
         "objectDissolveHint",
-        "Remove the instance; its points keep their class."
+        "Remove the instance; its points keep their class.",
       );
       remove.addEventListener("click", () => dissolveObject(id));
       item.append(swatch(classDefinition(code).color), label, pick, remove);
@@ -1467,14 +1218,9 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
 
   const renderSelection = () => {
     const count = session?.selection.length ?? 0;
-    selectedCount.textContent = tr(
-      app,
-      "selectedCount",
-      "{{count}} points selected",
-      {
-        count: numberFormat.format(count),
-      }
-    );
+    selectedCount.textContent = tr(app, "selectedCount", "{{count}} points selected", {
+      count: numberFormat.format(count),
+    });
     applyButton.disabled = count === 0;
     newObjectButton.disabled = count === 0;
     clearButton.disabled = count === 0;
@@ -1492,34 +1238,25 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       brushButton,
       autoBoxButton,
     ]) {
-      node.style.cssText =
-        node.dataset.tool === tool ? ACTIVE_TOOL_STYLE : BUTTON_STYLE;
+      node.style.cssText = node.dataset.tool === tool ? ACTIVE_TOOL_STYLE : BUTTON_STYLE;
       node.setAttribute("aria-pressed", String(node.dataset.tool === tool));
     }
     toolHint.textContent =
       tool === "vector"
-        ? tr(
-            app,
-            "vectorToolHint",
-            "Drawing a 3D vector; see 3D vectors below."
-          )
+        ? tr(app, "vectorToolHint", "Drawing a 3D vector; see 3D vectors below.")
         : tool === "pan"
-        ? tr(
-            app,
-            "panHint",
-            "Drag to move the map; right-drag to tilt and rotate."
-          )
-        : tool === "polygon"
-        ? tr(
-            app,
-            "polygonHint",
-            "Click to add vertices; double-click, press Enter or click the first vertex to close. Esc cancels. Hold Shift or Alt on the last click to add or subtract."
-          )
-        : tr(
-            app,
-            "drawHint",
-            "Drag on the map to select points. Hold Shift to add, Alt to subtract. Right-drag still tilts the map."
-          );
+          ? tr(app, "panHint", "Drag to move the map; right-drag to tilt and rotate.")
+          : tool === "polygon"
+            ? tr(
+                app,
+                "polygonHint",
+                "Click to add vertices; double-click, press Enter or click the first vertex to close. Esc cancels. Hold Shift or Alt on the last click to add or subtract.",
+              )
+            : tr(
+                app,
+                "drawHint",
+                "Drag on the map to select points. Hold Shift to add, Alt to subtract. Right-drag still tilts the map.",
+              );
   };
 
   const renderCloudOptions = () => {
@@ -1530,14 +1267,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       cloudSelect.replaceChildren();
       for (const cloud of clouds) {
         cloudSelect.append(
-          new Option(
-            `${cloud.name} (${numberFormat.format(cloud.pointCount)})`,
-            cloud.id
-          )
+          new Option(`${cloud.name} (${numberFormat.format(cloud.pointCount)})`, cloud.id),
         );
       }
-      if (clouds.some((cloud) => cloud.id === previous))
-        cloudSelect.value = previous;
+      if (clouds.some((cloud) => cloud.id === previous)) cloudSelect.value = previous;
       cloudSelect.disabled = clouds.length === 0 || session !== null;
       startButton.disabled = clouds.length === 0 && session === null;
       openLidarButton.hidden = true;
@@ -1546,29 +1279,27 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       fullDetailButton.title = tr(
         app,
         "fullDetailCesiumHint",
-        "Full detail region loading is only available on the 2D MapLibre map."
+        "Full detail region loading is only available on the 2D MapLibre map.",
       );
       releaseDetailButton.hidden = true;
       if (!session) {
         if (clouds.length === 0) {
-          hint.textContent = hasCesiumTilesetPointCloud(
-            useAppStore.getState().layers
-          )
+          hint.textContent = hasCesiumTilesetPointCloud(useAppStore.getState().layers)
             ? tr(
                 app,
                 "cesiumTilesetOnly",
-                "3D Tiles point clouds are read-only on the globe. Load a COPC (.copc.laz), EPT (ept.json), or LAS/LAZ layer to annotate points."
+                "3D Tiles point clouds are read-only on the globe. Load a COPC (.copc.laz), EPT (ept.json), or LAS/LAZ layer to annotate points.",
               )
             : tr(
                 app,
                 "noCloudsCesium",
-                "Load a COPC, EPT, or LAS/LAZ LiDAR point cloud first (Add data → LiDAR layer), then start an annotation session here."
+                "Load a COPC, EPT, or LAS/LAZ LiDAR point cloud first (Add data → LiDAR layer), then start an annotation session here.",
               );
         } else {
           hint.textContent = tr(
             app,
             "hint",
-            "Zoom to the area you want to label, then start a session. Streaming pauses while you annotate so edited points stay loaded."
+            "Zoom to the area you want to label, then start a session. Streaming pauses while you annotate so edited points stay loaded.",
           );
         }
       }
@@ -1580,14 +1311,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     cloudSelect.replaceChildren();
     for (const cloud of clouds) {
       cloudSelect.append(
-        new Option(
-          `${cloud.name} (${numberFormat.format(cloud.pointCount)})`,
-          cloud.id
-        )
+        new Option(`${cloud.name} (${numberFormat.format(cloud.pointCount)})`, cloud.id),
       );
     }
-    if (clouds.some((cloud) => cloud.id === previous))
-      cloudSelect.value = previous;
+    if (clouds.some((cloud) => cloud.id === previous)) cloudSelect.value = previous;
     cloudSelect.disabled = clouds.length === 0 || session !== null;
     startButton.disabled = clouds.length === 0 && session === null;
     openLidarButton.hidden = clouds.length > 0 || session !== null;
@@ -1596,11 +1323,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     // Only a streamed COPC can; stay disabled while a load runs, whatever
     // re-renders meanwhile.
     fullDetailButton.disabled =
-      !ctl ||
-      !map ||
-      !activeCloud ||
-      fullDetailLoading ||
-      !canLoadFullDetail(ctl, activeCloud);
+      !ctl || !map || !activeCloud || fullDetailLoading || !canLoadFullDetail(ctl, activeCloud);
     const pinned = pinnedClouds(ctl);
     for (const id of [...pinned]) {
       if (!clouds.some((cloud) => cloud.id === id)) pinned.delete(id);
@@ -1614,12 +1337,12 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           ? tr(
               app,
               "noClouds",
-              "Load a LiDAR point cloud first (Add data → LiDAR layer), then start an annotation session here."
+              "Load a LiDAR point cloud first (Add data → LiDAR layer), then start an annotation session here.",
             )
           : tr(
               app,
               "hint",
-              "Zoom to the area you want to label, then start a session. Streaming pauses while you annotate so edited points stay loaded."
+              "Zoom to the area you want to label, then start a session. Streaming pauses while you annotate so edited points stay loaded.",
             );
     }
   };
@@ -1627,22 +1350,15 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   const renderLabels = () => {
     renderCustomClasses();
     setup.heading.textContent = tr(app, "pointCloud", "Point cloud");
-    cloudSelect.setAttribute(
-      "aria-label",
-      tr(app, "pointCloud", "Point cloud")
-    );
+    cloudSelect.setAttribute("aria-label", tr(app, "pointCloud", "Point cloud"));
     openLidarButton.textContent = tr(app, "openLidar", "Open LiDAR panel");
     fullDetailButton.textContent = tr(app, "fullDetail", "Full detail in view");
     fullDetailButton.title = tr(
       app,
       "fullDetailHint",
-      "Load the area in view at the point cloud's full resolution and keep it loaded, so every point can be labelled (streamed COPC only)."
+      "Load the area in view at the point cloud's full resolution and keep it loaded, so every point can be labelled (streamed COPC only).",
     );
-    releaseDetailButton.textContent = tr(
-      app,
-      "releaseDetail",
-      "Release full detail"
-    );
+    releaseDetailButton.textContent = tr(app, "releaseDetail", "Release full detail");
     startButton.textContent = session
       ? tr(app, "finishSession", "Finish session")
       : tr(app, "startSession", "Start annotating");
@@ -1655,16 +1371,12 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     polygonButton.textContent = tr(app, "toolPolygon", "Polygon (G)");
     cuboids.renderLabels();
     vectors.renderLabels();
-    brushSizeText.textContent = tr(
-      app,
-      "brushSize",
-      "Brush size (px, [ and ])"
-    );
+    brushSizeText.textContent = tr(app, "brushSize", "Brush size (px, [ and ])");
     const modeValue = modeSelect.value || mode;
     modeSelect.replaceChildren(
       new Option(tr(app, "modeReplace", "New selection"), "replace"),
       new Option(tr(app, "modeAdd", "Add to selection"), "add"),
-      new Option(tr(app, "modeSubtract", "Remove from selection"), "subtract")
+      new Option(tr(app, "modeSubtract", "Remove from selection"), "subtract"),
     );
     modeSelect.value = modeValue;
     filters.heading.textContent = tr(app, "filters", "Filters");
@@ -1672,23 +1384,16 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     maxZ.placeholder = tr(app, "maxZ", "Max Z (m)");
     minZ.setAttribute("aria-label", minZ.placeholder);
     maxZ.setAttribute("aria-label", maxZ.placeholder);
-    onlyClassSelect.setAttribute(
-      "aria-label",
-      tr(app, "onlyClass", "Only points in class")
-    );
+    onlyClassSelect.setAttribute("aria-label", tr(app, "onlyClass", "Only points in class"));
     assign.heading.textContent = tr(app, "assign", "Assign class");
     lift.heading.textContent = tr(app, "lift", "Polygons to points");
     liftLayerSelect.setAttribute("aria-label", lift.heading.textContent);
     liftSelectButton.textContent = tr(app, "liftSelect", "Select inside");
-    liftInstancesButton.textContent = tr(
-      app,
-      "liftInstancesButton",
-      "Instance per polygon"
-    );
+    liftInstancesButton.textContent = tr(app, "liftInstancesButton", "Instance per polygon");
     liftNote.textContent = tr(
       app,
       "liftNote",
-      "Lifts a polygon layer (SAM masks, building footprints) straight up through the cloud. Narrow it with the Z and class filters above; Instance per polygon gives each polygon's points the class to assign and their own instance."
+      "Lifts a polygon layer (SAM masks, building footprints) straight up through the cloud. Narrow it with the Z and class filters above; Instance per polygon gives each polygon's points the class to assign and their own instance.",
     );
     // Translated text changes the option labels, so force a rebuild.
     liftLayerKey = null;
@@ -1698,7 +1403,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     newObjectButton.title = tr(
       app,
       "newObjectHint",
-      "Assign the class and group the selected points as a new instance."
+      "Assign the class and group the selected points as a new instance.",
     );
     clearButton.textContent = tr(app, "clearSelection", "Clear (Esc)");
     undoButton.textContent = tr(app, "undo", "Undo");
@@ -1707,16 +1412,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     prelabel.heading.textContent = tr(app, "prelabel", "Pre-label (Whitebox)");
     const prelabelValue = prelabelSelect.value || PRELABEL_TOOLS[0].id;
     prelabelSelect.replaceChildren(
-      ...PRELABEL_TOOLS.map(
-        (tool) => new Option(tr(app, tool.labelKey, tool.label), tool.id)
-      )
+      ...PRELABEL_TOOLS.map((tool) => new Option(tr(app, tool.labelKey, tool.label), tool.id)),
     );
     prelabelSelect.value = prelabelValue;
     prelabelSelect.setAttribute("aria-label", prelabel.heading.textContent);
     prelabelOnlyText.textContent = tr(
       app,
       "prelabelOnlyUnclassified",
-      "Only relabel unclassified points (0 and 1)"
+      "Only relabel unclassified points (0 and 1)",
     );
     prelabelButton.textContent = tr(app, "prelabelRun", "Run pre-label");
     prelabel.root.hidden = session === null || !prelabelRunner;
@@ -1724,39 +1427,27 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     exportLasButton.textContent = tr(app, "exportLas", "LAS 1.4");
     exportLazButton.textContent = tr(app, "exportLaz", "LAZ (compressed)");
     exportNpyButton.textContent = tr(app, "exportNpy", "NumPy (.npy)");
-    exportSegmentsButton.textContent = tr(
-      app,
-      "exportSegments",
-      "Segments.ai JSON"
-    );
+    exportSegmentsButton.textContent = tr(app, "exportSegments", "Segments.ai JSON");
     fullFileSummary.textContent = tr(app, "fullFile", "Full file with labels");
     fullFileNote.textContent = tr(
       app,
       "fullFileNote",
-      "Writes a local copy of this point cloud with every saved label applied, not only the points loaded here. Runs in the GeoLibre server."
+      "Writes a local copy of this point cloud with every saved label applied, not only the points loaded here. Runs in the GeoLibre server.",
     );
-    fullFileInput.placeholder = tr(
-      app,
-      "fullFileInput",
-      "Local copy (.las, .laz or .copc.laz)"
-    );
+    fullFileInput.placeholder = tr(app, "fullFileInput", "Local copy (.las, .laz or .copc.laz)");
     fullFileInput.setAttribute("aria-label", fullFileInput.placeholder);
-    fullFileOutput.placeholder = tr(
-      app,
-      "fullFileOutput",
-      "Output file (.las or .laz)"
-    );
+    fullFileOutput.placeholder = tr(app, "fullFileOutput", "Output file (.las or .laz)");
     fullFileOutput.setAttribute("aria-label", fullFileOutput.placeholder);
     fullFileWrite.textContent = tr(app, "fullFileWrite", "Write file");
     exportNote.textContent = tr(
       app,
       "exportNote",
-      "Exports the points loaded in this session with their edited classes. The Segments.ai label lines up point-for-point with the LAS/LAZ file."
+      "Exports the points loaded in this session with their edited classes. The Segments.ai label lines up point-for-point with the LAS/LAZ file.",
     );
     fillClassOptions(
       targetSelect,
       assignableClasses().map((entry) => entry.code),
-      targetClass
+      targetClass,
     );
     targetSelect.setAttribute("aria-label", assign.heading.textContent);
     renderCloudOptions();
@@ -1794,8 +1485,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     if (!map || overlay) return;
     overlay = document.createElement("div");
     overlay.className = OVERLAY_CLASS;
-    overlay.style.cssText =
-      "position:absolute;inset:0;pointer-events:none;z-index:4;";
+    overlay.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:4;";
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("width", "100%");
     svg.setAttribute("height", "100%");
@@ -1817,8 +1507,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       const [x1, y1] = points[points.length - 1];
       return { kind: "rect", x0, y0, x1, y1 };
     }
-    if (tool === "brush")
-      return { kind: "stroke", points, radius: brushRadius };
+    if (tool === "brush") return { kind: "stroke", points, radius: brushRadius };
     return { kind: "polygon", points };
   };
 
@@ -1828,20 +1517,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const brush = tool === "brush";
     svgPath.setAttribute("fill", brush ? "none" : "rgba(255,255,0,0.12)");
     svgPath.setAttribute("stroke", brush ? "rgba(250,204,21,0.45)" : "#facc15");
-    svgPath.setAttribute(
-      "stroke-width",
-      brush ? String(brushRadius * 2) : "1.5"
-    );
+    svgPath.setAttribute("stroke-width", brush ? String(brushRadius * 2) : "1.5");
     svgPath.setAttribute("stroke-linecap", "round");
     svgPath.setAttribute("stroke-linejoin", "round");
     svgPath.setAttribute("stroke-dasharray", brush ? "" : "4 3");
     if (brush && points.length > 0) {
       // A lone point still needs a segment to draw its round cap.
       const [fx, fy] = points[0];
-      svgPath.setAttribute(
-        "d",
-        `M${fx},${fy}${points.map(([x, y]) => `L${x},${y}`).join("")}`
-      );
+      svgPath.setAttribute("d", `M${fx},${fy}${points.map(([x, y]) => `L${x},${y}`).join("")}`);
       return;
     }
     if (points.length < 2) {
@@ -1853,10 +1536,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       const [x1, y1] = points[points.length - 1];
       svgPath.setAttribute("d", `M${x0},${y0}H${x1}V${y1}H${x0}Z`);
     } else {
-      svgPath.setAttribute(
-        "d",
-        `M${points.map(([x, y]) => `${x},${y}`).join("L")}Z`
-      );
+      svgPath.setAttribute("d", `M${points.map(([x, y]) => `${x},${y}`).join("L")}Z`);
     }
   };
 
@@ -1872,13 +1552,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       const globe = cesiumGlobe();
       const bridge = cesiumBridge();
       if (!globe || !bridge) {
-        setStatus(
-          tr(
-            app,
-            "noViewport",
-            "The point cloud view is not ready yet; try again."
-          )
-        );
+        setStatus(tr(app, "noViewport", "The point cloud view is not ready yet; try again."));
         return;
       }
       const started = performance.now();
@@ -1891,7 +1565,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         },
         createCesiumOffsetProjector(globe, data.coordinateOrigin, 0),
         shape,
-        selectionFilters(null)
+        selectionFilters(null),
       );
       session.selection = combineSelection(session.selection, picked, combine);
       renderSelection();
@@ -1900,7 +1574,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         tr(app, "selectionDone", "Selected {{picked}} points in {{ms}} ms.", {
           picked: numberFormat.format(picked.length),
           ms: Math.round(performance.now() - started),
-        })
+        }),
       );
       return;
     }
@@ -1908,13 +1582,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     if (!ctl) return;
     const viewport = getOverlayViewport(ctl);
     if (!viewport) {
-      setStatus(
-        tr(
-          app,
-          "noViewport",
-          "The point cloud view is not ready yet; try again."
-        )
-      );
+      setStatus(tr(app, "noViewport", "The point cloud view is not ready yet; try again."));
       return;
     }
     const started = performance.now();
@@ -1927,7 +1595,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       },
       createOffsetProjector(viewport, data.coordinateOrigin),
       shape,
-      selectionFilters(ctl)
+      selectionFilters(ctl),
     );
     session.selection = combineSelection(session.selection, picked, combine);
     renderSelection();
@@ -1936,7 +1604,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       tr(app, "selectionDone", "Selected {{picked}} points in {{ms}} ms.", {
         picked: numberFormat.format(picked.length),
         ms: Math.round(performance.now() - started),
-      })
+      }),
     );
   };
 
@@ -1952,25 +1620,16 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     svgPath.setAttribute("stroke", "#facc15");
     svgPath.setAttribute("stroke-width", "1.5");
     svgPath.setAttribute("stroke-dasharray", "4 3");
-    const points = polygon
-      ? [...polygon.points, ...(polygon.cursor ? [polygon.cursor] : [])]
-      : [];
+    const points = polygon ? [...polygon.points, ...(polygon.cursor ? [polygon.cursor] : [])] : [];
     svgPath.setAttribute(
       "d",
-      points.length === 0
-        ? ""
-        : `M${points.map(([x, y]) => `${x},${y}`).join("L")}Z`
+      points.length === 0 ? "" : `M${points.map(([x, y]) => `${x},${y}`).join("L")}Z`,
     );
   };
 
   const lockCamera = () => {
     if (!map || lockedCameraHandlers.length > 0) return;
-    for (const handler of [
-      map.scrollZoom,
-      map.dragRotate,
-      map.touchZoomRotate,
-      map.keyboard,
-    ]) {
+    for (const handler of [map.scrollZoom, map.dragRotate, map.touchZoomRotate, map.keyboard]) {
       if (handler?.isEnabled?.()) {
         handler.disable();
         lockedCameraHandlers.push(handler);
@@ -2005,11 +1664,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     event.stopPropagation();
     if (tool === "polygon") {
       const point = localPoint(event);
-      const combine: SelectionMode = event.shiftKey
-        ? "add"
-        : event.altKey
-        ? "subtract"
-        : mode;
+      const combine: SelectionMode = event.shiftKey ? "add" : event.altKey ? "subtract" : mode;
       if (!polygon) {
         polygon = { points: [], cursor: null };
         lockCamera();
@@ -2043,8 +1698,8 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const modifiers: SelectionMode | null = event.shiftKey
       ? "add"
       : event.altKey
-      ? "subtract"
-      : null;
+        ? "subtract"
+        : null;
     drawing = {
       points: [localPoint(event)],
       pointerId: event.pointerId,
@@ -2066,8 +1721,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       drawing.points = [drawing.points[0], point];
     } else {
       const last = drawing.points[drawing.points.length - 1];
-      if (Math.hypot(point[0] - last[0], point[1] - last[1]) >= 2)
-        drawing.points.push(point);
+      if (Math.hypot(point[0] - last[0], point[1] - last[1]) >= 2) drawing.points.push(point);
     }
     drawShape();
   };
@@ -2170,14 +1824,8 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     // has focus; its focus ring would then read as the active tool. Move focus
     // to the new tool's button, so keyboard users keep their place.
     const focused = document.activeElement;
-    if (
-      focused instanceof HTMLElement &&
-      focused.dataset.tool &&
-      focused.dataset.tool !== next
-    ) {
-      focused.parentElement
-        ?.querySelector<HTMLElement>(`[data-tool="${next}"]`)
-        ?.focus();
+    if (focused instanceof HTMLElement && focused.dataset.tool && focused.dataset.tool !== next) {
+      focused.parentElement?.querySelector<HTMLElement>(`[data-tool="${next}"]`)?.focus();
     }
     renderTools();
     applyToolToMap();
@@ -2207,9 +1855,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   // its classes as one undoable edit.
   const runPrelabel = async () => {
     const ctl = control();
-    const tool = PRELABEL_TOOLS.find(
-      (entry) => entry.id === prelabelSelect.value
-    );
+    const tool = PRELABEL_TOOLS.find((entry) => entry.id === prelabelSelect.value);
     if (!session || (!isCesium() && !ctl) || !tool || !prelabelRunner) return;
     // The tool gets plain LAS; object ids are the annotator's own.
     const exported = exportCloudData();
@@ -2224,7 +1870,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       tr(app, "prelabelRunning", "Running {{tool}} on {{count}} points…", {
         tool: tr(app, tool.labelKey, tool.label),
         count: numberFormat.format(cloud.pointCount),
-      })
+      }),
     );
     try {
       // Whitebox's WASM build runs out of memory past a few million points,
@@ -2240,28 +1886,23 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         if (session !== activeSession) break;
         if (tiles.length > 1) {
           setStatus(
-            tr(
-              app,
-              "prelabelTile",
-              "Running {{tool}}: tile {{n}} of {{total}}…",
-              {
-                tool: tr(app, tool.labelKey, tool.label),
-                n: n + 1,
-                total: tiles.length,
-              }
-            )
+            tr(app, "prelabelTile", "Running {{tool}}: tile {{n}} of {{total}}…", {
+              tool: tr(app, tool.labelKey, tool.label),
+              n: n + 1,
+              total: tiles.length,
+            }),
           );
         }
         const output = await prelabelRunner(
           tool.toolId,
           tool.parameters,
-          new Uint8Array(writeLas(subsetCloud(cloud, tile.input)))
+          new Uint8Array(writeLas(subsetCloud(cloud, tile.input))),
         );
         if (session !== activeSession) break;
         const tileClasses = readLasClassifications(output);
         if (tileClasses.length !== tile.input.length) {
           throw new Error(
-            `The tool returned ${tileClasses.length} points for ${tile.input.length}; it must keep every point in order.`
+            `The tool returned ${tileClasses.length} points for ${tile.input.length}; it must keep every point in order.`,
           );
         }
         for (const i of tile.core) owned[i] = 1;
@@ -2283,35 +1924,25 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       const merged = mergePrelabels(snapshot, results, cloud.pointCount, {
         onlyUnclassified: prelabelOnlyUnclassified.checked,
         protectedClasses: new Set([
-          ...(isCesium() ? [] : ctl?.getHiddenClassifications() ?? []),
+          ...(isCesium() ? [] : (ctl?.getHiddenClassifications() ?? [])),
           ...lockedClasses,
         ]),
       });
       const { indices, codes } = keepUntouched(merged, snapshot, classes);
-      const changed = session.history.assignEach(
-        cloudId,
-        classes,
-        indices,
-        codes
-      );
+      const changed = session.history.assignEach(cloudId, classes, indices, codes);
       recordLabels(indices);
       refreshAfterEdit(cloudId);
       setStatus(
-        tr(
-          app,
-          "prelabelDone",
-          "Pre-labelled {{count}} points in {{seconds}} s.",
-          {
-            count: numberFormat.format(changed),
-            seconds: ((performance.now() - started) / 1000).toFixed(1),
-          }
-        )
+        tr(app, "prelabelDone", "Pre-labelled {{count}} points in {{seconds}} s.", {
+          count: numberFormat.format(changed),
+          seconds: ((performance.now() - started) / 1000).toFixed(1),
+        }),
       );
     } catch (error) {
       setStatus(
         tr(app, "prelabelFailed", "Pre-label failed: {{message}}", {
           message: error instanceof Error ? error.message : String(error),
-        })
+        }),
       );
     } finally {
       prelabelButton.disabled = false;
@@ -2321,19 +1952,9 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   const recordLabels = (indices: ArrayLike<number>, instances = false) => {
     const data = activeData();
     if (!session?.source || !data) return;
-    let recorded = labelStore.record(
-      session.source,
-      data as LabelledCloud,
-      indices
-    );
+    let recorded = labelStore.record(session.source, data as LabelledCloud, indices);
     const ids = instances ? sessionInstances(session.cloudId) : undefined;
-    if (ids)
-      recorded += labelStore.recordInstances(
-        session.source,
-        data,
-        ids,
-        indices
-      );
+    if (ids) recorded += labelStore.recordInstances(session.source, data, ids, indices);
     if (recorded > 0) {
       startLabelSync(app);
       markChanged();
@@ -2346,26 +1967,15 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const ids = session ? sessionInstances(session.cloudId) : undefined;
     if (!session || !classes || !ids || indices.length === 0) return null;
     const id = nextObjectId();
-    const changed = session.history.assign(
-      session.cloudId,
-      classes,
-      indices,
-      code,
-      { ids, id }
-    );
+    const changed = session.history.assign(session.cloudId, classes, indices, code, { ids, id });
     recordLabels(indices, true);
     refreshAfterEdit(session.cloudId);
     setStatus(
-      tr(
-        app,
-        "objectCreated",
-        "Created instance #{{id}}: {{count}} points of {{name}}.",
-        {
-          id,
-          count: numberFormat.format(changed),
-          name: className(app, code),
-        }
-      )
+      tr(app, "objectCreated", "Created instance #{{id}}: {{count}} points of {{name}}.", {
+        id,
+        count: numberFormat.format(changed),
+        name: className(app, code),
+      }),
     );
     return id;
   };
@@ -2406,28 +2016,22 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     recordLabels(indices, true);
     refreshAfterEdit(session.cloudId);
     setStatus(
-      tr(
-        app,
-        "objectDissolved",
-        "Dissolved instance #{{id}}; its points keep their class.",
-        {
-          id,
-        }
-      )
+      tr(app, "objectDissolved", "Dissolved instance #{{id}}; its points keep their class.", {
+        id,
+      }),
     );
   }
 
   const applyClass = () => {
     const ctl = control();
-    if (!session || (!isCesium() && !ctl) || session.selection.length === 0)
-      return;
+    if (!session || (!isCesium() && !ctl) || session.selection.length === 0) return;
     const classes = liveClassifications(session.cloudId);
     if (!classes) return;
     const changed = session.history.assign(
       session.cloudId,
       classes,
       session.selection,
-      targetClass
+      targetClass,
     );
     recordLabels(session.selection);
     session.selection = new Uint32Array(0);
@@ -2437,7 +2041,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       tr(app, "applied", "Assigned {{count}} points to {{name}}.", {
         count: numberFormat.format(changed),
         name: className(app, targetClass),
-      })
+      }),
     );
   };
 
@@ -2462,11 +2066,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       cesiumBridge()?.setColorScheme(ended.cloudId, "default");
     } else {
       const ctl = control();
-      if (
-        ctl &&
-        ended.previousColorScheme &&
-        ended.previousColorScheme !== "classification"
-      ) {
+      if (ctl && ended.previousColorScheme && ended.previousColorScheme !== "classification") {
         ctl.setColorScheme(ended.previousColorScheme);
       }
     }
@@ -2482,9 +2082,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       const info = bridge?.listClouds().find((cloud) => cloud.id === cloudId);
       const data = bridge && info ? bridge.getCloudData(info.id) : null;
       if (!bridge || !info || !data) {
-        setStatus(
-          tr(app, "cloudMissing", "That point cloud is no longer loaded.")
-        );
+        setStatus(tr(app, "cloudMissing", "That point cloud is no longer loaded."));
         renderCloudOptions();
         return;
       }
@@ -2503,17 +2101,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         instances: new Uint32Array(0),
       };
       if (session.source && !labelStore.isEmpty) {
-        const applied = labelStore.apply(
-          session.source,
-          data as unknown as LabelledCloud
-        );
+        const applied = labelStore.apply(session.source, data as unknown as LabelledCloud);
         if (applied > 0) data.applyClassifications(buildCesiumClassStyles());
       }
-      bridge.setColorScheme(
-        info.id,
-        "classification",
-        buildCesiumClassStyles()
-      );
+      bridge.setColorScheme(info.id, "classification", buildCesiumClassStyles());
       checkFullFile();
       bindMapInteraction();
       setTool(tool === "pan" ? "box" : tool);
@@ -2525,16 +2116,16 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         app,
         "sessionHint",
         "Annotating {{name}}: {{count}} points loaded. Streaming is paused; export before finishing the session.",
-        { name: info.name, count: numberFormat.format(data.pointCount) }
+        { name: info.name, count: numberFormat.format(data.pointCount) },
       );
       setStatus(
         stillLoading
           ? tr(
               app,
               "stillLoading",
-              "Some point cloud nodes were still loading; they will join the session as they arrive."
+              "Some point cloud nodes were still loading; they will join the session as they arrive.",
             )
-          : ""
+          : "",
       );
       return;
     }
@@ -2543,9 +2134,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const info = ctl?.getPointClouds().find((cloud) => cloud.id === cloudId);
     const data = ctl && info ? getCloudData(ctl, info.id) : null;
     if (!ctl || !info || !data) {
-      setStatus(
-        tr(app, "cloudMissing", "That point cloud is no longer loaded.")
-      );
+      setStatus(tr(app, "cloudMissing", "That point cloud is no longer loaded."));
       renderCloudOptions();
       return;
     }
@@ -2565,8 +2154,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       history: new LabelHistory(),
       instances: new Uint32Array(0),
     };
-    if (previousColorScheme !== "classification")
-      ctl.setColorScheme("classification");
+    if (previousColorScheme !== "classification") ctl.setColorScheme("classification");
     checkFullFile();
     bindMapInteraction();
     setTool(tool === "pan" ? "box" : tool);
@@ -2578,16 +2166,16 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       app,
       "sessionHint",
       "Annotating {{name}}: {{count}} points loaded. Streaming is paused; export before finishing the session.",
-      { name: info.name, count: numberFormat.format(data.pointCount) }
+      { name: info.name, count: numberFormat.format(data.pointCount) },
     );
     setStatus(
       stillLoading
         ? tr(
             app,
             "stillLoading",
-            "Some point cloud nodes were still loading; they will join the session as they arrive."
+            "Some point cloud nodes were still loading; they will join the session as they arrive.",
           )
-        : ""
+        : "",
     );
   };
 
@@ -2604,15 +2192,11 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       intensities: data.intensities,
       colors: data.colors,
       hasRGB: data.hasRGB,
-      extraAttributes: data.extraAttributes as
-        | Record<string, ArrayLike<number>>
-        | undefined,
+      extraAttributes: data.extraAttributes as Record<string, ArrayLike<number>> | undefined,
       // The extra dimension is written only when the session has objects.
       instances: (() => {
         const ids = sessionInstances(session.cloudId);
-        return ids?.subarray(0, count).some((id) => id !== 0)
-          ? ids.subarray(0, count)
-          : undefined;
+        return ids?.subarray(0, count).some((id) => id !== 0) ? ids.subarray(0, count) : undefined;
       })(),
       wkt: session.wkt,
       ...(session.verticalScale !== undefined
@@ -2631,7 +2215,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       setStatus(
         tr(app, "exportFailed", "Export failed: {{message}}", {
           message: error instanceof Error ? error.message : String(error),
-        })
+        }),
       );
       return;
     }
@@ -2642,8 +2226,8 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       const bytes = encoder
         ? writeLaz(cloud, encoder)
         : format === "npy"
-        ? writeNpy(cloud)
-        : new Uint8Array(writeLas(cloud));
+          ? writeNpy(cloud)
+          : new Uint8Array(writeLas(cloud));
       const options = {
         defaultName: name,
         extension: format,
@@ -2662,14 +2246,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           tr(app, "exported", "Exported {{count}} points to {{name}}.", {
             count: numberFormat.format(cloud.pointCount),
             name: saved,
-          })
+          }),
         );
       }
     } catch (error) {
       setStatus(
         tr(app, "exportFailed", "Export failed: {{message}}", {
           message: error instanceof Error ? error.message : String(error),
-        })
+        }),
       );
     }
   };
@@ -2681,7 +2265,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       cloud.classifications,
       cloud.pointCount,
       (code) => classDefinition(code).name,
-      cloud.instances
+      cloud.instances,
     );
     const name = `${safeFileStem(session.cloudName)}-segments-label.json`;
     const text = JSON.stringify(label);
@@ -2694,26 +2278,15 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       downloadBytes(new TextEncoder().encode(text), name, "application/json");
     }
     setStatus(
-      tr(
-        app,
-        "exportedLabel",
-        "Exported the Segments.ai label for {{count}} points.",
-        {
-          count: numberFormat.format(cloud.pointCount),
-        }
-      )
+      tr(app, "exportedLabel", "Exported the Segments.ai label for {{count}} points.", {
+        count: numberFormat.format(cloud.pointCount),
+      }),
     );
   };
 
   // --- Wiring.
   const onKeyDown = (event: KeyboardEvent) => {
-    if (
-      !session ||
-      event.ctrlKey ||
-      event.metaKey ||
-      isEditableTarget(event.target)
-    )
-      return;
+    if (!session || event.ctrlKey || event.metaKey || isEditableTarget(event.target)) return;
     // Keys for a vector being drawn, then nudges for the selected box, take
     // precedence over tool shortcuts.
     if (vectors.handleKey(event) || cuboids.handleKey(event)) {
@@ -2742,8 +2315,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     else if (key === "a") setTool("autobox");
     else if (key === "v") vectors.start("polyline");
     else if (key === "k") vectors.start("keypoint");
-    else if (key === "[" || key === "]")
-      setBrushRadius(brushRadius + (key === "]" ? 4 : -4));
+    else if (key === "[" || key === "]") setBrushRadius(brushRadius + (key === "]" ? 4 : -4));
     else if (key === "n") newObject();
     else if (key === "enter") applyClass();
     else if (key === "escape") clearSelection();
@@ -2753,18 +2325,8 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
 
   const onControlChange: LidarControlEventHandler = (event) => {
     if (disposed) return;
-    if (
-      event.type === "unload" &&
-      session &&
-      event.pointCloud?.id === session.cloudId
-    ) {
-      endSession(
-        tr(
-          app,
-          "cloudUnloaded",
-          "The point cloud was removed, so the session ended."
-        )
-      );
+    if (event.type === "unload" && session && event.pointCloud?.id === session.cloudId) {
+      endSession(tr(app, "cloudUnloaded", "The point cloud was removed, so the session ended."));
       return;
     }
     renderCloudOptions();
@@ -2775,16 +2337,9 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const bridge = cesiumBridge();
     if (
       session &&
-      (!bridge ||
-        !bridge.listClouds().some((cloud) => cloud.id === session!.cloudId))
+      (!bridge || !bridge.listClouds().some((cloud) => cloud.id === session!.cloudId))
     ) {
-      endSession(
-        tr(
-          app,
-          "cloudUnloaded",
-          "The point cloud was removed, so the session ended."
-        )
-      );
+      endSession(tr(app, "cloudUnloaded", "The point cloud was removed, so the session ended."));
       return;
     }
     renderCloudOptions();
@@ -2798,7 +2353,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           {
             name: session.cloudName,
             count: numberFormat.format(data.pointCount),
-          }
+          },
         );
       }
       renderSummary();
@@ -2844,7 +2399,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         ctl,
         cloudId,
         [view.getWest(), view.getSouth(), view.getEast(), view.getNorth()],
-        FULL_DETAIL_MAX_POINTS
+        FULL_DETAIL_MAX_POINTS,
       );
       pinnedClouds(ctl).add(cloudId);
       const data = getCloudData(ctl, cloudId);
@@ -2857,25 +2412,20 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           {
             name: session.cloudName,
             count: numberFormat.format(data.pointCount),
-          }
+          },
         );
       }
       setStatus(
-        tr(
-          app,
-          "fullDetailLoaded",
-          "Loaded {{points}} points at full detail ({{nodes}} nodes).",
-          {
-            points: numberFormat.format(result.points),
-            nodes: numberFormat.format(result.nodes),
-          }
-        )
+        tr(app, "fullDetailLoaded", "Loaded {{points}} points at full detail ({{nodes}} nodes).", {
+          points: numberFormat.format(result.points),
+          nodes: numberFormat.format(result.nodes),
+        }),
       );
     } catch (error) {
       setStatus(
         tr(app, "fullDetailFailed", "Could not load full detail: {{message}}", {
           message: error instanceof Error ? error.message : String(error),
-        })
+        }),
       );
     } finally {
       fullDetailLoading = false;
@@ -2908,30 +2458,19 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const inputPath = fullFileInput.value.trim();
     const outputPath = fullFileOutput.value.trim();
     if (!inputPath || !outputPath) {
-      setStatus(
-        tr(app, "fullFileMissing", "Enter the local copy and the output file.")
-      );
+      setStatus(tr(app, "fullFileMissing", "Enter the local copy and the output file."));
       return;
     }
     const encoded = labelStore.encode();
     const source = session.source;
-    const labels =
-      encoded?.sources.find((entry) => entry.url === source)?.nodes ?? {};
-    const instances =
-      encoded?.instances?.find((entry) => entry.url === source)?.nodes ?? {};
-    if (
-      Object.keys(labels).length === 0 &&
-      Object.keys(instances).length === 0
-    ) {
-      setStatus(
-        tr(app, "fullFileNoLabels", "This point cloud has no saved labels yet.")
-      );
+    const labels = encoded?.sources.find((entry) => entry.url === source)?.nodes ?? {};
+    const instances = encoded?.instances?.find((entry) => entry.url === source)?.nodes ?? {};
+    if (Object.keys(labels).length === 0 && Object.keys(instances).length === 0) {
+      setStatus(tr(app, "fullFileNoLabels", "This point cloud has no saved labels yet."));
       return;
     }
     fullFileWrite.disabled = true;
-    setStatus(
-      tr(app, "fullFileWriting", "Writing {{name}}…", { name: outputPath })
-    );
+    setStatus(tr(app, "fullFileWriting", "Writing {{name}}…", { name: outputPath }));
     try {
       const result = await labelWriter.write({
         inputPath,
@@ -2949,14 +2488,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
             name: outputPath,
             relabelled: numberFormat.format(result.relabelled),
             instanced: numberFormat.format(result.instanced),
-          }
-        )
+          },
+        ),
       );
     } catch (error) {
       setStatus(
         tr(app, "exportFailed", "Export failed: {{message}}", {
           message: error instanceof Error ? error.message : String(error),
-        })
+        }),
       );
     } finally {
       fullFileWrite.disabled = false;
@@ -2971,21 +2510,12 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     if (ctl && pinnedClouds(ctl).has(cloudId)) releaseFullDetail(ctl, cloudId);
     pinnedClouds(ctl).delete(cloudId);
     renderCloudOptions();
-    setStatus(
-      tr(
-        app,
-        "detailReleased",
-        "Full detail released; the area streams like the rest."
-      )
-    );
+    setStatus(tr(app, "detailReleased", "Full detail released; the area streams like the rest."));
   });
 
   startButton.addEventListener("click", () => {
     bindControl();
-    if (session)
-      endSession(
-        tr(app, "sessionEnded", "Session finished; streaming resumed.")
-      );
+    if (session) endSession(tr(app, "sessionEnded", "Session finished; streaming resumed."));
     else startSession();
   });
   openLidarButton.addEventListener("click", () => {
@@ -3002,15 +2532,12 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   brushButton.addEventListener("click", () => setTool("brush"));
   autoBoxButton.addEventListener("click", () => setTool("autobox"));
   polygonButton.addEventListener("click", () => setTool("polygon"));
-  brushSize.addEventListener("change", () =>
-    setBrushRadius(Number(brushSize.value) / 2)
-  );
+  brushSize.addEventListener("change", () => setBrushRadius(Number(brushSize.value) / 2));
   modeSelect.addEventListener("change", () => {
     mode = modeSelect.value as SelectionMode;
   });
   onlyClassSelect.addEventListener("change", () => {
-    onlyClass =
-      onlyClassSelect.value === "" ? null : Number(onlyClassSelect.value);
+    onlyClass = onlyClassSelect.value === "" ? null : Number(onlyClassSelect.value);
   });
   targetSelect.addEventListener("change", () => {
     targetClass = Number(targetSelect.value);
@@ -3023,20 +2550,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
   customAdd.addEventListener("click", addCustomClass);
   clearButton.addEventListener("click", clearSelection);
   undoButton.addEventListener("click", () => {
-    const changed = session?.history.undo(
-      liveClassifications,
-      sessionInstances
-    );
+    const changed = session?.history.undo(liveClassifications, sessionInstances);
     if (changed) {
       recordLabels(changed.indices, changed.instances);
       refreshAfterEdit(changed.cloudId);
     }
   });
   redoButton.addEventListener("click", () => {
-    const changed = session?.history.redo(
-      liveClassifications,
-      sessionInstances
-    );
+    const changed = session?.history.redo(liveClassifications, sessionInstances);
     if (changed) {
       recordLabels(changed.indices, changed.instances);
       refreshAfterEdit(changed.cloudId);
@@ -3067,7 +2588,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         {
           name: session.cloudName,
           count: numberFormat.format(data?.pointCount ?? 0),
-        }
+        },
       );
     }
   });
@@ -3151,10 +2672,7 @@ function applyStoredLabelsToCesium(bridge: CesiumPointCloudBridge): void {
     if (!isPersistentSource(info.source)) continue;
     const data = bridge.getCloudData(info.id);
     if (!data) continue;
-    const delta = labelStore.apply(
-      info.source,
-      data as unknown as LabelledCloud
-    );
+    const delta = labelStore.apply(info.source, data as unknown as LabelledCloud);
     if (delta > 0) {
       data.applyClassifications(styles);
       changed += delta;
@@ -3267,7 +2785,7 @@ export const pointCloudAnnotationPlugin: GeoLibrePlugin = {
         title: () =>
           app.translate?.(
             `toolbar.plugin.${POINT_CLOUD_ANNOTATION_PLUGIN_ID}`,
-            "Point Cloud Annotation"
+            "Point Cloud Annotation",
           ) ?? "Point Cloud Annotation",
         dock: "replace-style",
         defaultWidth: 320,
@@ -3301,12 +2819,7 @@ export const pointCloudAnnotationPlugin: GeoLibrePlugin = {
       name: entry.name,
       color: toHexColor(entry.color),
     }));
-    if (
-      !labels &&
-      cuboids.length === 0 &&
-      vectorItems.length === 0 &&
-      customClasses.length === 0
-    ) {
+    if (!labels && cuboids.length === 0 && vectorItems.length === 0 && customClasses.length === 0) {
       return undefined;
     }
     return {
@@ -3322,8 +2835,7 @@ export const pointCloudAnnotationPlugin: GeoLibrePlugin = {
     labelStore.load(state);
     loadCuboids((state as { cuboids?: unknown } | undefined)?.cuboids);
     loadVectors((state as { vectors?: unknown } | undefined)?.vectors);
-    const saved = (state as { customClasses?: unknown } | undefined)
-      ?.customClasses;
+    const saved = (state as { customClasses?: unknown } | undefined)?.customClasses;
     setCustomClasses(
       (Array.isArray(saved) ? saved : []).flatMap((entry) => {
         const { code, name, color } = (entry ?? {}) as {
@@ -3335,7 +2847,7 @@ export const pointCloudAnnotationPlugin: GeoLibrePlugin = {
         return typeof code === "number" && typeof name === "string" && rgb
           ? [{ code, name, color: rgb }]
           : [];
-      })
+      }),
     );
     applyClassStyles(getLidarControl());
     if (labelStore.isEmpty && getCustomClasses().length === 0) {

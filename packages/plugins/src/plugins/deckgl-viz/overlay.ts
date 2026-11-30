@@ -166,21 +166,15 @@ function renderDeckVizLayers(): void {
   const storeLayers =
     Object.keys(storyOpacity).length === 0
       ? state.layers
-      : state.layers.map((layer) =>
-          applyStoryLayerOpacity(layer, storyOpacity)
-        );
+      : state.layers.map((layer) => applyStoryLayerOpacity(layer, storyOpacity));
   // A hidden or fully faded layer has nothing to draw, so it is left out of
   // every decision below: it must not keep the animation loop, the Mercator
   // projection, or the diagram view listeners alive on its own.
-  const renderableLayers = storeLayers.filter(
-    (layer) => layer.visible && layer.opacity > 0
-  );
+  const renderableLayers = storeLayers.filter((layer) => layer.visible && layer.opacity > 0);
   const vizLayers = renderableLayers.filter(isDeckVizLayer);
   const diagramLayers = renderableLayers.filter(isDiagramLayer);
   const hasRenderableLayers =
-    vizLayers.length > 0 ||
-    diagramLayers.length > 0 ||
-    renderableLayers.some(isElevation3dLayer);
+    vizLayers.length > 0 || diagramLayers.length > 0 || renderableLayers.some(isElevation3dLayer);
 
   if (!hasRenderableLayers) {
     setSharedDeckLayers("deckviz", []);
@@ -216,23 +210,23 @@ function renderDeckVizLayers(): void {
     project: map
       ? (position: [number, number]) => map.project(position)
       : arcgis
-      ? (position: [number, number]) =>
-          arcgis.toScreen({
-            type: "point",
-            x: position[0],
-            y: position[1],
-            spatialReference: { wkid: 4326 },
-          }) ?? { x: Number.NaN, y: Number.NaN }
-      : null,
+        ? (position: [number, number]) =>
+            arcgis.toScreen({
+              type: "point",
+              x: position[0],
+              y: position[1],
+              spatialReference: { wkid: 4326 },
+            }) ?? { x: Number.NaN, y: Number.NaN }
+        : null,
   };
   syncViewListeners(
     diagramLayers.some(
       (layer) =>
         styleValue(layer.style, "diagramMinZoom") > 0 ||
-        styleValue(layer.style, "diagramDeclutter")
+        styleValue(layer.style, "diagramDeclutter"),
     )
       ? (map as ViewListenerMap | null)
-      : null
+      : null,
   );
 
   // Walk the store order (first-is-top) so deck-viz layers, 3D Z-value vector
@@ -252,7 +246,7 @@ function renderDeckVizLayers(): void {
           entry.def.build(deckGL, entry.id, {
             ...entry.ctx,
             currentTime,
-          })
+          }),
         );
       } else if (
         // eslint-disable-next-line local/no-renderer-kind-checks -- the ArcGIS deck bridge cannot draw elevation layers
@@ -303,9 +297,7 @@ function buildContext(layer: GeoLibreLayer): RenderEntry | null {
       : config.style.lineWidth,
   };
   const ctx: DeckVizBuildContext = {
-    rows: isGeoJson
-      ? undefined
-      : (deckVizRows(layer) as DeckVizBuildContext["rows"]),
+    rows: isGeoJson ? undefined : (deckVizRows(layer) as DeckVizBuildContext["rows"]),
     geojson: isGeoJson ? layer.geojson : undefined,
     fieldMapping: config.fieldMapping,
     style,

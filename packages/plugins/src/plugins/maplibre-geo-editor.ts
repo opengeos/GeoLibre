@@ -1,7 +1,4 @@
-import {
-  geoEditorFileTools,
-  provideGeoEditorRuntime,
-} from "../geo-editor-state";
+import { geoEditorFileTools, provideGeoEditorRuntime } from "../geo-editor-state";
 export { setGeoEditorFileTools } from "../geo-editor-state";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import {
@@ -28,18 +25,9 @@ import {
   mapboxLineLayerId,
   mapboxSourceId,
 } from "@geolibre/map/style-layer-ids";
-import type {
-  Feature,
-  FeatureCollection,
-  MultiLineString,
-  Position,
-} from "geojson";
+import type { Feature, FeatureCollection, MultiLineString, Position } from "geojson";
 import type * as maplibregl from "maplibre-gl";
-import type {
-  AttributeSchema,
-  GeoEditor,
-  GeoEditorOptions,
-} from "maplibre-gl-geo-editor";
+import type { AttributeSchema, GeoEditor, GeoEditorOptions } from "maplibre-gl-geo-editor";
 import {
   GEOMETRY_EDIT_FID_PROPERTY,
   type EditedFeatureIds,
@@ -84,10 +72,7 @@ import type {
 } from "../types";
 import { GEO_EDITOR_PLUGIN_ID } from "../plugin-ids";
 
-export {
-  canEditLayerGeometry,
-  SKETCHES_SOURCE_KIND,
-} from "./geo-editor-geometry";
+export { canEditLayerGeometry, SKETCHES_SOURCE_KIND } from "./geo-editor-geometry";
 
 const SKETCHES_LAYER_NAME = "Sketches";
 const SKETCHES_SOURCE_PATH = "geoeditor://sketches";
@@ -310,11 +295,7 @@ let viewImportBaseline: ViewImportBaseline | null = null;
 /** Per-load id-prefix counter so appended loads cannot collide feature ids. */
 let viewImportLoadCounter = 0;
 
-const GEOMAN_EDIT_SYNC_EVENTS = [
-  "gm:dragend",
-  "gm:editend",
-  "gm:rotateend",
-] as const;
+const GEOMAN_EDIT_SYNC_EVENTS = ["gm:dragend", "gm:editend", "gm:rotateend"] as const;
 
 /**
  * MapLibre v6 narrowed the catch-all `Map#on`/`off` overload from `type: string`
@@ -347,7 +328,7 @@ export const maplibreGeoEditorPlugin: GeoLibrePlugin = {
       (error: unknown) => {
         console.error("[GeoLibre] Failed to load the Geo Editor", error);
         return false;
-      }
+      },
     );
   },
   deactivate: (app: GeoLibreAppAPI) => {
@@ -374,10 +355,7 @@ export const maplibreGeoEditorPlugin: GeoLibrePlugin = {
     geomanInstance = null;
   },
   getMapControlPosition: () => geoEditorPosition,
-  setMapControlPosition: (
-    app: GeoLibreAppAPI,
-    position: GeoLibreMapControlPosition
-  ) => {
+  setMapControlPosition: (app: GeoLibreAppAPI, position: GeoLibreMapControlPosition) => {
     geoEditorPosition = position;
     if (!geoEditorControl) return;
     app.removeMapControl(geoEditorControl);
@@ -401,7 +379,7 @@ function activateGeoEditor(app: GeoLibreAppAPI): false | undefined {
   if (!geoEditorControl) {
     const { geoman, editor, mapbox, cesium } = geoEditorModules!;
     const mapboxMap = app.getMapboxMap?.() ?? null;
-    const mapboxGl = mapboxMap ? app.getMapboxGl?.() ?? null : null;
+    const mapboxGl = mapboxMap ? (app.getMapboxGl?.() ?? null) : null;
     // A Mapbox map without the mapbox-gl namespace cannot host Geoman: its
     // deferred init would run MapLibre's marker and image paths on the
     // mapbox-gl map and fail. Refuse the activation rather than half-mount.
@@ -415,19 +393,15 @@ function activateGeoEditor(app: GeoLibreAppAPI): false | undefined {
     const createPopup = mapboxGl
       ? mapbox.mapboxGeoEditorPopupFactory(mapboxGl)
       : isCesium && map
-      ? cesium.cesiumGeoEditorPopupFactory(map)
-      : undefined;
-    geoEditorControl = new editor.GeoEditor(
-      getGeoEditorOptions(mapboxGl, createPopup)
-    );
+        ? cesium.cesiumGeoEditorPopupFactory(map)
+        : undefined;
+    geoEditorControl = new editor.GeoEditor(getGeoEditorOptions(mapboxGl, createPopup));
     if (map) {
       geomanInstance = new geoman.Geoman(map, {
         layerStyles: geomanLayerStylesForMap(map, mapboxGl !== null, isCesium),
         settings: {
           useControlsUi: false,
-          snapDistance: geoEditorSnapTolerancePx(
-            useAppStore.getState().preferences.map.geoEditor
-          ),
+          snapDistance: geoEditorSnapTolerancePx(useAppStore.getState().preferences.map.geoEditor),
         },
       });
       // Before anything else: Geoman's deferred init loads its marker image
@@ -435,11 +409,7 @@ function activateGeoEditor(app: GeoLibreAppAPI): false | undefined {
       if (mapboxGl && mapboxMap) {
         mapbox.adaptGeomanToMapbox(geomanInstance, mapboxGl, mapboxMap);
       } else if (isCesium) {
-        cesium.adaptGeomanToCesium(
-          geomanInstance,
-          () => app.getCesiumScene?.() ?? null,
-          map
-        );
+        cesium.adaptGeomanToCesium(geomanInstance, () => app.getCesiumScene?.() ?? null, map);
       }
       geoEditorControl.setGeoman(geomanInstance);
       installGeomanActionPatches(geomanInstance);
@@ -462,15 +432,10 @@ function activateGeoEditor(app: GeoLibreAppAPI): false | undefined {
 }
 
 /** Build the active project's form using the control's supported field schema. */
-const geoEditorFieldTypeCache = new WeakMap<
-  FeatureCollection,
-  Map<string, Set<string>>
->();
+const geoEditorFieldTypeCache = new WeakMap<FeatureCollection, Map<string, Set<string>>>();
 
 /** Discover every field so sparse columns and unsafe mixed values are accounted for. */
-function geoEditorFieldTypes(
-  collection?: FeatureCollection
-): Map<string, Set<string>> {
+function geoEditorFieldTypes(collection?: FeatureCollection): Map<string, Set<string>> {
   if (!collection) return new Map();
   const cached = geoEditorFieldTypeCache.get(collection);
   if (cached) return cached;
@@ -494,9 +459,7 @@ function geoEditorAttributeSchema(extraFeature?: Feature): AttributeSchema {
     line: [],
     point: [],
   };
-  const settings = normalizeGeoEditorSettings(
-    useAppStore.getState().preferences.map.geoEditor
-  );
+  const settings = normalizeGeoEditorSettings(useAppStore.getState().preferences.map.geoEditor);
   const layers = useAppStore.getState().layers;
   const layer = editTargetLayerId
     ? layers.find((candidate) => candidate.id === editTargetLayerId)
@@ -505,7 +468,7 @@ function geoEditorAttributeSchema(extraFeature?: Feature): AttributeSchema {
     ...(editorTrackingFieldNames(layer?.editorTracking) ?? []),
     ...(layer?.joins ?? []).flatMap((join) => join.addedFields ?? []),
     ...(layer?.virtualFields ?? []).flatMap((field) =>
-      field.addedField ? [field.addedField] : []
+      field.addedField ? [field.addedField] : [],
     ),
   ]);
   const baseline = geoEditorFieldTypes(layer?.geojson);
@@ -525,9 +488,7 @@ function geoEditorAttributeSchema(extraFeature?: Feature): AttributeSchema {
     return (
       !!types &&
       (types.size > 1 ||
-        Array.from(types).some(
-          (type) => !["string", "number", "boolean"].includes(type)
-        ))
+        Array.from(types).some((type) => !["string", "number", "boolean"].includes(type)))
     );
   };
   for (const field of settings.fields) {
@@ -549,17 +510,14 @@ function geoEditorAttributeSchema(extraFeature?: Feature): AttributeSchema {
             ],
           }
         : { type: field.type }),
-      ...(field.name === "height" && field.type === "number"
-        ? { min: 0, step: 0.5 }
-        : {}),
+      ...(field.name === "height" && field.type === "number" ? { min: 0, step: 0.5 } : {}),
     });
   }
   // Public table fields should be editable without first duplicating every
   // column in Settings. Explicit configuration wins for labels, types and scope.
   const configured = new Set(settings.fields.map((field) => field.name));
   for (const [name, types] of candidates) {
-    if (configured.has(name) || readOnly.has(name) || unsafeValue(name))
-      continue;
+    if (configured.has(name) || readOnly.has(name) || unsafeValue(name)) continue;
     const type = types.values().next().value ?? "string";
     // Nested and mixed-type values stay in Other Properties as read-only,
     // since a text widget would otherwise turn their data into strings.
@@ -583,13 +541,11 @@ function geoEditorAttributeSchema(extraFeature?: Feature): AttributeSchema {
 
 export function getGeoEditorOptions(
   mapboxGl: MapboxGl | null,
-  createPopupOverride?: GeoEditorOptions["createPopup"]
+  createPopupOverride?: GeoEditorOptions["createPopup"],
 ): GeoEditorOptions {
   const createPopup =
     createPopupOverride ??
-    (mapboxGl
-      ? geoEditorModules!.mapbox.mapboxGeoEditorPopupFactory(mapboxGl)
-      : undefined);
+    (mapboxGl ? geoEditorModules!.mapbox.mapboxGeoEditorPopupFactory(mapboxGl) : undefined);
   return {
     ...GEO_EDITOR_OPTIONS,
     // An empty list is safe upstream: the control merges options over its
@@ -613,9 +569,8 @@ export function getGeoEditorOptions(
         syncSketchesToStore(feature);
         applySketchesMapDisplay();
         if (
-          !normalizeGeoEditorSettings(
-            useAppStore.getState().preferences.map.geoEditor
-          ).showAfterDraw
+          !normalizeGeoEditorSettings(useAppStore.getState().preferences.map.geoEditor)
+            .showAfterDraw
         ) {
           geoEditorControl?.closeAttributeEditor();
         }
@@ -639,20 +594,15 @@ export function getGeoEditorOptions(
       // untouched blanks/missing fields and decode nullable boolean selects in
       // both the event feature and the copy already written into Geoman.
       const fields: Array<{ name: string; type: string }> = Object.values(
-        geoEditorAttributeSchema()
+        geoEditorAttributeSchema(),
       ).flat();
       const submitted = event.newProperties;
-      const normalized = normalizeEditorFormProperties(
-        fields,
-        event.previousProperties,
-        submitted
-      );
+      const normalized = normalizeEditorFormProperties(fields, event.previousProperties, submitted);
       const decoded: Record<string, unknown> = {};
       for (const field of fields) {
         if (
           normalized[field.name] !== submitted?.[field.name] ||
-          Object.hasOwn(normalized, field.name) !==
-            Object.hasOwn(submitted ?? {}, field.name)
+          Object.hasOwn(normalized, field.name) !== Object.hasOwn(submitted ?? {}, field.name)
         ) {
           decoded[field.name] = normalized[field.name];
         }
@@ -665,12 +615,7 @@ export function getGeoEditorOptions(
           void geomanInstance.features
             .get(geomanInstance.features.defaultSourceName, id)
             ?.updateProperties(decoded)
-            .catch((error) =>
-              console.warn(
-                "GeoEditor: normalizing form properties failed",
-                error
-              )
-            );
+            .catch((error) => console.warn("GeoEditor: normalizing form properties failed", error));
         }
       }
       syncSketchesToStore();
@@ -684,12 +629,8 @@ export function getGeoEditorOptions(
       if (editTargetLayerId) {
         for (const feature of features) {
           const tag = feature.properties?.[GEOMETRY_EDIT_FID_PROPERTY];
-          const original =
-            tag == null
-              ? undefined
-              : editTargetOriginalProperties?.get(String(tag));
-          if (original)
-            feature.properties = { ...original, ...feature.properties };
+          const original = tag == null ? undefined : editTargetOriginalProperties?.get(String(tag));
+          if (original) feature.properties = { ...original, ...feature.properties };
         }
       }
       applySketchesMapDisplay();
@@ -709,20 +650,14 @@ function bindGeomanEditSync(map: maplibregl.Map): void {
   unbindGeomanEditSync();
   geomanEditSyncMap = map;
   for (const eventName of GEOMAN_EDIT_SYNC_EVENTS) {
-    (map as unknown as ThirdPartyEventTarget).on(
-      eventName,
-      handleGeomanEditSync
-    );
+    (map as unknown as ThirdPartyEventTarget).on(eventName, handleGeomanEditSync);
   }
 }
 
 function unbindGeomanEditSync(): void {
   if (!geomanEditSyncMap) return;
   for (const eventName of GEOMAN_EDIT_SYNC_EVENTS) {
-    (geomanEditSyncMap as unknown as ThirdPartyEventTarget).off(
-      eventName,
-      handleGeomanEditSync
-    );
+    (geomanEditSyncMap as unknown as ThirdPartyEventTarget).off(eventName, handleGeomanEditSync);
   }
   geomanEditSyncMap = null;
 }
@@ -766,9 +701,7 @@ const MULTILINE_CUT_PATCHED = Symbol("geolibre.multiLineCut");
  *
  * @param geoman - The Geoman instance the editor drives.
  */
-export function installGeomanActionPatches(
-  geoman: Pick<Geoman, "actionInstances">
-): void {
+export function installGeomanActionPatches(geoman: Pick<Geoman, "actionInstances">): void {
   const instances = geoman.actionInstances as Record<string, unknown>;
   geoman.actionInstances = new Proxy(instances, {
     set(target, key, value) {
@@ -809,9 +742,7 @@ const EDGE_MIDPOINT_PATCHED = Symbol("geolibre.edgeMidpoint");
  * @param value - The `helper__shape_markers` action instance.
  */
 function patchShapeMarkersHelper(value: unknown): void {
-  const helper = value as
-    | (GeomanShapeMarkersHelper & { [EDGE_MIDPOINT_PATCHED]?: true })
-    | null;
+  const helper = value as (GeomanShapeMarkersHelper & { [EDGE_MIDPOINT_PATCHED]?: true }) | null;
   if (
     !helper ||
     typeof helper.getSegmentMiddlePosition !== "function" ||
@@ -821,24 +752,14 @@ function patchShapeMarkersHelper(value: unknown): void {
   }
   helper[EDGE_MIDPOINT_PATCHED] = true;
   helper.getSegmentMiddlePosition = (segment) => ({
-    coordinate: mercatorSegmentMidpoint(
-      segment.start.coordinate,
-      segment.end.coordinate
-    ),
+    coordinate: mercatorSegmentMidpoint(segment.start.coordinate, segment.end.coordinate),
     path: [...segment.start.path.slice(0, -1), -1],
   });
 }
 
 function patchChangeAction(value: unknown): void {
-  const action = value as
-    | (GeomanChangeAction & { [MULTILINE_CUT_PATCHED]?: true })
-    | null;
-  if (
-    !action ||
-    typeof action.cutVertex !== "function" ||
-    action[MULTILINE_CUT_PATCHED]
-  )
-    return;
+  const action = value as (GeomanChangeAction & { [MULTILINE_CUT_PATCHED]?: true }) | null;
+  if (!action || typeof action.cutVertex !== "function" || action[MULTILINE_CUT_PATCHED]) return;
   action[MULTILINE_CUT_PATCHED] = true;
   const original = action.cutVertex.bind(action);
   action.cutVertex = async (event) => {
@@ -851,11 +772,7 @@ function patchChangeAction(value: unknown): void {
     ) {
       return original(event);
     }
-    const next = removeMultiLineStringVertex(
-      feature.geometry,
-      position.coordinate,
-      position.path
-    );
+    const next = removeMultiLineStringVertex(feature.geometry, position.coordinate, position.path);
     if (next === undefined) return original(event);
     if (next === null) {
       // Same call Geoman makes when a cut leaves too few vertices: it also
@@ -873,18 +790,9 @@ function patchChangeAction(value: unknown): void {
   };
 }
 
-function geomanLayerStylesForMap(
-  map: maplibregl.Map,
-  mapbox: boolean,
-  cesium = false
-) {
-  const layerStyles = structuredClone(
-    geoEditorModules!.geoman.defaultLayerStyles
-  );
-  const textFont = textFontForMapStyle(
-    map,
-    mapbox ? MAPBOX_TEXT_FONT : MAPLIBRE_TEXT_FONT
-  );
+function geomanLayerStylesForMap(map: maplibregl.Map, mapbox: boolean, cesium = false) {
+  const layerStyles = structuredClone(geoEditorModules!.geoman.defaultLayerStyles);
+  const textFont = textFontForMapStyle(map, mapbox ? MAPBOX_TEXT_FONT : MAPLIBRE_TEXT_FONT);
 
   for (const sourceLayers of Object.values(layerStyles.text_marker ?? {})) {
     for (const layer of sourceLayers) {
@@ -921,14 +829,9 @@ function geomanLayerStylesForMap(
  * draw `icon-image` symbol layers).
  */
 export function addCesiumMarkerCircleFallback(layerStyles: {
-  marker?: Record<
-    string,
-    Array<{ type: string; paint?: Record<string, unknown> }>
-  >;
+  marker?: Record<string, Array<{ type: string; paint?: Record<string, unknown> }>>;
 }): void {
-  for (const [sourceName, sourceLayers] of Object.entries(
-    layerStyles.marker ?? {}
-  )) {
+  for (const [sourceName, sourceLayers] of Object.entries(layerStyles.marker ?? {})) {
     if (!Array.isArray(sourceLayers) || sourceName === "gm_internal") continue;
     const isTemporary = sourceName === "gm_temporary";
     sourceLayers.push({
@@ -985,10 +888,7 @@ const FONT_EXPRESSION_OPERATORS = new Set([
   "format",
 ]);
 
-function textFontForMapStyle(
-  map: maplibregl.Map,
-  fallback: string[]
-): string[] {
+function textFontForMapStyle(map: maplibregl.Map, fallback: string[]): string[] {
   for (const styleLayer of map.getStyle().layers ?? []) {
     if (styleLayer.type !== "symbol") continue;
     // Icon-only symbol layers may carry a glyph/sprite font unsuited to text.
@@ -1030,25 +930,18 @@ function findSketchesLayer(layers: GeoLibreLayer[]): GeoLibreLayer | undefined {
  * helpers resolve through this so they suppress/style whichever layer the editor
  * is showing, without duplicating the suppression logic per mode.
  */
-function activeEditableLayer(
-  layers: GeoLibreLayer[]
-): GeoLibreLayer | undefined {
+function activeEditableLayer(layers: GeoLibreLayer[]): GeoLibreLayer | undefined {
   if (editTargetLayerId) {
     return layers.find((layer) => layer.id === editTargetLayerId);
   }
   return findSketchesLayer(layers);
 }
 
-function cloneFeatureCollection(
-  collection: FeatureCollection
-): FeatureCollection {
+function cloneFeatureCollection(collection: FeatureCollection): FeatureCollection {
   return structuredClone(collection);
 }
 
-function featureCollectionsEquivalent(
-  a: FeatureCollection,
-  b: FeatureCollection
-): boolean {
+function featureCollectionsEquivalent(a: FeatureCollection, b: FeatureCollection): boolean {
   if (a.features.length !== b.features.length) return false;
   return JSON.stringify(a) === JSON.stringify(b);
 }
@@ -1077,16 +970,10 @@ function featureCollectionsEquivalent(
  */
 function sketchFeatureKey(feature: Feature, index: number): string {
   const props = feature.properties as Record<string, unknown> | null;
-  return String(
-    feature.id ??
-      props?.__gm_id ??
-      `${JSON.stringify(feature.geometry)}@${index}`
-  );
+  return String(feature.id ?? props?.__gm_id ?? `${JSON.stringify(feature.geometry)}@${index}`);
 }
 
-function unionFeatureCollections(
-  ...collections: FeatureCollection[]
-): FeatureCollection {
+function unionFeatureCollections(...collections: FeatureCollection[]): FeatureCollection {
   const byKey = new Map<string, Feature>();
   for (const collection of collections) {
     collection.features.forEach((feature, index) => {
@@ -1107,18 +994,16 @@ function unionFeatureCollections(
 export function withCreatedSketch(
   collection: FeatureCollection,
   created: Feature,
-  stored: FeatureCollection | undefined
+  stored: FeatureCollection | undefined,
 ): FeatureCollection {
   const createdId = sketchIdentity(created);
   const createdGeometry = JSON.stringify(created.geometry);
   const coincident = (features: Feature[] = []) =>
-    features.filter(
-      (feature) => JSON.stringify(feature.geometry) === createdGeometry
-    ).length;
+    features.filter((feature) => JSON.stringify(feature.geometry) === createdGeometry).length;
   const present =
     (createdId != null &&
       collection.features.some(
-        (feature) => String(sketchIdentity(feature)) === String(createdId)
+        (feature) => String(sketchIdentity(feature)) === String(createdId),
       )) ||
     coincident(collection.features) > coincident(stored?.features);
   if (present) return collection;
@@ -1142,13 +1027,13 @@ function sketchIdentity(feature: Feature): unknown {
  */
 export function withoutSupersededSketchCopies(
   stored: FeatureCollection,
-  editor: FeatureCollection
+  editor: FeatureCollection,
 ): FeatureCollection {
   const storedIds = new Set(
     stored.features
       .map(sketchIdentity)
       .filter((id) => id != null)
-      .map(String)
+      .map(String),
   );
   const unclaimed = new Map<string, number>();
   for (const feature of editor.features) {
@@ -1165,9 +1050,7 @@ export function withoutSupersededSketchCopies(
     unclaimed.set(geometry, remaining - 1);
     return false;
   });
-  return features.length === stored.features.length
-    ? stored
-    : { ...stored, features };
+  return features.length === stored.features.length ? stored : { ...stored, features };
 }
 
 function syncSketchesToStore(createdFeature?: Feature): void {
@@ -1181,20 +1064,13 @@ function syncSketchesToStore(createdFeature?: Feature): void {
 
   const store = useAppStore.getState();
   const existing = findSketchesLayer(store.layers);
-  let collection = cloneFeatureCollection(
-    geoEditorControl.getAllFeatureCollection()
-  );
-  if (createdFeature)
-    collection = withCreatedSketch(
-      collection,
-      createdFeature,
-      existing?.geojson
-    );
+  let collection = cloneFeatureCollection(geoEditorControl.getAllFeatureCollection());
+  if (createdFeature) collection = withCreatedSketch(collection, createdFeature, existing?.geojson);
 
   if (unionSketchesWithStoreOnNextSync && existing?.geojson) {
     collection = unionFeatureCollections(
       withoutSupersededSketchCopies(existing.geojson, collection),
-      collection
+      collection,
     );
     unionSketchesWithStoreOnNextSync = false;
   }
@@ -1203,15 +1079,10 @@ function syncSketchesToStore(createdFeature?: Feature): void {
   // columns, so they are merged back in from the store layer here rather than
   // being lost on every sync.
   if (existing && editorTrackingFieldNames(existing.editorTracking)) {
-    collection = applySyncedEditorTracking(
-      collection,
-      existing.geojson,
-      sketchFeatureKey,
-      {
-        config: existing.editorTracking!,
-        userIdentity: currentEditorIdentity(),
-      }
-    );
+    collection = applySyncedEditorTracking(collection, existing.geojson, sketchFeatureKey, {
+      config: existing.editorTracking!,
+      userIdentity: currentEditorIdentity(),
+    });
   }
 
   pushingSketchesToStore = true;
@@ -1227,21 +1098,16 @@ function syncSketchesToStore(createdFeature?: Feature): void {
         return;
       }
 
-      const id = store.addGeoJsonLayer(
-        SKETCHES_LAYER_NAME,
-        collection,
-        SKETCHES_SOURCE_PATH
-      );
+      const id = store.addGeoJsonLayer(SKETCHES_LAYER_NAME, collection, SKETCHES_SOURCE_PATH);
       sketchesLayerId = id;
       store.updateLayer(id, {
         metadata: {
-          ...useAppStore.getState().layers.find((layer) => layer.id === id)
-            ?.metadata,
+          ...useAppStore.getState().layers.find((layer) => layer.id === id)?.metadata,
           sourceKind: SKETCHES_SOURCE_KIND,
         },
         style: sketchesStyleForMassing(
           useAppStore.getState().layers.find((layer) => layer.id === id)!,
-          collection
+          collection,
         ),
       });
     }
@@ -1259,11 +1125,10 @@ export function hasMassingFeatures(collection: FeatureCollection): boolean {
       typeof height === "number"
         ? height
         : typeof height === "string" && height.trim() !== ""
-        ? Number(height)
-        : Number.NaN;
+          ? Number(height)
+          : Number.NaN;
     return (
-      (feature.geometry?.type === "Polygon" ||
-        feature.geometry?.type === "MultiPolygon") &&
+      (feature.geometry?.type === "Polygon" || feature.geometry?.type === "MultiPolygon") &&
       Number.isFinite(numericHeight)
     );
   });
@@ -1271,7 +1136,7 @@ export function hasMassingFeatures(collection: FeatureCollection): boolean {
 
 export function sketchesStyleForMassing(
   layer: GeoLibreLayer,
-  collection: FeatureCollection
+  collection: FeatureCollection,
 ): GeoLibreLayer["style"] {
   if (!hasMassingFeatures(collection)) {
     if (layer.style.extrusionHeightExpression !== MASSING_HEIGHT_EXPRESSION) {
@@ -1363,17 +1228,13 @@ export function isGeoEditorAvailableForImport(): boolean {
  * @returns False when the editor is not active, is holding a layer's geometry
  *   for in-place editing, or Geoman rejected the shape.
  */
-export async function addFeatureToGeoEditor(
-  feature: Feature
-): Promise<boolean> {
+export async function addFeatureToGeoEditor(feature: Feature): Promise<boolean> {
   if (!isGeoEditorAvailableForImport() || !geomanInstance) return false;
   await ensureGeomanReady();
   const geoman = geomanInstance;
   if (!geoman || !isGeoEditorAvailableForImport()) return false;
   const imported = await geoman.features.importGeoJsonFeature(
-    structuredClone(feature) as Parameters<
-      typeof geoman.features.importGeoJsonFeature
-    >[0]
+    structuredClone(feature) as Parameters<typeof geoman.features.importGeoJsonFeature>[0],
   );
   if (!imported) return false;
   unionSketchesWithStoreOnNextSync = true;
@@ -1412,15 +1273,13 @@ export function hasViewImportBaseline(): boolean {
  */
 export async function loadViewFeaturesIntoEditor(
   features: Feature[],
-  { replace }: { replace: boolean }
+  { replace }: { replace: boolean },
 ): Promise<{ imported: number; dropped: number }> {
   if (!pluginActive || !geoEditorControl) {
     throw new Error("The GeoEditor is not active.");
   }
   if (editTargetLayerId) {
-    throw new Error(
-      "Finish editing the current layer's geometry before loading view features."
-    );
+    throw new Error("Finish editing the current layer's geometry before loading view features.");
   }
 
   await ensureGeomanReady();
@@ -1435,15 +1294,11 @@ export async function loadViewFeaturesIntoEditor(
   if (tagged.prepared === 0) {
     return { imported: 0, dropped: tagged.dropped };
   }
-  const newIds = new Set(
-    tagged.collection.features.map((feature) => String(feature.id))
-  );
+  const newIds = new Set(tagged.collection.features.map((feature) => String(feature.id)));
 
   let collectionToLoad = tagged.collection;
   if (!replace) {
-    const existing = cloneFeatureCollection(
-      geoEditorControl.getAllFeatureCollection()
-    );
+    const existing = cloneFeatureCollection(geoEditorControl.getAllFeatureCollection());
     collectionToLoad = {
       type: "FeatureCollection",
       features: [...existing.features, ...tagged.collection.features],
@@ -1493,9 +1348,7 @@ export function buildEditorSaveCollection(options: {
   // baseline is stale. Exporting now would produce a nonsensical diff, so refuse
   // (the dialog disables Save while such a session is active).
   if (editTargetLayerId) return null;
-  const collection = cloneFeatureCollection(
-    geoEditorControl.getAllFeatureCollection()
-  );
+  const collection = cloneFeatureCollection(geoEditorControl.getAllFeatureCollection());
 
   if (!options.changedOnly) {
     return buildFullExport(collection);
@@ -1592,9 +1445,7 @@ function syncEditTargetToStore(): boolean {
   const layer = store.layers.find((l) => l.id === editTargetLayerId);
   if (!layer) return false;
 
-  const tagged = cloneFeatureCollection(
-    geoEditorControl.getAllFeatureCollection()
-  );
+  const tagged = cloneFeatureCollection(geoEditorControl.getAllFeatureCollection());
   const edited = reconcileEditedFeatures(
     tagged,
     editTargetOriginalProperties ?? undefined,
@@ -1602,13 +1453,13 @@ function syncEditTargetToStore(): boolean {
     {
       editableFields: new Set(
         Object.values(geoEditorAttributeSchema()).flatMap((fields) =>
-          fields.map((field: { name: string }) => field.name)
-        )
+          fields.map((field: { name: string }) => field.name),
+        ),
       ),
       originalIds: editTargetOriginalIds ?? undefined,
       originalGeometries: editTargetOriginalGeometries ?? undefined,
       prepareNewFeature: newFeaturePreparer(layer),
-    }
+    },
   );
 
   pushingSketchesToStore = true;
@@ -1618,14 +1469,10 @@ function syncEditTargetToStore(): boolean {
       metadata: edited.features.some(
         (feature, index) =>
           JSON.stringify(feature.properties) !==
-          JSON.stringify(layer.geojson?.features[index]?.properties)
+          JSON.stringify(layer.geojson?.features[index]?.properties),
       )
         ? { ...layer.metadata, geometryEdited: true }
-        : geometryEditMetadata(
-            layer,
-            tagged,
-            editTargetOriginalGeometries ?? new Map()
-          ),
+        : geometryEditMetadata(layer, tagged, editTargetOriginalGeometries ?? new Map()),
     });
   } finally {
     pushingSketchesToStore = false;
@@ -1646,10 +1493,9 @@ function syncEditTargetToStore(): boolean {
  * layers keep what the editor produced.
  */
 function newFeaturePreparer(
-  layer: GeoLibreLayer
+  layer: GeoLibreLayer,
 ): ReconcileEditedFeaturesOptions["prepareNewFeature"] {
-  if (layer.metadata.sourceKind !== ARCGIS_FEATURE_SOURCE_KIND)
-    return undefined;
+  if (layer.metadata.sourceKind !== ARCGIS_FEATURE_SOURCE_KIND) return undefined;
   const info = layer.metadata.arcgisEditInfo as ArcGISEditInfo | undefined;
   if (!info?.fields?.length) return undefined;
   const template = editTargetCreationTemplate ?? undefined;
@@ -1664,9 +1510,7 @@ function newFeaturePreparer(
  * target layer does not track edits (the common case, so the geometry baseline
  * is simply ignored rather than never captured).
  */
-function geometryEditTracking(
-  layer: GeoLibreLayer
-): GeometryEditTrackingOptions | undefined {
+function geometryEditTracking(layer: GeoLibreLayer): GeometryEditTrackingOptions | undefined {
   if (!editorTrackingFieldNames(layer.editorTracking)) return undefined;
   return {
     config: layer.editorTracking!,
@@ -1683,10 +1527,7 @@ function vectorSourceIdForLayer(layer: GeoLibreLayer): string | null {
   return typeof sourceId === "string" ? sourceId : null;
 }
 
-function writeBackToVectorSource(
-  layer: GeoLibreLayer,
-  collection: FeatureCollection
-): void {
+function writeBackToVectorSource(layer: GeoLibreLayer, collection: FeatureCollection): void {
   const sourceId = vectorSourceIdForLayer(layer);
   if (!sourceId) return;
   const source = getControlMap(appApi)?.getSource(sourceId) as
@@ -1761,7 +1602,7 @@ function warnUnlessGeomanNotReady(context: string, error: unknown): void {
 export async function startLayerGeometryEdit(
   _app: GeoLibreAppAPI,
   layerId: string,
-  options: { creationTemplate?: ArcGISCreationTemplateSelection } = {}
+  options: { creationTemplate?: ArcGISCreationTemplateSelection } = {},
 ): Promise<boolean> {
   if (!pluginActive || !geoEditorControl) return false;
   // A session ended elsewhere (the toolbar's Save or Cancel) may still be
@@ -1778,9 +1619,7 @@ export async function startLayerGeometryEdit(
   }
   if (editTargetLayerId === layerId) return true;
 
-  const layer = useAppStore
-    .getState()
-    .layers.find((candidate) => candidate.id === layerId);
+  const layer = useAppStore.getState().layers.find((candidate) => candidate.id === layerId);
   if (!layer || !canEditLayerGeometry(layer) || !layer.geojson) return false;
 
   // Geoman may have only just been created (the plugin was activated for this
@@ -1871,10 +1710,7 @@ export async function startLayerGeometryEdit(
  */
 export function selectGeometryEditFeature(featureId: string): boolean {
   if (!pluginActive || !geoEditorControl || !editTargetLayerId) return false;
-  const match = findGeometryEditFeature(
-    geoEditorControl.getAllFeatureCollection(),
-    featureId
-  );
+  const match = findGeometryEditFeature(geoEditorControl.getAllFeatureCollection(), featureId);
   if (!match) return false;
   geoEditorControl.enableSelectMode();
   geoEditorControl.selectFeatures([match]);
@@ -1905,7 +1741,7 @@ function disableActiveEditModes(): void {
  */
 export async function endLayerGeometryEdit(
   _app: GeoLibreAppAPI,
-  { save }: { save: boolean }
+  { save }: { save: boolean },
 ): Promise<void> {
   if (!editTargetLayerId) return;
 
@@ -1960,12 +1796,11 @@ export async function endLayerGeometryEdit(
 function abortGeometryEditSession(): void {
   console.warn(
     "Geometry edit session aborted: the target layer was removed; " +
-      "in-progress geometry edits were discarded."
+      "in-progress geometry edits were discarded.",
   );
   // The layer is gone, so there is no visibility to restore; just drop the flag.
   // (restoreSketchesAfterSession exits Geoman edit modes.)
-  if (editTargetLayerId)
-    lastGeometryEditEnd = { layerId: editTargetLayerId, saved: false };
+  if (editTargetLayerId) lastGeometryEditEnd = { layerId: editTargetLayerId, saved: false };
   editTargetOriginalVisible = null;
   editTargetOriginalProperties = null;
   editTargetOriginalIds = null;
@@ -2013,10 +1848,7 @@ async function restoreSketchesNow(): Promise<void> {
       await loadEditorCollection(sketches);
     } catch (error) {
       // Geoman may not be ready; the store subscription will re-restore.
-      warnUnlessGeomanNotReady(
-        "restoring sketches after an edit session",
-        error
-      );
+      warnUnlessGeomanNotReady("restoring sketches after an edit session", error);
     } finally {
       restoringSketchesToEditor = false;
     }
@@ -2054,7 +1886,7 @@ async function restoreSketchesLayerToEditor(): Promise<void> {
   if (geomanInstance?.loaded) {
     const updates = planSketchAttributeUpdates(
       geoEditorControl.getAllFeatureCollection(),
-      storeCollection
+      storeCollection,
     );
     if (updates !== null) {
       const manager = geomanInstance.features;
@@ -2069,9 +1901,7 @@ async function restoreSketchesLayerToEditor(): Promise<void> {
         restoringSketchesToEditor = true;
         try {
           await Promise.all(
-            targets.map(({ feature, update }) =>
-              feature!.setProperties(update.properties)
-            )
+            targets.map(({ feature, update }) => feature!.setProperties(update.properties)),
           );
         } catch (error) {
           warnUnlessGeomanNotReady("updating Sketches attributes", error);
@@ -2092,10 +1922,7 @@ async function restoreSketchesLayerToEditor(): Promise<void> {
     await loadEditorCollection(storeCollection);
   } catch (error) {
     // Geoman may not be ready until the map style finishes loading.
-    warnUnlessGeomanNotReady(
-      "loading the Sketches layer into the editor",
-      error
-    );
+    warnUnlessGeomanNotReady("loading the Sketches layer into the editor", error);
   } finally {
     restoringSketchesToEditor = false;
   }
@@ -2103,21 +1930,13 @@ async function restoreSketchesLayerToEditor(): Promise<void> {
 }
 
 /** Import without renaming public columns into Geoman's internal shape keys. */
-async function loadEditorCollection(
-  collection: FeatureCollection
-): Promise<void> {
-  if (!geoEditorControl || !geomanInstance)
-    throw new Error("Geoman not initialized");
+async function loadEditorCollection(collection: FeatureCollection): Promise<void> {
+  if (!geoEditorControl || !geomanInstance) throw new Error("Geoman not initialized");
   const wasRestoring = restoringSketchesToEditor;
   restoringSketchesToEditor = true;
   try {
-    const protectedCollection = protectEditorImportAttributes(
-      cloneFeatureCollection(collection)
-    );
-    await geoEditorControl.loadGeoJson(
-      protectedCollection,
-      SKETCHES_SOURCE_PATH
-    );
+    const protectedCollection = protectEditorImportAttributes(cloneFeatureCollection(collection));
+    await geoEditorControl.loadGeoJson(protectedCollection, SKETCHES_SOURCE_PATH);
     const updates: Promise<void>[] = [];
     // setProperties assigns synchronously before awaiting its source update.
     // Unwrap every feature before yielding, so transient envelopes cannot be
@@ -2141,7 +1960,7 @@ async function clearSketchesFromEditor(): Promise<void> {
   try {
     await geoEditorControl.loadGeoJson(
       { type: "FeatureCollection", features: [] },
-      SKETCHES_SOURCE_PATH
+      SKETCHES_SOURCE_PATH,
     );
   } catch (error) {
     // Expected when Geoman is not initialized yet.
@@ -2161,7 +1980,7 @@ async function clearSketchesFromEditor(): Promise<void> {
  */
 export function applyGeomanSnapTolerance(
   geoman: Pick<Geoman, "options"> | null,
-  settings: Parameters<typeof geoEditorSnapTolerancePx>[0]
+  settings: Parameters<typeof geoEditorSnapTolerancePx>[0],
 ): void {
   const gmSettings = geoman?.options?.settings;
   if (!gmSettings) return;
@@ -2171,15 +1990,10 @@ export function applyGeomanSnapTolerance(
 function bindSketchesStoreSync(): void {
   geoEditorStoreUnsubscribe ??= useAppStore.subscribe((state, previous) => {
     if (!pluginActive) return;
-    if (
-      state.preferences.map.geoEditor !== previous.preferences.map.geoEditor
-    ) {
+    if (state.preferences.map.geoEditor !== previous.preferences.map.geoEditor) {
       applyGeomanSnapTolerance(geomanInstance, state.preferences.map.geoEditor);
       geoEditorControl?.setAttributeSchema(geoEditorAttributeSchema());
-      if (
-        !normalizeGeoEditorSettings(state.preferences.map.geoEditor)
-          .showAfterDraw
-      ) {
+      if (!normalizeGeoEditorSettings(state.preferences.map.geoEditor).showAfterDraw) {
         geoEditorControl?.closeAttributeEditor();
       }
     }
@@ -2188,16 +2002,12 @@ function bindSketchesStoreSync(): void {
     // features, not sketches. Skip the Sketches reconciliation entirely and
     // only watch the target: abort if it was removed, reflect display changes.
     if (editTargetLayerId) {
-      const target = state.layers.find(
-        (layer) => layer.id === editTargetLayerId
-      );
+      const target = state.layers.find((layer) => layer.id === editTargetLayerId);
       if (!target) {
         abortGeometryEditSession();
         return;
       }
-      const previousTarget = previous.layers.find(
-        (layer) => layer.id === editTargetLayerId
-      );
+      const previousTarget = previous.layers.find((layer) => layer.id === editTargetLayerId);
       // If the user toggled the target layer back on while editing, re-hide it
       // so its stale normal rendering does not double-draw over Geoman.
       if (target.visible && previousTarget && !previousTarget.visible) {
@@ -2227,11 +2037,7 @@ function bindSketchesStoreSync(): void {
       return;
     }
 
-    if (
-      sketches &&
-      sketches.id !== sketchesLayerId &&
-      !pushingSketchesToStore
-    ) {
+    if (sketches && sketches.id !== sketchesLayerId && !pushingSketchesToStore) {
       sketchesLayerId = sketches.id;
       void restoreSketchesLayerToEditor();
       return;
@@ -2405,8 +2211,7 @@ function setSketchesMapLayersVisibility(layer: GeoLibreLayer): void {
   const map = getControlMap(appApi);
   if (!map) return;
 
-  const visibility =
-    layer.visible && !sketchesMapLayerSuppressed ? "visible" : "none";
+  const visibility = layer.visible && !sketchesMapLayerSuppressed ? "visible" : "none";
 
   for (const mapLayerId of sketchesMapLayerIds(layer.id)) {
     try {
@@ -2421,9 +2226,7 @@ function setSketchesMapLayersVisibility(layer: GeoLibreLayer): void {
 
 function setGeomanDisplayLayersVisibility(
   visibility: "visible" | "none",
-  matches: (
-    layer: maplibregl.LayerSpecification
-  ) => boolean = isGeomanDisplayLayer
+  matches: (layer: maplibregl.LayerSpecification) => boolean = isGeomanDisplayLayer,
 ): void {
   const map = getControlMap(appApi);
   if (!map) return;
@@ -2432,9 +2235,7 @@ function setGeomanDisplayLayersVisibility(
   // flag must not also hide the Geoman display layers that present the features
   // being edited.
   const effectiveVisibility =
-    visibility === "visible" &&
-    !editTargetLayerId &&
-    sketchesLayer?.visible === false
+    visibility === "visible" && !editTargetLayerId && sketchesLayer?.visible === false
       ? "none"
       : visibility;
 
@@ -2460,15 +2261,10 @@ function setGeomanDisplayLayersVisibility(
  * layer is a transient drawing aid (the in-progress rubber band, vertex, edge
  * and snap markers).
  */
-export function isGeomanCommittedDisplayLayer(
-  layer: maplibregl.LayerSpecification
-): boolean {
+export function isGeomanCommittedDisplayLayer(layer: maplibregl.LayerSpecification): boolean {
   if (!isGeomanDisplayLayer(layer)) return false;
-  const source =
-    "source" in layer && typeof layer.source === "string" ? layer.source : "";
-  return (
-    layer.id.toLowerCase().startsWith("gm_main") || source.startsWith("gm_main")
-  );
+  const source = "source" in layer && typeof layer.source === "string" ? layer.source : "";
+  return layer.id.toLowerCase().startsWith("gm_main") || source.startsWith("gm_main");
 }
 
 /**
@@ -2505,10 +2301,7 @@ function applyGeomanInteractionDisplay(): void {
     showGeomanDisplayLayers();
     return;
   }
-  setGeomanDisplayLayersVisibility(
-    "visible",
-    (layer) => !isGeomanCommittedDisplayLayer(layer)
-  );
+  setGeomanDisplayLayersVisibility("visible", (layer) => !isGeomanCommittedDisplayLayer(layer));
   setGeomanDisplayLayersVisibility("none", isGeomanCommittedDisplayLayer);
 }
 
@@ -2526,18 +2319,14 @@ function showGeomanDisplayLayers(): void {
  * `metadata.nativeLayerIds`; plain geojson layers use the conventional
  * `layer-<id>-*` ids. Only ids that actually exist on the map are returned.
  */
-function geoEditorTargetAnchorLayerIds(
-  map: maplibregl.Map,
-  layer: GeoLibreLayer
-): string[] {
+function geoEditorTargetAnchorLayerIds(map: maplibregl.Map, layer: GeoLibreLayer): string[] {
   const nativeLayerIds = layer.metadata.nativeLayerIds;
   // Filter to strings first, then fall back: a non-empty `nativeLayerIds` that
   // holds only non-string entries must still fall back to the conventional ids.
   const stringIds = Array.isArray(nativeLayerIds)
     ? nativeLayerIds.filter((id): id is string => typeof id === "string")
     : [];
-  const candidates =
-    stringIds.length > 0 ? stringIds : sketchesMapLayerIds(layer.id);
+  const candidates = stringIds.length > 0 ? stringIds : sketchesMapLayerIds(layer.id);
   return candidates.filter((id) => map.getLayer(id));
 }
 
@@ -2572,7 +2361,7 @@ function positionGeoEditorOverlayLayers(): void {
       id: layer.id,
       isOverlay: isGeoEditorOverlayLayer(layer),
       isAnchor: anchorIds.has(layer.id),
-    }))
+    })),
   );
   if (!plan) return;
 
@@ -2586,10 +2375,7 @@ function positionGeoEditorOverlayLayers(): void {
   }
 }
 
-function applyGeomanSketchesStyle(
-  map: maplibregl.Map,
-  sketchesLayer: GeoLibreLayer
-): void {
+function applyGeomanSketchesStyle(map: maplibregl.Map, sketchesLayer: GeoLibreLayer): void {
   const style = map.getStyle();
   if (!style?.layers) return;
 
@@ -2602,22 +2388,18 @@ function applyGeomanSketchesStyle(
       map.setLayoutProperty(
         layer.id,
         "text-size",
-        Math.max(1, styleValue(sketchesLayer.style, "textSize"))
+        Math.max(1, styleValue(sketchesLayer.style, "textSize")),
       );
-      map.setPaintProperty(
-        layer.id,
-        "text-color",
-        styleValue(sketchesLayer.style, "textColor")
-      );
+      map.setPaintProperty(layer.id, "text-color", styleValue(sketchesLayer.style, "textColor"));
       map.setPaintProperty(
         layer.id,
         "text-halo-color",
-        styleValue(sketchesLayer.style, "textHaloColor")
+        styleValue(sketchesLayer.style, "textHaloColor"),
       );
       map.setPaintProperty(
         layer.id,
         "text-halo-width",
-        Math.max(0, styleValue(sketchesLayer.style, "textHaloWidth"))
+        Math.max(0, styleValue(sketchesLayer.style, "textHaloWidth")),
       );
       map.setPaintProperty(layer.id, "text-opacity", sketchesLayer.opacity);
     } catch {
@@ -2638,7 +2420,7 @@ function applyGeomanSketchesStyle(
 function applyGeomanDisplayLayerWidth(
   map: maplibregl.Map,
   layer: maplibregl.LayerSpecification,
-  style: GeoLibreLayer["style"]
+  style: GeoLibreLayer["style"],
 ): void {
   if (layer.type !== "line") return;
   const id = layer.id.toLowerCase();
@@ -2649,7 +2431,7 @@ function applyGeomanDisplayLayerWidth(
 function applyGeomanDisplayLayerOpacity(
   map: maplibregl.Map,
   layer: maplibregl.LayerSpecification,
-  opacity: number
+  opacity: number,
 ): void {
   if (layer.type === "circle") {
     setGeomanPaintProperty(map, layer.id, "circle-opacity", opacity);
@@ -2675,18 +2457,14 @@ function setGeomanPaintProperty(
   map: maplibregl.Map,
   layerId: string,
   property: string,
-  value: unknown
+  value: unknown,
 ): void {
   try {
     // v6 types setPaintProperty as generic over `keyof AllPaintProperties`, and
     // these names are computed per layer type. Same rationale as
     // `dynamic-style-property.ts` in @geolibre/map, which this package cannot
     // import (plugins depends only on @geolibre/core).
-    (map as unknown as DynamicPaintTarget).setPaintProperty(
-      layerId,
-      property,
-      value
-    );
+    (map as unknown as DynamicPaintTarget).setPaintProperty(layerId, property, value);
   } catch {
     // Geoman layers are rebuilt often and may not support every paint property.
   }
@@ -2705,9 +2483,7 @@ function setGeomanPaintProperty(
  * renames them the overlay would simply not be re-stacked (a safe degradation,
  * no error). The Geoman `gm_*` layers are matched by `isGeomanDisplayLayer`.
  */
-function isGeoEditorOverlayLayer(
-  layer: maplibregl.LayerSpecification
-): boolean {
+function isGeoEditorOverlayLayer(layer: maplibregl.LayerSpecification): boolean {
   if (isGeomanDisplayLayer(layer)) return true;
   const id = layer.id.toLowerCase();
   if (id.startsWith("geo-editor")) return true;
@@ -2725,19 +2501,15 @@ function isGeomanDisplayLayer(layer: maplibregl.LayerSpecification): boolean {
   const source = layer.source;
   return (
     typeof source === "string" &&
-    (source.startsWith("gm_") ||
-      source.startsWith("gm-") ||
-      source.startsWith("geoman"))
+    (source.startsWith("gm_") || source.startsWith("gm-") || source.startsWith("geoman"))
   );
 }
 
 function isGeomanTextMarkerLayer(
-  layer: maplibregl.LayerSpecification
+  layer: maplibregl.LayerSpecification,
 ): layer is maplibregl.SymbolLayerSpecification {
   if (layer.type !== "symbol" || !isGeomanDisplayLayer(layer)) return false;
-  return JSON.stringify(layer.layout?.["text-field"] ?? "").includes(
-    GEOMAN_TEXT_PROPERTY
-  );
+  return JSON.stringify(layer.layout?.["text-field"] ?? "").includes(GEOMAN_TEXT_PROPERTY);
 }
 
 provideGeoEditorRuntime({

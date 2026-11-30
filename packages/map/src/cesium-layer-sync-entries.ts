@@ -16,11 +16,7 @@ import {
 import { bindDocumentOpacity } from "./cesium-document-opacity";
 import { DECK_VIZ_GLOBE_METADATA_KEY } from "./cesium-deck-viz";
 import { PointCloudStreamer } from "./cesium-point-cloud-stream";
-import {
-  createCesiumLabeler,
-  labelBaseColors,
-  pickLabelPart,
-} from "./cesium-labels";
+import { createCesiumLabeler, labelBaseColors, pickLabelPart } from "./cesium-labels";
 import { horizonDepthDistance } from "./cesium-horizon";
 import { GEOMAN_TEXT_PROPERTY, isTextMarkerFeature } from "./label-style";
 import {
@@ -32,12 +28,7 @@ import {
 } from "./cesium-point-cloud";
 import { buildPointBatch, planPointRendering } from "./cesium-points";
 import type { Cartesian2, Rectangle } from "@cesium/core";
-import type {
-  Cesium3DTileset,
-  DataSource,
-  Entity,
-  ImageryLayer,
-} from "@cesium/engine";
+import type { Cesium3DTileset, DataSource, Entity, ImageryLayer } from "@cesium/engine";
 import {
   isI3sLayer,
   pointCloudUrl,
@@ -80,13 +71,7 @@ const ZOOM_TO_LAYER_SECONDS = 0.8;
  * a `PointPrimitiveCollection` is not a flyTo target, and those layers carry
  * bounds in the store anyway.
  */
-const FLY_TO_KINDS = new Set<EntryKind>([
-  "imagery",
-  "geojson",
-  "kml",
-  "czml",
-  "3dtiles",
-]);
+const FLY_TO_KINDS = new Set<EntryKind>(["imagery", "geojson", "kml", "czml", "3dtiles"]);
 
 /** A tileset with a bounding sphere wider than this (metres) is framed at street level. */
 const LARGE_TILESET_RADIUS_M = 20_000;
@@ -119,8 +104,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
    */
   private flyToHandle(entry: LayerEntry): boolean {
     const handle = entry.handle;
-    if (!handle || entry.cancelled || !FLY_TO_KINDS.has(entry.kind))
-      return false;
+    if (!handle || entry.cancelled || !FLY_TO_KINDS.has(entry.kind)) return false;
     const viewer = this.viewer;
     // Cesium throws from `flyTo` mid-morph. Drop the fit (reported as handled)
     // the way the engine's own flights are skipped then.
@@ -141,7 +125,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     void Promise.resolve(
       viewer.flyTo(handle as ImageryLayer | DataSource | Cesium3DTileset, {
         duration: ZOOM_TO_LAYER_SECONDS,
-      })
+      }),
     )
       // Resolves false when the flight was cancelled. A rejection still ends
       // the flight the engine was told about, or its terrain correction would
@@ -169,8 +153,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
    */
   private flyToLargeTilesetCentre(entry: LayerEntry): boolean {
     if (entry.kind !== "3dtiles") return false;
-    const sphere = (entry.handle as Partial<Cesium3DTileset> | undefined)
-      ?.boundingSphere;
+    const sphere = (entry.handle as Partial<Cesium3DTileset> | undefined)?.boundingSphere;
     // A global tileset (a sphere the size of the Earth, centred near its core)
     // has no meaningful ground point; it keeps the whole-tileset framing.
     if (
@@ -183,17 +166,13 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     const { Cesium, viewer } = this;
     const centre = Cesium.Cartographic.fromCartesian(sphere.center);
     if (!centre) return false;
-    const ground = Cesium.Cartesian3.fromRadians(
-      centre.longitude,
-      centre.latitude,
-      0
-    );
+    const ground = Cesium.Cartesian3.fromRadians(centre.longitude, centre.latitude, 0);
     viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(ground, 1), {
       duration: ZOOM_TO_LAYER_SECONDS,
       offset: new Cesium.HeadingPitchRange(
         0,
         Cesium.Math.toRadians(-45),
-        LARGE_TILESET_VIEW_RANGE_M
+        LARGE_TILESET_VIEW_RANGE_M,
       ),
       complete: () => this.deps.onFlyToComplete?.(),
     });
@@ -203,10 +182,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
   protected createEntry(layer: GeoLibreLayer): void {
     const kind = entryKind(layer);
     const entry: LayerEntry = { kind, layer, handle: null, cancelled: false };
-    if (
-      (kind === "imagery" || kind === "3dtiles") &&
-      layer.source.requestHeaders
-    ) {
+    if ((kind === "imagery" || kind === "3dtiles") && layer.source.requestHeaders) {
       entry.resolvedHeaders = resolvedRequestHeaders(layer);
     }
     this.entries.set(layer.id, entry);
@@ -249,10 +225,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
 
     const createEl =
       this.deps.createVideoElement ??
-      (() =>
-        typeof document !== "undefined"
-          ? document.createElement("video")
-          : null);
+      (() => (typeof document !== "undefined" ? document.createElement("video") : null));
     const video = createEl();
     if (!video) {
       entry.loadError = "Video layers require a browser DOM.";
@@ -281,8 +254,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       }
     ).CustomDataSource;
     if (!CustomDataSourceCtor) {
-      entry.loadError =
-        "Cesium CustomDataSource is unavailable for video overlays.";
+      entry.loadError = "Cesium CustomDataSource is unavailable for video overlays.";
       return;
     }
     const dataSource = new CustomDataSourceCtor(entry.layer.name);
@@ -293,18 +265,10 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     // GroundPrimitive which ignores textureCoordinates) preserves exact 4-corner
     // correspondence for rotated and skewed quadrilaterals.
     const uvCoords = [
-      Cesium.Cartesian2
-        ? new Cesium.Cartesian2(0, 1)
-        : ({ x: 0, y: 1 } as Cartesian2),
-      Cesium.Cartesian2
-        ? new Cesium.Cartesian2(1, 1)
-        : ({ x: 1, y: 1 } as Cartesian2),
-      Cesium.Cartesian2
-        ? new Cesium.Cartesian2(1, 0)
-        : ({ x: 1, y: 0 } as Cartesian2),
-      Cesium.Cartesian2
-        ? new Cesium.Cartesian2(0, 0)
-        : ({ x: 0, y: 0 } as Cartesian2),
+      Cesium.Cartesian2 ? new Cesium.Cartesian2(0, 1) : ({ x: 0, y: 1 } as Cartesian2),
+      Cesium.Cartesian2 ? new Cesium.Cartesian2(1, 1) : ({ x: 1, y: 1 } as Cartesian2),
+      Cesium.Cartesian2 ? new Cesium.Cartesian2(1, 0) : ({ x: 1, y: 0 } as Cartesian2),
+      Cesium.Cartesian2 ? new Cesium.Cartesian2(0, 0) : ({ x: 0, y: 0 } as Cartesian2),
     ];
     const PolygonHierarchyCtor = (
       Cesium as unknown as {
@@ -317,9 +281,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     const opacity = this.effectiveOpacity(entry);
     const ImageMatCtor = (
       Cesium as unknown as {
-        ImageMaterialProperty?: new (
-          options: Record<string, unknown>
-        ) => unknown;
+        ImageMaterialProperty?: new (options: Record<string, unknown>) => unknown;
       }
     ).ImageMaterialProperty;
     const material = ImageMatCtor
@@ -372,8 +334,8 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       entry.loadError ??= detail
         ? `Video load error: ${detail}`
         : code !== undefined
-        ? `Video load error (code ${code})`
-        : "Video failed to load.";
+          ? `Video load error (code ${code})`
+          : "Video failed to load.";
       this.settleEntry(entry);
     };
     if (typeof video.addEventListener === "function") {
@@ -490,7 +452,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         Cesium,
         cloud,
         this.effectiveOpacity(entry),
-        Number(entry.layer.source.altitudeOffset)
+        Number(entry.layer.source.altitudeOffset),
       );
       viewer.scene.primitives.add(collection);
       entry.handle = collection;
@@ -504,7 +466,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         console.info(
           `[GeoLibre] "${
             entry.layer.name
-          }" on the globe shows a ${cloud.count.toLocaleString()}-point preview of the point cloud`
+          }" on the globe shows a ${cloud.count.toLocaleString()}-point preview of the point cloud`,
         );
     } catch (error) {
       if (entry.cancelled) return;
@@ -541,7 +503,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
           scene: viewer.scene,
           clampToGround,
           horizon: horizonDepthDistance(Cesium, viewer),
-        }
+        },
       );
       viewer.scene.primitives.add(collection);
       entry.handle = collection;
@@ -562,9 +524,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     if (!layer.geojson) return;
     const style = layer.style ?? {};
     const fill = Cesium.Color.fromCssColorString(style.fillColor ?? "#3b82f6");
-    const stroke = Cesium.Color.fromCssColorString(
-      style.strokeColor ?? "#1e40af"
-    );
+    const stroke = Cesium.Color.fromCssColorString(style.strokeColor ?? "#1e40af");
     // Fold the layer + fill opacity into the fill colour (a GeoJsonDataSource has
     // no global alpha). A later opacity change re-applies this alpha in place
     // (applyGeoJsonStyle) rather than reloading the whole data source.
@@ -573,7 +533,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     const extOpacity = this.extrusionAlpha(entry);
 
     const has3dElevation = Boolean(
-      style.elevation3dEnabled || geojsonHasZCoordinates(layer.geojson)
+      style.elevation3dEnabled || geojsonHasZCoordinates(layer.geojson),
     );
     const clampToGround = !(style.extrusionEnabled || has3dElevation);
 
@@ -595,9 +555,9 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         stroke: stroke.withAlpha(opacity),
         strokeWidth: style.strokeWidth ?? 2,
         fill: fill.withAlpha(fillAlpha),
-        markerColor: Cesium.Color.fromCssColorString(
-          style.markerColor ?? "#3b82f6"
-        ).withAlpha(opacity),
+        markerColor: Cesium.Color.fromCssColorString(style.markerColor ?? "#3b82f6").withAlpha(
+          opacity,
+        ),
         clampToGround,
       });
       if (entry.cancelled) return;
@@ -620,7 +580,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         await this.prepareSymbolImages(
           entry,
           resolver,
-          resolver.zoomDependent ? this.cameraZoom() : 0
+          resolver.zoomDependent ? this.cameraZoom() : 0,
         );
         if (entry.cancelled) return;
         this.installPointGraphics(entry, dataSource, clampToGround);
@@ -638,12 +598,8 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
           entry.zoomExtrusion = extrusionIsZoomDependent(style);
           // Only a zoom re-run reads them back; a Z or elevated layer's copy is
           // a full transformed collection, so don't keep it alive otherwise.
-          entry.extrusionFeatures = entry.zoomExtrusion
-            ? sourceGeoJson.features
-            : undefined;
-          entry.extrusionZoom = entry.zoomExtrusion
-            ? this.cameraZoomExact()
-            : 0;
+          entry.extrusionFeatures = entry.zoomExtrusion ? sourceGeoJson.features : undefined;
+          entry.extrusionZoom = entry.zoomExtrusion ? this.cameraZoomExact() : 0;
           applyGeoJsonExtrusion(
             Cesium,
             viewer,
@@ -652,7 +608,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
             sourceGeoJson.features,
             extOpacity,
             writers,
-            entry.extrusionZoom
+            entry.extrusionZoom,
           );
         }
         // Runs alongside extrusion too: a collection mixing extruded buildings
@@ -694,10 +650,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
    * Map each loaded entity back to its feature (for picking and filtering)
    * and label each feature once when the layer has labels.
    */
-  private indexGeoJsonEntities(
-    entry: LayerEntry,
-    dataSource: DataSource
-  ): void {
+  private indexGeoJsonEntities(entry: LayerEntry, dataSource: DataSource): void {
     const { Cesium, viewer } = this;
     const layer = entry.layer;
     const style = layer.style ?? {};
@@ -705,12 +658,8 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     // gets one label, on its largest part (pickLabelPart), not one per part.
     // The grouping (and pickLabelPart's geometry math) is skipped outright
     // when the layer has no labels, so an unlabelled boundary set pays nothing.
-    const labelsEnabled = Boolean(
-      { ...DEFAULT_LAYER_STYLE.labels, ...style.labels }.enabled
-    );
-    const labelEntity = labelsEnabled
-      ? createCesiumLabeler(Cesium, viewer, layer)
-      : null;
+    const labelsEnabled = Boolean({ ...DEFAULT_LAYER_STYLE.labels, ...style.labels }.enabled);
+    const labelEntity = labelsEnabled ? createCesiumLabeler(Cesium, viewer, layer) : null;
     const features = layer.geojson?.features;
     const parts = new Map<number, Entity[]>();
     let horizon: ReturnType<typeof horizonDepthDistance> | null = null;
@@ -722,24 +671,19 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         if (feature && isTextMarkerFeature(feature)) {
           const props = feature.properties ?? {};
           const rawText = props[GEOMAN_TEXT_PROPERTY] ?? props.text ?? "";
-          const text =
-            typeof rawText === "string" ? rawText : String(rawText ?? "");
+          const text = typeof rawText === "string" ? rawText : String(rawText ?? "");
           if (text.length > 0 && Cesium.LabelGraphics) {
             const fillCss =
-              typeof props["text-color"] === "string" &&
-              props["text-color"].trim()
+              typeof props["text-color"] === "string" && props["text-color"].trim()
                 ? props["text-color"]
-                : style.textColor ?? DEFAULT_LAYER_STYLE.textColor;
-            const haloCss =
-              style.textHaloColor ?? DEFAULT_LAYER_STYLE.textHaloColor;
+                : (style.textColor ?? DEFAULT_LAYER_STYLE.textColor);
+            const haloCss = style.textHaloColor ?? DEFAULT_LAYER_STYLE.textHaloColor;
             const textSize =
-              typeof style.textSize === "number" &&
-              Number.isFinite(style.textSize)
+              typeof style.textSize === "number" && Number.isFinite(style.textSize)
                 ? style.textSize
                 : DEFAULT_LAYER_STYLE.textSize;
             const haloWidth =
-              typeof style.textHaloWidth === "number" &&
-              Number.isFinite(style.textHaloWidth)
+              typeof style.textHaloWidth === "number" && Number.isFinite(style.textHaloWidth)
                 ? style.textHaloWidth
                 : DEFAULT_LAYER_STYLE.textHaloWidth;
             const fill = Cesium.Color.fromCssColorString(fillCss);
@@ -753,8 +697,8 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
               outlineWidth: haloWidth,
               style:
                 haloWidth > 0
-                  ? Cesium.LabelStyle?.FILL_AND_OUTLINE ?? 2
-                  : Cesium.LabelStyle?.FILL ?? 0,
+                  ? (Cesium.LabelStyle?.FILL_AND_OUTLINE ?? 2)
+                  : (Cesium.LabelStyle?.FILL ?? 0),
               horizontalOrigin: Cesium.HorizontalOrigin?.CENTER ?? 0,
               verticalOrigin: Cesium.VerticalOrigin?.CENTER ?? 0,
               heightReference: Cesium.HeightReference?.CLAMP_TO_GROUND ?? 1,
@@ -796,8 +740,8 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       const target = source.startsWith("<")
         ? new DOMParser().parseFromString(source, "application/xml")
         : source.startsWith("data:")
-        ? await (await fetch(source)).blob()
-        : source;
+          ? await (await fetch(source)).blob()
+          : source;
       if (entry.cancelled) {
         ds.destroy();
         container.remove();
@@ -812,9 +756,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         return;
       }
       entry.handle = ds;
-      entry.documentCleanup = bindDocumentOpacity(C, ds, () =>
-        this.effectiveOpacity(entry)
-      );
+      entry.documentCleanup = bindDocumentOpacity(C, ds, () => this.effectiveOpacity(entry));
       this.applyAppearance(entry);
       await viewer.dataSources.add(ds);
       if (entry.cancelled) {
@@ -836,8 +778,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       container.remove();
       entry.overlayContainer = undefined;
       if (!entry.cancelled)
-        entry.loadError =
-          error instanceof Error ? error.message : String(error);
+        entry.loadError = error instanceof Error ? error.message : String(error);
     }
   }
 
@@ -856,8 +797,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     if (!source) return;
     // `CzmlDataSource.load` treats a string as a URL to fetch, so a serialized
     // inline document has to be parsed before it reaches Cesium.
-    const inline =
-      typeof source.data === "string" ? parseCzml(source.data) : source.data;
+    const inline = typeof source.data === "string" ? parseCzml(source.data) : source.data;
     if (typeof source.data === "string" && !inline) {
       entry.loadError = "Invalid CZML document";
       return;
@@ -874,7 +814,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       // A deck.gl model layer fades with the layer opacity like the 2D overlay.
       if (entry.layer.metadata?.[DECK_VIZ_GLOBE_METADATA_KEY]) {
         entry.documentCleanup = bindDocumentOpacity(Cesium, dataSource, () =>
-          this.effectiveOpacity(entry)
+          this.effectiveOpacity(entry),
         );
       }
 
@@ -885,11 +825,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       }
       entry.added = true;
       const attribution = str(entry.layer.source.attribution);
-      if (
-        attribution &&
-        Cesium.Credit &&
-        viewer.creditDisplay?.addStaticCredit
-      ) {
+      if (attribution && Cesium.Credit && viewer.creditDisplay?.addStaticCredit) {
         entry.credit = new Cesium.Credit(escapeCreditHtml(attribution), false);
         viewer.creditDisplay.addStaticCredit(entry.credit);
       }
@@ -938,10 +874,8 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     if (clock.startTime) viewerClock.startTime = clock.startTime as never;
     if (clock.stopTime) viewerClock.stopTime = clock.stopTime as never;
     if (clock.currentTime) viewerClock.currentTime = clock.currentTime as never;
-    if (clock.clockRange !== undefined)
-      viewerClock.clockRange = clock.clockRange as never;
-    if (clock.multiplier !== undefined)
-      viewerClock.multiplier = clock.multiplier as never;
+    if (clock.clockRange !== undefined) viewerClock.clockRange = clock.clockRange as never;
+    if (clock.multiplier !== undefined) viewerClock.multiplier = clock.multiplier as never;
   }
 
   private async createTileset(entry: LayerEntry): Promise<void> {
@@ -967,8 +901,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         this.applyAppearance(entry);
       } catch (error) {
         if (!entry.cancelled) {
-          entry.loadError =
-            error instanceof Error ? error.message : String(error);
+          entry.loadError = error instanceof Error ? error.message : String(error);
         }
       }
       return;
@@ -981,13 +914,13 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     const headers = resolveThreeDTilesRequestHeaders(
       url,
       resolveProjectHeaderReferences(
-        layer.source.requestHeaders as Record<string, string> | undefined
-      )
+        layer.source.requestHeaders as Record<string, string> | undefined,
+      ),
     );
     const hasHeaders = Boolean(headers && Object.keys(headers).length);
     if (hasHeaders && !allowsCredentials(url)) {
       console.warn(
-        `[GeoLibre] skipping "${layer.name}" on the globe: request headers cannot be sent over ${url}`
+        `[GeoLibre] skipping "${layer.name}" on the globe: request headers cannot be sent over ${url}`,
       );
       entry.loadError = "Request headers require an HTTPS tileset URL";
       return;
@@ -1046,10 +979,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
    * is removed with the entry, so a layer dropped mid-load leaves nothing
    * subscribed to the scene.
    */
-  private discoverTilesetFields(
-    entry: LayerEntry,
-    tileset: Cesium3DTileset
-  ): void {
+  private discoverTilesetFields(entry: LayerEntry, tileset: Cesium3DTileset): void {
     const publish = this.deps.onTilesetFields;
     if (!publish) return;
     const layerId = entry.layer.id;
@@ -1058,10 +988,8 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       entry.fieldsListener = undefined;
     };
     const remove = tileset.tileVisible.addEventListener((tile: unknown) => {
-      const content = (tile as { content?: TileContentLike } | undefined)
-        ?.content;
-      if (!content?.featuresLength || typeof content.getFeature !== "function")
-        return;
+      const content = (tile as { content?: TileContentLike } | undefined)?.content;
+      if (!content?.featuresLength || typeof content.getFeature !== "function") return;
       const ids = content.getFeature(0)?.getPropertyIds?.();
       stop();
       if (Array.isArray(ids) && ids.length > 0) publish(layerId, ids);

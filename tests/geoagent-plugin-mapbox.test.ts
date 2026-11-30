@@ -9,11 +9,8 @@ import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 // time, so its capabilities come from the pure catalog. The engine resolver
 // has no such dependency and is imported and exercised directly.
 const SOURCE = readFileSync(
-  new URL(
-    "../packages/plugins/src/plugins/maplibre-geoagent.ts",
-    import.meta.url
-  ),
-  "utf8"
+  new URL("../packages/plugins/src/plugins/maplibre-geoagent.ts", import.meta.url),
+  "utf8",
 );
 
 describe("maplibreGeoAgentPlugin", () => {
@@ -37,7 +34,7 @@ describe("maplibreGeoAgentPlugin", () => {
     // offline activation would reject every later one until a page reload.
     assert.match(
       SOURCE,
-      /geoAgentModulePromise \?\?= import\("maplibre-gl-geoagent"\)\.catch\([\s\S]*?geoAgentModulePromise = null;\s*\n\s*throw error;/
+      /geoAgentModulePromise \?\?= import\("maplibre-gl-geoagent"\)\.catch\([\s\S]*?geoAgentModulePromise = null;\s*\n\s*throw error;/,
     );
   });
 
@@ -52,10 +49,7 @@ describe("maplibreGeoAgentPlugin", () => {
   });
 
   it("docks in the side panel instead of floating over the map", () => {
-    assert.match(
-      SOURCE,
-      /mountMapControlInPanel\(\s*app,\s*control,\s*container/
-    );
+    assert.match(SOURCE, /mountMapControlInPanel\(\s*app,\s*control,\s*container/);
     assert.doesNotMatch(SOURCE, /addMapControl\(/);
     assert.doesNotMatch(SOURCE, /setMapControlPosition/);
   });
@@ -65,7 +59,7 @@ describe("maplibreGeoAgentPlugin", () => {
     // on every activation, so building it there follows a renderer swap.
     assert.match(
       SOURCE,
-      /render: \(container\) => \{[\s\S]*?new module\.GeoAgentControl\(getGeoAgentOptions\(app\)\)/
+      /render: \(container\) => \{[\s\S]*?new module\.GeoAgentControl\(getGeoAgentOptions\(app\)\)/,
     );
   });
 });
@@ -75,16 +69,13 @@ describe("geoAgentMapEngine", () => {
     assert.equal(geoAgentMapEngine(null), undefined);
     assert.equal(geoAgentMapEngine(undefined), undefined);
     assert.equal(geoAgentMapEngine({} as GeoLibreAppAPI), undefined);
-    assert.equal(
-      geoAgentMapEngine({ getMapboxGl: () => null } as GeoLibreAppAPI),
-      undefined
-    );
+    assert.equal(geoAgentMapEngine({ getMapboxGl: () => null } as GeoLibreAppAPI), undefined);
     assert.equal(
       geoAgentMapEngine({
         getMapRenderer: () => "maplibre",
         getMapboxGl: () => null,
       } as unknown as GeoLibreAppAPI),
-      undefined
+      undefined,
     );
   });
 
@@ -97,7 +88,7 @@ describe("geoAgentMapEngine", () => {
         getMapRenderer: () => "maplibre",
         getMapboxGl: () => ({ Marker: class {} }),
       } as unknown as GeoLibreAppAPI),
-      undefined
+      undefined,
     );
   });
 
@@ -113,11 +104,7 @@ describe("geoAgentMapEngine", () => {
       getMapboxGl: () => mounted,
     } as unknown as GeoLibreAppAPI);
 
-    assert.equal(
-      engine?.kind,
-      "mapbox",
-      "the renderer alone must be enough to commit"
-    );
+    assert.equal(engine?.kind, "mapbox", "the renderer alone must be enough to commit");
     mounted = namespace;
     assert.equal(engine?.namespace, namespace as unknown);
   });

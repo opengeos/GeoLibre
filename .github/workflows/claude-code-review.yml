@@ -72,8 +72,15 @@ on:
 #     but cancel-in-progress has already killed the first. Per-name keeps the
 #     review isolated from every other label, while remove-and-re-add of
 #     `claude-review` still supersedes its own older run, which is what we want.)
+#   - a bot push or label on PR N         -> claude-review-pull_request_target-N-bot-<run id>
+#     (unique per run. pre-commit.ci pushes an auto-format commit seconds after
+#     a PR opens; in the shared `push` slot that run, which the job's `if:` then
+#     skips for its Bot sender, cancelled the in-flight review first, so the PR
+#     got no review at all. A bot-sent event is never reviewed, so it must not
+#     supersede anything. Checked before the label term so a bot label can't
+#     cancel a human-requested `claude-review` run in the same label slot.)
 concurrency:
-  group: claude-review-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.comment.id || (github.event.action == 'labeled' && format('label-{0}', github.event.label.name)) || 'push' }}
+  group: claude-review-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.comment.id || (github.event.sender.type == 'Bot' && format('bot-{0}', github.run_id)) || (github.event.action == 'labeled' && format('label-{0}', github.event.label.name)) || 'push' }}
   cancel-in-progress: true
 
 jobs:

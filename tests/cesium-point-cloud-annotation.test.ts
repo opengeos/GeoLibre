@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseHTML } from "linkedom";
-import {
-  DEFAULT_LAYER_STYLE,
-  useAppStore,
-  type GeoLibreLayer,
-} from "@geolibre/core";
+import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import { CesiumLayerSync } from "../packages/map/src/cesium-layer-sync";
 import {
   buildPointCloudCollection,
@@ -48,7 +44,7 @@ function makeClassifiedLas(
     cls: number;
     rgb?: [number, number, number];
   }>,
-  wkt = 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]'
+  wkt = 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]',
 ): Uint8Array {
   const vlrs = [
     { recordId: 2112, body: new TextEncoder().encode(`${wkt}\0`) },
@@ -101,23 +97,30 @@ function makeFakeCesium() {
       public red: number,
       public green: number,
       public blue: number,
-      public alpha: number
+      public alpha: number,
     ) {}
     withAlpha(alpha: number) {
       return new Color(this.red, this.green, this.blue, alpha);
     }
   }
   class Cartesian2 {
-    constructor(public x = 0, public y = 0) {}
+    constructor(
+      public x = 0,
+      public y = 0,
+    ) {}
   }
   class Cartesian3 {
-    constructor(public x = 0, public y = 0, public z = 0) {}
+    constructor(
+      public x = 0,
+      public y = 0,
+      public z = 0,
+    ) {}
     static fromDegrees(
       lng: number,
       lat: number,
       height = 0,
       _ellipsoid?: unknown,
-      result?: Cartesian3
+      result?: Cartesian3,
     ) {
       // Spherical Earth ECEF approximation for realistic horizon dot checks.
       const R = 6378137 + height;
@@ -137,7 +140,7 @@ function makeFakeCesium() {
       return new Cartesian3(
         R * cosLat * Math.cos(lonR),
         R * cosLat * Math.sin(lonR),
-        R * Math.sin(latR)
+        R * Math.sin(latR),
       );
     }
     static subtract(a: Cartesian3, b: Cartesian3, result?: Cartesian3) {
@@ -193,11 +196,7 @@ function makeFakeCesium() {
     get length() {
       return this.lines.length;
     }
-    add(options: {
-      positions: Cartesian3[];
-      width: number;
-      material: unknown;
-    }) {
+    add(options: { positions: Cartesian3[]; width: number; material: unknown }) {
       this.lines.push(options);
       return options;
     }
@@ -239,16 +238,12 @@ function makeFakeCesium() {
     SceneTransforms: {
       worldToWindowCoordinates: (
         scene: {
-          _project?: (
-            world: Cartesian3
-          ) => { x: number; y: number } | undefined;
+          _project?: (world: Cartesian3) => { x: number; y: number } | undefined;
         },
         world: Cartesian3,
-        result?: Cartesian2
+        result?: Cartesian2,
       ) => {
-        const pt = scene._project
-          ? scene._project(world)
-          : { x: world.x, y: world.y };
+        const pt = scene._project ? scene._project(world) : { x: world.x, y: world.y };
         if (!pt) return undefined;
         const out = result ?? new Cartesian2();
         out.x = pt.x;
@@ -265,26 +260,18 @@ function makeFakeViewer(
     terrain?: boolean;
     cameraLngLatHeight?: [number, number, number];
     project?: (
-      world: InstanceType<ReturnType<typeof makeFakeCesium>["Cartesian3"]>
+      world: InstanceType<ReturnType<typeof makeFakeCesium>["Cartesian3"]>,
     ) => { x: number; y: number } | undefined;
-  } = {}
+  } = {},
 ) {
   const primitives: unknown[] = [];
   const moveEndListeners: Array<() => void> = [];
   let renderCalls = 0;
-  const [camLng, camLat, camHeight] = options.cameraLngLatHeight ?? [
-    -123.07, 44.05, 500,
-  ];
-  const cameraPositionWC = Cesium.Cartesian3.fromDegrees(
-    camLng,
-    camLat,
-    camHeight
-  );
+  const [camLng, camLat, camHeight] = options.cameraLngLatHeight ?? [-123.07, 44.05, 500];
+  const cameraPositionWC = Cesium.Cartesian3.fromDegrees(camLng, camLat, camHeight);
   const viewer = {
     isDestroyed: () => false,
-    terrainProvider: options.terrain
-      ? {}
-      : new Cesium.EllipsoidTerrainProvider(),
+    terrainProvider: options.terrain ? {} : new Cesium.EllipsoidTerrainProvider(),
     clock: { currentTime: {} },
     camera: {
       positionWC: cameraPositionWC,
@@ -431,16 +418,9 @@ describe("DecodedPointCloud classifications and recoloring", () => {
 
   it("matches ASPRS_CLASSES colours and recolors PointPrimitiveCollection in place", () => {
     for (const def of ASPRS_CLASSES) {
-      assert.deepEqual(
-        classificationColor(def.code),
-        def.color,
-        `class ${def.code}`
-      );
+      assert.deepEqual(classificationColor(def.code), def.color, `class ${def.code}`);
     }
-    assert.deepEqual(
-      classificationColor(64, { 64: { color: [10, 20, 30] } }),
-      [10, 20, 30]
-    );
+    assert.deepEqual(classificationColor(64, { 64: { color: [10, 20, 30] } }), [10, 20, 30]);
 
     const Cesium = makeFakeCesium();
     const cloud: DecodedPointCloud = {
@@ -455,30 +435,18 @@ describe("DecodedPointCloud classifications and recoloring", () => {
     const collection = buildPointCloudCollection(
       Cesium as never,
       cloud,
-      0.8
+      0.8,
     ) as unknown as InstanceType<typeof Cesium.PointPrimitiveCollection>;
 
     // Switch to classification colouring with class 6 hidden.
-    recolorPointCloudCollection(
-      collection as never,
-      cloud,
-      "classification",
-      0.8,
-      {
-        6: { color: [255, 165, 0], visible: false },
-      }
-    );
+    recolorPointCloudCollection(collection as never, cloud, "classification", 0.8, {
+      6: { color: [255, 165, 0], visible: false },
+    });
     const groundColor = classificationColor(2);
-    assert.ok(
-      Math.abs(collection.get(0).color.red - groundColor[0] / 255) < 1e-6
-    );
+    assert.ok(Math.abs(collection.get(0).color.red - groundColor[0] / 255) < 1e-6);
     assert.ok(Math.abs(collection.get(0).color.alpha - 0.8) < 1e-6);
     assert.equal(collection.get(0).show, true);
-    assert.equal(
-      collection.get(1).show,
-      false,
-      "hidden class is hidden on the primitive"
-    );
+    assert.equal(collection.get(1).show, false, "hidden class is hidden on the primitive");
 
     // Restore default RGB colours and visibility.
     recolorPointCloudCollection(collection as never, cloud, "default", 0.8);
@@ -497,22 +465,17 @@ describe("CesiumPointCloudBridge", () => {
       { x: -123.07, y: 44.05, z: 50, cls: 2 },
       { x: -123.071, y: 44.051, z: 60, cls: 6 },
     ]);
-    const sync = new CesiumLayerSync(
-      Cesium as never,
-      viewer as never,
-      () => 15,
-      {
-        copcOptions: {
-          copc: fakeClassifiedCopc(),
-          projector: async () => (x, y) => [x, y],
-          lazPerf: async () => ({}),
-        },
-        lasOptions: {
-          fetchBytes: async () => lasBytes,
-          projector: async () => (x, y, z) => [x, y, z],
-        },
-      }
-    );
+    const sync = new CesiumLayerSync(Cesium as never, viewer as never, () => 15, {
+      copcOptions: {
+        copc: fakeClassifiedCopc(),
+        projector: async () => (x, y) => [x, y],
+        lazPerf: async () => ({}),
+      },
+      lasOptions: {
+        fetchBytes: async () => lasBytes,
+        projector: async () => (x, y, z) => [x, y, z],
+      },
+    });
 
     let notifications = 0;
     const unsubscribe = sync.pointClouds.subscribe(() => {
@@ -552,9 +515,7 @@ describe("CesiumPointCloudBridge", () => {
     const copcSnap = sync.pointClouds.getCloudData("copc-1");
     assert.ok(copcSnap);
     assert.equal(copcSnap.pointCount, 3);
-    assert.deepEqual(copcSnap.nodeRanges, [
-      { key: "0-0-0-0", offset: 0, start: 0, count: 3 },
-    ]);
+    assert.deepEqual(copcSnap.nodeRanges, [{ key: "0-0-0-0", offset: 0, start: 0, count: 3 }]);
     assert.deepEqual([...copcSnap.classifications], [2, 6, 5]);
     assert.equal(copcSnap.ecefPositions.length, 9);
     assert.equal(copcSnap.coordinateOrigin[2], 0);
@@ -577,15 +538,13 @@ describe("CesiumPointCloudBridge", () => {
     assert.ok(
       Math.abs(copcCollection.get(0).color.red - building[0] / 255) < 1e-6 &&
         Math.abs(copcCollection.get(0).color.green - building[1] / 255) < 1e-6,
-      "editing snapshot.classifications updates live PointPrimitive.color"
+      "editing snapshot.classifications updates live PointPrimitive.color",
     );
 
     // Custom class style override on plain LAS cloud.
     const lasSnap = sync.pointClouds.getCloudData("las-1");
     assert.ok(lasSnap);
-    assert.deepEqual(lasSnap.nodeRanges, [
-      { key: "file", offset: 0, start: 0, count: 2 },
-    ]);
+    assert.deepEqual(lasSnap.nodeRanges, [{ key: "file", offset: 0, start: 0, count: 2 }]);
     sync.pointClouds.setColorScheme("las-1", "classification");
     lasSnap.classifications[1] = 64;
     sync.pointClouds.refreshPointColors("las-1", {
@@ -652,11 +611,7 @@ describe("createCesiumOffsetProjector and selectPointsInShape", () => {
     assert.ok(Number.isFinite(out[0]) && Number.isFinite(out[1]));
 
     // Antipodal point (180 deg away, opposite side of the globe) is behind the horizon.
-    assert.equal(
-      project(180, -88.1, 0, out),
-      false,
-      "far-side point is rejected by horizon test"
-    );
+    assert.equal(project(180, -88.1, 0, out), false, "far-side point is rejected by horizon test");
 
     // Feed selectPointsInShape with 3 points: inside box, outside box, behind horizon.
     const cloud = {
@@ -759,9 +714,7 @@ describe("Cesium annotation primitive overlays", () => {
     };
     highlight.update(data, Uint32Array.from([0, 1]), -10);
     assert.equal(fake.primitives.length, 1);
-    const col = fake.primitives[0] as InstanceType<
-      typeof Cesium.PointPrimitiveCollection
-    >;
+    const col = fake.primitives[0] as InstanceType<typeof Cesium.PointPrimitiveCollection>;
     assert.equal(col.length, 2);
     assert.equal(col.get(0).color.red, 1);
     assert.equal(col.get(0).color.green, 1);
@@ -794,19 +747,13 @@ describe("Cesium annotation primitive overlays", () => {
         },
       ],
       1,
-      -10
+      -10,
     );
     assert.equal(fake.primitives.length, 1);
-    const lines = fake.primitives[0] as InstanceType<
-      typeof Cesium.PolylineCollection
-    >;
+    const lines = fake.primitives[0] as InstanceType<typeof Cesium.PolylineCollection>;
     assert.equal(lines.length, 24, "12 edges per cuboid");
     assert.equal(lines.get(0).width, 3, "selected cuboid gets wider stroke");
-    assert.equal(
-      lines.get(12).width,
-      2,
-      "unselected cuboid gets default stroke"
-    );
+    assert.equal(lines.get(12).width, 2, "unselected cuboid gets default stroke");
 
     overlay.dispose();
     assert.equal(fake.primitives.length, 0);
@@ -843,19 +790,11 @@ describe("Cesium annotation primitive overlays", () => {
           [-123.073, 44.053, 13],
         ],
       },
-      0
+      0,
     );
-    assert.equal(
-      fake.primitives.length,
-      2,
-      "PolylineCollection + PointPrimitiveCollection"
-    );
-    const lines = fake.primitives[0] as InstanceType<
-      typeof Cesium.PolylineCollection
-    >;
-    const points = fake.primitives[1] as InstanceType<
-      typeof Cesium.PointPrimitiveCollection
-    >;
+    assert.equal(fake.primitives.length, 2, "PolylineCollection + PointPrimitiveCollection");
+    const lines = fake.primitives[0] as InstanceType<typeof Cesium.PolylineCollection>;
+    const points = fake.primitives[1] as InstanceType<typeof Cesium.PointPrimitiveCollection>;
     // 1 polyline edge + 3 closed polygon edges + 1 draft edge = 5
     assert.equal(lines.length, 5);
     // 1 keypoint + 2 polyline + 3 polygon + 2 draft = 8
@@ -869,20 +808,17 @@ describe("Cesium annotation primitive overlays", () => {
 describe("pointCloudAnnotationPlugin on Cesium", () => {
   it("activates, starts/finishes a session on a Cesium cloud, and deactivates cleanly", async () => {
     const { document, window } = parseHTML(
-      "<html><body><div id='map'></div><div id='panel'></div></body></html>"
+      "<html><body><div id='map'></div><div id='panel'></div></body></html>",
     );
-    const selectProto = (
-      window as unknown as { HTMLSelectElement: { prototype: object } }
-    ).HTMLSelectElement.prototype;
+    const selectProto = (window as unknown as { HTMLSelectElement: { prototype: object } })
+      .HTMLSelectElement.prototype;
     Object.defineProperty(selectProto, "value", {
       configurable: true,
       get(this: HTMLSelectElement) {
         const stored = this.getAttribute("data-test-value");
         if (stored !== null) return stored;
         const first = this.querySelector("option");
-        return first
-          ? first.getAttribute("value") ?? first.textContent ?? ""
-          : "";
+        return first ? (first.getAttribute("value") ?? first.textContent ?? "") : "";
       },
       set(this: HTMLSelectElement, value: unknown) {
         this.setAttribute("data-test-value", String(value));
@@ -909,18 +845,13 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
     try {
       const Cesium = makeFakeCesium();
       const fake = makeFakeViewer(Cesium);
-      const sync = new CesiumLayerSync(
-        Cesium as never,
-        fake.viewer as never,
-        () => 15,
-        {
-          copcOptions: {
-            copc: fakeClassifiedCopc(),
-            projector: async () => (x, y) => [x, y],
-            lazPerf: async () => ({}),
-          },
-        }
-      );
+      const sync = new CesiumLayerSync(Cesium as never, fake.viewer as never, () => 15, {
+        copcOptions: {
+          copc: fakeClassifiedCopc(),
+          projector: async () => (x, y) => [x, y],
+          lazPerf: async () => ({}),
+        },
+      });
       sync.sync([
         makeLayer({
           id: "cesium-copc",
@@ -985,9 +916,7 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
         getMapboxMap: () => null,
         getCesiumControlMap: () => controlMapFacade as never,
         getCesiumScene: () => globe,
-        registerRightPanel: (spec: {
-          render: (el: HTMLElement) => (() => void) | void;
-        }) => {
+        registerRightPanel: (spec: { render: (el: HTMLElement) => (() => void) | void }) => {
           panelCleanup = spec.render(panelHost);
           return () => {
             panelCleanup?.();
@@ -1007,39 +936,28 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
         assert.match(select.options[0].textContent ?? "", /Globe COPC/);
 
         const fullDetailBtn = panelHost.querySelector(
-          '[data-testid="pc-annotation-full-detail"]'
+          '[data-testid="pc-annotation-full-detail"]',
         ) as HTMLButtonElement;
         assert.equal(fullDetailBtn.disabled, true);
         assert.equal(fullDetailBtn.hidden, true);
 
         // Start session.
         const startBtn = panelHost.querySelector(
-          '[data-testid="pc-annotation-start"]'
+          '[data-testid="pc-annotation-start"]',
         ) as HTMLButtonElement;
         startBtn.click();
-        assert.equal(
-          dragPan.isEnabled(),
-          false,
-          "box tool suspends globe dragPan"
-        );
+        assert.equal(dragPan.isEnabled(), false, "box tool suspends globe dragPan");
         assert.ok(
           mapContainer.querySelector(".geolibre-pc-annotation-overlay"),
-          "SVG selection overlay is mounted on the globe container"
+          "SVG selection overlay is mounted on the globe container",
         );
 
         // End session & deactivate.
         startBtn.click();
-        assert.equal(
-          dragPan.isEnabled(),
-          true,
-          "ending session restores dragPan"
-        );
+        assert.equal(dragPan.isEnabled(), true, "ending session restores dragPan");
 
         pointCloudAnnotationPlugin.deactivate(app);
-        assert.equal(
-          mapContainer.querySelector(".geolibre-pc-annotation-overlay"),
-          null
-        );
+        assert.equal(mapContainer.querySelector(".geolibre-pc-annotation-overlay"), null);
         assert.equal(panelHost.children.length, 0);
       } finally {
         pointCloudAnnotationPlugin.deactivate(app);
@@ -1063,7 +981,7 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
           source: { url: "https://example.com/cloud/tileset.json" },
         }),
       ]),
-      true
+      true,
     );
     assert.equal(
       hasCesiumTilesetPointCloud([
@@ -1072,7 +990,7 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
           source: { url: "https://example.com/ept.json" },
         }),
       ]),
-      false
+      false,
     );
     assert.equal(
       hasCesiumTilesetPointCloud([
@@ -1081,7 +999,7 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
           source: { url: "https://example.com/a.copc.laz" },
         }),
       ]),
-      false
+      false,
     );
     // Keep store clean for other tests.
     useAppStore.setState({ layers: [] });

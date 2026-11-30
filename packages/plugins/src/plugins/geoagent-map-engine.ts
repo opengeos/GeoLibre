@@ -1,15 +1,8 @@
 import * as maplibregl from "maplibre-gl";
 import type { CesiumSceneHandle } from "@geolibre/map";
-import type {
-  GeoAgentMapEngine,
-  GeoAgentMarker,
-  GeoAgentPopup,
-} from "maplibre-gl-geoagent";
+import type { GeoAgentMapEngine, GeoAgentMarker, GeoAgentPopup } from "maplibre-gl-geoagent";
 import type { GeoLibreAppAPI } from "../types";
-import {
-  createCesiumDomMarker,
-  type CesiumDomMarker,
-} from "./cesium-dom-marker";
+import { createCesiumDomMarker, type CesiumDomMarker } from "./cesium-dom-marker";
 import { createMapPopup, type MapPopup } from "./map-popup";
 import { getControlMap, getStyleMap } from "./style-map";
 
@@ -40,18 +33,11 @@ interface CesiumGeoAgentPopupLike extends GeoAgentPopup {
   isOpen?: () => boolean;
 }
 
-type GeoAgentEngineApp = Pick<
-  GeoLibreAppAPI,
-  "getMapboxGl" | "getMapRenderer"
-> &
+type GeoAgentEngineApp = Pick<GeoLibreAppAPI, "getMapboxGl" | "getMapRenderer"> &
   Partial<
     Pick<
       GeoLibreAppAPI,
-      | "getMap"
-      | "getMapboxMap"
-      | "getArcgisControlMap"
-      | "getCesiumControlMap"
-      | "getCesiumScene"
+      "getMap" | "getMapboxMap" | "getArcgisControlMap" | "getCesiumControlMap" | "getCesiumScene"
     >
   >;
 
@@ -110,18 +96,14 @@ export class CesiumGeoAgentPopup implements GeoAgentPopup {
 
   constructor(
     options: CesiumGeoAgentPopupOptions = {},
-    getMap: () => maplibregl.Map | null = () => null
+    getMap: () => maplibregl.Map | null = () => null,
   ) {
     this.getMap = getMap;
     this.popup = createMapPopup((getMap() ?? {}) as maplibregl.Map, {
-      closeButton:
-        typeof options.closeButton === "boolean" ? options.closeButton : true,
+      closeButton: typeof options.closeButton === "boolean" ? options.closeButton : true,
       closeButtonLabel:
-        typeof options.closeButtonLabel === "string"
-          ? options.closeButtonLabel
-          : undefined,
-      className:
-        typeof options.className === "string" ? options.className : undefined,
+        typeof options.closeButtonLabel === "string" ? options.closeButtonLabel : undefined,
+      className: typeof options.className === "string" ? options.className : undefined,
       offset: typeof options.offset === "number" ? options.offset : 18,
     });
   }
@@ -185,13 +167,11 @@ export class CesiumGeoAgentMarker implements GeoAgentMarker {
   constructor(
     options: CesiumGeoAgentMarkerOptions = {},
     getScene: () => CesiumSceneHandle | null = () => null,
-    getMap: () => maplibregl.Map | null = () => null
+    getMap: () => maplibregl.Map | null = () => null,
   ) {
     this.getMap = getMap;
     const color =
-      typeof options.color === "string" && options.color.trim()
-        ? options.color.trim()
-        : "#3388ff";
+      typeof options.color === "string" && options.color.trim() ? options.color.trim() : "#3388ff";
     this.element = options.element ?? createGeoAgentPinElement(color);
     this.domMarker = createCesiumDomMarker(getScene, this.element);
   }
@@ -273,17 +253,12 @@ export class CesiumGeoAgentMarker implements GeoAgentMarker {
  * Follows the same renderer-first rule as {@link geoAgentMapEngine} so a
  * mid-swap window cannot misclassify an outgoing scene handle.
  */
-export function isCesiumGeoAgentHost(
-  app: GeoAgentEngineApp | null | undefined
-): boolean {
+export function isCesiumGeoAgentHost(app: GeoAgentEngineApp | null | undefined): boolean {
   if (!app) return false;
   const renderer = app.getMapRenderer?.();
   // eslint-disable-next-line local/no-renderer-kind-checks -- identifies Cesium for the GeoAgent engine descriptor and prompt
   if (renderer) return renderer === "cesium";
-  return (
-    !getStyleMap(app) &&
-    Boolean(app.getCesiumScene?.() || app.getCesiumControlMap?.())
-  );
+  return !getStyleMap(app) && Boolean(app.getCesiumScene?.() || app.getCesiumControlMap?.());
 }
 
 /**
@@ -324,7 +299,7 @@ export function isCesiumGeoAgentHost(
  *   upstream default of this package's own `maplibre-gl`.
  */
 export function geoAgentMapEngine(
-  app: GeoAgentEngineApp | null | undefined
+  app: GeoAgentEngineApp | null | undefined,
 ): GeoAgentMapEngine | undefined {
   const renderer = app?.getMapRenderer?.();
   // The renderer decides, and the namespace only stands in for a host that has
@@ -347,9 +322,7 @@ export function geoAgentMapEngine(
         if (!mapboxgl) {
           // Unreachable once a tool can run (see above); loud rather than
           // silently handing the agent MapLibre's classes, which throw later.
-          throw new Error(
-            "GeoAgent needs the mapbox-gl namespace to drive a Mapbox map."
-          );
+          throw new Error("GeoAgent needs the mapbox-gl namespace to drive a Mapbox map.");
         }
         return mapboxgl as unknown as GeoAgentMapEngine["namespace"];
       },
@@ -375,10 +348,8 @@ export function geoAgentMapEngine(
 
   const namespace: GeoAgentMapEngine["namespace"] = {
     ...maplibregl,
-    Marker:
-      BoundCesiumGeoAgentMarker as unknown as GeoAgentMapEngine["namespace"]["Marker"],
-    Popup:
-      BoundCesiumGeoAgentPopup as unknown as GeoAgentMapEngine["namespace"]["Popup"],
+    Marker: BoundCesiumGeoAgentMarker as unknown as GeoAgentMapEngine["namespace"]["Marker"],
+    Popup: BoundCesiumGeoAgentPopup as unknown as GeoAgentMapEngine["namespace"]["Popup"],
   };
 
   return {

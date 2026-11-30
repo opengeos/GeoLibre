@@ -46,7 +46,7 @@ function makeViewer(document: Document) {
       x: 0,
       y: 0,
       toJSON: () => ({}),
-    } as DOMRect);
+    }) as DOMRect;
   const dataSources = new Cesium.DataSourceCollection();
   const screenSpaceCameraController = {
     enableRotate: true,
@@ -71,7 +71,7 @@ function makeViewer(document: Document) {
       pickEllipsoid: (pos: { x: number; y: number }) =>
         Cesium.Cartesian3.fromDegrees(
           -74.006 + (pos.x - 400) / 10000,
-          40.7128 - (pos.y - 300) / 10000
+          40.7128 - (pos.y - 300) / 10000,
         ),
     },
     isDestroyed: () => false,
@@ -81,7 +81,7 @@ function makeViewer(document: Document) {
 /** Encode one or more GeoJSON FeatureCollections into an MVT tile buffer at (z, x, y). */
 function encodeMvtTile(
   layers: Record<string, GeoJSON.FeatureCollection>,
-  tile: { z: number; x: number; y: number }
+  tile: { z: number; x: number; y: number },
 ): Uint8Array {
   const vtLayers: Record<string, unknown> = {};
   for (const [name, collection] of Object.entries(layers)) {
@@ -95,10 +95,7 @@ function encodeMvtTile(
     const generated = index.getTile(tile.z, tile.x, tile.y);
     if (generated) vtLayers[name] = generated;
   }
-  return fromGeojsonVt(
-    vtLayers as Parameters<typeof fromGeojsonVt>[0],
-    { version: 2 } as never
-  );
+  return fromGeojsonVt(vtLayers as Parameters<typeof fromGeojsonVt>[0], { version: 2 } as never);
 }
 
 interface CesiumHostHarness {
@@ -115,7 +112,7 @@ interface CesiumHostHarness {
 function createCesiumHarness(
   document: Document,
   parent: HTMLElement,
-  credentials: Record<string, string> = {}
+  credentials: Record<string, string> = {},
 ): CesiumHostHarness {
   const viewer = makeViewer(document);
   const cesiumNs = {
@@ -123,9 +120,7 @@ function createCesiumHarness(
     SceneTransforms: {
       worldToWindowCoordinates: (
         _scene: unknown,
-        world: Parameters<
-          typeof Cesium.Ellipsoid.WGS84.cartesianToCartographic
-        >[0]
+        world: Parameters<typeof Cesium.Ellipsoid.WGS84.cartesianToCartographic>[0],
       ) => {
         const carto = Cesium.Ellipsoid.WGS84.cartesianToCartographic(world);
         if (!carto) return undefined;
@@ -139,10 +134,7 @@ function createCesiumHarness(
     },
   } as unknown as typeof Cesium;
   const host = new CesiumControlHost(viewer as never, parent, cesiumNs);
-  const registrations = new Map<
-    string,
-    GeoLibreExternalNativeLayerRegistration
-  >();
+  const registrations = new Map<string, GeoLibreExternalNativeLayerRegistration>();
   const unregistered: string[] = [];
   const openedPanels: string[] = [];
   const floatingPanels = new Map<string, GeoLibreFloatingPanelRegistration>();
@@ -153,19 +145,14 @@ function createCesiumHarness(
     getMapboxMap: () => null,
     getArcgisControlMap: () => null,
     getCesiumControlMap: () => host.getControlMap(),
-    addMapControl: (
-      control: maplibregl.IControl,
-      position?: maplibregl.ControlPosition
-    ) => host.addControl(control, position),
-    removeMapControl: (control: maplibregl.IControl) =>
-      host.removeControl(control),
+    addMapControl: (control: maplibregl.IControl, position?: maplibregl.ControlPosition) =>
+      host.addControl(control, position),
+    removeMapControl: (control: maplibregl.IControl) => host.removeControl(control),
     onBasemapChange: (listener: () => void) => {
       basemapListeners.add(listener);
       return () => basemapListeners.delete(listener);
     },
-    registerExternalNativeLayer: (
-      registration: GeoLibreExternalNativeLayerRegistration
-    ) => {
+    registerExternalNativeLayer: (registration: GeoLibreExternalNativeLayerRegistration) => {
       registrations.set(registration.id, registration);
     },
     unregisterExternalNativeLayer: (id: string) => {
@@ -213,9 +200,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
   let activeApp: GeoLibreAppAPI | null = null;
 
   beforeEach(() => {
-    const { document, window } = parseHTML(
-      "<html><body><div id='root'></div></body></html>"
-    );
+    const { document, window } = parseHTML("<html><body><div id='root'></div></body></html>");
     Object.assign(globalThis, {
       document,
       window,
@@ -307,7 +292,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
             ],
           },
         },
-        tile
+        tile,
       );
 
       // Linear projection centred on (-74.006, 40.7128) -> (400, 300), ~10000 px/deg.
@@ -316,12 +301,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
         y: 300 - (lat - 40.7128) * 10000,
       });
 
-      const hit = pickMapillaryTileFeature(
-        mvt,
-        tile,
-        { x: 405, y: 303 },
-        project
-      );
+      const hit = pickMapillaryTileFeature(mvt, tile, { x: 405, y: 303 }, project);
       assert.ok(hit, "expected a point hit within 14 px");
       assert.equal(hit.feature.properties?.id, "img-near");
       assert.equal(hit.feature.properties?.sequence_id, "seq-1");
@@ -330,12 +310,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
       assert.equal(hit.sequenceFeatures[0].geometry.type, "LineString");
 
       // A click far from both points misses.
-      const miss = pickMapillaryTileFeature(
-        mvt,
-        tile,
-        { x: 50, y: 50 },
-        project
-      );
+      const miss = pickMapillaryTileFeature(mvt, tile, { x: 50, y: 50 }, project);
       assert.equal(miss, null);
     });
 
@@ -354,19 +329,14 @@ describe("Cesium Mapillary & Directions plugins", () => {
             ],
           },
         },
-        tile
+        tile,
       );
       const project = ([lng, lat]: [number, number]) => ({
         x: 200 + (lng - -74.006) * 1000,
         y: 150 - (lat - 40.7128) * 1000,
       });
 
-      const hit = pickMapillaryTileFeature(
-        mvt,
-        tile,
-        { x: 202, y: 152 },
-        project
-      );
+      const hit = pickMapillaryTileFeature(mvt, tile, { x: 202, y: 152 }, project);
       assert.ok(hit);
       assert.equal(hit.feature.properties?.id, "overview-img-1");
       assert.equal(hit.sequenceFeatures.length, 0);
@@ -384,9 +354,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
       assert.notEqual(maplibreMapillaryPlugin.activate(harness.app), false);
 
       const lines = harness.registrations.get("geolibre-mapillary-lines-layer");
-      const points = harness.registrations.get(
-        "geolibre-mapillary-points-layer"
-      );
+      const points = harness.registrations.get("geolibre-mapillary-points-layer");
       assert.ok(lines, "sequence lines store layer registered");
       assert.ok(points, "image points store layer registered");
 
@@ -415,28 +383,16 @@ describe("Cesium Mapillary & Directions plugins", () => {
       // Basemap change in globe mode must not attach a leaked `once("idle")` listener.
       harness.triggerBasemapChange();
       assert.equal(
-        (facade as unknown as { listens: (type: string) => boolean }).listens(
-          "idle"
-        ),
-        false
+        (facade as unknown as { listens: (type: string) => boolean }).listens("idle"),
+        false,
       );
 
       maplibreMapillaryPlugin.deactivate(harness.app);
-      assert.equal(
-        facade.getSource("geolibre-mapillary-selected-sequence"),
-        undefined
-      );
-      assert.equal(
-        facade.getLayer("geolibre-mapillary-selected-sequence"),
-        undefined
-      );
+      assert.equal(facade.getSource("geolibre-mapillary-selected-sequence"), undefined);
+      assert.equal(facade.getLayer("geolibre-mapillary-selected-sequence"), undefined);
       assert.equal(facade.getSource("geolibre-mapillary-selected"), undefined);
-      assert.ok(
-        harness.unregistered.includes("geolibre-mapillary-lines-layer")
-      );
-      assert.ok(
-        harness.unregistered.includes("geolibre-mapillary-points-layer")
-      );
+      assert.ok(harness.unregistered.includes("geolibre-mapillary-lines-layer"));
+      assert.ok(harness.unregistered.includes("geolibre-mapillary-points-layer"));
     });
 
     it("picks MVT features on globe click, caches tiles, and draws the magenta sequence overlay", async () => {
@@ -455,7 +411,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
         const ll = maplibregl.LngLat.convert(lngLat);
         return new maplibregl.Point(
           400 + (ll.lng - -74.006) * 20000,
-          300 - (ll.lat - 40.7128) * 20000
+          300 - (ll.lat - 40.7128) * 20000,
         );
       };
 
@@ -490,7 +446,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
             ],
           },
         },
-        tile
+        tile,
       );
 
       const fetchedUrls: string[] = [];
@@ -512,21 +468,15 @@ describe("Cesium Mapillary & Directions plugins", () => {
 
       assert.equal(fetchedUrls.length, 1);
       assert.ok(
-        fetchedUrls[0].includes(
-          `/14/${tile.x}/${tile.y}?access_token=MLY%7Cclick-test`
-        ),
-        `unexpected tile URL: ${fetchedUrls[0]}`
+        fetchedUrls[0].includes(`/14/${tile.x}/${tile.y}?access_token=MLY%7Cclick-test`),
+        `unexpected tile URL: ${fetchedUrls[0]}`,
       );
       assert.deepEqual(harness.openedPanels, ["geolibre-mapillary-viewer"]);
 
-      const selectedSource = facade.getSource(
-        "geolibre-mapillary-selected"
-      ) as {
+      const selectedSource = facade.getSource("geolibre-mapillary-selected") as {
         _data?: GeoJSON.FeatureCollection;
       };
-      const sequenceSource = facade.getSource(
-        "geolibre-mapillary-selected-sequence"
-      ) as {
+      const sequenceSource = facade.getSource("geolibre-mapillary-selected-sequence") as {
         _data?: GeoJSON.FeatureCollection;
       };
       // Read via peekStyle through getStyle() to verify recorded GeoJSON sources.
@@ -551,15 +501,9 @@ describe("Cesium Mapillary & Directions plugins", () => {
       // Both the orange selected point and the magenta sequence line render into
       // CesiumControlHost's CustomDataSource overlay.
       assert.equal(harness.viewer.dataSources.length, 1);
-      const overlay = harness.viewer.dataSources.get(
-        0
-      ) as Cesium.CustomDataSource;
-      assert.ok(
-        overlay.entities.values.some((entity) => entity.polyline !== undefined)
-      );
-      assert.ok(
-        overlay.entities.values.some((entity) => entity.point !== undefined)
-      );
+      const overlay = harness.viewer.dataSources.get(0) as Cesium.CustomDataSource;
+      assert.ok(overlay.entities.values.some((entity) => entity.polyline !== undefined));
+      assert.ok(overlay.entities.values.some((entity) => entity.point !== undefined));
 
       // A dblclick on the same tile hits the in-memory tile cache and prevents default zoom.
       let defaultPrevented = false;
@@ -572,11 +516,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
       });
       await flush(20);
       assert.equal(defaultPrevented, true);
-      assert.equal(
-        fetchedUrls.length,
-        1,
-        "second click on same tile served from cache"
-      );
+      assert.equal(fetchedUrls.length, 1, "second click on same tile served from cache");
 
       // Deactivating clears overlay entities and removes sources/layers.
       maplibreMapillaryPlugin.deactivate(harness.app);
@@ -837,7 +777,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
               },
             ],
           }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
+          { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }) as typeof fetch;
 
@@ -869,16 +809,13 @@ describe("Cesium Mapillary & Directions plugins", () => {
         };
         assert.ok(
           facade.getSource("maplibre-gl-directions"),
-          "directions GeoJSON source added to Cesium control facade"
+          "directions GeoJSON source added to Cesium control facade",
         );
         assert.ok(
           facade.getLayer("maplibre-gl-directions-waypoint"),
-          "directions waypoint layer added to Cesium control facade"
+          "directions waypoint layer added to Cesium control facade",
         );
-        assert.ok(
-          stateNotifications > 0,
-          "state subscribers notified on attach"
-        );
+        assert.ok(stateNotifications > 0, "state subscribers notified on attach");
 
         // Place two waypoints via click events on the Cesium control facade.
         facade.fire("click", {
@@ -899,11 +836,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
         await flush(60);
 
         assert.equal(getDirectionsWaypointCount(), 2);
-        assert.equal(
-          routeRequests.length,
-          1,
-          "OSRM route fetched once two waypoints exist"
-        );
+        assert.equal(routeRequests.length, 1, "OSRM route fetched once two waypoints exist");
         assert.deepEqual(getDirectionsRouteMetrics(), {
           totalDistanceMeters: 1500,
           totalDurationSeconds: 180,
@@ -912,22 +845,15 @@ describe("Cesium Mapillary & Directions plugins", () => {
 
         // Waypoints and route lines are drawn into the Cesium overlay data source.
         assert.equal(harness.viewer.dataSources.length, 1);
-        const overlay = harness.viewer.dataSources.get(
-          0
-        ) as Cesium.CustomDataSource;
-        assert.ok(
-          overlay.entities.values.length > 0,
-          "directions overlay entities drawn"
-        );
+        const overlay = harness.viewer.dataSources.get(0) as Cesium.CustomDataSource;
+        assert.ok(overlay.entities.values.length > 0, "directions overlay entities drawn");
         assert.ok(
           overlay.entities.values.some((entity) => entity.point !== undefined),
-          "waypoint markers rendered"
+          "waypoint markers rendered",
         );
         assert.ok(
-          overlay.entities.values.some(
-            (entity) => entity.polyline !== undefined
-          ),
-          "route line rendered"
+          overlay.entities.values.some((entity) => entity.polyline !== undefined),
+          "route line rendered",
         );
 
         // restoreDirections is idempotent when the same Cesium facade is still mounted.

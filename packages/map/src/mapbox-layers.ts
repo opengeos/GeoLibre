@@ -6,11 +6,7 @@ import {
 } from "@geolibre/core";
 import type { LayerSpecification } from "mapbox-gl";
 import { compileMapboxLayer } from "./gl-style-compiler";
-import {
-  classifyLayer,
-  type SupportedLayerKinds,
-  unhandledLayerKind,
-} from "./layer-kind";
+import { classifyLayer, type SupportedLayerKinds, unhandledLayerKind } from "./layer-kind";
 
 /**
  * Whether a compiled style layer draws derived or synthetic features (an
@@ -19,11 +15,7 @@ import {
  * layer-sync marks the same layers.
  */
 export function isInternalMapboxLayer(spec: LayerSpecification): boolean {
-  return (
-    (spec.metadata as Record<string, unknown> | undefined)?.[
-      "geolibre:internal"
-    ] === true
-  );
+  return (spec.metadata as Record<string, unknown> | undefined)?.["geolibre:internal"] === true;
 }
 
 /**
@@ -87,17 +79,13 @@ export function isMapboxPluginLayer(layer: GeoLibreLayer): boolean {
     // never tries to parse GeoParquet, GeoPackage, or another source URL as
     // GeoJSON. A later store sync carries `layer.geojson` and takes the normal
     // native compiler path below.
-    if (layer.metadata.sourceKind === "maplibre-gl-vector" && !layer.geojson)
-      return true;
+    if (layer.metadata.sourceKind === "maplibre-gl-vector" && !layer.geojson) return true;
     // The Time Slider dock and the Timelapse control create their own native
     // sources and layers (registered on the mirror as `nativeLayerIds`) and
     // forward the store's visibility/opacity to whatever adapter drew them;
     // the mirrors themselves carry no tiles (`source: { sourceId }` and
     // `source: { providerId }`), so the engine could not compile them anyway.
-    if (
-      layer.metadata.sourceKind === "time-slider" ||
-      layer.metadata.sourceKind === "timelapse"
-    )
+    if (layer.metadata.sourceKind === "time-slider" || layer.metadata.sourceKind === "timelapse")
       return true;
   }
   // A layer a plugin registered as its own native output (the host's
@@ -137,9 +125,7 @@ function isMapboxKindPluginLayer(layer: GeoLibreLayer): boolean {
     // Both the shared LiDAR control and the USGS LiDAR plugin stream their
     // point clouds through their own deck.gl overlay.
     case "lidar":
-      return (
-        external && (sourceKind === "lidar-url" || sourceKind === "usgs-lidar")
-      );
+      return external && (sourceKind === "lidar-url" || sourceKind === "usgs-lidar");
     // @carbonplan/zarr-layer is a CustomLayerInterface implementation that
     // targets Mapbox GL as well as MapLibre; the Zarr control adds it to
     // whichever map hosts the control.
@@ -153,17 +139,14 @@ function isMapboxKindPluginLayer(layer: GeoLibreLayer): boolean {
     case "vector-tiles":
       return (
         external &&
-        (sourceKind === "overture-maps" ||
-          layer.metadata[DRAPE_AS_VECTOR_TILES] === true)
+        (sourceKind === "overture-maps" || layer.metadata[DRAPE_AS_VECTOR_TILES] === true)
       );
     case "3d-tiles":
       return (
         external &&
-        [
-          "3d-tiles-url",
-          "google-photorealistic-3d-tiles",
-          "arcgis-i3s",
-        ].includes(String(sourceKind))
+        ["3d-tiles-url", "google-photorealistic-3d-tiles", "arcgis-i3s"].includes(
+          String(sourceKind),
+        )
       );
     case "cog":
       return external && sourceKind === "maplibre-gl-raster";
@@ -173,9 +156,7 @@ function isMapboxKindPluginLayer(layer: GeoLibreLayer): boolean {
     // whichever map hosts it; compiling the record would paint them twice.
     case "geojson":
       return (
-        external &&
-        typeof sourceKind === "string" &&
-        PLUGIN_DRAWN_FOOTPRINT_KINDS.has(sourceKind)
+        external && typeof sourceKind === "string" && PLUGIN_DRAWN_FOOTPRINT_KINDS.has(sourceKind)
       );
     // No kind-specific Mapbox plugin: the compiler draws (or rejects) the record.
     case "raster-tiles":
@@ -231,7 +212,7 @@ export type MapboxUnsupportedStyleSetting = "blendMode";
 
 /** The {@link MapboxUnsupportedStyleSetting}s this layer's style turns on. */
 export function mapboxUnsupportedStyleSettings(
-  layer: GeoLibreLayer
+  layer: GeoLibreLayer,
 ): MapboxUnsupportedStyleSetting[] {
   const blendMode = layer.style.blendMode ?? DEFAULT_LAYER_STYLE.blendMode;
   return blendMode !== DEFAULT_LAYER_STYLE.blendMode ? ["blendMode"] : [];

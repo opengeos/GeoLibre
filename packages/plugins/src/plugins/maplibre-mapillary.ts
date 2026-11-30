@@ -71,8 +71,7 @@ const ATTRIBUTION =
   '<a href="https://www.mapillary.com/" target="_blank" rel="noopener noreferrer">© Mapillary</a>';
 
 // The public vector-tile coverage set. The access token is appended per request.
-const COVERAGE_TILE_BASE =
-  "https://tiles.mapillary.com/maps/vtp/mly1_public/2/{z}/{x}/{y}";
+const COVERAGE_TILE_BASE = "https://tiles.mapillary.com/maps/vtp/mly1_public/2/{z}/{x}/{y}";
 
 // ---------------------------------------------------------------------------
 // Translatable strings (host injects localized copies via setMapillaryLabels)
@@ -130,11 +129,8 @@ function updatePanelText(): void {
 // ---------------------------------------------------------------------------
 
 function readEnvToken(): string | undefined {
-  const buildEnv = (
-    import.meta as ImportMeta & { env?: Record<string, string | undefined> }
-  ).env;
-  const runtimeEnv =
-    typeof window === "undefined" ? undefined : window.__GEOLIBRE_RUNTIME_ENV__;
+  const buildEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+  const runtimeEnv = typeof window === "undefined" ? undefined : window.__GEOLIBRE_RUNTIME_ENV__;
   const env = { ...(buildEnv ?? {}), ...(runtimeEnv ?? {}) };
   return env.VITE_MAPILLARY_ACCESS_TOKEN?.trim() || undefined;
 }
@@ -217,29 +213,16 @@ export interface MapillaryTilePickResult {
 }
 
 /** Convert a WGS84 longitude/latitude and integer zoom into XYZ slippy-tile coordinates. */
-export function lngLatToSlippyTile(
-  lng: number,
-  lat: number,
-  zoom: number
-): SlippyTileCoord {
+export function lngLatToSlippyTile(lng: number, lat: number, zoom: number): SlippyTileCoord {
   const z = Math.max(0, Math.floor(Number.isFinite(zoom) ? zoom : 0));
   const n = 2 ** z;
   const wrappedLng = ((((lng + 180) % 360) + 360) % 360) - 180;
-  const clampedLat = Math.max(
-    -WEB_MERCATOR_MAX_LAT,
-    Math.min(WEB_MERCATOR_MAX_LAT, lat)
-  );
+  const clampedLat = Math.max(-WEB_MERCATOR_MAX_LAT, Math.min(WEB_MERCATOR_MAX_LAT, lat));
   const latRad = (clampedLat * Math.PI) / 180;
-  const x = Math.max(
-    0,
-    Math.min(n - 1, Math.floor(((wrappedLng + 180) / 360) * n))
-  );
+  const x = Math.max(0, Math.min(n - 1, Math.floor(((wrappedLng + 180) / 360) * n)));
   const y = Math.max(
     0,
-    Math.min(
-      n - 1,
-      Math.floor(((1 - Math.asinh(Math.tan(latRad)) / Math.PI) / 2) * n)
-    )
+    Math.min(n - 1, Math.floor(((1 - Math.asinh(Math.tan(latRad)) / Math.PI) / 2) * n)),
   );
   return { z, x, y };
 }
@@ -300,10 +283,9 @@ export function pickMapillaryTileFeature(
   tile: SlippyTileCoord,
   clickPoint: { x: number; y: number },
   project: (lngLat: [number, number]) => { x: number; y: number },
-  maxDistancePx = GLOBE_PICK_TOLERANCE_PX
+  maxDistancePx = GLOBE_PICK_TOLERANCE_PX,
 ): MapillaryTilePickResult | null {
-  const bytes =
-    tileData instanceof Uint8Array ? tileData : new Uint8Array(tileData);
+  const bytes = tileData instanceof Uint8Array ? tileData : new Uint8Array(tileData);
   if (bytes.byteLength === 0) return null;
 
   let vectorTile: VectorTile;
@@ -337,21 +319,13 @@ export function pickMapillaryTileFeature(
       const [lng, lat] = geojson.geometry.coordinates;
       if (typeof lng !== "number" || typeof lat !== "number") continue;
       const projected = project([lng, lat]);
-      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y))
-        continue;
-      const dist = Math.hypot(
-        projected.x - clickPoint.x,
-        projected.y - clickPoint.y
-      );
+      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) continue;
+      const dist = Math.hypot(projected.x - clickPoint.x, projected.y - clickPoint.y);
       if (dist <= maxDistancePx && dist < bestDist) {
         const properties: Record<string, unknown> = {
           ...(geojson.properties ?? {}),
         };
-        if (
-          properties.id == null &&
-          properties.image_id == null &&
-          vectorFeature.id != null
-        ) {
+        if (properties.id == null && properties.image_id == null && vectorFeature.id != null) {
           properties.id = vectorFeature.id;
         }
         bestFeature = {
@@ -409,7 +383,7 @@ function setCachedGlobeTile(key: string, value: Uint8Array | null): void {
 
 async function fetchGlobeCoverageTile(
   token: string,
-  tile: SlippyTileCoord
+  tile: SlippyTileCoord,
 ): Promise<Uint8Array | null> {
   const session = globeTileSession;
   const key = `${token}:${tile.z}/${tile.x}/${tile.y}`;
@@ -646,8 +620,7 @@ function removeCoverage(activeMap: MapLibreMap): void {
   ]) {
     if (activeMap.getLayer(id)) activeMap.removeLayer(id);
   }
-  if (activeMap.getSource(SELECTED_SOURCE_ID))
-    activeMap.removeSource(SELECTED_SOURCE_ID);
+  if (activeMap.getSource(SELECTED_SOURCE_ID)) activeMap.removeSource(SELECTED_SOURCE_ID);
   if (activeMap.getSource(SELECTED_SEQUENCE_SOURCE_ID)) {
     activeMap.removeSource(SELECTED_SEQUENCE_SOURCE_ID);
   }
@@ -683,22 +656,18 @@ function setSelectedMarker(lngLat: { lng: number; lat: number } | null): void {
             },
           ],
         }
-      : emptyCollection()
+      : emptyCollection(),
   );
   raiseSelectionLayers();
 }
 
 function setSelectedSequenceOverlay(features: GeoJSON.Feature[]): void {
   if (!map) return;
-  const source = map.getSource(SELECTED_SEQUENCE_SOURCE_ID) as
-    | GeoJSONSource
-    | undefined;
+  const source = map.getSource(SELECTED_SEQUENCE_SOURCE_ID) as GeoJSONSource | undefined;
   if (!source) return;
   updateGeoJsonSourceData(
     source,
-    features.length > 0
-      ? { type: "FeatureCollection", features }
-      : emptyCollection()
+    features.length > 0 ? { type: "FeatureCollection", features } : emptyCollection(),
   );
   raiseSelectionLayers();
 }
@@ -771,11 +740,7 @@ function highlightSequence(
     return;
   }
   if (!map.getLayer(SEQUENCE_HIGHLIGHT_LAYER_ID)) return;
-  map.setFilter(SEQUENCE_HIGHLIGHT_LAYER_ID, [
-    "==",
-    ["get", "id"],
-    sequenceId ?? "__none__",
-  ]);
+  map.setFilter(SEQUENCE_HIGHLIGHT_LAYER_ID, ["==", ["get", "id"], sequenceId ?? "__none__"]);
   raiseSelectionLayers();
 }
 
@@ -786,10 +751,8 @@ function highlightSequence(
  */
 function raiseSelectionLayers(): void {
   if (!map) return;
-  if (map.getLayer(SEQUENCE_HIGHLIGHT_LAYER_ID))
-    map.moveLayer(SEQUENCE_HIGHLIGHT_LAYER_ID);
-  if (map.getLayer(SELECTED_SEQUENCE_LAYER_ID))
-    map.moveLayer(SELECTED_SEQUENCE_LAYER_ID);
+  if (map.getLayer(SEQUENCE_HIGHLIGHT_LAYER_ID)) map.moveLayer(SEQUENCE_HIGHLIGHT_LAYER_ID);
+  if (map.getLayer(SELECTED_SEQUENCE_LAYER_ID)) map.moveLayer(SELECTED_SEQUENCE_LAYER_ID);
   if (map.getLayer(SELECTED_LAYER_ID)) map.moveLayer(SELECTED_LAYER_ID);
 }
 
@@ -798,7 +761,7 @@ function raiseSelectionLayers(): void {
 // ---------------------------------------------------------------------------
 
 function imageIdFromFeature(
-  feature: MapGeoJSONFeature | GeoJSON.Feature | undefined
+  feature: MapGeoJSONFeature | GeoJSON.Feature | undefined,
 ): string | null {
   const raw = feature?.properties?.id ?? feature?.properties?.image_id;
   return raw == null ? null : String(raw);
@@ -806,28 +769,25 @@ function imageIdFromFeature(
 
 /** The point geometry of a clicked coverage feature, so the marker lands on it. */
 function pointFromFeature(
-  feature: MapGeoJSONFeature | GeoJSON.Feature | undefined
+  feature: MapGeoJSONFeature | GeoJSON.Feature | undefined,
 ): { lng: number; lat: number } | null {
   if (feature?.geometry?.type !== "Point") return null;
   const [lng, lat] = feature.geometry.coordinates;
-  return typeof lng === "number" && typeof lat === "number"
-    ? { lng, lat }
-    : null;
+  return typeof lng === "number" && typeof lat === "number" ? { lng, lat } : null;
 }
 
 /** The sequence id a clicked coverage feature belongs to (vector-tile property). */
 function sequenceIdFromFeature(
-  feature: MapGeoJSONFeature | GeoJSON.Feature | undefined
+  feature: MapGeoJSONFeature | GeoJSON.Feature | undefined,
 ): string | null {
-  const raw =
-    feature?.properties?.sequence_id ?? feature?.properties?.sequenceId;
+  const raw = feature?.properties?.sequence_id ?? feature?.properties?.sequenceId;
   return raw == null ? null : String(raw);
 }
 
 /** Select the coverage feature under the pointer: mark it and open the viewer. */
 function selectFeature(
   feature: MapGeoJSONFeature | GeoJSON.Feature | undefined,
-  sequenceFeatures?: GeoJSON.Feature[]
+  sequenceFeatures?: GeoJSON.Feature[],
 ): void {
   const id = imageIdFromFeature(feature);
   if (!id) return;
@@ -884,11 +844,8 @@ async function handleGlobeClick(
     return;
   }
 
-  const picked = pickMapillaryTileFeature(
-    tileData,
-    tile,
-    event.point,
-    (lngLat) => activeMap.project(lngLat)
+  const picked = pickMapillaryTileFeature(tileData, tile, event.point, (lngLat) =>
+    activeMap.project(lngLat),
   );
   if (!picked) return;
   selectFeature(picked.feature, picked.sequenceFeatures);
@@ -1173,8 +1130,7 @@ async function doMountViewer(): Promise<void> {
       viewerContainer.innerHTML = "";
       const err = document.createElement("div");
       err.textContent = labels.loadError;
-      err.style.cssText =
-        "color:#fff;padding:16px;font-size:12px;text-align:center;";
+      err.style.cssText = "color:#fff;padding:16px;font-size:12px;text-align:center;";
       viewerContainer.appendChild(err);
     }
   }
@@ -1308,23 +1264,18 @@ export const maplibreMapillaryPlugin: GeoLibrePlugin = {
     });
 
     floatingPanelRegistration.position = panelPosition;
-    unregisterPanel =
-      app.registerFloatingPanel?.(floatingPanelRegistration) ?? null;
+    unregisterPanel = app.registerFloatingPanel?.(floatingPanelRegistration) ?? null;
 
     app.openFloatingPanel?.(PANEL_ID);
   },
   getMapControlPosition: () => panelPosition,
-  setMapControlPosition: (
-    app: GeoLibreAppAPI,
-    position: GeoLibreMapControlPosition
-  ) => {
+  setMapControlPosition: (app: GeoLibreAppAPI, position: GeoLibreMapControlPosition) => {
     panelPosition = position;
     floatingPanelRegistration.position = position;
     // Re-register the same object so the host re-reads its position and moves the
     // card. Identity is preserved, so the open panel's viewer is not rebuilt.
     if (unregisterPanel) {
-      unregisterPanel =
-        app.registerFloatingPanel?.(floatingPanelRegistration) ?? null;
+      unregisterPanel = app.registerFloatingPanel?.(floatingPanelRegistration) ?? null;
     }
   },
   deactivate: (app: GeoLibreAppAPI) => {

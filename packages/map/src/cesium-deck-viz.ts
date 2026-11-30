@@ -59,14 +59,7 @@ export const DEFAULT_VIZ_STYLE = {
 };
 
 /** The aggregation layers' yellow-to-red ramp, mirroring the registry's `COLOR_RANGE`. */
-export const COLOR_RANGE = [
-  "#ffffb2",
-  "#fed976",
-  "#feb24c",
-  "#fd8d3c",
-  "#f03b20",
-  "#bd0026",
-];
+export const COLOR_RANGE = ["#ffffb2", "#fed976", "#feb24c", "#fd8d3c", "#f03b20", "#bd0026"];
 
 /**
  * Screen radius of a scatterplot dot. deck.gl sizes them in metres with a 1 px
@@ -113,12 +106,7 @@ const HEATMAP_MAX_GRID_DIM = 96;
 interface HeatmapImageData {
   kind: "heatmap-image";
   url: string;
-  coordinates: [
-    [number, number],
-    [number, number],
-    [number, number],
-    [number, number]
-  ];
+  coordinates: [[number, number], [number, number], [number, number], [number, number]];
   bounds: [number, number, number, number];
 }
 
@@ -145,10 +133,7 @@ interface VizConfig {
  * @returns True for a `deckgl-viz` record the builder created.
  */
 export function isDeckVizRecord(layer: GeoLibreLayer): boolean {
-  return (
-    layer.type === "deckgl-viz" &&
-    layer.metadata?.sourceKind === DECK_VIZ_SOURCE_KIND
-  );
+  return layer.type === "deckgl-viz" && layer.metadata?.sourceKind === DECK_VIZ_SOURCE_KIND;
 }
 
 /**
@@ -162,8 +147,7 @@ function readVizConfig(layer: GeoLibreLayer): VizConfig | null {
   if (!raw || typeof raw !== "object") return null;
   const candidate = raw as Partial<VizConfig>;
   if (typeof candidate.layerKind !== "string") return null;
-  if (!candidate.fieldMapping || typeof candidate.fieldMapping !== "object")
-    return null;
+  if (!candidate.fieldMapping || typeof candidate.fieldMapping !== "object") return null;
   return {
     layerKind: candidate.layerKind,
     fieldMapping: candidate.fieldMapping,
@@ -184,22 +168,16 @@ function readVizConfig(layer: GeoLibreLayer): VizConfig | null {
 export function isGlobeDeckVizLayer(layer: GeoLibreLayer): boolean {
   if (!isDeckVizRecord(layer)) return false;
   const config = readVizConfig(layer);
-  if (config === null || !GLOBE_DECK_VIZ_KINDS.has(config.layerKind))
-    return false;
+  if (config === null || !GLOBE_DECK_VIZ_KINDS.has(config.layerKind)) return false;
   // The same data deckVizGlobeLayer converts: without it there is nothing to
   // rewrite, and calling the layer globe-capable would report it as broken.
   return dataOwner(layer, config) !== undefined;
 }
 
 /** The array or FeatureCollection a record's globe form is derived from. */
-function dataOwner(
-  layer: GeoLibreLayer,
-  config: VizConfig
-): object | undefined {
+function dataOwner(layer: GeoLibreLayer, config: VizConfig): object | undefined {
   const owner: unknown =
-    config.layerKind === "geojson"
-      ? layer.geojson
-      : (layer.source as { data?: unknown }).data;
+    config.layerKind === "geojson" ? layer.geojson : (layer.source as { data?: unknown }).data;
   return owner && typeof owner === "object" ? owner : undefined;
 }
 
@@ -218,7 +196,7 @@ function readPosition(
   record: Row,
   mapping: FieldMapping,
   lngRole = "lng",
-  latRole = "lat"
+  latRole = "lat",
 ): [number, number] | null {
   const lng = readNumber(record, mapping[lngRole]);
   const lat = readNumber(record, mapping[latRole]);
@@ -240,10 +218,7 @@ function rowsOf(layer: GeoLibreLayer): Row[] {
     : [];
 }
 
-function feature(
-  geometry: Geometry,
-  properties: Record<string, unknown>
-): Feature {
+function feature(geometry: Geometry, properties: Record<string, unknown>): Feature {
   return { type: "Feature", geometry, properties };
 }
 
@@ -257,9 +232,7 @@ function pointFeatures(rows: Row[], mapping: FieldMapping): Feature[] {
   for (const row of rows) {
     const position = readPosition(row, mapping);
     if (position)
-      features.push(
-        feature({ type: "Point", coordinates: position }, rowProperties(row))
-      );
+      features.push(feature({ type: "Point", coordinates: position }, rowProperties(row)));
   }
   return features;
 }
@@ -275,8 +248,8 @@ function textFeatures(rows: Row[], mapping: FieldMapping): Feature[] {
     features.push(
       feature(
         { type: "Point", coordinates: position },
-        { ...rowProperties(row), [LABEL_PROPERTY]: label }
-      )
+        { ...rowProperties(row), [LABEL_PROPERTY]: label },
+      ),
     );
   }
   return features;
@@ -293,25 +266,14 @@ function textFeatures(rows: Row[], mapping: FieldMapping): Feature[] {
 export function interpolateGreatCircle(
   from: [number, number],
   to: [number, number],
-  t: number
+  t: number,
 ): [number, number] {
   const rad = Math.PI / 180;
   const [lng1, lat1] = [from[0] * rad, from[1] * rad];
   const [lng2, lat2] = [to[0] * rad, to[1] * rad];
-  const a = [
-    Math.cos(lat1) * Math.cos(lng1),
-    Math.cos(lat1) * Math.sin(lng1),
-    Math.sin(lat1),
-  ];
-  const b = [
-    Math.cos(lat2) * Math.cos(lng2),
-    Math.cos(lat2) * Math.sin(lng2),
-    Math.sin(lat2),
-  ];
-  const dot = Math.min(
-    1,
-    Math.max(-1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
-  );
+  const a = [Math.cos(lat1) * Math.cos(lng1), Math.cos(lat1) * Math.sin(lng1), Math.sin(lat1)];
+  const b = [Math.cos(lat2) * Math.cos(lng2), Math.cos(lat2) * Math.sin(lng2), Math.sin(lat2)];
+  const dot = Math.min(1, Math.max(-1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
   const omega = Math.acos(dot);
   if (omega < 1e-12) return [from[0], from[1]];
   const sinOmega = Math.sin(omega);
@@ -340,11 +302,7 @@ function groundDistance(from: [number, number], to: [number, number]): number {
  * great circles stay on the ground, where Cesium already draws a two-point
  * polyline as a geodesic.
  */
-function flowFeatures(
-  rows: Row[],
-  mapping: FieldMapping,
-  arc: boolean
-): Feature[] {
+function flowFeatures(rows: Row[], mapping: FieldMapping, arc: boolean): Feature[] {
   const features: Feature[] = [];
   for (const row of rows) {
     const source = readPosition(row, mapping, "sourceLng", "sourceLat");
@@ -362,9 +320,7 @@ function flowFeatures(
     } else {
       coordinates = [source, target];
     }
-    features.push(
-      feature({ type: "LineString", coordinates }, rowProperties(row))
-    );
+    features.push(feature({ type: "LineString", coordinates }, rowProperties(row)));
   }
   return features;
 }
@@ -382,17 +338,14 @@ function tripFeatures(rows: Row[], mapping: FieldMapping): Feature[] {
     const coordinates = path
       .filter(
         (point): point is number[] =>
-          Array.isArray(point) &&
-          Number.isFinite(point[0]) &&
-          Number.isFinite(point[1])
+          Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]),
       )
       .map((point) => [Number(point[0]), Number(point[1])]);
     if (coordinates.length < 2) continue;
     const properties = rowProperties(row);
     // The path and timestamps arrays would only bloat every entity's properties.
     delete properties[String(key)];
-    if (mapping.timestamps !== undefined)
-      delete properties[String(mapping.timestamps)];
+    if (mapping.timestamps !== undefined) delete properties[String(mapping.timestamps)];
     features.push(feature({ type: "LineString", coordinates }, properties));
   }
   return features;
@@ -420,7 +373,7 @@ export function aggregateBins(
   rows: Row[],
   mapping: FieldMapping,
   cellSize: number,
-  hexagon: boolean
+  hexagon: boolean,
 ): Bin[] {
   const points: { lng: number; lat: number; weight: number }[] = [];
   const weightKey = mapping.weight;
@@ -480,10 +433,7 @@ export function aggregateBins(
       const ring: Position[] = [];
       for (let i = 0; i < 6; i += 1) {
         const angle = (Math.PI / 180) * (60 * i - 30);
-        ring.push([
-          (bin.cx + r * Math.cos(angle)) * degX,
-          (bin.cy + r * Math.sin(angle)) * degY,
-        ]);
+        ring.push([(bin.cx + r * Math.cos(angle)) * degX, (bin.cy + r * Math.sin(angle)) * degY]);
       }
       ring.push(ring[0]);
       return { ring, value: bin.value };
@@ -515,17 +465,8 @@ export function aggregateBins(
  * raised by a linear map of the value onto deck.gl's 0..1000 m elevation
  * range, times the elevation scale.
  */
-function binFeatures(
-  rows: Row[],
-  config: VizConfig,
-  hexagon: boolean
-): Feature[] {
-  const bins = aggregateBins(
-    rows,
-    config.fieldMapping,
-    config.style.cellSize,
-    hexagon
-  );
+function binFeatures(rows: Row[], config: VizConfig, hexagon: boolean): Feature[] {
+  const bins = aggregateBins(rows, config.fieldMapping, config.style.cellSize, hexagon);
   if (bins.length === 0) return [];
   let min = Infinity;
   let max = -Infinity;
@@ -534,22 +475,17 @@ function binFeatures(
     if (bin.value > max) max = bin.value;
   }
   const span = max - min;
-  const elevationScale = config.style.extruded
-    ? config.style.elevationScale
-    : 0;
+  const elevationScale = config.style.extruded ? config.style.elevationScale : 0;
   return bins.map((bin) => {
     const t = span > 0 ? (bin.value - min) / span : 1;
-    const color =
-      COLOR_RANGE[
-        Math.min(COLOR_RANGE.length - 1, Math.floor(t * COLOR_RANGE.length))
-      ];
+    const color = COLOR_RANGE[Math.min(COLOR_RANGE.length - 1, Math.floor(t * COLOR_RANGE.length))];
     return feature(
       { type: "Polygon", coordinates: [bin.ring] },
       {
         value: bin.value,
         [COLOR_PROPERTY]: color,
         [ELEVATION_PROPERTY]: t * AGGREGATION_ELEVATION_RANGE * elevationScale,
-      }
+      },
     );
   });
 }
@@ -714,9 +650,7 @@ function screenGridFeatures(rows: Row[], config: VizConfig): Feature[] {
  * lies consistently to the right of each segment. Saddle cases (5 and 10) are
  * resolved using the 4-corner mean.
  */
-const MARCHING_EDGES: Readonly<
-  Record<number, readonly [0 | 1 | 2 | 3, 0 | 1 | 2 | 3][]>
-> = {
+const MARCHING_EDGES: Readonly<Record<number, readonly [0 | 1 | 2 | 3, 0 | 1 | 2 | 3][]>> = {
   1: [[3, 0]],
   2: [[0, 1]],
   3: [[3, 1]],
@@ -732,11 +666,7 @@ const MARCHING_EDGES: Readonly<
 };
 
 /** Symmetric linear interpolation fraction along a crossing edge, clamped away from vertices. */
-function contourEdgeFraction(
-  v1: number,
-  v2: number,
-  threshold: number
-): number {
+function contourEdgeFraction(v1: number, v2: number, threshold: number): number {
   const raw = v2 === v1 ? 0.5 : (threshold - v1) / (v2 - v1);
   return Math.min(0.8, Math.max(0.2, raw));
 }
@@ -749,10 +679,7 @@ function contourFeatures(rows: Row[], config: VizConfig): Feature[] {
   const mapping = config.fieldMapping;
   const weightKey = mapping.weight;
   const weighted = weightKey !== undefined && weightKey !== "";
-  const cellSize =
-    config.style.cellSize > 0
-      ? config.style.cellSize
-      : DEFAULT_VIZ_STYLE.cellSize;
+  const cellSize = config.style.cellSize > 0 ? config.style.cellSize : DEFAULT_VIZ_STYLE.cellSize;
 
   const points: { lng: number; lat: number; weight: number }[] = [];
   let latSum = 0;
@@ -798,8 +725,7 @@ function contourFeatures(rows: Row[], config: VizConfig): Feature[] {
     }
   }
 
-  const cellValue = (c: number, r: number): number =>
-    grid.get(`${c}:${r}`)?.value ?? 0;
+  const cellValue = (c: number, r: number): number => grid.get(`${c}:${r}`)?.value ?? 0;
   const toLngLat = (gx: number, gy: number): Position => [
     (gx + 0.5) * cellSize * degX,
     Math.max(-89.999, Math.min(89.999, (gy + 0.5) * cellSize * degY)),
@@ -813,7 +739,7 @@ function contourFeatures(rows: Row[], config: VizConfig): Feature[] {
     vBR: number,
     vTR: number,
     vTL: number,
-    threshold: number
+    threshold: number,
   ): { key: string; pos: Position } => {
     if (edge === 0) {
       const t = contourEdgeFraction(vBL, vBR, threshold);
@@ -965,8 +891,8 @@ function contourFeatures(rows: Row[], config: VizConfig): Feature[] {
               threshold,
               [COLOR_PROPERTY]: color,
               "stroke-width": strokeWidth,
-            }
-          )
+            },
+          ),
         );
       }
     }
@@ -1022,11 +948,7 @@ function writeUint32BE(buf: Uint8Array, offset: number, value: number): void {
   buf[offset + 3] = value & 0xff;
 }
 
-function encodeRgbaPng(
-  width: number,
-  height: number,
-  rgba: Uint8Array
-): Uint8Array {
+function encodeRgbaPng(width: number, height: number, rgba: Uint8Array): Uint8Array {
   const rowBytes = width * 4;
   const stride = rowBytes + 1;
   const raw = new Uint8Array(height * stride);
@@ -1083,9 +1005,7 @@ function encodeRgbaPng(
   const idatChunk = makeChunk("IDAT", zlib);
   const iendChunk = makeChunk("IEND", new Uint8Array(0));
 
-  const out = new Uint8Array(
-    sig.length + ihdrChunk.length + idatChunk.length + iendChunk.length
-  );
+  const out = new Uint8Array(sig.length + ihdrChunk.length + idatChunk.length + iendChunk.length);
   let pos = 0;
   out.set(sig, pos);
   pos += sig.length;
@@ -1099,11 +1019,7 @@ function encodeRgbaPng(
 
 function bytesToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== "undefined") {
-    return Buffer.from(
-      bytes.buffer,
-      bytes.byteOffset,
-      bytes.byteLength
-    ).toString("base64");
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
   }
   const chunks: string[] = [];
   const chunkSize = 0x8000;
@@ -1119,19 +1035,14 @@ function parseHexRgb(hex: string): [number, number, number] {
   return [(n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
 }
 
-const HEATMAP_RAMP_RGB: readonly [number, number, number][] =
-  COLOR_RANGE.map(parseHexRgb);
+const HEATMAP_RAMP_RGB: readonly [number, number, number][] = COLOR_RANGE.map(parseHexRgb);
 
 /**
  * Computes a weighted 2D Gaussian KDE over a compact grid covering the data's
  * padded bounding box, colourises it with {@link COLOR_RANGE}, and encodes it
  * as a PNG data URL suitable for Cesium's `SingleTileImageryProvider`.
  */
-function heatmapImage(
-  rows: Row[],
-  mapping: FieldMapping,
-  radius: number
-): HeatmapImageData | null {
+function heatmapImage(rows: Row[], mapping: FieldMapping, radius: number): HeatmapImageData | null {
   const weightKey = mapping.weight;
   const weighted = weightKey !== undefined && weightKey !== "";
   const points: { lng: number; lat: number; weight: number }[] = [];
@@ -1156,8 +1067,7 @@ function heatmapImage(
   }
   if (points.length === 0) return null;
 
-  const effectiveRadius =
-    Number.isFinite(radius) && radius > 0 ? radius : DEFAULT_VIZ_STYLE.radius;
+  const effectiveRadius = Number.isFinite(radius) && radius > 0 ? radius : DEFAULT_VIZ_STYLE.radius;
   const sigma = Math.max(1.5, Math.min(12, (effectiveRadius / 40) * 4.5));
   const kernelRadius = Math.max(1, Math.ceil(3 * sigma));
 
@@ -1204,14 +1114,8 @@ function heatmapImage(
   // so large finite weights cannot overflow Float64 during accumulation.
   const splat = new Float64Array(width * height);
   for (const p of points) {
-    const fx = Math.max(
-      0,
-      Math.min(width - 1, ((p.lng - w) / spanX) * (width - 1))
-    );
-    const fy = Math.max(
-      0,
-      Math.min(height - 1, ((n - p.lat) / spanY) * (height - 1))
-    );
+    const fx = Math.max(0, Math.min(width - 1, ((p.lng - w) / spanX) * (width - 1)));
+    const fy = Math.max(0, Math.min(height - 1, ((n - p.lat) / spanY) * (height - 1)));
     const x0 = Math.floor(fx);
     const y0 = Math.floor(fy);
     const x1 = Math.min(width - 1, x0 + 1);
@@ -1310,11 +1214,7 @@ function heatmapImage(
  * @param bearing - Heading in degrees clockwise from north.
  * @returns `[x, y, z, w]`.
  */
-export function headingQuaternion(
-  lng: number,
-  lat: number,
-  bearing: number
-): number[] {
+export function headingQuaternion(lng: number, lat: number, bearing: number): number[] {
   const rad = Math.PI / 180;
   const [sl, cl] = [Math.sin(lng * rad), Math.cos(lng * rad)];
   const [sp, cp] = [Math.sin(lat * rad), Math.cos(lat * rad)];
@@ -1376,11 +1276,7 @@ function finiteOr(value: unknown, fallback: number): number {
  * translation and roll have no counterpart: Cesium reads glTF's Y-up axis
  * itself, so the roll deck.gl needs to stand a model upright is not applied.
  */
-function scenegraphPackets(
-  layer: GeoLibreLayer,
-  rows: Row[],
-  config: VizConfig
-): CzmlPacket[] {
+function scenegraphPackets(layer: GeoLibreLayer, rows: Row[], config: VizConfig): CzmlPacket[] {
   const sg = config.scenegraph ?? {};
   const modelUrl = typeof sg.modelUrl === "string" ? sg.modelUrl.trim() : "";
   if (!modelUrl) return [];
@@ -1391,9 +1287,7 @@ function scenegraphPackets(
   // Projects saved before the dialog wrote a floor default to 1 px per model
   // unit; only an explicit 0 drops it.
   const keepFloor = finiteOr(sg.sizeMinPixels, 1) > 0;
-  const packets: CzmlPacket[] = [
-    { id: "document", name: layer.name, version: "1.0" },
-  ];
+  const packets: CzmlPacket[] = [{ id: "document", name: layer.name, version: "1.0" }];
   rows.forEach((row, index) => {
     const position = readPosition(row, mapping);
     if (!position) return;
@@ -1404,17 +1298,13 @@ function scenegraphPackets(
     packets.push({
       id: `${layer.id}:${index}`,
       position: {
-        cartographicDegrees: [
-          lng,
-          lat,
-          (Number.isFinite(altitude) ? altitude : 0) + baseAltitude,
-        ],
+        cartographicDegrees: [lng, lat, (Number.isFinite(altitude) ? altitude : 0) + baseAltitude],
       },
       orientation: {
         unitQuaternion: headingQuaternion(
           lng,
           lat,
-          Number.isFinite(bearing) ? bearing : baseBearing
+          Number.isFinite(bearing) ? bearing : baseBearing,
         ),
       },
       model: {
@@ -1432,16 +1322,11 @@ function scenegraphPackets(
 type DerivedGlobeData = FeatureCollection | CzmlPacket[] | HeatmapImageData;
 
 function isHeatmapImageData(data: DerivedGlobeData): data is HeatmapImageData {
-  return (
-    !Array.isArray(data) && "kind" in data && data.kind === "heatmap-image"
-  );
+  return !Array.isArray(data) && "kind" in data && data.kind === "heatmap-image";
 }
 
 /** Derived data, cached per data array and the config fields it reads. */
-const dataCache = new WeakMap<
-  object,
-  { key: string; value: DerivedGlobeData | null }
->();
+const dataCache = new WeakMap<object, { key: string; value: DerivedGlobeData | null }>();
 
 /**
  * Builds (or reuses) the derived FeatureCollection, CZML document, or heatmap
@@ -1449,17 +1334,12 @@ const dataCache = new WeakMap<
  * it, so a store update that only moves opacity or visibility hands the layer
  * sync the same object and does not rebuild the globe's data source.
  */
-function derivedData(
-  layer: GeoLibreLayer,
-  config: VizConfig
-): DerivedGlobeData | null {
+function derivedData(layer: GeoLibreLayer, config: VizConfig): DerivedGlobeData | null {
   const isGeoJson = config.layerKind === "geojson";
   const owner = dataOwner(layer, config);
   if (!owner) return null;
   const heatmapRadius =
-    config.layerKind === "heatmap"
-      ? bridgedStyle(layer, config).radius
-      : undefined;
+    config.layerKind === "heatmap" ? bridgedStyle(layer, config).radius : undefined;
   const key = JSON.stringify({
     kind: config.layerKind,
     mapping: config.fieldMapping,
@@ -1467,8 +1347,7 @@ function derivedData(
     radius: heatmapRadius,
     extruded: config.style.extruded,
     elevationScale: config.style.elevationScale,
-    scenegraph:
-      config.layerKind === "scenegraph" ? config.scenegraph : undefined,
+    scenegraph: config.layerKind === "scenegraph" ? config.scenegraph : undefined,
     // CZML packet ids carry the layer id and the name.
     id: config.layerKind === "scenegraph" ? layer.id : undefined,
     name: config.layerKind === "scenegraph" ? layer.name : undefined,
@@ -1497,9 +1376,7 @@ function derivedData(
       break;
     case "hexagon":
     case "grid":
-      value = collection(
-        binFeatures(rows, config, config.layerKind === "hexagon")
-      );
+      value = collection(binFeatures(rows, config, config.layerKind === "hexagon"));
       break;
     case "screen-grid":
       value = collection(screenGridFeatures(rows, config));
@@ -1508,11 +1385,7 @@ function derivedData(
       value = collection(contourFeatures(rows, config));
       break;
     case "heatmap":
-      value = heatmapImage(
-        rows,
-        config.fieldMapping,
-        heatmapRadius ?? config.style.radius
-      );
+      value = heatmapImage(rows, config.fieldMapping, heatmapRadius ?? config.style.radius);
       break;
     case "geojson":
       value = layer.geojson as FeatureCollection;
@@ -1532,12 +1405,8 @@ function bridgedStyle(layer: GeoLibreLayer, config: VizConfig) {
   const style = layer.style ?? DEFAULT_LAYER_STYLE;
   return {
     color: style.fillColor || config.style.color,
-    radius: Number.isFinite(style.circleRadius)
-      ? style.circleRadius
-      : config.style.radius,
-    lineWidth: Number.isFinite(style.strokeWidth)
-      ? style.strokeWidth
-      : config.style.lineWidth,
+    radius: Number.isFinite(style.circleRadius) ? style.circleRadius : config.style.radius,
+    lineWidth: Number.isFinite(style.strokeWidth) ? style.strokeWidth : config.style.lineWidth,
   };
 }
 
@@ -1661,9 +1530,7 @@ function globeStyle(layer: GeoLibreLayer, config: VizConfig): LayerStyle {
     case "geojson": {
       const elevationKey = config.fieldMapping.elevation;
       const extruded =
-        config.style.extruded &&
-        typeof elevationKey === "string" &&
-        elevationKey !== "";
+        config.style.extruded && typeof elevationKey === "string" && elevationKey !== "";
       return {
         ...base,
         ...reset,
@@ -1717,7 +1584,7 @@ export function deckVizGlobeLayer(layer: GeoLibreLayer): GeoLibreLayer | null {
 function derivedRecord(
   layer: GeoLibreLayer,
   config: VizConfig,
-  data: DerivedGlobeData
+  data: DerivedGlobeData,
 ): GeoLibreLayer {
   const {
     customLayerType: _customLayerType,
