@@ -7,6 +7,7 @@
  * coordinates to fit the viewport transform, and the fitted frame corners are
  * converted from there to WGS 84 for the map.
  */
+import { withWktDatumShift } from "@geolibre/core";
 import type proj4Type from "proj4";
 import type { GeoPdfCrs } from "./georef";
 
@@ -60,7 +61,7 @@ export function datumGeographicProj(parsed: ParsedProj, makeProj: ProjFactory): 
 
 /**
  * Build the converters for a viewport CRS: its EPSG code through the bundled
- * EPSG tables, else its WKT through proj4.
+ * EPSG tables, else its WKT (with the datum's known shift added) through proj4.
  *
  * Args:
  *   crs: The viewport's `/GCS`.
@@ -80,8 +81,13 @@ export async function geoPdfCrsConverters(
     const definition = await resolveEpsg(crs.epsg);
     if (definition) candidates.push({ label: `EPSG:${crs.epsg}`, definition });
   }
+  // An ESRI WKT carries no TOWGS84, so add the datum's known shift as a
+  // shapefile's .prj gets, or proj4 reads a national datum as WGS 84.
   if (crs.wkt)
-    candidates.push({ label: crs.epsg !== null ? `EPSG:${crs.epsg}` : "WKT", definition: crs.wkt });
+    candidates.push({
+      label: crs.epsg !== null ? `EPSG:${crs.epsg}` : "WKT",
+      definition: withWktDatumShift(crs.wkt),
+    });
   for (const { label, definition } of candidates) {
     try {
       const toWgs84 = proj4(definition);

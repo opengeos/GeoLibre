@@ -14,15 +14,12 @@ import {
 } from "@geolibre/core";
 import { polygonizeLabels } from "@geolibre/processing";
 import { datumShiftEpsgResolver } from "../packages/plugins/src/plugins/epsg-datum-resolver";
+import { metres } from "./helpers/metres";
 import { MONTE_MARIO_ITALY_1 } from "./helpers/monte-mario-prj";
 
 /** The British National Grid as the EPSG tables give it (no datum shift). */
 const bng = () =>
   (toProj4({ ProjectedCSTypeGeoKey: 27700 } as never).proj4 ?? "").replace(/\+axis=\w+\s*/g, "");
-
-/** Metres between two lon/lat points (small distances). */
-const metres = ([x1, y1]: number[], [x2, y2]: number[]) =>
-  Math.hypot((x1 - x2) * 111320 * Math.cos((y1 * Math.PI) / 180), (y1 - y2) * 111320);
 
 // PROJ (pyproj 3, best available OSGB36 to WGS84 transformation) for the
 // British National Grid point (292100, 329590).
@@ -97,6 +94,23 @@ describe("datum shifts", () => {
     assert.equal(withWktDatumShift("not wkt"), "not wkt");
   });
 
+  it("shifts S-JTSK with EPSG:5239 in Czechia and stays close to EPSG:4836 in Slovakia", () => {
+    // PROJ 9.7.1 (pyproj 3.7) with each operation selected explicitly, for
+    // EPSG:5514 points in Prague (issue #3754) and Kosice.
+    const raw = (toProj4({ ProjectedCSTypeGeoKey: 5514 } as never).proj4 ?? "").replace(
+      /\+axis=\w+\s*/g,
+      "",
+    );
+    const shifted = withDatumShift(raw, 5514);
+    const prague = proj4(shifted, "EPSG:4326", [-736671.8, -1043435.909]);
+    // EPSG:5239 (Czechia, 1 m); EPSG:15965 lands about 10 m away.
+    assert.ok(metres(prague, [14.50703868, 50.091188892]) < 0.05);
+    assert.ok(metres(prague, [14.507110454, 50.091262795]) > 9);
+    // EPSG:4836 (Slovakia, 1 m); EPSG:15965 is about 10 m from it.
+    const kosice = proj4(shifted, "EPSG:4326", [-262783.267, -1239668.515]);
+    assert.ok(metres(kosice, [21.258114908, 48.719639602]) < 3);
+  });
+
   it("matches every listed datum name, with or without ESRI's D_ prefix, in any case", () => {
     // Each name's first Helmert parameter, to tell its shift from the others'.
     const names: [string, string][] = [
@@ -109,8 +123,8 @@ describe("datum shifts", () => {
       ["CH1903+", "674.374"],
       ["Belge_1972", "-106.8686"],
       ["Reseau_National_Belge_1972", "-106.8686"],
-      ["S_JTSK", "589"],
-      ["System_of_the_Unified_Trigonometrical_Cadastral_Network", "589"],
+      ["S_JTSK", "572.213"],
+      ["System_of_the_Unified_Trigonometrical_Cadastral_Network", "572.213"],
       ["Monte_Mario", "-104.1"],
       ["Hungarian_1972", "52.17"],
       ["Hungarian_Datum_1972", "52.17"],
