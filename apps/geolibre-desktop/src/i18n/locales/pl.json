@@ -66,7 +66,7 @@
     "title": "Historia projektu",
     "description": "Przeglądaj automatycznie zapisane migawki przechowywane na tym urządzeniu.",
     "empty": "Nie ma jeszcze automatycznie zapisanych migawek.",
-    "summary": "Warstwy: {{count}} · zoom {{zoom}}",
+    "summary": "Warstwy: {{count}} · powiększenie {{zoom}}",
     "restore": "Przywróć",
     "discard": "Odrzuć",
     "restoreError": "Nie można przywrócić tej migawki. Może być uszkodzona lub niezgodna z tą wersją GeoLibre.",
@@ -369,7 +369,7 @@
     "statusReview_one": "{{count}} edycja wymaga przeglądu",
     "statusReview_other": "{{count}} edycje wymagają przeglądu",
     "statusOffline": "Offline",
-    "statusUnreadable": "Zakolejkowane edycje nieczytelne",
+    "statusUnreadable": "Zakolejkowane edycje są nieczytelne",
     "title": "Oczekujące edycje",
     "description": "Edycje zapisane w zdalnych źródłach czekają tutaj, aż dotrą do źródła. Przetrwają ponowne załadowanie strony i restarty oraz synchronizują się automatycznie po przywróceniu połączenia.",
     "notDurable": "Ta przeglądarka nie zachowuje danych między sesjami, więc zakolejkowane edycje zostaną utracone po zamknięciu lub ponownym załadowaniu strony.",
@@ -793,7 +793,7 @@
       "sampleLabel": "Zobrazowanie USGS",
       "errorUrl": "Podaj szablon adresu URL kafelków XYZ lub adres URL rastrowego TileJSON.",
       "urlLabel": "Szablon XYZ lub adres URL TileJSON",
-      "urlPlaceholder": "https://example.com/tilejson.json or https://example.com/{z}/{x}/{y}.png",
+      "urlPlaceholder": "https://example.com/tilejson.json lub https://example.com/{z}/{x}/{y}.png",
       "shortUrlPlaceholder": "https://go.example.com/layer",
       "shortUrl": "Krótki URL"
     },
@@ -881,7 +881,7 @@
       "collectionPlaceholder": "collection-id",
       "maxFeatures": "Maks. liczba obiektów",
       "bbox": "Ramka ograniczająca",
-      "bboxHint": "Wczytuj tylko obiekty wewnątrz tej ramki, jako zachód,południe,wschód,północ. „Użyj widoku” wypełnia ją bieżącym zasięgiem mapy.",
+      "bboxHint": "Wczytuj tylko obiekty wewnątrz tej ramki, jako zachód, południe, wschód, północ. „Użyj widoku” wypełnia ją bieżącym zasięgiem mapy.",
       "datetime": "Data i godzina",
       "errorCollection": "Podaj id kolekcji OGC API - Features.",
       "errorMaxFeatures": "Podaj maksymalną liczbę obiektów równą 1 lub większą.",
@@ -965,7 +965,7 @@
       "signInErrorPortal": "Podaj adres URL portalu https lub pozostaw puste dla ArcGIS Online.",
       "signInErrorClientId": "Podaj ID klienta OAuth zarejestrowane w portalu.",
       "signInErrorPending": "Logowanie jest już w toku.",
-      "signInErrorPopup": "Okno logowania zostało zablokowane. Zezwól na wyskakujące okienka dla tej witryny i spróbuj ponownie.",
+      "signInErrorPopup": "Okno logowania zostało zablokowane. Zezwól na wyskakujące okna dla tej witryny i spróbuj ponownie.",
       "signInErrorCancelled": "Logowanie zostało anulowane.",
       "signInErrorTimeout": "Logowanie przekroczyło limit czasu. Spróbuj ponownie.",
       "signInErrorExpired": "Sesja ArcGIS wygasła. Zaloguj się ponownie.",
@@ -7773,7 +7773,7 @@
         },
         "locate-features-along-routes": {
           "name": "Lokalizuj obiekty wzdłuż tras",
-          "description": "Znajduje trasę i miarę dla każdego punktu: najbliższą trasę w promieniu wyszukiwania lub wszystkie trasy w tym promieniu",
+          "description": "Znajduje trasę i miarę dla każdego punktu: najbliższą trasę w promieniu wyszukiwania lub wszystkie trasy w promieniu",
           "params": {
             "layer": {
               "label": "Warstwa punktowa"
