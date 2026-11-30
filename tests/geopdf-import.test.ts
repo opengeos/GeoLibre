@@ -340,6 +340,31 @@ describe("geoPdfCrsConverters", () => {
     assert.ok(Math.abs(x - 229_000) < 2000, `UTM 17N easting ${x}`);
   });
 
+  it("adds the datum shift to an ESRI WKT without TOWGS84 (S-JTSK, GH #3754)", async () => {
+    const wkt =
+      'PROJCS["S-JTSK_Krovak_East_North",GEOGCS["GCS_S_JTSK",DATUM["D_S_JTSK",' +
+      'SPHEROID["Bessel_1841",6377397.155,299.1528128]],PRIMEM["Greenwich",0.0],' +
+      'UNIT["Degree",0.0174532925199433]],PROJECTION["Krovak"],PARAMETER["False_Easting",0.0],' +
+      'PARAMETER["False_Northing",0.0],PARAMETER["Pseudo_Standard_Parallel_1",78.5],' +
+      'PARAMETER["Scale_Factor",0.9999],PARAMETER["Azimuth",30.28813975277778],' +
+      'PARAMETER["Longitude_Of_Center",24.83333333333333],PARAMETER["Latitude_Of_Center",49.5],' +
+      'PARAMETER["X_Scale",-1.0],PARAMETER["Y_Scale",1.0],PARAMETER["XY_Plane_Rotation",90.0],' +
+      'UNIT["Meter",1.0]]';
+    const converters = await geoPdfCrsConverters(
+      { geographic: false, epsg: null, wkt },
+      async () => null,
+      proj4,
+    );
+    assert.ok(converters);
+    // PROJ 9.7.1 with EPSG:5239 selected, for an EPSG:5514 point in Prague.
+    const [lng, lat] = converters.crsToWgs84(-736671.8, -1043435.909);
+    const metres = Math.hypot(
+      (lng - 14.50703868) * 111320 * Math.cos((lat * Math.PI) / 180),
+      (lat - 50.091188892) * 111320,
+    );
+    assert.ok(metres < 0.5, `${metres} m from PROJ`);
+  });
+
   it("is null when nothing describes the CRS", async () => {
     assert.equal(
       await geoPdfCrsConverters({ geographic: false, epsg: 1, wkt: null }, async () => null, proj4),

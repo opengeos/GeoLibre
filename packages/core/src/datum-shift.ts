@@ -89,7 +89,12 @@ const SHIFTS: DatumShift[] = [
     datums: [6156],
     names: ["S_JTSK", "System_of_the_Unified_Trigonometrical_Cadastral_Network"],
     crs: [4156, 5514],
-    towgs84: "589,76,480,0,0,0,0",
+    // EPSG:5239 (S-JTSK to WGS 84 (5), 1 m, Czechia), written in the position
+    // vector convention +towgs84 expects (its coordinate-frame rotations negated).
+    // The datum also covers Slovakia, where it stays within 3 m of Slovakia's own
+    // EPSG:4836; the Czechoslovakia-wide EPSG:15965 (589,76,480) is 10 to 17 m off
+    // in western Czechia and eastern Slovakia.
+    towgs84: "572.213,85.334,461.94,4.9732,1.529,5.2484,3.5378",
   },
   {
     datum: "Monte Mario",
