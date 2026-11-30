@@ -149,7 +149,7 @@ The dialog warns even before a share token is configured, because uploading a sa
 
 ## Export as HTML
 
-**Project → Export → Export as HTML...** writes the whole project to a single standalone HTML file that runs offline with no server. Host it anywhere, or open it straight from disk.
+**Project → Export → Export as HTML...** writes the whole project to a single HTML file. The file embeds the hosted GeoLibre viewer (`https://web.geolibre.app`, or the build's `VITE_GEOLIBRE_VIEWER_URL`) in an iframe, so it needs no server of your own but does need an internet connection to load the viewer. Host it anywhere, or open it straight from disk.
 
 ## Layer styles
 
