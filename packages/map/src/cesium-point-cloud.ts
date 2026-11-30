@@ -74,6 +74,8 @@ export interface DecodedPointCloud {
   classifications?: Uint8Array;
   /** The source CRS WKT, when present. */
   wkt?: string;
+  /** Metres per source vertical unit applied during decoding, when known. */
+  verticalScale?: number;
   count: number;
   zMin: number;
   zMax: number;
@@ -374,6 +376,7 @@ export async function openCopcSource(
       >;
       projectFlat.inverse = extras.inverse;
       projectFlat.metresPerUnit = extras.metresPerUnit;
+      projectFlat.verticalScale = zScale;
       project = projectFlat;
     } else project = null;
   } else {
@@ -447,6 +450,9 @@ export async function openCopcSource(
     project: projectPoint,
     counts,
     wkt: copc.wkt,
+    ...(projectPoint.verticalScale !== undefined
+      ? { verticalScale: projectPoint.verticalScale }
+      : {}),
     loadSubtree: (key, subtreeSignal) => {
       // Concurrent refreshes share one read of a page.
       const running = subtreeLoads.get(key);
@@ -706,6 +712,8 @@ export type LasProjector = ((
   inverse?: (lng: number, lat: number) => [number, number];
   /** Metres per horizontal source unit (≈111 320 for a geographic CRS). */
   metresPerUnit?: number;
+  /** Metres per vertical source unit applied to Z (1 for metres). */
+  verticalScale?: number;
 };
 
 /** Metres per degree, for the level-of-detail estimate on a geographic CRS. */
@@ -894,6 +902,7 @@ async function lasProjector(crs: LasCrs): Promise<LasProjector | null> {
         project.metresPerUnit = resolved.isGCS
           ? METRES_PER_DEGREE
           : (xUnit || 1) * proj4LinearUnit(definition);
+        project.verticalScale = zScale;
         return project;
       }
       geoKeyFailure = "the GeoKeys name a CRS the EPSG tables do not support";
@@ -921,6 +930,7 @@ async function lasProjector(crs: LasCrs): Promise<LasProjector | null> {
       project.metresPerUnit = /PROJ(?:CS|CRS)\[/.test(horizontal)
         ? wktHeightScale(horizontal)
         : METRES_PER_DEGREE;
+      project.verticalScale = zScale;
       return project;
     } catch {
       return null;
@@ -1071,6 +1081,9 @@ export async function loadLasPointCloud(
         }
       : {}),
     ...(crs.wkt ? { wkt: crs.wkt } : {}),
+    ...(project.verticalScale !== undefined
+      ? { verticalScale: project.verticalScale }
+      : {}),
     count,
     ...heightRange(positions, count),
     truncated: stride > 1,
@@ -1159,6 +1172,8 @@ export interface PointCloudOctree {
   counts: Map<string, number>;
   /** Source CRS WKT, when available. */
   wkt?: string;
+  /** Metres per source vertical unit applied during decoding, when known. */
+  verticalScale?: number;
   /** Reads the hierarchy file for a subtree whose count is -1. */
   loadSubtree(key: string, signal?: AbortSignal): Promise<void>;
   /** Downloads and decodes one node, noise dropped, reprojected to WGS84 with heights in metres. */
@@ -1261,6 +1276,9 @@ export async function openEptSource(
     project,
     counts,
     wkt: crs.wkt,
+    ...(project.verticalScale !== undefined
+      ? { verticalScale: project.verticalScale }
+      : {}),
     loadSubtree: (key, subtreeSignal) => readPage(key, subtreeSignal),
     loadNode,
   };
@@ -1330,6 +1348,9 @@ function decodeView(
         }
       : {}),
     ...(wkt ? { wkt } : {}),
+    ...(project.verticalScale !== undefined
+      ? { verticalScale: project.verticalScale }
+      : {}),
     count,
     ...heightRange(positions, count),
     truncated: false,

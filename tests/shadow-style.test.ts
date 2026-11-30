@@ -150,6 +150,65 @@ describe("shadow style", () => {
     view.setTiles(["c"]);
     assert.equal(style.getSource("t"), undefined);
   });
+
+  it("snapshots object-valued paint/layout writes and detaches getters", async () => {
+    const { style, events } = setup();
+    style.addSource("g", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    style.addLayer({ id: "fill", type: "fill", source: "g" });
+    await Promise.resolve();
+    events.length = 0;
+
+    const expr = ["case", ["==", ["get", "a"], 1], "#ff0000", "#000000"];
+    style.setPaintProperty("fill", "fill-color", expr);
+    await Promise.resolve();
+    assert.equal(events.filter((e) => e.type === "styledata").length, 1);
+
+    // Mutating the caller's array and re-submitting must detect the change.
+    expr[2] = "#0000ff";
+    style.setPaintProperty("fill", "fill-color", expr);
+    await Promise.resolve();
+    assert.equal(events.filter((e) => e.type === "styledata").length, 2);
+
+    // Re-submitting identical contents still skips redundant redraws.
+    style.setPaintProperty("fill", "fill-color", [...expr]);
+    await Promise.resolve();
+    assert.equal(events.filter((e) => e.type === "styledata").length, 2);
+
+    // Mutating the returned value from getPaintProperty must not alter stored state.
+    const readBack = style.getPaintProperty("fill", "fill-color") as string[];
+    readBack[2] = "#00ff00";
+    assert.deepEqual(style.getPaintProperty("fill", "fill-color"), expr);
+  });
+
+  it("returns detached geometry and properties from querySourceFeatures", () => {
+    const { style } = setup();
+    style.addSource("g", {
+      type: "geojson",
+      data: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            id: "f1",
+            properties: { nested: { label: "original" } },
+            geometry: { type: "Point", coordinates: [10, 20] },
+          },
+        ],
+      },
+    });
+    const [hit] = style.querySourceFeatures("g");
+    assert.equal(hit.id, "f1");
+    assert.equal(hit.source, "g");
+    (hit.geometry as GeoJSON.Point).coordinates[0] = 99;
+    (hit.properties.nested as { label: string }).label = "mutated";
+
+    const [again] = style.querySourceFeatures("g");
+    assert.deepEqual((again.geometry as GeoJSON.Point).coordinates, [10, 20]);
+    assert.deepEqual(again.properties.nested, { label: "original" });
+  });
 });
 
 describe("store-derived style layer ids", () => {

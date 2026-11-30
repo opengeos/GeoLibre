@@ -1,7 +1,11 @@
 import { useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import type { CesiumSceneHandle } from "@geolibre/map";
 import type { SwipeState } from "maplibre-gl-swipe";
-import { pluginDisplayTitle } from "../plugin-i18n";
+import {
+  createPluginTranslator,
+  pluginDisplayTitle,
+  type PluginTranslate,
+} from "../plugin-i18n";
 import { SWIPE_PLUGIN_ID } from "../plugin-ids";
 import type { GeoLibreAppAPI } from "../types";
 
@@ -32,11 +36,16 @@ const DEFAULT_POSITION = 50;
 /**
  * Whether a store layer can be clipped by Cesium's native vertical split
  * (`ImageryLayer.splitDirection` or `Cesium3DTileset.splitDirection`).
- * Vector GeoJSON layers stay full-globe because Cesium entities do not support
- * `SplitDirection`.
+ * Vector GeoJSON layers and vector PMTiles/MBTiles archives stay full-globe
+ * because Cesium entities and shared vector drapes cannot be split per layer.
  */
 export function isCesiumSwipeableLayer(layer: GeoLibreLayer): boolean {
   if (!CESIUM_SWIPEABLE_LAYER_TYPES.has(layer.type)) return false;
+  if (layer.type === "pmtiles" || layer.type === "mbtiles") {
+    const rasterArchive =
+      layer.metadata?.tileType === "raster" || layer.source?.type === "raster";
+    if (!rasterArchive) return false;
+  }
   const sourceKind =
     typeof layer.metadata?.sourceKind === "string"
       ? layer.metadata.sourceKind
@@ -152,11 +161,14 @@ export class CesiumSwipeController {
   private unregisterPanel: (() => void) | null = null;
   private disposed = false;
 
+  private readonly tr: PluginTranslate;
+
   constructor(
     private readonly app: GeoLibreAppAPI,
     private readonly panelId: string,
     initialState?: SwipeState | null
   ) {
+    this.tr = createPluginTranslator(app, SWIPE_PLUGIN_ID);
     this.state = buildInitialState(initialState, useAppStore.getState().layers);
   }
 
@@ -352,7 +364,10 @@ export class CesiumSwipeController {
     handle.className = HANDLE_CLASS;
     handle.setAttribute("role", "slider");
     handle.setAttribute("tabindex", "0");
-    handle.setAttribute("aria-label", "Layer swipe divider");
+    handle.setAttribute(
+      "aria-label",
+      this.tr("dividerLabel", "Layer swipe divider")
+    );
     handle.setAttribute("aria-orientation", "horizontal");
     handle.setAttribute("aria-valuemin", "0");
     handle.setAttribute("aria-valuemax", "100");
@@ -481,6 +496,19 @@ export class CesiumSwipeController {
     const container = this.panelContainer;
     if (!container || typeof document === "undefined") return;
 
+    const activeEl = container.ownerDocument?.activeElement as
+      | (HTMLElement & { dataset?: DOMStringMap })
+      | null;
+    const hadFocus = Boolean(activeEl && container.contains(activeEl));
+    const focusControl = hadFocus ? activeEl?.dataset?.control : undefined;
+    const focusSide = hadFocus ? activeEl?.dataset?.side : undefined;
+    const focusLayerId =
+      hadFocus && focusSide
+        ? (activeEl?.closest?.("[data-layer-id]") as HTMLElement | null)
+            ?.dataset?.layerId
+        : undefined;
+    let nextFocusEl: HTMLElement | null = null;
+
     const root = document.createElement("div");
     root.className = "geolibre-cesium-swipe-panel";
     root.style.cssText =
@@ -499,12 +527,15 @@ export class CesiumSwipeController {
     const activeCheckbox = document.createElement("input");
     activeCheckbox.type = "checkbox";
     activeCheckbox.checked = this.state.active;
-    activeCheckbox.setAttribute("aria-label", "Active");
+    activeCheckbox.dataset.control = "active";
+    const activeLabelText = this.tr("active", "Active");
+    activeCheckbox.setAttribute("aria-label", activeLabelText);
     activeCheckbox.addEventListener("change", () => {
       this.setActive(activeCheckbox.checked);
     });
+    if (focusControl === "active") nextFocusEl = activeCheckbox;
     const activeText = document.createElement("span");
-    activeText.textContent = "Active";
+    activeText.textContent = activeLabelText;
     activeLabel.append(activeCheckbox, activeText);
 
     const rightControls = document.createElement("div");
@@ -520,13 +551,15 @@ export class CesiumSwipeController {
 
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
-    resetBtn.textContent = "Reset 50%";
+    resetBtn.textContent = this.tr("resetPosition", "Reset 50%");
+    resetBtn.dataset.control = "reset";
     resetBtn.style.cssText =
       "padding:4px 8px;border:1px solid hsl(var(--border));border-radius:4px;" +
       "background:transparent;color:hsl(var(--foreground));font-size:11px;cursor:pointer;";
     resetBtn.addEventListener("click", () => {
       this.resetPosition();
     });
+    if (focusControl === "reset") nextFocusEl = resetBtn;
 
     rightControls.append(posReadout, resetBtn);
     controlsRow.append(activeLabel, rightControls);
@@ -538,8 +571,10 @@ export class CesiumSwipeController {
     note.style.cssText =
       "margin:0;padding:8px 10px;border-radius:6px;border:1px solid hsl(var(--border));" +
       "font-size:11px;line-height:1.45;color:hsl(var(--muted-foreground));";
-    note.textContent =
-      "Cesium supports vertical (left/right) split for imagery and 3D Tiles layers. Vector GeoJSON layers stay full-globe.";
+    note.textContent = this.tr(
+      "cesiumNote",
+      "Cesium supports vertical (left/right) split for imagery and 3D Tiles layers. Vector GeoJSON layers stay full-globe."
+    );
     root.appendChild(note);
 
     // Swipeable globe layers table (top-to-bottom order).
@@ -558,12 +593,12 @@ export class CesiumSwipeController {
       "border-bottom:1px solid hsl(var(--border));font-size:11px;font-weight:600;" +
       "color:hsl(var(--muted-foreground));";
     const hLayer = document.createElement("span");
-    hLayer.textContent = "Layer";
+    hLayer.textContent = this.tr("layerColumn", "Layer");
     const hLeft = document.createElement("span");
-    hLeft.textContent = "Left";
+    hLeft.textContent = this.tr("leftColumn", "Left");
     hLeft.style.textAlign = "center";
     const hRight = document.createElement("span");
-    hRight.textContent = "Right";
+    hRight.textContent = this.tr("rightColumn", "Right");
     hRight.style.textAlign = "center";
     header.append(hLayer, hLeft, hRight);
     listSection.appendChild(header);
@@ -572,8 +607,10 @@ export class CesiumSwipeController {
       const empty = document.createElement("div");
       empty.style.cssText =
         "padding:12px 10px;font-size:11px;color:hsl(var(--muted-foreground));text-align:center;";
-      empty.textContent =
-        "No imagery or 3D Tiles layers to swipe. Add a raster, COG, WMS/WMTS, Zarr, PMTiles, image, or 3D Tiles layer to compare.";
+      empty.textContent = this.tr(
+        "emptyState",
+        "No imagery or 3D Tiles layers to swipe. Add a raster, COG, WMS/WMTS, Zarr, PMTiles, image, or 3D Tiles layer to compare."
+      );
       listSection.appendChild(empty);
     } else {
       const leftSet = new Set(this.state.leftLayers);
@@ -591,7 +628,11 @@ export class CesiumSwipeController {
         nameEl.style.cssText =
           "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;";
         nameEl.textContent =
-          layer.visible === false ? `${layer.name} (hidden)` : layer.name;
+          layer.visible === false
+            ? this.tr("hiddenLayer", "{{name}} (hidden)", {
+                name: layer.name,
+              })
+            : layer.name;
 
         const leftWrap = document.createElement("label");
         leftWrap.style.cssText =
@@ -600,10 +641,16 @@ export class CesiumSwipeController {
         leftBox.type = "checkbox";
         leftBox.checked = leftSet.has(layer.id);
         leftBox.dataset.side = "left";
-        leftBox.setAttribute("aria-label", `Show ${layer.name} on left`);
+        leftBox.setAttribute(
+          "aria-label",
+          this.tr("showOnLeft", "Show {{name}} on left", { name: layer.name })
+        );
         leftBox.addEventListener("change", () => {
           this.setLayerSideChecked(layer.id, "left", leftBox.checked);
         });
+        if (focusLayerId === layer.id && focusSide === "left") {
+          nextFocusEl = leftBox;
+        }
         leftWrap.appendChild(leftBox);
 
         const rightWrap = document.createElement("label");
@@ -613,10 +660,16 @@ export class CesiumSwipeController {
         rightBox.type = "checkbox";
         rightBox.checked = rightSet.has(layer.id);
         rightBox.dataset.side = "right";
-        rightBox.setAttribute("aria-label", `Show ${layer.name} on right`);
+        rightBox.setAttribute(
+          "aria-label",
+          this.tr("showOnRight", "Show {{name}} on right", { name: layer.name })
+        );
         rightBox.addEventListener("change", () => {
           this.setLayerSideChecked(layer.id, "right", rightBox.checked);
         });
+        if (focusLayerId === layer.id && focusSide === "right") {
+          nextFocusEl = rightBox;
+        }
         rightWrap.appendChild(rightBox);
 
         row.append(nameEl, leftWrap, rightWrap);
@@ -628,6 +681,7 @@ export class CesiumSwipeController {
 
     root.appendChild(listSection);
     container.replaceChildren(root);
+    nextFocusEl?.focus();
   }
 }
 

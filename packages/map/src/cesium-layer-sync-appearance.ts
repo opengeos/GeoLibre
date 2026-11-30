@@ -370,7 +370,7 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
   ): void {
     const { Cesium, viewer } = this;
     const style = { ...DEFAULT_LAYER_STYLE, ...entry.layer.style };
-    if (style.markerEnabled && entry.markerImages?.size) return;
+    const useMarkerSprites = Boolean(style.markerEnabled && entry.markerImages?.size);
     const features = entry.layer.geojson?.features;
     const heightReference = (
       clampToGround
@@ -386,6 +386,7 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
         entity.billboard = undefined;
         continue;
       }
+      if (useMarkerSprites) continue;
       const graphics = {
         pixelSize: style.circleRadius * 2,
         color: Cesium.Color.fromCssColorString(style.fillColor),
@@ -446,6 +447,14 @@ export class CesiumLayerSyncAppearance extends CesiumLayerSyncSelection {
       for (const key of ["polygon", "polyline", "point", "billboard"] as const) {
         const graphics = entity[key] as { distanceDisplayCondition?: unknown } | undefined;
         if (graphics) graphics.distanceDisplayCondition = condition;
+      }
+      const label = entity.label as { distanceDisplayCondition?: unknown } | undefined;
+      if (label && label.distanceDisplayCondition === undefined) {
+        const ref = this.featureRefs.get(entity);
+        const feature = ref ? entry.layer.geojson?.features?.[ref.index] : undefined;
+        if (feature && isTextMarkerFeature(feature)) {
+          label.distanceDisplayCondition = condition;
+        }
       }
     }
   }

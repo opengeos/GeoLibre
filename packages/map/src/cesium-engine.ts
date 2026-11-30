@@ -1033,13 +1033,58 @@ export class CesiumEngine implements MapEngine {
       point.y > viewer.canvas.clientHeight
     )
       return [];
+    return this.drillPickFeatures(
+      viewer,
+      point,
+      FEATURE_PICK_APERTURE_PX,
+      FEATURE_PICK_APERTURE_PX,
+      layerId
+    );
+  }
+
+  /** Features inside a screen-space box, for control `queryRenderedFeatures` box queries. */
+  identifyInScreenBox(
+    box: { minX: number; minY: number; maxX: number; maxY: number },
+    layerId?: string
+  ): IdentifiedFeature[] {
+    const viewer = this.live();
+    if (
+      !viewer ||
+      this.isMorphing() ||
+      ![box.minX, box.minY, box.maxX, box.maxY].every(Number.isFinite)
+    )
+      return [];
+    const canvasWidth = viewer.canvas.clientWidth;
+    const canvasHeight = viewer.canvas.clientHeight;
+    const minX = Math.max(0, Math.min(box.minX, box.maxX));
+    const maxX = Math.min(canvasWidth, Math.max(box.minX, box.maxX));
+    const minY = Math.max(0, Math.min(box.minY, box.maxY));
+    const maxY = Math.min(canvasHeight, Math.max(box.minY, box.maxY));
+    if (maxX < minX || maxY < minY) return [];
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const center = this.Cesium.Cartesian2
+      ? new this.Cesium.Cartesian2(cx, cy)
+      : ({ x: cx, y: cy } as Cartesian2);
+    const width = Math.max(FEATURE_PICK_APERTURE_PX, Math.ceil(maxX - minX));
+    const height = Math.max(FEATURE_PICK_APERTURE_PX, Math.ceil(maxY - minY));
+    return this.drillPickFeatures(viewer, center, width, height, layerId);
+  }
+
+  private drillPickFeatures(
+    viewer: CesiumWidget,
+    center: Cartesian2,
+    width: number,
+    height: number,
+    layerId?: string
+  ): IdentifiedFeature[] {
     const results: IdentifiedFeature[] = [];
     const seen = new Set<string>();
     for (const picked of viewer.scene.drillPick(
-      point,
+      center,
       undefined,
-      FEATURE_PICK_APERTURE_PX,
-      FEATURE_PICK_APERTURE_PX
+      width,
+      height
     )) {
       const entity = picked?.id ?? picked?.primitive?.id;
       if (!entity || typeof entity !== "object") continue;
@@ -1800,6 +1845,7 @@ export class CesiumEngine implements MapEngine {
       setCameraView: (view) => {
         if (viewer.isDestroyed()) return;
         applyMapViewToCamera(this.Cesium, viewer, view);
+        this.supersedePlacement();
         viewer.scene.requestRender();
       },
       setLayerSplitDirections: (sides) =>

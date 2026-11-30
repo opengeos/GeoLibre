@@ -50,7 +50,9 @@ export type GeoAgentOverlayRecord = {
  */
 export type GeoAgentSyncableMap = {
   getLayer(id: string): { type: string } | undefined;
-  getSource?(id: string): { serialize?: () => unknown } | undefined;
+  getSource?(
+    id: string
+  ): { data?: unknown; serialize?: () => unknown } | undefined;
   setLayoutProperty(id: string, property: string, value: unknown): unknown;
   setPaintProperty(id: string, property: string, value: unknown): unknown;
 };
@@ -83,6 +85,14 @@ let storeUnsubscribe: (() => void) | null = null;
 // subscriber synchronously, which would otherwise echo removeOverlay or
 // setLayoutProperty/setPaintProperty calls back at GeoAgent.
 let syncingOverlaysToStore = false;
+const lastSyncedSourceData = new Map<
+  string,
+  {
+    sourceId: string;
+    rawRef: unknown;
+    geojson: FeatureCollection | undefined;
+  }
+>();
 
 export function geoAgentStoreLayerId(overlayName: string): string {
   return `geoagent:${overlayName}`;
@@ -116,7 +126,8 @@ function isSyncableOverlay(overlay: GeoAgentOverlayRecord): boolean {
 
 export function createGeoAgentStoreLayer(
   overlay: GeoAgentOverlayRecord,
-  map?: GeoAgentSyncableMap
+  map?: GeoAgentSyncableMap,
+  reusedGeoJson?: FeatureCollection
 ): GeoLibreLayer {
   // Native overlays may only reference sources that already exist on the
   // map, so sourceIds can legitimately be empty; omit sourceId rather than
@@ -154,10 +165,12 @@ export function createGeoAgentStoreLayer(
     // undefined while loading the fetched FeatureCollection into the map source;
     // read it back from `map.getSource(sourceId).serialize().data` so renderers
     // that draw from the store (CesiumLayerSync) get the features too.
-    const sourceSpec = overlay.data
-      ? undefined
-      : readOverlaySourceSpec(overlay, map);
+    const sourceSpec =
+      overlay.data || reusedGeoJson !== undefined
+        ? undefined
+        : readOverlaySourceSpec(overlay, map);
     const geojson =
+      reusedGeoJson ??
       extractFeatureCollection(overlay.data) ??
       extractFeatureCollection(sourceSpec?.data);
     return {
@@ -337,17 +350,53 @@ export function syncGeoAgentOverlaysToStore(
     for (const storeLayer of useAppStore.getState().layers) {
       if (!isGeoAgentStoreLayer(storeLayer)) continue;
       if (!syncableIds.has(storeLayer.id)) {
+        lastSyncedSourceData.delete(storeLayer.id);
         useAppStore.getState().removeLayer(storeLayer.id);
       }
     }
 
     for (const overlay of syncable) {
-      const layer = createGeoAgentStoreLayer(overlay, activeMap);
+      const layerId = geoAgentStoreLayerId(overlay.name);
       const existing = useAppStore
         .getState()
-        .layers.find((current) => current.id === layer.id);
+        .layers.find((current) => current.id === layerId);
+      const primarySourceId = overlayPrimarySourceId(overlay);
+      const liveDataRef =
+        overlay.data === undefined
+          ? readLiveSourceDataRef(primarySourceId, activeMap)
+          : undefined;
+      const cachedSource = lastSyncedSourceData.get(layerId);
+      const sourceRefUnchanged = Boolean(
+        existing &&
+          primarySourceId &&
+          liveDataRef !== undefined &&
+          cachedSource &&
+          cachedSource.sourceId === primarySourceId &&
+          cachedSource.rawRef === liveDataRef &&
+          existing.geojson === cachedSource.geojson
+      );
+      const layer = createGeoAgentStoreLayer(
+        overlay,
+        activeMap,
+        overlay.kind === "geojson" && sourceRefUnchanged
+          ? existing?.geojson
+          : undefined
+      );
 
       if (!existing) {
+        if (
+          overlay.data === undefined &&
+          primarySourceId &&
+          liveDataRef !== undefined
+        ) {
+          lastSyncedSourceData.set(layer.id, {
+            sourceId: primarySourceId,
+            rawRef: liveDataRef,
+            geojson: layer.geojson,
+          });
+        } else {
+          lastSyncedSourceData.delete(layer.id);
+        }
         // addLayer selects the new layer; agent-driven adds happen in the
         // background and must not steal the user's panel selection.
         const selectedLayerId = useAppStore.getState().selectedLayerId;
@@ -363,15 +412,38 @@ export function syncGeoAgentOverlaysToStore(
       // would clobber edits on every agent command. When the payload came
       // directly from `overlay.data`, compare by reference (an unchanged
       // overlay keeps the same object); when read from `source.serialize()`,
-      // compare structurally so `structuredClone` does not trigger a rebuild on
-      // every subsequent command.
+      // skip re-stringifying while the live source data reference matches the
+      // last synced snapshot, falling back to structural comparison otherwise.
       const typeChanged = existing.type !== layer.type;
+      const isClusterOverlay =
+        overlay.kind === "native" && layer.style.pointRenderer === "cluster";
+      const clusterStyleChanged =
+        isClusterOverlay &&
+        (existing.style.pointRenderer !== layer.style.pointRenderer ||
+          existing.style.clusterRadius !== layer.style.clusterRadius ||
+          existing.style.clusterMaxZoom !== layer.style.clusterMaxZoom);
       const geojsonChanged =
         overlay.data !== undefined
-          ? existing.geojson !== layer.geojson
+          ? !sameDirectGeoJson(existing.geojson, layer.geojson, overlay.data)
+          : sourceRefUnchanged
+          ? false
           : !geojsonEqual(existing.geojson, layer.geojson);
       if (
+        overlay.data === undefined &&
+        primarySourceId &&
+        liveDataRef !== undefined
+      ) {
+        lastSyncedSourceData.set(layer.id, {
+          sourceId: primarySourceId,
+          rawRef: liveDataRef,
+          geojson: geojsonChanged ? layer.geojson : existing.geojson,
+        });
+      } else {
+        lastSyncedSourceData.delete(layer.id);
+      }
+      if (
         typeChanged ||
+        clusterStyleChanged ||
         JSON.stringify(existing.metadata.nativeLayerIds) !==
           JSON.stringify(layer.metadata.nativeLayerIds) ||
         JSON.stringify(existing.metadata.sourceIds) !==
@@ -397,8 +469,20 @@ export function syncGeoAgentOverlaysToStore(
           type: layer.type,
           // User style edits do not carry meaning across a kind switch;
           // reseed from the overlay so e.g. a geojson re-add paints with the
-          // agent's style instead of the old kind's.
-          ...(typeChanged ? { style: layer.style } : {}),
+          // agent's style instead of the old kind's. For native cluster
+          // overlays, also sync updated cluster parameters.
+          ...(typeChanged
+            ? { style: layer.style }
+            : clusterStyleChanged
+            ? {
+                style: {
+                  ...existing.style,
+                  pointRenderer: layer.style.pointRenderer,
+                  clusterRadius: layer.style.clusterRadius,
+                  clusterMaxZoom: layer.style.clusterMaxZoom,
+                },
+              }
+            : {}),
         });
       }
     }
@@ -475,6 +559,7 @@ function findStoreLayerForGeoAgentCommand(
  * from the map.
  */
 export function removeGeoAgentStoreLayers(): void {
+  lastSyncedSourceData.clear();
   syncingOverlaysToStore = true;
   try {
     for (const layer of useAppStore.getState().layers) {
@@ -539,6 +624,7 @@ export function unwireGeoAgentStoreSync(): void {
   storeUnsubscribe?.();
   storeUnsubscribe = null;
   syncedTools = null;
+  lastSyncedSourceData.clear();
 }
 
 function applyGeoAgentCustomLayerState(
@@ -578,12 +664,28 @@ function applyGeoAgentCustomLayerState(
   }
 }
 
+function overlayPrimarySourceId(
+  overlay: GeoAgentOverlayRecord
+): string | undefined {
+  return (
+    overlay.sourceIds[0] ?? stringValue(overlay.layerSpecs?.[0]?.layer.source)
+  );
+}
+
+function readLiveSourceDataRef(
+  sourceId: string | undefined,
+  map?: GeoAgentSyncableMap
+): unknown {
+  if (!sourceId) return undefined;
+  const source = map?.getSource?.(sourceId);
+  return source && "data" in source ? source.data : undefined;
+}
+
 function readOverlaySourceSpec(
   overlay: GeoAgentOverlayRecord,
   map?: GeoAgentSyncableMap
 ): Record<string, unknown> | undefined {
-  const sourceId =
-    overlay.sourceIds[0] ?? stringValue(overlay.layerSpecs?.[0]?.layer.source);
+  const sourceId = overlayPrimarySourceId(overlay);
   if (!sourceId) return undefined;
 
   const serialized = map?.getSource?.(sourceId)?.serialize?.();
@@ -765,6 +867,24 @@ function extractFeatureCollection(
     };
   }
   return undefined;
+}
+
+function sameDirectGeoJson(
+  existing: FeatureCollection | undefined,
+  next: FeatureCollection | undefined,
+  rawData: GeoJSON.GeoJSON
+): boolean {
+  if (existing === next) return true;
+  if (!existing || !next) return false;
+  if (rawData.type === "Feature") {
+    return (
+      existing.features.length === 1 &&
+      next.features.length === 1 &&
+      existing.features[0] === rawData &&
+      next.features[0] === rawData
+    );
+  }
+  return false;
 }
 
 function geojsonEqual(

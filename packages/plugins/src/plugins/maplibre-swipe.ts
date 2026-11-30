@@ -18,7 +18,7 @@ import {
 } from "maplibre-gl-swipe";
 import { pluginDisplayTitle } from "../plugin-i18n";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
-import { getStyleMap } from "./style-map";
+import { getStyleMap, isCesiumHost } from "./style-map";
 import { resolveSwipeSideIds, type SwipeStyleLayer } from "./swipe-layer-ids";
 import { INTERNAL_HELPER_LAYER_PATTERNS } from "./internal-layers";
 import {
@@ -456,10 +456,6 @@ function resolveSwipeProjectLayerIds(map: MapLibreMap): void {
   if (right.changed) swipeControl.setRightLayers(right.ids);
 }
 
-function isCesiumSwipeHost(app: GeoLibreAppAPI): boolean {
-  return !getStyleMap(app) && Boolean(app.getCesiumScene?.());
-}
-
 export const maplibreSwipePlugin: GeoLibrePlugin = {
   ...builtInPluginProperties("maplibre-gl-swipe"),
 
@@ -470,7 +466,7 @@ export const maplibreSwipePlugin: GeoLibrePlugin = {
   // delegates to the native SplitDirection controller in `./cesium-swipe`.
 
   activate: (app: GeoLibreAppAPI) => {
-    if (isCesiumSwipeHost(app)) {
+    if (isCesiumHost(app)) {
       if (!activateCesiumSwipe(app, savedSwipeState, PANEL_ID)) return false;
       return;
     }

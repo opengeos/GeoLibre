@@ -76,7 +76,7 @@ import {
   captureViewImportBaseline,
   tagViewFeaturesForImport,
 } from "./geo-editor-view-import";
-import { getControlMap, getStyleMap } from "./style-map";
+import { getControlMap, isCesiumHost } from "./style-map";
 import type {
   GeoLibreAppAPI,
   GeoLibreMapControlPosition,
@@ -411,7 +411,7 @@ function activateGeoEditor(app: GeoLibreAppAPI): false | undefined {
       return false;
     }
     const map = getControlMap(app);
-    const isCesium = Boolean(!getStyleMap(app) && app.getCesiumScene?.());
+    const isCesium = isCesiumHost(app);
     const createPopup = mapboxGl
       ? mapbox.mapboxGeoEditorPopupFactory(mapboxGl)
       : isCesium && map
@@ -2375,7 +2375,7 @@ function setSketchesMapLayerSuppressed(suppress: boolean): void {
   if (!layer) {
     sketchesMapLayerSuppressed = false;
     if (suppressedCesiumLayerId) {
-      const cesiumScene = !getStyleMap(appApi)
+      const cesiumScene = isCesiumHost(appApi)
         ? appApi?.getCesiumScene?.() ?? null
         : null;
       cesiumScene?.setLayerSuppressed?.(suppressedCesiumLayerId, false);
@@ -2389,7 +2389,7 @@ function setSketchesMapLayerSuppressed(suppress: boolean): void {
 }
 
 function setSketchesMapLayersVisibility(layer: GeoLibreLayer): void {
-  const cesiumScene = !getStyleMap(appApi)
+  const cesiumScene = isCesiumHost(appApi)
     ? appApi?.getCesiumScene?.() ?? null
     : null;
   if (cesiumScene?.setLayerSuppressed) {

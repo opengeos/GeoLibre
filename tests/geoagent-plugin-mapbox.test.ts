@@ -47,7 +47,7 @@ describe("maplibreGeoAgentPlugin", () => {
     // and open a panel on top of the current one.
     assert.match(
       SOURCE,
-      /if \(!geoAgentActive \|\| activationGeneration !== geoAgentActivationGeneration\) \{\s*\n\s*return false;\s*\n\s*\}\s*\n[\s\S]*?registerRightPanel\(/
+      /if \(\s*!geoAgentActive \|\|\s*activationGeneration !== geoAgentActivationGeneration\s*\) \{\s*\n\s*return false;\s*\n\s*\}\s*\n[\s\S]*?registerRightPanel\(/
     );
   });
 

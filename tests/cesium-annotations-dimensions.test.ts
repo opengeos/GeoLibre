@@ -467,6 +467,21 @@ describe("maplibreAnnotationsPlugin on Cesium control facade (#3741)", () => {
     for (const [x, y] of ring) {
       assert.ok(Number.isFinite(x) && Number.isFinite(y));
     }
+
+    // Globe disc centered at (400, 300) with radius 200: arrow from (450, 110)
+    // to (400, 101) has both endpoints on the globe, while an arrowhead corner
+    // lands outside the disc. Must return only the shaft (not map center).
+    const insideDisc = (x: number, y: number) =>
+      Math.hypot(x - 400, y - 300) <= 200;
+    fixture.state.unprojectPoint = (x, y) =>
+      insideDisc(x, y) ? { lng: (x - 400) / 100, lat: (300 - y) / 100 } : undefined;
+    const limbArrow = arrowFeatures(
+      fixture.facade,
+      new maplibregl.LngLat(0.5, 1.9), // (450, 110)
+      new maplibregl.LngLat(0, 1.99) // (400, 101)
+    );
+    assert.equal(limbArrow.length, 1);
+    assert.equal(limbArrow[0].geometry.type, "LineString");
   });
 });
 
@@ -749,6 +764,65 @@ describe("maplibreDimensionsPlugin on Cesium control facade (#3742)", () => {
           (f.properties as Record<string, unknown>).__dimensionPart === "head"
       ).length,
       0
+    );
+  });
+
+  it("rejects linear and angular builds when derived Cesium positions miss the globe", () => {
+    // Globe disc centered at (400, 300) with radius 200.
+    const insideDisc = (x: number, y: number) =>
+      Math.hypot(x - 400, y - 300) <= 200;
+    fixture.state.unprojectPoint = (x, y) =>
+      insideDisc(x, y) ? { lng: (x - 400) / 100, lat: (300 - y) / 100 } : undefined;
+
+    // Endpoints (350, 110) and (450, 110) are inside the disc, offset -9px shifts
+    // both offset endpoints to (350, 101) and (450, 101) outside the disc.
+    assert.deepEqual(
+      buildLinearDimensionFeatures(
+        fixture.facade,
+        [-0.5, 1.9], // (350, 110)
+        [0.5, 1.9], // (450, 110)
+        9, // perp for (+1, 0) is (0, +1); -9 shifts y to 101
+        "m",
+        "#1d4ed8",
+        2,
+        "dim-miss-linear-ok",
+        null,
+        null
+      ).length > 0,
+      true
+    );
+    assert.deepEqual(
+      buildLinearDimensionFeatures(
+        fixture.facade,
+        [-0.5, 1.9], // (350, 110)
+        [0.5, 1.9], // (450, 110)
+        -9, // offset endpoints (350, 101) and (450, 101) miss the globe disc
+        "m",
+        "#1d4ed8",
+        2,
+        "dim-miss-linear",
+        null,
+        null
+      ),
+      []
+    );
+
+    // Angular dimension near the top limb whose arc/label misses the globe disc.
+    assert.deepEqual(
+      buildAngularDimensionFeatures(
+        fixture.facade,
+        [-0.5, 1.8], // (350, 120)
+        [0, 1.8], // vertex (400, 120)
+        [0.5, 1.8], // (450, 120)
+        30, // arc at y=90 misses the disc (radius 200 -> top edge y=100)
+        "#1d4ed8",
+        2,
+        "dim-miss-angular",
+        null,
+        null,
+        null
+      ),
+      []
     );
   });
 });

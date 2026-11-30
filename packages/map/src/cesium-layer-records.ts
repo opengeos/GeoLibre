@@ -13,7 +13,10 @@ import {
 } from "@geolibre/core";
 import { cogSourceUrl } from "./cesium-cog-imagery";
 import { isDrapedLayer } from "./cesium-drape";
-import { isGlobeDeckVizLayer } from "./cesium-deck-viz";
+import {
+  DECK_VIZ_GLOBE_METADATA_KEY,
+  isGlobeDeckVizLayer,
+} from "./cesium-deck-viz";
 import { getZarrStore } from "./zarr-source";
 import { isSplatTilesetUrl, pointCloudSourceKind } from "./cesium-point-cloud";
 import {
@@ -314,6 +317,13 @@ function boundsFromMetadata(layer: GeoLibreLayer): [number, number, number, numb
  * west/east order is taken as authoritative.
  */
 export function imageBounds(layer: GeoLibreLayer): [number, number, number, number] | undefined {
+  // Derived heatmap rasters already record their exact geographic [w, s, e, n]
+  // bounds in metadata; skip the corner antimeridian heuristic, which would
+  // invert wide spans (>180 degrees, including global [-180, 180] heatmaps).
+  if (layer.metadata?.[DECK_VIZ_GLOBE_METADATA_KEY] === "heatmap") {
+    const exact = boundsFromMetadata(layer);
+    if (exact) return exact;
+  }
   const c = layer.source.coordinates;
   if (
     Array.isArray(c) &&

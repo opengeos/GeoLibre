@@ -260,6 +260,9 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       zMin: cloud.zMin,
       zMax: cloud.zMax,
       ...(wkt ? { wkt } : {}),
+      ...(cloud.verticalScale !== undefined
+        ? { verticalScale: cloud.verticalScale }
+        : {}),
       ecefPositions,
       applyClassifications: (customStyles) => {
         if (snapshot.classifications !== cloud.classifications) {

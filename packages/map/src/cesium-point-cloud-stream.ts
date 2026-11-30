@@ -60,6 +60,8 @@ export interface PointCloudAnnotationSnapshot {
   zMin: number;
   zMax: number;
   wkt?: string;
+  /** Metres per source vertical unit applied during decoding, when known. */
+  verticalScale?: number;
   /** `[x, y, z, ...]` ECEF coordinates per point. */
   ecefPositions: Float64Array;
   /** Propagates edits in {@link classifications} back to cached nodes and live primitives. */
@@ -71,7 +73,7 @@ export type OctreeSource = Pick<
   PointCloudOctree,
   "cube" | "span" | "project" | "counts" | "loadSubtree" | "loadNode"
 > &
-  Partial<Pick<PointCloudOctree, "wkt">>;
+  Partial<Pick<PointCloudOctree, "wkt" | "verticalScale">>;
 
 /** Points expected in view the streamer aims for. */
 export const STREAM_VIEW_BUDGET = 600_000;
@@ -297,6 +299,7 @@ export class PointCloudStreamer {
   private paused = false;
   private pendingRefreshWhilePaused = false;
   private activeRefreshes = 0;
+  private pendingChangeNotification = false;
   private colorScheme: PointCloudColorScheme = "default";
   private customStyles?: PointCloudClassStyleMap;
   private readonly changeListeners = new Set<() => void>();
@@ -358,12 +361,18 @@ export class PointCloudStreamer {
     return this.source.wkt ?? this.options.wkt;
   }
 
+  /** Metres per source vertical unit applied during decoding, when known. */
+  get verticalScale(): number | undefined {
+    return this.source.verticalScale ?? this.source.project.verticalScale;
+  }
+
   /** Pause streaming so loaded nodes stay resident and buffer indices stay stable. */
   pause(): void {
     this.paused = true;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
+      this.pendingRefreshWhilePaused = true;
     }
   }
 
@@ -501,6 +510,8 @@ export class PointCloudStreamer {
       }
       offset += node.count;
     }
+    const snapshotNodes = new Map<string, DecodedPointCloud>();
+    for (const { key, node } of entries) snapshotNodes.set(key, node);
     const snapshot: PointCloudAnnotationSnapshot = {
       id: meta?.id ?? this.options.id ?? "",
       name: meta?.name ?? this.options.name ?? "",
@@ -518,22 +529,32 @@ export class PointCloudStreamer {
       ...(this.wkt ?? meta?.fallbackWkt
         ? { wkt: this.wkt ?? meta?.fallbackWkt }
         : {}),
+      ...(this.verticalScale !== undefined
+        ? { verticalScale: this.verticalScale }
+        : {}),
       ecefPositions,
       applyClassifications: (customStyles?: PointCloudClassStyleMap) => {
-        this.syncSnapshotToCache();
-        this.refreshColors(customStyles);
+        this.syncSnapshotToCache(snapshot, snapshotNodes);
+        if (this.snapshotCache && this.snapshotCache !== snapshot) {
+          this.snapshotCache = null;
+        }
+        if (customStyles !== undefined) this.customStyles = customStyles;
+        this.recolorShown(false);
       },
     };
     this.snapshotCache = snapshot;
     return snapshot;
   }
 
-  private syncSnapshotToCache(): void {
-    const snapshot = this.snapshotCache;
+  private syncSnapshotToCache(
+    snapshot: PointCloudAnnotationSnapshot | null = this.snapshotCache,
+    expectedNodes?: ReadonlyMap<string, DecodedPointCloud>
+  ): void {
     if (!snapshot) return;
     for (const range of snapshot.nodeRanges) {
       const node = this.cache.get(range.key);
       if (!node || node.count <= 0) continue;
+      if (expectedNodes && expectedNodes.get(range.key) !== node) continue;
       if (!node.classifications || node.classifications.length < node.count) {
         node.classifications = new Uint8Array(node.count).fill(1);
       }
@@ -551,8 +572,21 @@ export class PointCloudStreamer {
     }
   }
 
+  private markChanged(): void {
+    if (this.activeRefreshes > 0) {
+      this.pendingChangeNotification = true;
+      return;
+    }
+    this.notifyChange();
+  }
+
+  private flushPendingChange(): void {
+    if (!this.pendingChangeNotification || this.destroyed) return;
+    this.pendingChangeNotification = false;
+    this.notifyChange();
+  }
+
   private notifyChange(): void {
-    this.snapshotCache = null;
     this.options.onChange?.();
     for (const listener of this.changeListeners) listener();
   }
@@ -656,7 +690,11 @@ export class PointCloudStreamer {
 
   /** Recompute the selection for the current view and reconcile the primitives. */
   async refresh(): Promise<void> {
-    if (this.destroyed || this.paused) return;
+    if (this.destroyed) return;
+    if (this.paused) {
+      this.pendingRefreshWhilePaused = true;
+      return;
+    }
     this.activeRefreshes++;
     try {
       const generation = ++this.generation;
@@ -674,7 +712,7 @@ export class PointCloudStreamer {
             this.source.loadSubtree(key, signal)
           )
         );
-        if (this.stale(generation) || this.paused) return this.trim();
+        if (this.shouldStopRefresh(generation)) return;
         selection = selectOctreeNodes(this.source, view);
       }
       const wanted = new Set(selection.keys);
@@ -695,7 +733,7 @@ export class PointCloudStreamer {
             })
           )
         );
-        if (this.stale(generation) || this.paused) return this.trim();
+        if (this.shouldStopRefresh(generation)) return;
         for (let i = 0; i < batch.length; i++) {
           const node = nodes[i];
           if (!node || this.shown.has(batch[i])) continue;
@@ -706,18 +744,31 @@ export class PointCloudStreamer {
           // colour per point); yield between nodes so a batch of large ones
           // does not hold the main thread for the whole batch.
           await yieldToBrowser();
-          if (this.stale(generation) || this.paused) return this.trim();
+          if (this.shouldStopRefresh(generation)) return;
         }
         this.viewer.scene?.requestRender?.();
       }
-      if (this.paused) return;
+      if (this.shouldStopRefresh(generation)) return;
       // Only now drop what the new view no longer needs, so a move never flashes empty.
       for (const key of [...this.shown.keys()])
         if (!wanted.has(key)) this.hide(key);
       this.viewer.scene?.requestRender?.();
     } finally {
       this.activeRefreshes--;
+      if (this.activeRefreshes === 0) this.flushPendingChange();
     }
+  }
+
+  private shouldStopRefresh(generation: number): boolean {
+    if (this.stale(generation)) {
+      this.trim();
+      return true;
+    }
+    if (this.paused) {
+      this.pendingRefreshWhilePaused = true;
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -830,13 +881,14 @@ export class PointCloudStreamer {
       );
     }
     this.shown.set(key, points);
-    this.notifyChange();
+    this.snapshotCache = null;
+    this.markChanged();
     this.options.onNodeShown?.();
   }
 
   /** Re-apply the active colour scheme to every shown node, keeping each point's alpha. */
-  private recolorShown(): void {
-    this.syncSnapshotToCache();
+  private recolorShown(syncCurrent = true): void {
+    if (syncCurrent) this.syncSnapshotToCache();
     const { Cesium } = this;
     for (const [key, points] of this.shown) {
       const node = this.cache.get(key);
@@ -869,12 +921,14 @@ export class PointCloudStreamer {
     if (!points) return;
     for (const point of points) this.collection.remove(point);
     this.shown.delete(key);
-    this.notifyChange();
+    this.snapshotCache = null;
+    this.markChanged();
   }
 
   /** Stops following the camera and cancels pending loads. The collection is the caller's to remove. */
   destroy(): void {
     this.destroyed = true;
+    this.pendingChangeNotification = false;
     this.snapshotCache = null;
     this.changeListeners.clear();
     if (this.timer) clearTimeout(this.timer);

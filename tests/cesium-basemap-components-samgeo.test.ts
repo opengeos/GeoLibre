@@ -522,4 +522,51 @@ describe("Cesium SamGeo plugin (#3749)", () => {
       undefined
     );
   });
+
+  it("rejects an antimeridian-crossing box drag on Cesium instead of creating a 358-degree box", () => {
+    maplibreSamGeoPlugin.activate(fixture.app);
+    const panel = fixture.panelElements.get("samgeo-segmentation-panel");
+    assert.ok(panel);
+
+    const modeSelect = panel.querySelector<HTMLSelectElement>(
+      '[data-testid="samgeo-mode"]'
+    );
+    assert.ok(modeSelect);
+    modeSelect.value = "box";
+    modeSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+
+    const drawBoxButton = [...panel.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Draw box")
+    );
+    assert.ok(drawBoxButton);
+    drawBoxButton.click();
+
+    // Short drag from 179 deg E to 179 deg W across the antimeridian.
+    fixture.controlMap.fire("mousedown", {
+      lngLat: { lng: 179, lat: 10 },
+      originalEvent: { button: 0 },
+    });
+    fixture.controlMap.fire("mousemove", {
+      lngLat: { lng: -179, lat: 11 },
+    });
+    const duringSource = fixture.controlMap.getStyle().sources[
+      "samgeo-prompt-source"
+    ] as { data?: FeatureCollection } | undefined;
+    assert.equal(
+      duringSource?.data?.features.length ?? 0,
+      0,
+      "antimeridian-crossing drag must not preview a global box"
+    );
+
+    fixture.controlMap.fire("mouseup", {
+      lngLat: { lng: -179, lat: 11 },
+    });
+
+    const status = panel.querySelector('[data-testid="samgeo-status"]');
+    assert.match(status?.textContent ?? "", /antimeridian/i);
+    const afterSource = fixture.controlMap.getStyle().sources[
+      "samgeo-prompt-source"
+    ] as { data?: FeatureCollection } | undefined;
+    assert.equal(afterSource?.data?.features.length ?? 0, 0);
+  });
 });

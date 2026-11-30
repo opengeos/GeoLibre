@@ -186,6 +186,10 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
     changed();
     return host.self();
   };
+  const cloneValue = (value: unknown): unknown =>
+    value !== null && typeof value === "object"
+      ? structuredClone(value)
+      : value;
   const readProperty = (
     layerId: string,
     group: "paint" | "layout",
@@ -195,7 +199,7 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
       | (LayerSpecification &
           Record<"paint" | "layout", Record<string, unknown> | undefined>)
       | undefined;
-    return layer?.[group]?.[name];
+    return cloneValue(layer?.[group]?.[name]);
   };
   const writeProperty =
     (group: "paint" | "layout") =>
@@ -210,19 +214,22 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
       const deleting = value === undefined || value === null;
       const hadKey = Boolean(current && Object.hasOwn(current, name));
       if (deleting && !hadKey) return host.self();
+      const prev = hadKey ? current![name] : undefined;
       if (
         !deleting &&
         hadKey &&
-        (current![name] === value ||
-          (typeof value === "object" &&
-            typeof current![name] === "object" &&
-            JSON.stringify(current![name]) === JSON.stringify(value)))
+        (prev === value ||
+          (value !== null &&
+            prev !== null &&
+            typeof value === "object" &&
+            typeof prev === "object" &&
+            JSON.stringify(prev) === JSON.stringify(value)))
       ) {
         return host.self();
       }
       const next = { ...current };
       if (deleting) delete next[name];
-      else next[name] = value;
+      else next[name] = cloneValue(value);
       layers[index] = { ...layer, [group]: next } as LayerSpecification;
       changed();
       return host.self();
@@ -397,8 +404,10 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
         results.push({
           type: "Feature",
           id: feature.id,
-          properties: (feature.properties ?? {}) as Record<string, unknown>,
-          geometry: feature.geometry,
+          properties: structuredClone(
+            (feature.properties ?? {}) as Record<string, unknown>
+          ),
+          geometry: structuredClone(feature.geometry),
           source: sourceId,
           state: {},
         });

@@ -1875,6 +1875,26 @@ function textFeature(lngLat: maplibregl.LngLat, text: string): Feature {
   };
 }
 
+type GlobePickableMap = maplibregl.Map & {
+  pickLngLat?: (point: { x: number; y: number }) => [number, number] | null;
+};
+
+function unprojectChecked(
+  map: maplibregl.Map,
+  x: number,
+  y: number
+): Position | null {
+  const pickLngLat = (map as GlobePickableMap).pickLngLat;
+  if (typeof pickLngLat === "function") {
+    const picked = pickLngLat.call(map, { x, y });
+    return picked && Number.isFinite(picked[0]) && Number.isFinite(picked[1])
+      ? picked
+      : null;
+  }
+  const pos = toPos(map.unproject([x, y]));
+  return Number.isFinite(pos[0]) && Number.isFinite(pos[1]) ? pos : null;
+}
+
 /**
  * Build the two features of an arrow: the shaft (a line) and a filled triangle
  * arrowhead at the end. The head is sized in screen pixels at the current zoom
@@ -1912,18 +1932,17 @@ export function arrowFeatures(
   const baseY = endPx.y - uy * headLength;
 
   const tip = toPos(end);
-  const left = toPos(
-    map.unproject([baseX + px * headHalfWidth, baseY + py * headHalfWidth])
+  const left = unprojectChecked(
+    map,
+    baseX + px * headHalfWidth,
+    baseY + py * headHalfWidth
   );
-  const right = toPos(
-    map.unproject([baseX - px * headHalfWidth, baseY - py * headHalfWidth])
+  const right = unprojectChecked(
+    map,
+    baseX - px * headHalfWidth,
+    baseY - py * headHalfWidth
   );
-  if (
-    !Number.isFinite(left[0]) ||
-    !Number.isFinite(left[1]) ||
-    !Number.isFinite(right[0]) ||
-    !Number.isFinite(right[1])
-  ) {
+  if (!left || !right) {
     return [shaft];
   }
   const head: Feature = {

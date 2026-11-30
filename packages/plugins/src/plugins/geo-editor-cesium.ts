@@ -285,12 +285,12 @@ export class CesiumGeomanDomMarker extends BaseDomMarker<HTMLElement> {
       this.element.style.display = "none";
       return;
     }
+    this.element.style.display = "";
     const [anchorDx, anchorDy] = anchorShift(
       this.anchor,
       this.element.offsetWidth || 0,
       this.element.offsetHeight || 0
     );
-    this.element.style.display = "";
     this.element.style.left = `${point.x + this.offset[0] + anchorDx}px`;
     this.element.style.top = `${point.y + this.offset[1] + anchorDy}px`;
   };

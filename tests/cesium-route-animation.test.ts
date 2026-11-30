@@ -98,10 +98,14 @@ function unwrap<T>(prop: unknown): T {
   return prop as T;
 }
 
-function createMockGlobe(initialHeading = 0) {
+function createMockGlobe(
+  initialHeading = 0,
+  options: { deferDataSourceAdd?: boolean } = {}
+) {
   const addedDataSources: MockCustomDataSource[] = [];
   const removedDataSources: { ds: MockCustomDataSource; destroy: boolean }[] =
     [];
+  const pendingAdds: Array<() => void> = [];
   const cameraViews: MapViewState[] = [];
   let renderCalls = 0;
   let destroyed = false;
@@ -112,6 +116,14 @@ function createMockGlobe(initialHeading = 0) {
     isDestroyed: () => destroyed,
     dataSources: {
       add: (ds: MockCustomDataSource) => {
+        if (options.deferDataSourceAdd) {
+          return new Promise<MockCustomDataSource>((resolve) => {
+            pendingAdds.push(() => {
+              addedDataSources.push(ds);
+              resolve(ds);
+            });
+          });
+        }
         addedDataSources.push(ds);
         return Promise.resolve(ds);
       },
@@ -206,6 +218,7 @@ function createMockGlobe(initialHeading = 0) {
     canvas,
     addedDataSources,
     removedDataSources,
+    pendingAdds,
     cameraViews,
     get renderCalls() {
       return renderCalls;
@@ -478,6 +491,49 @@ describe("CesiumRouteAnimationEngine", () => {
     assert.equal(mock.removedDataSources.length, 1);
 
     // Leave module store clean for sibling test files.
+    restoreRouteAnimation(cesiumApp, undefined);
+  });
+
+  it("removes a late-resolved DataSource if the route panel closes while add is pending", async () => {
+    const mock = createMockGlobe(0, { deferDataSourceAdd: true });
+    const cesiumApp = {
+      getMap: () => null,
+      getMapboxMap: () => null,
+      getCesiumScene: () => mock.makeHandle(),
+    } as unknown as GeoLibreAppAPI;
+
+    restoreRouteAnimation(cesiumApp, undefined);
+    setRouteAnimationRoute(ROUTE, ELEVATIONS);
+    setRouteAnimationElevation(FLAT);
+    setRouteAnimationSettings({
+      ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+      progress: 0.25,
+    });
+
+    openRouteAnimationPanel(cesiumApp);
+    assert.equal(mock.pendingAdds.length, 1);
+    assert.equal(mock.addedDataSources.length, 0);
+
+    // Close the route panel before Cesium finishes inserting the data source.
+    closeRouteAnimationPanel(cesiumApp);
+    assert.equal(mock.addedDataSources.length, 0);
+
+    // Now resolve the deferred add: Cesium inserts it, and the engine's late-add
+    // cleanup must immediately remove and destroy it.
+    mock.pendingAdds[0]();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(
+      mock.addedDataSources.length,
+      0,
+      "late-added DataSource must not linger after panel close"
+    );
+    assert.ok(
+      mock.removedDataSources.some((entry) => entry.destroy === true),
+      "late-add cleanup should remove the DataSource with destroy=true"
+    );
+
     restoreRouteAnimation(cesiumApp, undefined);
   });
 });

@@ -15,7 +15,7 @@ import type {
   PolylineCollection,
 } from "@cesium/engine";
 import type { GeoLibreAppAPI } from "../../types";
-import { getStyleMap } from "../style-map";
+import { isCesiumHost } from "../style-map";
 import { classDefinition, getCustomClasses } from "./classes";
 import { CUBOID_EDGES, cuboidCorners, type Cuboid } from "./cuboid";
 import type { OffsetProjector } from "./selection";
@@ -45,8 +45,7 @@ export interface CesiumVectorItem {
  * (not MapLibre or Mapbox), else `null`.
  */
 export function getCesiumGlobe(app: GeoLibreAppAPI): CesiumSceneHandle | null {
-  if (getStyleMap(app)) return null;
-  return app.getCesiumScene?.() ?? null;
+  return isCesiumHost(app) ? app.getCesiumScene?.() ?? null : null;
 }
 
 /**
@@ -115,13 +114,17 @@ export function buildCesiumClassStyles(
   return styles;
 }
 
+const WGS84_RADII_X = 6378137.0;
+const WGS84_RADII_Y = 6378137.0;
+const WGS84_RADII_Z = 6356752.314245179;
+
 /**
  * Builds a fast Cesium {@link OffsetProjector} for points stored as
  * `LNGLAT_OFFSETS` (`[dLng, dLat, z]`) from `origin`, matching the signature
  * `selection.ts`, `cuboid-panel.ts`, and `vectors-panel.ts` expect.
  *
- * Points behind the horizon in `SCENE3D` or behind the camera return `false`
- * so selection shapes never pick points on the far side of the globe.
+ * Points occluded by the ellipsoid in `SCENE3D` or behind the camera return
+ * `false` so selection shapes never pick points on the far side of the globe.
  *
  * @param globe - Live Cesium scene handle.
  * @param origin - Cloud coordinate origin `[lng0, lat0, z0]`.
@@ -140,17 +143,27 @@ export function createCesiumOffsetProjector(
   const extraZ = Number.isFinite(zOffset) ? zOffset : 0;
   const scratchWorld =
     typeof C.Cartesian3 === "function" ? new C.Cartesian3() : undefined;
-  const scratchToEye =
-    typeof C.Cartesian3 === "function" ? new C.Cartesian3() : undefined;
   const scratchWindow =
     typeof C.Cartesian2 === "function" ? new C.Cartesian2() : undefined;
   const cameraPos = camera?.positionWC;
+  const ellipsoidRadii =
+    (
+      scene as unknown as {
+        globe?: { ellipsoid?: { radii?: { x: number; y: number; z: number } } };
+      }
+    )?.globe?.ellipsoid?.radii ??
+    (
+      C as unknown as {
+        Ellipsoid?: {
+          WGS84?: { radii?: { x: number; y: number; z: number } };
+        };
+      }
+    ).Ellipsoid?.WGS84?.radii;
+  const invRx = 1 / (ellipsoidRadii?.x || WGS84_RADII_X);
+  const invRy = 1 / (ellipsoidRadii?.y || WGS84_RADII_Y);
+  const invRz = 1 / (ellipsoidRadii?.z || WGS84_RADII_Z);
   const checkHorizon = Boolean(
-    C.SceneMode &&
-      scene?.mode === C.SceneMode.SCENE3D &&
-      cameraPos &&
-      typeof C.Cartesian3?.subtract === "function" &&
-      typeof C.Cartesian3?.dot === "function"
+    C.SceneMode && scene?.mode === C.SceneMode.SCENE3D && cameraPos
   );
   const isAlive = () => !globe.viewer?.isDestroyed?.();
 
@@ -172,12 +185,30 @@ export function createCesiumOffsetProjector(
         scratchWorld
       ) ?? scratchWorld;
     if (!world) return false;
-    if (checkHorizon) {
-      const toEye =
-        C.Cartesian3.subtract(cameraPos!, world, scratchToEye as never) ??
-        scratchToEye;
-      if (toEye && C.Cartesian3.dot(world, toEye) < 0) {
-        return false;
+    if (checkHorizon && cameraPos) {
+      // Ellipsoid line-of-sight occlusion test in unit-sphere coordinates:
+      // reject when the segment from camera to point dips inside the ellipsoid
+      // strictly between its endpoints.
+      const ax = cameraPos.x * invRx;
+      const ay = cameraPos.y * invRy;
+      const az = cameraPos.z * invRz;
+      const bx = world.x * invRx;
+      const by = world.y * invRy;
+      const bz = world.z * invRz;
+      const dx = bx - ax;
+      const dy = by - ay;
+      const dz = bz - az;
+      const dd = dx * dx + dy * dy + dz * dz;
+      if (dd > 0) {
+        const t = -(ax * dx + ay * dy + az * dz) / dd;
+        if (t > 0 && t < 1) {
+          const cx = ax + t * dx;
+          const cy = ay + t * dy;
+          const cz = az + t * dz;
+          if (cx * cx + cy * cy + cz * cz < 1) {
+            return false;
+          }
+        }
       }
     }
     const win = C.SceneTransforms.worldToWindowCoordinates(

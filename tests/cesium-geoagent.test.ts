@@ -21,6 +21,7 @@ import {
   CesiumGeoAgentPopup,
   geoAgentMapEngine,
 } from "../packages/plugins/src/plugins/geoagent-map-engine";
+import { projectValue } from "../packages/plugins/src/plugins/earth-engine-auth";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
 // maplibre-geoagent.ts reads window.location.search + sessionStorage/localStorage
@@ -371,10 +372,68 @@ describe("CesiumGeoAgentMarker and CesiumGeoAgentPopup lifecycle (#3746)", () =>
     );
     marker.setLngLat({ lng: 0, lat: 0 }).addTo(fixture.facade);
     assert.equal(marker.getElement().dataset.color, "#0ea5e9");
+    assert.equal(marker.getElement().tagName, "BUTTON");
+    assert.equal((marker.getElement() as HTMLButtonElement).type, "button");
+    assert.ok(marker.getElement().getAttribute("aria-label"));
     assert.equal(marker.getElement().style.left, "400px");
     assert.equal(marker.getElement().style.top, "300px");
     marker.remove();
     assert.equal(marker.getElement().parentElement, null);
+
+    // Caller-supplied marker element is preserved as-is.
+    const custom = fixture.document.createElement("div");
+    const customMarker = new CesiumGeoAgentMarker(
+      { element: custom },
+      () => fixture.sceneHandle,
+      () => fixture.facade
+    );
+    assert.equal(customMarker.getElement(), custom);
+  });
+
+  it("handles SecurityError when reading sessionStorage or localStorage globals in projectValue", () => {
+    const prevSessionDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "sessionStorage"
+    );
+    const prevLocalDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "localStorage"
+    );
+    try {
+      Object.defineProperty(globalThis, "sessionStorage", {
+        configurable: true,
+        get() {
+          throw new Error("SecurityError: sessionStorage denied");
+        },
+      });
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        get() {
+          return {
+            getItem: (key: string) =>
+              key === "test.ee_project_id" ? "local-project" : null,
+          };
+        },
+      });
+      assert.equal(projectValue("", "test"), "local-project");
+
+      // Both getters throwing falls back cleanly to "".
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        get() {
+          throw new Error("SecurityError: localStorage denied");
+        },
+      });
+      assert.equal(projectValue("", "test"), "");
+      assert.equal(projectValue("env-project", "test"), "env-project");
+    } finally {
+      if (prevSessionDesc) {
+        Object.defineProperty(globalThis, "sessionStorage", prevSessionDesc);
+      }
+      if (prevLocalDesc) {
+        Object.defineProperty(globalThis, "localStorage", prevLocalDesc);
+      }
+    }
   });
 });
 

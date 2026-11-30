@@ -156,9 +156,12 @@ export function projectValue(envValue: unknown, storagePrefix: string): string {
   const search =
     typeof window !== "undefined" ? window.location?.search ?? "" : "";
   const params = new URLSearchParams(search);
-  const readStorage = (storage: Storage | undefined, key: string): string => {
+  const readStorage = (
+    getStorage: () => Storage | undefined,
+    key: string
+  ): string => {
     try {
-      return storage?.getItem(key) ?? "";
+      return getStorage()?.getItem(key) ?? "";
     } catch {
       return "";
     }
@@ -167,11 +170,12 @@ export function projectValue(envValue: unknown, storagePrefix: string): string {
     params.get("ee_project_id") ||
     envString(envValue) ||
     readStorage(
-      typeof sessionStorage !== "undefined" ? sessionStorage : undefined,
+      () =>
+        typeof sessionStorage !== "undefined" ? sessionStorage : undefined,
       `${storagePrefix}.earthEngine.projectId`
     ) ||
     readStorage(
-      typeof localStorage !== "undefined" ? localStorage : undefined,
+      () => (typeof localStorage !== "undefined" ? localStorage : undefined),
       `${storagePrefix}.ee_project_id`
     ) ||
     ""

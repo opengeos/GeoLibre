@@ -505,26 +505,6 @@ export async function createZarrImageryProvider(
     throw new Error(`Could not open the Zarr variable "${variable}"`);
   }
   applyColors(provider, zarrGlobeColors(Cesium, layer));
-  // Defense-in-depth alongside ImageryLayer's minimumTerrainLevel: if Cesium
-  // still invokes requestImage below the regional minimum level, return
-  // undefined so no store chunks are fetched and no tile error is raised.
-  const minLevel = zarrGlobeMinimumTerrainLevel(layer);
-  if (minLevel !== undefined && typeof provider.requestImage === "function") {
-    const originalRequestImage = provider.requestImage.bind(provider);
-    (
-      provider as unknown as { requestImage: ImageryProvider["requestImage"] }
-    ).requestImage = (
-      x: number,
-      y: number,
-      level: number,
-      request?: Parameters<ImageryProvider["requestImage"]>[3]
-    ) => {
-      if (level < minLevel) return undefined;
-      return originalRequestImage(x, y, level, request) as ReturnType<
-        ImageryProvider["requestImage"]
-      >;
-    };
-  }
   zarrProviders.add(provider);
   return provider as unknown as ImageryProvider;
 }

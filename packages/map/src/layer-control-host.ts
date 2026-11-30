@@ -397,8 +397,8 @@ export class LayerControlHost {
     // basemap/style change. Re-anchor it to its old sibling.
     const container = map.getContainer();
     const root =
-      container.querySelector(LAYER_CONTROL_SELECTOR) ||
-      !container.parentElement
+      (container.querySelector(LAYER_CONTROL_SELECTOR) ||
+        !container.parentElement)
         ? container
         : container.parentElement;
     const previous = root.querySelector(LAYER_CONTROL_SELECTOR);

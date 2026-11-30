@@ -24,7 +24,7 @@ import {
   mountMapControlInPanel,
   unmountMapControlFromPanel,
 } from "./dockable-map-control";
-import { getControlMap, getStyleMap } from "./style-map";
+import { getControlMap, isCesiumHost } from "./style-map";
 
 const basemapEnv = (
   import.meta as ImportMeta & {
@@ -436,7 +436,7 @@ function getBasemapCatalogOptions(
 ): Pick<BasemapControlOptions, "basemaps" | "includeDefaultBasemaps"> {
   const blockRegional =
     useAppStore.getState().regionalBasemapPolicy === "block";
-  const isCesium = !getStyleMap(app) && Boolean(app.getCesiumScene?.());
+  const isCesium = isCesiumHost(app);
   if (isCesium) {
     const base = blockRegional
       ? withoutMainlandChinaBasemaps(DEFAULT_BASEMAPS)

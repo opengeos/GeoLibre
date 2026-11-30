@@ -25,6 +25,7 @@ import {
   isGlobeDeckVizLayer,
 } from "../packages/map/src/cesium-deck-viz";
 import { isCesiumSupportedLayerType } from "../packages/map/src/cesium-layer-sync";
+import { imageBounds } from "../packages/map/src/cesium-layer-records";
 
 // Deck.gl Layer builder records (issue #2261) are drawn on the Cesium globe by
 // rewriting them into the GeoJSON or CZML records the globe already renders.
@@ -498,33 +499,211 @@ describe("deckVizGlobeLayer", () => {
       vizLayer("screen-grid", { lng: 0, lat: 1 }, { rows: [[0, 0]] })
     );
     assert.equal(single?.geojson?.features.length, 1);
+
+    // Antimeridian points 0.2 deg apart size cells to the short 0.2 deg span,
+    // not 359.8 deg, and keep output coordinates inside [-180, 180].
+    const antimeridian = deckVizGlobeLayer(
+      vizLayer(
+        "screen-grid",
+        { lng: 0, lat: 1 },
+        {
+          rows: [
+            [179.9, 0],
+            [-179.9, 0],
+          ],
+        }
+      )
+    );
+    assert.ok(antimeridian);
+    const amFeatures = antimeridian.geojson?.features ?? [];
+    assert.equal(amFeatures.length, 2);
+    for (const f of amFeatures) {
+      const rings =
+        f.geometry.type === "Polygon"
+          ? f.geometry.coordinates
+          : f.geometry.type === "MultiPolygon"
+            ? f.geometry.coordinates.flat()
+            : [];
+      assert.ok(rings.length > 0);
+      for (const ring of rings) {
+        const lngs = ring.map((c) => c[0]);
+        const widthDeg = Math.max(...lngs) - Math.min(...lngs);
+        assert.ok(widthDeg < 0.05, `expected narrow antimeridian cell, got ${widthDeg}`);
+        assert.ok(lngs.every((x) => x >= -180 && x <= 180));
+      }
+    }
   });
 
-  it("supports all 14 deck.gl registry layer kinds on the Cesium globe", () => {
+  it("handles polar latitudes, large finite weights, and wide bounds in heatmaps", () => {
+    // Polar point above 85 deg produces a valid heatmap within [-90, 90].
+    const polar = deckVizGlobeLayer(
+      vizLayer("heatmap", { lng: 0, lat: 1 }, { rows: [[0, 86]] })
+    );
+    assert.ok(polar);
+    const polarBounds = polar.metadata.bounds as [number, number, number, number];
+    assert.ok(polarBounds[1] < 86 && polarBounds[3] > 86 && polarBounds[3] <= 90);
+
+    // 16 collocated rows with weight 1e308 do not overflow Float64.
+    const hugeRows = Array.from({ length: 16 }, () => [-74.0, 40.7, 1e308]);
+    const huge = deckVizGlobeLayer(
+      vizLayer("heatmap", { lng: 0, lat: 1, weight: 2 }, { rows: hugeRows })
+    );
+    assert.ok(huge);
+    assert.ok(String(huge.source.url ?? "").startsWith("data:image/png;base64,"));
+
+    // Wide and global spans preserve exact bounds in imageBounds instead of
+    // triggering the antimeridian corner inversion.
+    const wideHeat = deckVizGlobeLayer(
+      vizLayer(
+        "heatmap",
+        { lng: 0, lat: 1 },
+        {
+          rows: [
+            [-120, 0],
+            [0, 0],
+            [120, 0],
+          ],
+        }
+      )
+    );
+    assert.ok(wideHeat);
+    const wideBounds = wideHeat.metadata.bounds as [number, number, number, number];
+    const wideResolved = imageBounds(wideHeat);
+    assert.deepEqual(wideResolved, wideBounds);
+    assert.ok(wideResolved![0] <= -120 && wideResolved![2] >= 120);
+
+    const globalHeat = deckVizGlobeLayer(
+      vizLayer(
+        "heatmap",
+        { lng: 0, lat: 1 },
+        {
+          rows: [
+            [-150, 0],
+            [0, 0],
+            [150, 0],
+          ],
+        }
+      )
+    );
+    assert.ok(globalHeat);
+    const globalResolved = imageBounds(globalHeat);
+    assert.ok(globalResolved);
+    assert.equal(globalResolved[0], -180);
+    assert.equal(globalResolved[2], 180);
+  });
+
+  it("supports and converts all 14 deck.gl registry layer kinds on the Cesium globe", () => {
     const defs = listDeckVizLayerDefs();
     assert.equal(defs.length, 14);
-    for (const def of defs) {
-      const layer =
-        def.kind === "geojson"
-          ? vizLayer(
-              "geojson",
-              {},
-              {
-                geojson: {
-                  type: "FeatureCollection",
-                  features: [
-                    {
-                      type: "Feature",
-                      properties: {},
-                      geometry: { type: "Point", coordinates: [0, 0] },
-                    },
+    const fixtureFor = (kind: string): GeoLibreLayer => {
+      switch (kind) {
+        case "geojson":
+          return vizLayer(
+            "geojson",
+            {},
+            {
+              geojson: {
+                type: "FeatureCollection",
+                features: [
+                  {
+                    type: "Feature",
+                    properties: {},
+                    geometry: { type: "Point", coordinates: [0, 0] },
+                  },
+                ],
+              },
+            }
+          );
+        case "text":
+          return vizLayer(
+            "text",
+            { lng: 0, lat: 1, text: 2 },
+            { rows: [[0, 0, "Origin"]] }
+          );
+        case "arc":
+        case "line":
+        case "great-circle":
+          return vizLayer(
+            kind,
+            { sourceLng: 0, sourceLat: 1, targetLng: 2, targetLat: 3 },
+            { rows: [[0, 0, 1, 1]] }
+          );
+        case "trips":
+          return vizLayer(
+            "trips",
+            { path: 0, timestamps: 1 },
+            {
+              rows: [
+                [
+                  [
+                    [0, 0],
+                    [1, 1],
                   ],
-                },
-              }
-            )
-          : vizLayer(def.kind, { lng: 0, lat: 1 }, { rows: [[0, 0]] });
+                  [0, 10],
+                ],
+              ],
+            }
+          );
+        case "contour":
+          return vizLayer(
+            "contour",
+            { lng: 0, lat: 1, weight: 2 },
+            {
+              rows: [
+                [0, 0, 5],
+                [0.01, 0, 2],
+                [0, 0.01, 2],
+                [0.01, 0.01, 1],
+              ],
+            },
+            { style: { cellSize: 500 } }
+          );
+        case "scenegraph":
+          return vizLayer(
+            "scenegraph",
+            { lng: 0, lat: 1 },
+            { rows: [[0, 0]] },
+            {
+              scenegraph: {
+                modelUrl: "https://example.com/model.glb",
+                sizeScale: 1,
+                sizeMinPixels: 0,
+                bearing: 0,
+                altitude: 0,
+              },
+            }
+          );
+        default:
+          return vizLayer(kind, { lng: 0, lat: 1 }, { rows: [[0, 0]] });
+      }
+    };
+    for (const def of defs) {
+      const layer = fixtureFor(def.kind);
       assert.equal(isGlobeDeckVizLayer(layer), true, def.kind);
       assert.equal(isCesiumSupportedLayerType(layer), true, def.kind);
+
+      const derived = deckVizGlobeLayer(layer);
+      assert.ok(derived, `${def.kind} should convert to a globe record`);
+      if (def.kind === "heatmap") {
+        assert.equal(derived.type, "image", def.kind);
+        assert.ok(
+          String(derived.source.url ?? "").startsWith("data:image/png;base64,"),
+          def.kind
+        );
+      } else if (def.kind === "scenegraph") {
+        assert.equal(derived.source.type, "czml", def.kind);
+        assert.ok(
+          Array.isArray(derived.source.czmlData) &&
+            derived.source.czmlData.length >= 2,
+          def.kind
+        );
+      } else {
+        assert.equal(derived.type, "geojson", def.kind);
+        assert.ok(
+          (derived.geojson?.features.length ?? 0) > 0,
+          `${def.kind} should emit at least one GeoJSON feature`
+        );
+      }
     }
   });
 

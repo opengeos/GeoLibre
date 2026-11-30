@@ -11,7 +11,7 @@ import {
   ensureSharedDeckOverlay,
   setSharedDeckLayers,
 } from "../shared-deck-overlay";
-import { getStyleMap } from "../style-map";
+import { isCesiumHost } from "../style-map";
 import { buildDiagramLayers, isDiagramLayer } from "./diagrams";
 import { buildElevation3dLayers, isElevation3dLayer } from "./elevation";
 import { type DeckVizBuildContext, getDeckVizLayerDef } from "./registry";
@@ -89,8 +89,7 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
   appRef = app;
   // CesiumLayerSync renders deckgl-viz and 3D-elevation layers natively on the
   // Cesium globe; skip initializing deck.gl or subscribing to the store there.
-  // engine-audit-allow: arcgis-null-map
-  if (!getStyleMap(app) && !app.getArcgisView?.() && app.getCesiumScene?.()) {
+  if (isCesiumHost(app)) {
     deactivateDeckViz(app);
     return;
   }

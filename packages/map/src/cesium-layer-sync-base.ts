@@ -174,7 +174,13 @@ export class CesiumLayerSyncBase {
   protected readonly pointCloudListeners = new Set<() => void>();
 
   protected notifyPointCloudChange(): void {
-    for (const listener of this.pointCloudListeners) listener();
+    for (const listener of Array.from(this.pointCloudListeners)) {
+      try {
+        listener();
+      } catch (error) {
+        console.warn("[GeoLibre] point cloud change listener failed", error);
+      }
+    }
   }
 
   protected cesiumSplitDirection(layerId: string): number {

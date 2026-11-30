@@ -523,6 +523,343 @@ describe("Cesium Time Slider (#3745)", () => {
       maplibreTimeSliderPlugin.deactivate(host);
     }
   });
+
+  it("skips shadow source serialization for inline GeoJSON on Cesium", () => {
+    const quakes: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { time: 1704067200000 },
+          geometry: { type: "Point", coordinates: [-122, 37] },
+        },
+      ],
+    };
+    const spec: SourceSpec = {
+      id: "inline-no-clone",
+      name: "Inline",
+      type: "geojson",
+      data: quakes,
+      timeProperty: "time",
+    };
+    let serializeCalls = 0;
+    const facade = {
+      getSource: () => ({
+        serialize: () => {
+          serializeCalls += 1;
+          return { type: "geojson", data: quakes };
+        },
+      }),
+      getFilter: () => undefined,
+    } as unknown as Pick<MapLibreMap, "getSource" | "getFilter">;
+
+    const mirrored = applyCesiumMirrorToStoreLayer(
+      {} as TimeSliderControl,
+      spec,
+      createStoreLayer(spec),
+      facade
+    );
+    assert.equal(mirrored.geojson, quakes);
+    assert.equal(serializeCalls, 0);
+  });
+
+  it("retries transient GeoJSON fetch failures with backoff and guards against stale URL responses", async () => {
+    const facade = createFakeCesiumFacade();
+    const { handle: globe } = createFakeCesiumScene();
+    const origFetch = globalThis.fetch;
+    const origNow = Date.now;
+    let fakeNow = 1_700_000_000_000;
+    Date.now = () => fakeNow;
+
+    const fcV1: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { v: 1 },
+          geometry: { type: "Point", coordinates: [1, 1] },
+        },
+      ],
+    };
+    const fcV2: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { v: 2 },
+          geometry: { type: "Point", coordinates: [2, 2] },
+        },
+      ],
+    };
+
+    let fetchCount = 0;
+    const deferredByUrl = new Map<string, (res: Response) => void>();
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchCount += 1;
+      if (url === "https://example.test/flaky.geojson") {
+        if (fetchCount === 1) {
+          return Promise.resolve(new Response("busy", { status: 503 }));
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(fcV1), { status: 200 })
+        );
+      }
+      return new Promise<Response>((resolve) => {
+        deferredByUrl.set(url, resolve);
+      });
+    }) as typeof fetch;
+
+    const host = {
+      getMap: () => null,
+      getMapboxMap: () => null,
+      getCesiumScene: () => globe,
+      getCesiumControlMap: () => facade,
+      addMapControl: () => true,
+      removeMapControl: () => {},
+    } as unknown as GeoLibreAppAPI;
+
+    try {
+      assert.notEqual(maplibreTimeSliderPlugin.activate(host), false);
+      const control = getActiveTimeSliderControl()!;
+      const flakySpec: SourceSpec = {
+        id: "flaky-src",
+        name: "Flaky",
+        type: "geojson",
+        data: "https://example.test/flaky.geojson",
+        timeProperty: "time",
+      };
+      control.getSources = () => [flakySpec];
+      control.getMap = () => facade;
+
+      // 1. Initial 503 leaves layer empty; immediate re-sync within backoff does not flood.
+      facade.addSource("flaky-src", {
+        type: "geojson",
+        data: "https://example.test/flaky.geojson",
+      });
+      facade.addLayer({ id: "flaky-src", type: "circle", source: "flaky-src" });
+      await flushMicrotasks();
+      assert.equal(fetchCount, 1);
+      assert.equal(
+        useAppStore.getState().layers.find((l) => l.id === "flaky-src")
+          ?.geojson,
+        undefined
+      );
+
+      // Trigger another sync immediately (within backoff): no second fetch yet.
+      facade.setFilter("flaky-src", ["==", ["get", "v"], 1]);
+      await flushMicrotasks();
+      assert.equal(fetchCount, 1);
+
+      // Advance past backoff window -> next sync retries and succeeds.
+      fakeNow += 2_000;
+      facade.setFilter("flaky-src", ["==", ["get", "v"], 2]);
+      await flushMicrotasks();
+      await flushMicrotasks();
+      assert.equal(fetchCount, 2);
+      assert.deepEqual(
+        useAppStore.getState().layers.find((l) => l.id === "flaky-src")
+          ?.geojson,
+        fcV1
+      );
+
+      // 2. Switching URL on the same source ID: late old URL must not clobber new URL.
+      let activeSpec: SourceSpec = {
+        id: "swap-src",
+        name: "Swap",
+        type: "geojson",
+        data: "https://example.test/old.geojson",
+        timeProperty: "time",
+      };
+      control.getSources = () => [activeSpec];
+      facade.addSource("swap-src", {
+        type: "geojson",
+        data: "https://example.test/old.geojson",
+      });
+      facade.addLayer({ id: "swap-src", type: "circle", source: "swap-src" });
+      await flushMicrotasks();
+      assert.ok(deferredByUrl.has("https://example.test/old.geojson"));
+
+      // Replace URL without sourceremove.
+      activeSpec = {
+        ...activeSpec,
+        data: "https://example.test/new.geojson",
+      };
+      (
+        facade.getSource("swap-src") as unknown as {
+          setData: (d: unknown) => void;
+        }
+      ).setData("https://example.test/new.geojson");
+      await flushMicrotasks();
+      assert.ok(deferredByUrl.has("https://example.test/new.geojson"));
+
+      // Resolve new URL first, then stale old URL second.
+      deferredByUrl.get("https://example.test/new.geojson")!(
+        new Response(JSON.stringify(fcV2), { status: 200 })
+      );
+      await flushMicrotasks();
+      assert.deepEqual(
+        useAppStore.getState().layers.find((l) => l.id === "swap-src")?.geojson,
+        fcV2
+      );
+
+      deferredByUrl.get("https://example.test/old.geojson")!(
+        new Response(JSON.stringify(fcV1), { status: 200 })
+      );
+      await flushMicrotasks();
+      assert.deepEqual(
+        useAppStore.getState().layers.find((l) => l.id === "swap-src")?.geojson,
+        fcV2,
+        "stale response for old URL must not replace or clear new URL data"
+      );
+    } finally {
+      Date.now = origNow;
+      globalThis.fetch = origFetch;
+      maplibreTimeSliderPlugin.deactivate(host);
+    }
+  });
+
+  it("preserves extensionless/resolver COGs, avoids nested rewrite churn, and forwards dock display edits on Cesium", async () => {
+    const facade = createFakeCesiumFacade();
+    const { handle: globe } = createFakeCesiumScene();
+    const host = {
+      getMap: () => null,
+      getMapboxMap: () => null,
+      getCesiumScene: () => globe,
+      getCesiumControlMap: () => facade,
+      addMapControl: () => true,
+      removeMapControl: () => {},
+    } as unknown as GeoLibreAppAPI;
+
+    try {
+      assert.notEqual(maplibreTimeSliderPlugin.activate(host), false);
+      const control = getActiveTimeSliderControl()!;
+
+      // 1. Authored COGs with resolver URL or extensionless URL survive MosaicAdapter conversion.
+      const resolver = (date: Date) =>
+        `https://example.test/cog/${date.getUTCFullYear()}`;
+      const liveSources: Array<Record<string, unknown>> = [];
+      const controlInternal = control as unknown as {
+        _emit: (event: string) => void;
+      };
+      control.getSources = () => [...liveSources] as unknown as SourceSpec[];
+      control.removeSource = (id: string) => {
+        const idx = liveSources.findIndex((s) => s.id === id);
+        if (idx >= 0) {
+          liveSources.splice(idx, 1);
+          controlInternal._emit("sourceremove");
+        }
+      };
+      // Wrap the plugin-instrumented addSource behavior by simulating MosaicAdapter conversion
+      // on the underlying addSource while keeping symbol tags on `spec`.
+      const pluginWrappedAdd = control.addSource.bind(control);
+      void pluginWrappedAdd;
+      // Seed two authored COGs (one resolver, one extensionless) via configToOptions -> setConfig path,
+      // verifying nested sourceremove/sourceadd events do not prune existing store rows or styles.
+      useAppStore.getState().addLayer({
+        ...createStoreLayer({
+          id: "cog-1",
+          name: "COG 1",
+          type: "cog",
+          url: "https://example.test/cog-no-ext",
+        } as SourceSpec),
+        opacity: 0.42,
+        visible: false,
+      });
+      useAppStore.getState().addLayer({
+        ...createStoreLayer({
+          id: "cog-2",
+          name: "COG 2",
+          type: "cog",
+          url: resolver,
+        } as SourceSpec),
+        opacity: 0.77,
+        visible: true,
+      });
+
+      // Replace underlying addSource so GPU/WASM COGs convert to mosaic (just like MosaicAdapter).
+      const rawAdd = (spec: SourceSpec) => {
+        const record = spec as unknown as Record<string, unknown>;
+        const stored =
+          record.type === "cog" &&
+          (record.engine === "gpu" || record.engine === "wasm")
+            ? { ...record, type: "mosaic" }
+            : { ...record };
+        liveSources.push(stored);
+        controlInternal._emit("sourceadd");
+        return String(record.id ?? "");
+      };
+      // Test with real authored-COG tagging via control.setConfig -> getSources simulation:
+      const taggedConfig = {
+        ...control.getConfig(),
+        sources: [
+          {
+            id: "cog-1",
+            name: "COG 1",
+            type: "cog",
+            engine: "gpu",
+            url: "https://example.test/cog-no-ext",
+          },
+          {
+            id: "cog-2",
+            name: "COG 2",
+            type: "cog",
+            engine: "wasm",
+            url: resolver,
+          },
+        ] as unknown as SourceSpec[],
+      };
+      control.addSource = (spec: SourceSpec) => rawAdd(spec);
+      // Tag both via configToOptions (same path as restore) and push as MosaicAdapter specs.
+      const { configToOptions } = await import(
+        "../packages/plugins/src/plugins/maplibre-time-slider"
+      );
+      const opts = configToOptions(taggedConfig);
+      for (const s of opts.sources ?? []) {
+        liveSources.push({
+          ...(s as unknown as Record<string, unknown>),
+          type: "mosaic",
+        });
+      }
+      // Trigger sync via sourceadd while both COGs are client-rendered.
+      controlInternal._emit("sourceadd");
+
+      const c1 = liveSources.find((s) => s.id === "cog-1");
+      const c2 = liveSources.find((s) => s.id === "cog-2");
+      assert.equal(c1?.type, "cog");
+      assert.equal(c1?.engine, "titiler");
+      assert.equal(c1?.url, "https://example.test/cog-no-ext");
+      assert.equal(c2?.type, "cog");
+      assert.equal(c2?.engine, "titiler");
+      assert.equal(c2?.url, resolver);
+
+      // Existing store rows kept their saved opacity/visibility and order (no nested prune).
+      const storeCog1 = useAppStore
+        .getState()
+        .layers.find((l) => l.id === "cog-1");
+      const storeCog2 = useAppStore
+        .getState()
+        .layers.find((l) => l.id === "cog-2");
+      assert.equal(storeCog1?.opacity, 0.42);
+      assert.equal(storeCog1?.visible, false);
+      assert.equal(storeCog2?.opacity, 0.77);
+      assert.equal(storeCog2?.visible, true);
+
+      // 2. Explicit dock visibility/opacity edits via setSourceProperty update the store on Cesium.
+      control.setSourceProperty("cog-2", { visible: false });
+      assert.equal(
+        useAppStore.getState().layers.find((l) => l.id === "cog-2")?.visible,
+        false
+      );
+      control.setSourceProperty("cog-2", { opacity: 0.35 });
+      assert.equal(
+        useAppStore.getState().layers.find((l) => l.id === "cog-2")?.opacity,
+        0.35
+      );
+    } finally {
+      maplibreTimeSliderPlugin.deactivate(host);
+    }
+  });
 });
 
 describe("Cesium Layer Swipe (#3747)", () => {
@@ -543,11 +880,29 @@ describe("Cesium Layer Swipe (#3747)", () => {
       makeLayer("img-c", "wms"),
       makeLayer("tiles-d", "3d-tiles"),
       makeLayer("vec-e", "geojson"),
+      makeLayer("pm-vec", "pmtiles", {
+        source: { type: "vector", url: "pmtiles://example" },
+      }),
+      makeLayer("pm-ras", "pmtiles", {
+        metadata: { tileType: "raster" },
+        source: { type: "raster", url: "pmtiles://example" },
+      }),
+      makeLayer("mb-vec", "mbtiles", {
+        source: { type: "vector", tiles: ["mbtiles://example/{z}/{x}/{y}"] },
+      }),
+      makeLayer("mb-ras", "mbtiles", {
+        metadata: { tileType: "raster" },
+        source: { type: "raster", tiles: ["mbtiles://example/{z}/{x}/{y}"] },
+      }),
     ];
 
     assert.equal(isCesiumSwipeableLayer(layers[0]), true);
     assert.equal(isCesiumSwipeableLayer(layers[3]), true);
     assert.equal(isCesiumSwipeableLayer(layers[4]), false);
+    assert.equal(isCesiumSwipeableLayer(layers[5]), false);
+    assert.equal(isCesiumSwipeableLayer(layers[6]), true);
+    assert.equal(isCesiumSwipeableLayer(layers[7]), false);
+    assert.equal(isCesiumSwipeableLayer(layers[8]), true);
 
     const sides = computeCesiumSplitDirections(
       ["img-a", "img-c"],
@@ -743,16 +1098,25 @@ describe("Cesium Layer Swipe (#3747)", () => {
       resetBtn.click();
       assert.equal(scene.splitPosition, 0.5);
 
-      // Toggle Right checkbox for imagery-1 and Right checkbox for imagery-2 (both -> none).
+      // Toggle Right checkbox for imagery-1 and verify keyboard focus is preserved across re-render.
       const img1Right = panelHost.querySelector(
         '[data-layer-id="imagery-1"] input[data-side="right"]'
       ) as HTMLInputElement;
+      img1Right.focus();
       img1Right.checked = true;
       img1Right.dispatchEvent(
         new dom.win.Event("change", { bubbles: true }) as unknown as Event
       );
       assert.equal(splitCalls.at(-1)?.get("imagery-1"), "right");
       assert.equal(splitCalls.at(-1)?.get("imagery-2"), "left");
+      const focusedAfterLayerToggle = dom.document
+        .activeElement as unknown as HTMLElement | null;
+      assert.equal(focusedAfterLayerToggle?.dataset.side, "right");
+      assert.equal(
+        (focusedAfterLayerToggle?.closest("[data-layer-id]") as HTMLElement)
+          ?.dataset.layerId,
+        "imagery-1"
+      );
 
       const img2Right = panelHost.querySelector(
         '[data-layer-id="imagery-2"] input[data-side="right"]'
@@ -771,13 +1135,21 @@ describe("Cesium Layer Swipe (#3747)", () => {
       assert.ok(splitCalls.length > beforeStoreUpdateCalls);
       assert.ok(panelHost.querySelector('[data-layer-id="zarr-1"]'));
 
-      // Active toggle off resets splitPosition = 0, calls setLayerSplitDirections(null), removes divider.
+      // Active toggle off resets splitPosition = 0, calls setLayerSplitDirections(null), removes divider,
+      // and keeps keyboard focus on the Active checkbox.
       const activeBox = panelHost.querySelector(
         'input[aria-label="Active"]'
       ) as HTMLInputElement;
+      activeBox.focus();
       activeBox.checked = false;
       activeBox.dispatchEvent(
         new dom.win.Event("change", { bubbles: true }) as unknown as Event
+      );
+      assert.equal(
+        (
+          dom.document.activeElement as unknown as HTMLElement | null
+        )?.getAttribute("aria-label"),
+        "Active"
       );
       assert.equal(scene.splitPosition, 0);
       assert.equal(splitCalls.at(-1), null);

@@ -399,7 +399,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     }
     entry.added = true;
     this.applyAppearance(entry);
-    if (entry.layer.visible) {
+    if (this.isLayerVisibleOnGlobe(entry.layer)) {
       void Promise.resolve(video.play?.()).catch((error: unknown) => {
         if (entry.cancelled) return;
         const name = error instanceof Error ? error.name : "";
@@ -870,7 +870,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       if (entry.cancelled) return;
 
       entry.handle = dataSource;
-      dataSource.show = entry.layer.visible;
+      dataSource.show = this.isLayerVisibleOnGlobe(entry.layer);
       // A deck.gl model layer fades with the layer opacity like the 2D overlay.
       if (entry.layer.metadata?.[DECK_VIZ_GLOBE_METADATA_KEY]) {
         entry.documentCleanup = bindDocumentOpacity(Cesium, dataSource, () =>

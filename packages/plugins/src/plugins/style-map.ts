@@ -82,3 +82,22 @@ export function getControlMap(
 ): MapLibreMap | null {
   return getStyleMap(app) ?? app?.getArcgisControlMap?.() ?? app?.getCesiumControlMap?.() ?? null;
 }
+
+/**
+ * Whether the host is currently running the Cesium 3D globe renderer (neither a
+ * 2D Style Spec map nor an ArcGIS view is mounted, and a Cesium scene handle is
+ * available).
+ */
+export function isCesiumHost(
+  app:
+    | Pick<
+        GeoLibreAppAPI,
+        "getMap" | "getMapboxMap" | "getArcgisView" | "getCesiumScene"
+      >
+    | null
+    | undefined,
+): boolean {
+  return Boolean(
+    app && !getStyleMap(app) && !app.getArcgisView?.() && app.getCesiumScene?.(),
+  );
+}

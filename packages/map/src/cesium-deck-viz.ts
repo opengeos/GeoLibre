@@ -554,46 +554,158 @@ function binFeatures(
   });
 }
 
+function normalizeLng(lng: number): number {
+  const wrapped = ((((lng + 180) % 360) + 360) % 360) - 180;
+  return Object.is(wrapped, -0) ? 0 : wrapped;
+}
+
+/**
+ * Shortest continuous longitude interval containing `lngs` on the circle.
+ * When the interval crosses the antimeridian (`wrapped: true`), shifting any
+ * longitude `< start` by `+360` places every point on one contiguous range
+ * `[start, start + span]`.
+ */
+function shortestLongitudeInterval(
+  lngs: readonly number[]
+): { start: number; span: number; wrapped: boolean } {
+  if (lngs.length <= 1) {
+    return { start: lngs[0] ?? 0, span: 0, wrapped: false };
+  }
+  const sorted = lngs.map(normalizeLng).sort((a, b) => a - b);
+  let maxGap = sorted[0] + 360 - sorted[sorted.length - 1];
+  let gapIndex = sorted.length - 1;
+  for (let i = 0; i < sorted.length - 1; i += 1) {
+    const gap = sorted[i + 1] - sorted[i];
+    if (gap > maxGap) {
+      maxGap = gap;
+      gapIndex = i;
+    }
+  }
+  if (gapIndex === sorted.length - 1) {
+    return {
+      start: sorted[0],
+      span: sorted[sorted.length - 1] - sorted[0],
+      wrapped: false,
+    };
+  }
+  const start = sorted[gapIndex + 1];
+  return { start, span: Math.max(0, 360 - maxGap), wrapped: true };
+}
+
+function rectRing(w: number, e: number, s: number, n: number): Position[] {
+  return [
+    [w, s],
+    [e, s],
+    [e, n],
+    [w, n],
+    [w, s],
+  ];
+}
+
+/** Wrap a cell rectangle into `[-180, 180]`, splitting at the antimeridian if needed. */
+function wrappedCellGeometry(
+  x0: number,
+  x1: number,
+  y0: number,
+  y1: number
+): Geometry {
+  const s = Math.max(-90, Math.min(90, y0));
+  const n = Math.max(-90, Math.min(90, y1));
+  if (x1 - x0 >= 360) {
+    return { type: "Polygon", coordinates: [rectRing(-180, 180, s, n)] };
+  }
+  const shift = Math.floor((x0 + 180) / 360) * 360;
+  const w = x0 - shift;
+  const e = x1 - shift;
+  if (e <= 180) {
+    return { type: "Polygon", coordinates: [rectRing(w, e, s, n)] };
+  }
+  const eastEnd = e - 360;
+  const parts: Position[][][] = [];
+  if (180 - w > 1e-12) parts.push([rectRing(w, 180, s, n)]);
+  if (eastEnd + 180 > 1e-12) parts.push([rectRing(-180, eastEnd, s, n)]);
+  if (parts.length === 1) {
+    return { type: "Polygon", coordinates: parts[0] };
+  }
+  return { type: "MultiPolygon", coordinates: parts };
+}
+
 /**
  * Approximates deck.gl's screen-space `ScreenGridLayer` on the globe as flat
  * square bins sized to ~{@link SCREEN_GRID_TARGET_CELLS} cells across the
  * longer axis of the data's extent.
  */
 function screenGridFeatures(rows: Row[], config: VizConfig): Feature[] {
-  let minLng = Infinity;
-  let maxLng = -Infinity;
+  const mapping = config.fieldMapping;
+  const weightKey = mapping.weight;
+  const weighted = weightKey !== undefined && weightKey !== "";
+  const points: { lng: number; lat: number; weight: number }[] = [];
   let minLat = Infinity;
   let maxLat = -Infinity;
   let latSum = 0;
-  let count = 0;
   for (const row of rows) {
-    const pos = readPosition(row, config.fieldMapping);
+    const pos = readPosition(row, mapping);
     if (!pos) continue;
-    if (pos[0] < minLng) minLng = pos[0];
-    if (pos[0] > maxLng) maxLng = pos[0];
+    const weight = weighted ? readNumber(row, weightKey) : 1;
+    points.push({
+      lng: pos[0],
+      lat: pos[1],
+      weight: Number.isFinite(weight) ? weight : 0,
+    });
     if (pos[1] < minLat) minLat = pos[1];
     if (pos[1] > maxLat) maxLat = pos[1];
     latSum += pos[1];
-    count += 1;
   }
-  if (count === 0) return [];
-  const meanLat = latSum / count;
+  if (points.length === 0) return [];
+  const interval = shortestLongitudeInterval(points.map((p) => p.lng));
+  const meanLat = latSum / points.length;
   const cosLat = Math.max(Math.cos((meanLat * Math.PI) / 180), 1e-6);
-  const widthM = (maxLng - minLng) * METERS_PER_DEGREE * cosLat;
+  const widthM = interval.span * METERS_PER_DEGREE * cosLat;
   const heightM = (maxLat - minLat) * METERS_PER_DEGREE;
   const longestM = Math.max(widthM, heightM);
   const cellSize =
     longestM > 0
       ? Math.max(1, longestM / SCREEN_GRID_TARGET_CELLS)
       : DEFAULT_VIZ_STYLE.cellSize;
-  return binFeatures(
-    rows,
-    {
-      ...config,
-      style: { ...config.style, cellSize, extruded: false, elevationScale: 0 },
-    },
-    false
-  );
+  const degX = 1 / (METERS_PER_DEGREE * cosLat);
+  const degY = 1 / METERS_PER_DEGREE;
+  const bins = new Map<string, { cx: number; cy: number; value: number }>();
+  for (const p of points) {
+    const u = normalizeLng(p.lng);
+    const contLng = interval.wrapped && u < interval.start ? u + 360 : u;
+    const col = Math.floor(contLng / degX / cellSize);
+    const row = Math.floor(p.lat / degY / cellSize);
+    const key = `${row}:${col}`;
+    const existing = bins.get(key);
+    if (existing) existing.value += p.weight;
+    else bins.set(key, { cx: col * cellSize, cy: row * cellSize, value: p.weight });
+  }
+  if (bins.size === 0) return [];
+  let min = Infinity;
+  let max = -Infinity;
+  for (const bin of bins.values()) {
+    if (bin.value < min) min = bin.value;
+    if (bin.value > max) max = bin.value;
+  }
+  const span = max - min;
+  return [...bins.values()].map((bin) => {
+    const t = span > 0 ? (bin.value - min) / span : 1;
+    const color =
+      COLOR_RANGE[
+        Math.min(COLOR_RANGE.length - 1, Math.floor(t * COLOR_RANGE.length))
+      ];
+    const geometry = wrappedCellGeometry(
+      bin.cx * degX,
+      (bin.cx + cellSize) * degX,
+      bin.cy * degY,
+      (bin.cy + cellSize) * degY
+    );
+    return feature(geometry, {
+      value: bin.value,
+      [COLOR_PROPERTY]: color,
+      [ELEVATION_PROPERTY]: 0,
+    });
+  });
 }
 
 /**
@@ -1027,6 +1139,7 @@ function heatmapImage(
   let maxLng = -Infinity;
   let minLat = Infinity;
   let maxLat = -Infinity;
+  let maxWeight = 0;
 
   for (const row of rows) {
     const pos = readPosition(row, mapping);
@@ -1035,6 +1148,7 @@ function heatmapImage(
     const weight = Number.isFinite(rawWeight) ? Math.max(0, rawWeight) : 0;
     if (weight <= 0) continue;
     points.push({ lng: pos[0], lat: pos[1], weight });
+    if (weight > maxWeight) maxWeight = weight;
     if (pos[0] < minLng) minLng = pos[0];
     if (pos[0] > maxLng) maxLng = pos[0];
     if (pos[1] < minLat) minLat = pos[1];
@@ -1069,8 +1183,8 @@ function heatmapImage(
 
   const w = Math.max(-180, minLng);
   const e = Math.min(180, maxLng);
-  const s = Math.max(-85, minLat);
-  const n = Math.min(85, maxLat);
+  const s = Math.max(-90, minLat);
+  const n = Math.min(90, maxLat);
   if (!(e > w) || !(n > s)) return null;
 
   const spanX = e - w;
@@ -1086,7 +1200,8 @@ function heatmapImage(
   }
 
   // Bilinear splat of weighted points onto the grid, then separable 2D Gaussian
-  // convolution (O(N + W*H*R) instead of O(N*W*H)).
+  // convolution (O(N + W*H*R) instead of O(N*W*H)). Scale weights by maxWeight
+  // so large finite weights cannot overflow Float64 during accumulation.
   const splat = new Float64Array(width * height);
   for (const p of points) {
     const fx = Math.max(
@@ -1103,10 +1218,11 @@ function heatmapImage(
     const y1 = Math.min(height - 1, y0 + 1);
     const dx = fx - x0;
     const dy = fy - y0;
-    splat[y0 * width + x0] += p.weight * (1 - dx) * (1 - dy);
-    splat[y0 * width + x1] += p.weight * dx * (1 - dy);
-    splat[y1 * width + x0] += p.weight * (1 - dx) * dy;
-    splat[y1 * width + x1] += p.weight * dx * dy;
+    const scaledWeight = p.weight / maxWeight;
+    splat[y0 * width + x0] += scaledWeight * (1 - dx) * (1 - dy);
+    splat[y0 * width + x1] += scaledWeight * dx * (1 - dy);
+    splat[y1 * width + x0] += scaledWeight * (1 - dx) * dy;
+    splat[y1 * width + x1] += scaledWeight * dx * dy;
   }
 
   const kernel = new Float64Array(kernelRadius * 2 + 1);

@@ -773,6 +773,11 @@ function cameraInputHandler(viewer: CesiumWidget, inputs: CameraInput[]) {
 export interface CesiumControlHostHooks {
   /** Store features under a point for one store layer (`CesiumEngine.identifyFeatures`). */
   identify: (lngLat: [number, number], layerId: string) => IdentifiedFeature[];
+  /** Store features inside a screen-space box for one store layer (`CesiumEngine.identifyInScreenBox`). */
+  identifyBox?: (
+    box: { minX: number; minY: number; maxX: number; maxY: number },
+    layerId: string
+  ) => IdentifiedFeature[];
   /** Frame a west/south/east/north extent (`CesiumEngine.fitBounds`). */
   fitBounds: (bounds: [number, number, number, number]) => void;
   /** Toggle globe terrain and optional exaggeration (`CesiumEngine.setTerrainEnabled`). */
@@ -796,6 +801,15 @@ export class CesiumControlHost {
   private anchored: AnchoredEntity[] = [];
   private destroyed = false;
   private cleanups: Array<() => void> = [];
+  private urlGeoJsonCache = new Map<
+    string,
+    {
+      url: string;
+      status: "loading" | "loaded" | "error";
+      data?: unknown;
+      abort: AbortController;
+    }
+  >();
 
   /**
    * @param viewer The globe this host mounts controls over.
@@ -946,6 +960,13 @@ export class CesiumControlHost {
     });
     const mirrors = this.mirrorsOf(layerId, sourceId);
     if (mirrors.length) {
+      if (this.hooks.identifyBox) {
+        return mirrors.flatMap((layer) =>
+          this.hooks
+            .identifyBox!({ minX, minY, maxX, maxY }, layer.id)
+            .map((hit) => ({ ...hit, layerId: layer.id }))
+        );
+      }
       if (!centerLngLat) return [];
       return mirrors.flatMap((layer) =>
         this.hooks
@@ -1006,11 +1027,98 @@ export class CesiumControlHost {
     });
   }
 
+  /**
+   * Resolve URL-backed GeoJSON sources needed by unmirrored drawn overlay layers
+   * so shadow-overlay evaluation and picking work for remote GeoJSON as well as
+   * inline data, while leaving the shadow style's serialized URL untouched.
+   */
+  private resolveOverlayStyle(): ReturnType<CesiumMapFacade["peekStyle"]> {
+    const style = this.facade.peekStyle();
+    let resolvedSources: Record<string, Record<string, unknown>> | null = null;
+    for (const layer of style.layers) {
+      if (
+        layer.type !== "fill" &&
+        layer.type !== "line" &&
+        layer.type !== "circle" &&
+        layer.type !== "symbol"
+      )
+        continue;
+      if (!("source" in layer) || typeof layer.source !== "string") continue;
+      const sourceId = layer.source;
+      if (this.mirrorsOf(layer.id, sourceId).length > 0) continue;
+      if (
+        (layer.layout as { visibility?: string } | undefined)?.visibility ===
+        "none"
+      )
+        continue;
+      const source = style.sources[sourceId];
+      if (
+        !source ||
+        source.type !== "geojson" ||
+        typeof source.data !== "string"
+      )
+        continue;
+      const url = source.data.trim();
+      if (!url) continue;
+      const cached = this.urlGeoJsonCache.get(sourceId);
+      if (cached && cached.url === url) {
+        if (cached.status === "loaded" && cached.data !== undefined) {
+          resolvedSources ??= { ...style.sources };
+          resolvedSources[sourceId] = { ...source, data: cached.data };
+        }
+        continue;
+      }
+      cached?.abort.abort();
+      if (typeof fetch !== "function") continue;
+      const abort = new AbortController();
+      const entry = {
+        url,
+        status: "loading" as "loading" | "loaded" | "error",
+        data: undefined as unknown,
+        abort,
+      };
+      this.urlGeoJsonCache.set(sourceId, entry);
+      void fetch(url, { signal: abort.signal })
+        .then((response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json();
+        })
+        .then((json: unknown) => {
+          if (this.destroyed || this.urlGeoJsonCache.get(sourceId) !== entry)
+            return;
+          if (!json || typeof json !== "object") {
+            entry.status = "error";
+            return;
+          }
+          entry.data = json;
+          entry.status = "loaded";
+          this.refreshOverlay();
+        })
+        .catch(() => {
+          if (this.urlGeoJsonCache.get(sourceId) === entry) {
+            entry.status = "error";
+          }
+        });
+    }
+    for (const [sourceId, cached] of this.urlGeoJsonCache) {
+      const source = style.sources[sourceId];
+      const currentUrl =
+        source?.type === "geojson" && typeof source.data === "string"
+          ? source.data.trim()
+          : "";
+      if (!currentUrl || currentUrl !== cached.url) {
+        cached.abort.abort();
+        this.urlGeoJsonCache.delete(sourceId);
+      }
+    }
+    return resolvedSources ? { ...style, sources: resolvedSources } : style;
+  }
+
   private drawOverlay(): void {
     const C = this.Cesium;
     if (!C || this.viewer.isDestroyed?.()) return;
     const graphics = shadowOverlayGraphics(
-      this.facade.peekStyle(),
+      this.resolveOverlayStyle(),
       this.facade.getZoom(),
       (layerId, sourceId) => this.mirrorsOf(layerId, sourceId).length > 0
     );
@@ -1040,6 +1148,8 @@ export class CesiumControlHost {
 
   destroy() {
     this.destroyed = true;
+    for (const entry of this.urlGeoJsonCache.values()) entry.abort.abort();
+    this.urlGeoJsonCache.clear();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.facade.fire("remove");
     this.facade.dispose();

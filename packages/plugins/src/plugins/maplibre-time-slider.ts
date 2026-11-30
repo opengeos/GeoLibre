@@ -33,7 +33,7 @@ import type {
   GeoLibreMapControlPosition,
   GeoLibrePlugin,
 } from "../types";
-import { getControlMap, getStyleMap } from "./style-map";
+import { getControlMap, isCesiumHost } from "./style-map";
 import {
   buildTimeFilter,
   pickGranularity,
@@ -229,12 +229,23 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       (timeSliderControl && configBeforeRemoval.get(timeSliderControl)) ??
       timeSliderControl?.getConfig() ??
       savedConfig;
+    // Restore original `type: "cog"` on GPU/WASM COGs that the library
+    // internally rewrote to `type: "mosaic"`, so a saved project keeps the
+    // authored COG kind across renderer swaps even for extensionless URLs.
+    const serializable = config
+      ? {
+          ...config,
+          sources: config.sources.map((source) =>
+            isAuthoredCog(source) ? { ...source, type: "cog" } : source
+          ),
+        }
+      : undefined;
     // getConfig() includes optional keys (e.g. dateFormat/beforeId) with
     // `undefined` values. The host drops plugin settings that are not strictly
     // JSON-compatible, and `undefined` fails that check, so round-trip through
     // JSON to strip those keys before persisting.
-    return config
-      ? (JSON.parse(JSON.stringify(config)) as TimeSliderConfig)
+    return serializable
+      ? (JSON.parse(JSON.stringify(serializable)) as TimeSliderConfig)
       : undefined;
   },
   applyProjectState: (app: GeoLibreAppAPI, state: unknown) => {
@@ -274,6 +285,31 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
   },
 };
 
+// Marks source specs that were originally authored as `type: "cog"` before
+// maplibre-gl-time-slider rewrites GPU/WASM COGs to `type: "mosaic"` inside
+// MosaicAdapter. Symbol properties survive object spread (`{ ...spec }`) in
+// the library's adapter and `getSources()` while staying invisible to JSON
+// serialization.
+const AUTHORED_COG_SYMBOL = Symbol("geolibre:authored-cog");
+
+function isAuthoredCog(spec: unknown): boolean {
+  return Boolean(
+    spec &&
+      typeof spec === "object" &&
+      (spec as Record<PropertyKey, unknown>)[AUTHORED_COG_SYMBOL] === true
+  );
+}
+
+function tagAuthoredCog(spec: SourceSpec): SourceSpec {
+  if (spec.type === "cog" || isAuthoredCog(spec)) {
+    return {
+      ...spec,
+      [AUTHORED_COG_SYMBOL]: true,
+    } as unknown as SourceSpec;
+  }
+  return { ...spec };
+}
+
 // The config each control held when its map took it down. The library's
 // `getSources()` reads its live adapters, which `onRemove` destroys, so a
 // control removed by the map itself (a renderer swap tears the whole map down
@@ -282,8 +318,12 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
 const configBeforeRemoval = new WeakMap<TimeSliderControl, TimeSliderConfig>();
 
 /**
- * Snapshot the control's config as its `onRemove` begins, so deactivating
- * after the map already removed it still restores every source.
+ * Instruments a control before it is added to the map:
+ * - snapshots its config as `onRemove` begins so renderer swaps keep sources,
+ * - preserves the original `type: "cog"` marker across `addSource`/`setConfig`
+ *   before the library converts GPU/WASM COGs into `mosaic` adapters,
+ * - forwards explicit dock display edits (`visible`/`opacity`) to the GeoLibre
+ *   store on Cesium so hiding or fading a layer in the dock updates the globe.
  *
  * @param control - A control about to be added to the map.
  * @returns The same control.
@@ -293,6 +333,50 @@ function rememberConfigOnRemove(control: TimeSliderControl): TimeSliderControl {
   control.onRemove = (...args: Parameters<TimeSliderControl["onRemove"]>) => {
     configBeforeRemoval.set(control, control.getConfig());
     onRemove(...args);
+  };
+  const origAddSource = control.addSource.bind(control);
+  control.addSource = (spec: SourceSpec) => origAddSource(tagAuthoredCog(spec));
+  const origSetConfig = control.setConfig.bind(control);
+  control.setConfig = (config: TimeSliderConfig) =>
+    origSetConfig({
+      ...config,
+      sources: config.sources.map((source) => tagAuthoredCog(source)),
+    });
+  const origSetSourceProperty = control.setSourceProperty.bind(control);
+  control.setSourceProperty = (id: string, patch: Partial<SourceSpec>) => {
+    origSetSourceProperty(id, patch);
+    if (
+      forwardingDisplayToControl ||
+      timeSliderControl !== control ||
+      !isCesiumHost(activeHost)
+    ) {
+      return;
+    }
+    const storePatch: Partial<GeoLibreLayer> = {};
+    if (typeof patch.visible === "boolean") {
+      storePatch.visible = patch.visible;
+    }
+    if (typeof patch.opacity === "number" && Number.isFinite(patch.opacity)) {
+      storePatch.opacity = Math.min(1, Math.max(0, patch.opacity));
+    }
+    if (Object.keys(storePatch).length === 0) return;
+    const store = useAppStore.getState();
+    const existing = store.layers.find(
+      (layer) =>
+        layer.id === id &&
+        layer.metadata.sourceKind === STORE_LAYER_SOURCE_KIND
+    );
+    if (!existing) return;
+    const nextOpacity = storePatch.opacity ?? existing.opacity ?? 1;
+    const nextVisible = storePatch.visible ?? existing.visible !== false;
+    if (
+      existing.opacity === nextOpacity &&
+      (existing.visible !== false) === nextVisible
+    ) {
+      return;
+    }
+    lastDisplay.set(id, { opacity: nextOpacity, visible: nextVisible });
+    store.updateLayer(id, storePatch);
   };
   return control;
 }
@@ -312,13 +396,18 @@ function rememberConfigOnRemove(control: TimeSliderControl): TimeSliderControl {
 export function controlFromConfig(config: TimeSliderConfig): TimeSliderControl {
   const control = new TimeSliderControl(configToOptions(config));
   // `TimeSliderOptions` cannot express every `TimeSliderConfig` field: datesUrl
-  // — the URL an ordinal date list was loaded from, which the dock echoes back
-  // in its Dates box — has no option equivalent. setConfig does carry it and is
+  // (the URL an ordinal date list was loaded from, which the dock echoes back
+  // in its Dates box) has no option equivalent. setConfig does carry it and is
   // safe on a control that has not been added to a map yet: without a map it
   // creates no adapters and stashes the sources for onAdd instead, and every
   // view/container touch it makes is null-guarded. Replay it only when there is
   // something to recover, so the ordinary restore stays a single pass.
-  if (config.datesUrl) control.setConfig(config);
+  if (config.datesUrl) {
+    control.setConfig({
+      ...config,
+      sources: config.sources.map((source) => tagAuthoredCog(source)),
+    });
+  }
   return control;
 }
 
@@ -342,8 +431,9 @@ export function configToOptions(config: TimeSliderConfig): TimeSliderOptions {
     dateFormat: config.dateFormat,
     collapsed: config.collapsed,
     beforeId: config.beforeId,
-    // Copy each source so the rebuilt control cannot mutate the cached config.
-    sources: config.sources.map((source) => ({ ...source })),
+    // Copy each source so the rebuilt control cannot mutate the cached config,
+    // and tag authored COGs so GPU/WASM rewrites retain their original kind.
+    sources: config.sources.map((source) => tagAuthoredCog(source)),
     collapsible: true,
   };
 }
@@ -504,6 +594,8 @@ function attachStoreSync(control: TimeSliderControl): void {
 /** Last opacity/visibility forwarded per source id, so an unrelated store write
  * (a rename, another layer's edit) does not re-push identical values. */
 const lastDisplay = new Map<string, { opacity: number; visible: boolean }>();
+/** Re-entrancy guard while store display edits are forwarded to the control. */
+let forwardingDisplayToControl = false;
 
 /**
  * Forwards the store's opacity and visibility for mirrored dock layers to the
@@ -532,10 +624,15 @@ function attachDisplaySync(control: TimeSliderControl): () => void {
       // was mirrored from, so restoring a project does not re-push what the
       // control just rendered.
       if (!previous) continue;
-      control.setSourceProperty(layer.id, {
-        opacity,
-        visible,
-      } as Partial<SourceSpec>);
+      forwardingDisplayToControl = true;
+      try {
+        control.setSourceProperty(layer.id, {
+          opacity,
+          visible,
+        } as Partial<SourceSpec>);
+      } finally {
+        forwardingDisplayToControl = false;
+      }
     }
     for (const id of [...lastDisplay.keys()]) {
       if (!ids.has(id)) lastDisplay.delete(id);
@@ -1114,11 +1211,6 @@ const COG_SOURCE_FIELDS = [
   "tileSize",
 ] as const;
 
-/** Whether the active host is running the Cesium 3D globe renderer. */
-function isCesiumHost(app: GeoLibreAppAPI | null): boolean {
-  return Boolean(app && !getStyleMap(app) && app.getCesiumScene?.());
-}
-
 /** Resolve the recording map facade TimeSliderControl writes to on Cesium. */
 function resolveCesiumFacade(
   control: Pick<TimeSliderControl, "getMap"> | null,
@@ -1147,41 +1239,50 @@ function resolveCesiumFacade(
  *
  * @param control - The active control whose sources to reconcile.
  */
+/** Re-entrancy guard preventing nested store sync during a COG rewrite batch. */
+let rewritingSources = false;
+
 export function enforceEngineSupport(
   control: Pick<TimeSliderControl, "getSources" | "removeSource" | "addSource">
 ): void {
+  if (rewritingSources) return;
   // eslint-disable-next-line local/no-renderer-kind-checks -- applies the Mapbox source support table
   const isMapbox = activeHost?.getMapRenderer?.() === "mapbox";
   const isCesium = isCesiumHost(activeHost);
   if (!isMapbox && !isCesium) return;
   const rendererLabel = isCesium ? "Cesium" : "Mapbox";
-  // Snapshot: the loop removes and re-adds sources on the control it iterates.
-  for (const spec of [...control.getSources()]) {
-    if (!spec.id) continue;
-    const isMosaic = spec.type === "mosaic";
-    const isClientCog =
-      spec.type === "cog" && (spec.engine === "gpu" || spec.engine === "wasm");
-    if (!isMosaic && !isClientCog) continue;
-    // Tested on the raw template rather than the date-resolved URL
-    // ensureSourceBounds reads: this runs synchronously from the control's
-    // sourceadd/sourceremove handlers, and the check only keys off the file
-    // extension, which a date placeholder ({date}, %Y, ...) never sits in.
-    const url = typeof spec.url === "string" ? spec.url : "";
-    if (isMosaic && usesMosaicManifest(spec, url)) {
-      console.warn(
-        `[time-slider] Dropped source "${spec.id}": mosaic manifests render through maplibre-gl-raster, which the ${rendererLabel} renderer cannot host.`
-      );
+  rewritingSources = true;
+  try {
+    // Snapshot: the loop removes and re-adds sources on the control it iterates.
+    for (const spec of [...control.getSources()]) {
+      if (!spec.id) continue;
+      const isMosaic = spec.type === "mosaic";
+      const isClientCog =
+        spec.type === "cog" &&
+        (spec.engine === "gpu" || spec.engine === "wasm");
+      if (!isMosaic && !isClientCog) continue;
+      // Preserve single COGs that were authored with `type: "cog"` before the
+      // library wrapped GPU/WASM COGs in MosaicAdapter, even when their URL is
+      // a resolver function or has no `.tif` suffix.
+      const url = typeof spec.url === "string" ? spec.url : "";
+      if (isMosaic && !isAuthoredCog(spec) && usesMosaicManifest(spec, url)) {
+        console.warn(
+          `[time-slider] Dropped source "${spec.id}": mosaic manifests render through maplibre-gl-raster, which the ${rendererLabel} renderer cannot host.`
+        );
+        control.removeSource(spec.id);
+        continue;
+      }
+      // An engine-rewritten COG: keep the authored fields and hand it to TiTiler.
+      const cog: Record<string, unknown> = { type: "cog", engine: "titiler" };
+      for (const key of COG_SOURCE_FIELDS) {
+        const value = (spec as unknown as Record<string, unknown>)[key];
+        if (value !== undefined) cog[key] = value;
+      }
       control.removeSource(spec.id);
-      continue;
+      control.addSource(cog as unknown as SourceSpec);
     }
-    // An engine-rewritten COG: keep the authored fields and hand it to TiTiler.
-    const cog: Record<string, unknown> = { type: "cog", engine: "titiler" };
-    for (const key of COG_SOURCE_FIELDS) {
-      const value = (spec as unknown as Record<string, unknown>)[key];
-      if (value !== undefined) cog[key] = value;
-    }
-    control.removeSource(spec.id);
-    control.addSource(cog as unknown as SourceSpec);
+  } finally {
+    rewritingSources = false;
   }
 }
 
@@ -1192,19 +1293,28 @@ export function enforceEngineSupport(
 // layer lets CesiumLayerSync render and animate every step natively with full
 // Layers-panel opacity, visibility, and styling.
 
-/** Cached remote GeoJSON FeatureCollections fetched for Cesium dock sources. */
-const cesiumGeoJsonCache = new Map<
+/** Max fetch attempts (initial request + retries) for a transient GeoJSON failure. */
+const CESIUM_GEOJSON_MAX_ATTEMPTS = 4;
+/** Base backoff delay (ms) between retries of a failed remote GeoJSON fetch. */
+const CESIUM_GEOJSON_RETRY_BASE_MS = 1000;
+
+/** Cached remote GeoJSON FeatureCollections keyed by `${sourceId}|${url}`. */
+const cesiumGeoJsonCache = new Map<string, FeatureCollection>();
+/** Pending remote GeoJSON fetches keyed by `${sourceId}|${url}` -> generation. */
+const cesiumGeoJsonInFlight = new Map<string, number>();
+/** Bounded retry state for failed remote GeoJSON fetches keyed by `${sourceId}|${url}`. */
+const cesiumGeoJsonFailures = new Map<
   string,
-  { url: string; data: FeatureCollection }
+  { attempts: number; nextRetryAt: number }
 >();
-/** Active/completed remote fetch keys (`${sourceId}|${url}`) to avoid redundant fetches. */
-const cesiumGeoJsonAttempted = new Set<string>();
+/** Currently active URL per source id so URL swaps invalidate older fetches. */
+const cesiumGeoJsonActiveUrl = new Map<string, string>();
 /** Generation counter per source id to invalidate stale in-flight GeoJSON fetches. */
 const cesiumGeoJsonGeneration = new Map<string, number>();
 /** Reference-stable FeatureCollection cache for facade-serialized GeoJSON snapshots. */
 const cesiumGeoJsonSnapshotCache = new Map<
   string,
-  { signature: string; data: FeatureCollection }
+  { rawRef: unknown; signature: string; data: FeatureCollection }
 >();
 /** WeakMap wrapping single inline GeoJSON Features into a stable FeatureCollection. */
 const wrappedFeatureCollections = new WeakMap<object, FeatureCollection>();
@@ -1234,38 +1344,89 @@ function normalizeGeoJsonObject(value: unknown): FeatureCollection | null {
   return null;
 }
 
-/** Drop Cesium-mirrored GeoJSON caches for a removed source id. */
-function forgetCesiumGeoJson(id: string): void {
-  cesiumGeoJsonCache.delete(id);
-  cesiumGeoJsonSnapshotCache.delete(id);
-  cesiumGeoJsonGeneration.set(id, (cesiumGeoJsonGeneration.get(id) ?? 0) + 1);
-  for (const key of [...cesiumGeoJsonAttempted]) {
-    if (key.startsWith(`${id}|`)) cesiumGeoJsonAttempted.delete(key);
+/** Drop cached/pending/failed GeoJSON entries for `id`, optionally preserving `keepKey`. */
+function clearCesiumGeoJsonEntries(id: string, keepKey?: string): void {
+  const prefix = `${id}|`;
+  for (const key of [...cesiumGeoJsonCache.keys()]) {
+    if (key.startsWith(prefix) && key !== keepKey) {
+      cesiumGeoJsonCache.delete(key);
+    }
+  }
+  for (const key of [...cesiumGeoJsonInFlight.keys()]) {
+    if (key.startsWith(prefix) && key !== keepKey) {
+      cesiumGeoJsonInFlight.delete(key);
+    }
+  }
+  for (const key of [...cesiumGeoJsonFailures.keys()]) {
+    if (key.startsWith(prefix) && key !== keepKey) {
+      cesiumGeoJsonFailures.delete(key);
+    }
   }
 }
 
-/** Fetch a URL-backed GeoJSON dock source once on Cesium and re-sync when it lands. */
+/** Drop Cesium-mirrored GeoJSON caches for a removed source id. */
+function forgetCesiumGeoJson(id: string): void {
+  cesiumGeoJsonActiveUrl.delete(id);
+  cesiumGeoJsonSnapshotCache.delete(id);
+  cesiumGeoJsonGeneration.set(id, (cesiumGeoJsonGeneration.get(id) ?? 0) + 1);
+  clearCesiumGeoJsonEntries(id);
+}
+
+/** Fetch a URL-backed GeoJSON dock source on Cesium with bounded retry and re-sync when it lands. */
 function ensureCesiumGeoJson(
   control: TimeSliderControl,
   id: string,
   url: string
 ): void {
   const key = `${id}|${url}`;
-  if (cesiumGeoJsonAttempted.has(key)) return;
-  cesiumGeoJsonAttempted.add(key);
+  if (cesiumGeoJsonCache.has(key) || cesiumGeoJsonInFlight.has(key)) return;
+  const failure = cesiumGeoJsonFailures.get(key);
+  if (
+    failure &&
+    (failure.attempts >= CESIUM_GEOJSON_MAX_ATTEMPTS ||
+      Date.now() < failure.nextRetryAt)
+  ) {
+    return;
+  }
   const generation = cesiumGeoJsonGeneration.get(id) ?? 0;
+  cesiumGeoJsonInFlight.set(key, generation);
   void (async () => {
+    let succeeded = false;
     try {
       const response = await fetch(url);
       if (!response.ok) return;
       const json: unknown = await response.json();
       const fc = normalizeGeoJsonObject(json);
       if (!fc || timeSliderControl !== control) return;
-      if ((cesiumGeoJsonGeneration.get(id) ?? 0) !== generation) return;
-      cesiumGeoJsonCache.set(id, { url, data: fc });
+      if (
+        (cesiumGeoJsonGeneration.get(id) ?? 0) !== generation ||
+        cesiumGeoJsonActiveUrl.get(id) !== url
+      ) {
+        return;
+      }
+      succeeded = true;
+      cesiumGeoJsonFailures.delete(key);
+      cesiumGeoJsonCache.set(key, fc);
       syncStoreLayers(control);
     } catch {
       // Unreachable or malformed GeoJSON: leave the layer empty rather than crashing the dock.
+    } finally {
+      if (cesiumGeoJsonInFlight.get(key) === generation) {
+        cesiumGeoJsonInFlight.delete(key);
+      }
+      if (
+        !succeeded &&
+        timeSliderControl === control &&
+        (cesiumGeoJsonGeneration.get(id) ?? 0) === generation &&
+        cesiumGeoJsonActiveUrl.get(id) === url
+      ) {
+        const attempts = (cesiumGeoJsonFailures.get(key)?.attempts ?? 0) + 1;
+        cesiumGeoJsonFailures.set(key, {
+          attempts,
+          nextRetryAt:
+            Date.now() + CESIUM_GEOJSON_RETRY_BASE_MS * 2 ** (attempts - 1),
+        });
+      }
     }
   })();
 }
@@ -1338,9 +1499,9 @@ export function applyCesiumMirrorToStoreLayer(
   if (!sourceId || !facade) return layer;
 
   const rawSource = facade.getSource?.(sourceId) as
-    | { serialize?: () => Record<string, unknown> }
+    | { data?: unknown; serialize?: () => Record<string, unknown> }
     | undefined;
-  const serialized =
+  const readSerializedSource = (): Record<string, unknown> | undefined =>
     typeof rawSource?.serialize === "function"
       ? (rawSource.serialize() as Record<string, unknown> | undefined)
       : undefined;
@@ -1349,34 +1510,86 @@ export function applyCesiumMirrorToStoreLayer(
     let geojson: FeatureCollection | undefined;
     const inlineSpecData = normalizeGeoJsonObject(spec.data);
     if (inlineSpecData) {
+      if (cesiumGeoJsonActiveUrl.has(sourceId)) {
+        forgetCesiumGeoJson(sourceId);
+      }
       geojson = inlineSpecData;
     } else {
-      const facadeData = normalizeGeoJsonObject(serialized?.data);
-      if (facadeData) {
-        const signature = JSON.stringify(facadeData);
-        const cached = cesiumGeoJsonSnapshotCache.get(sourceId);
-        if (cached && cached.signature === signature) {
+      const directData =
+        rawSource && "data" in rawSource ? rawSource.data : undefined;
+      const cached = cesiumGeoJsonSnapshotCache.get(sourceId);
+      if (
+        directData !== undefined &&
+        typeof directData === "object" &&
+        directData !== null &&
+        cached &&
+        cached.rawRef === directData
+      ) {
+        if (cesiumGeoJsonActiveUrl.has(sourceId)) {
+          forgetCesiumGeoJson(sourceId);
+        }
+        geojson = cached.data;
+      } else {
+        const serialized = readSerializedSource();
+        if (
+          serialized?.data !== undefined &&
+          typeof serialized.data === "object" &&
+          serialized.data !== null &&
+          cached &&
+          cached.rawRef === serialized.data
+        ) {
+          if (cesiumGeoJsonActiveUrl.has(sourceId)) {
+            forgetCesiumGeoJson(sourceId);
+          }
           geojson = cached.data;
         } else {
-          cesiumGeoJsonSnapshotCache.set(sourceId, {
-            signature,
-            data: facadeData,
-          });
-          geojson = facadeData;
-        }
-      } else {
-        const urlCandidate =
-          typeof serialized?.data === "string"
-            ? serialized.data
-            : typeof spec.data === "string"
-            ? spec.data
-            : "";
-        if (urlCandidate && isSafeSourceUrl(urlCandidate)) {
-          const cached = cesiumGeoJsonCache.get(sourceId);
-          if (cached && cached.url === urlCandidate) {
-            geojson = cached.data;
+          const facadeData = normalizeGeoJsonObject(serialized?.data);
+          if (facadeData) {
+            if (cesiumGeoJsonActiveUrl.has(sourceId)) {
+              forgetCesiumGeoJson(sourceId);
+            }
+            const refKey =
+              directData !== undefined &&
+              typeof directData === "object" &&
+              directData !== null
+                ? directData
+                : serialized?.data;
+            const signature = JSON.stringify(facadeData);
+            if (cached && cached.signature === signature) {
+              cached.rawRef = refKey;
+              geojson = cached.data;
+            } else {
+              cesiumGeoJsonSnapshotCache.set(sourceId, {
+                rawRef: refKey,
+                signature,
+                data: facadeData,
+              });
+              geojson = facadeData;
+            }
           } else {
-            ensureCesiumGeoJson(control, sourceId, urlCandidate);
+            const urlCandidate =
+              typeof serialized?.data === "string"
+                ? serialized.data
+                : typeof spec.data === "string"
+                ? spec.data
+                : "";
+            if (urlCandidate && isSafeSourceUrl(urlCandidate)) {
+              const key = `${sourceId}|${urlCandidate}`;
+              if (cesiumGeoJsonActiveUrl.get(sourceId) !== urlCandidate) {
+                cesiumGeoJsonActiveUrl.set(sourceId, urlCandidate);
+                cesiumGeoJsonGeneration.set(
+                  sourceId,
+                  (cesiumGeoJsonGeneration.get(sourceId) ?? 0) + 1
+                );
+                clearCesiumGeoJsonEntries(sourceId, key);
+              }
+              const urlCached = cesiumGeoJsonCache.get(key);
+              if (urlCached) {
+                geojson = urlCached;
+              } else {
+                ensureCesiumGeoJson(control, sourceId, urlCandidate);
+              }
+            }
           }
         }
       }
@@ -1394,6 +1607,7 @@ export function applyCesiumMirrorToStoreLayer(
   // Raster dock sources (XYZ, WMS, TiTiler COG): copy the resolved tile
   // template and raster metadata from the shadow source into `layer.source`
   // so CesiumLayerSync draws and updates each time step natively.
+  const serialized = readSerializedSource();
   const nextSource: Record<string, unknown> = { type: "raster", sourceId };
   let nextMetadata = layer.metadata;
   if (serialized) {
@@ -1429,7 +1643,7 @@ export function applyCesiumMirrorToStoreLayer(
 }
 
 function syncStoreLayers(control: TimeSliderControl | null): void {
-  if (!control || timeSliderControl !== control) return;
+  if (!control || timeSliderControl !== control || rewritingSources) return;
   enforceEngineSupport(control);
   const cesiumFacade = isCesiumHost(activeHost)
     ? resolveCesiumFacade(control, activeHost)
@@ -1521,7 +1735,7 @@ function ensureSourceBounds(
       const url = await resolveUrl(spec.url, control.getCurrentDate());
       // Guard the fetch: an engine-rewritten COG also reports `type: "mosaic"`,
       // and parsing it as a manifest would download the whole GeoTIFF.
-      if (!usesMosaicManifest(spec, url)) return;
+      if (isAuthoredCog(spec) || !usesMosaicManifest(spec, url)) return;
       const { loadMosaic } = await import("maplibre-gl-raster");
       const { bounds } = await loadMosaic(url);
       const extent = normalizeBounds([

@@ -86,6 +86,7 @@ export interface SamGeoLabels {
   drawBox: string;
   dragBox: string;
   boxAdded: string;
+  boxCrossesAntimeridian: string;
   boxSummary: (box: string) => string;
   noBox: string;
   pointSummary: (foreground: number, background: number) => string;
@@ -145,6 +146,8 @@ const DEFAULT_LABELS: SamGeoLabels = {
   drawBox: "Draw box on map",
   dragBox: "Drag a rectangle on the map.",
   boxAdded: "Box added.",
+  boxCrossesAntimeridian:
+    "Boxes crossing the antimeridian (180° longitude) are not supported. Draw a box on one side of the antimeridian.",
   boxSummary: (box) => `Box: ${box}`,
   noBox: "No box drawn.",
   pointSummary: (foreground, background) =>
@@ -482,14 +485,31 @@ function beginPointDraw(label: 0 | 1, done: () => void): (() => void) | null {
   return cleanup;
 }
 
+type BoxDrawOutcome = "added" | "empty" | "antimeridian";
+
+/**
+ * Whether dragging between two longitudes crosses the antimeridian (+/-180 deg).
+ * Detects both wrapped coordinates (e.g. Cesium jumping from 179 to -179, span > 180)
+ * and unwrapped coordinates (e.g. MapLibre continuing from 179 to 181).
+ */
+function crossesAntimeridian(startLng: number, endLng: number): boolean {
+  if (!Number.isFinite(startLng) || !Number.isFinite(endLng)) return false;
+  if (Math.abs(endLng - startLng) > 180) return true;
+  const minLng = Math.min(startLng, endLng);
+  const maxLng = Math.max(startLng, endLng);
+  const firstCrossing = Math.floor((minLng + 180) / 360) * 360 + 180;
+  return firstCrossing < maxLng;
+}
+
 function beginBoxDraw(
-  done: () => void,
-  onProgress?: () => void
+  done: (outcome: BoxDrawOutcome) => void,
+  onProgress?: (rejected?: "antimeridian") => void
 ): (() => void) | null {
   const map = getControlMap(appRef);
   if (!map) return null;
   const canvas = map.getCanvas();
   let start: [number, number] | null = null;
+  let crossedAntimeridian = false;
   canvas.style.cursor = "crosshair";
   // Go through the map's own pointer pipeline rather than raw canvas
   // listeners: it normalises mouse/pointer/touch across webviews (the Tauri
@@ -512,6 +532,14 @@ function beginBoxDraw(
   };
   const setBox = (end: [number, number]) => {
     if (!start) return;
+    if (crossesAntimeridian(start[0], end[0])) {
+      crossedAntimeridian = true;
+      promptBox = null;
+      updatePromptOverlay(map);
+      onProgress?.("antimeridian");
+      return;
+    }
+    crossedAntimeridian = false;
     promptBox = [
       Math.min(start[0], end[0]),
       Math.min(start[1], end[1]),
@@ -525,6 +553,7 @@ function beginBoxDraw(
     if (event.originalEvent && event.originalEvent.button !== 0) return;
     event.originalEvent?.preventDefault?.();
     start = [event.lngLat.lng, event.lngLat.lat];
+    crossedAntimeridian = false;
     map.on("mousemove", onMove);
     map.on("mouseup", onUp);
     window.addEventListener("mouseup", onWindowUp);
@@ -541,8 +570,13 @@ function beginBoxDraw(
       promptBox = null;
       updatePromptOverlay(map);
     }
+    const outcome: BoxDrawOutcome = crossedAntimeridian
+      ? "antimeridian"
+      : promptBox
+      ? "added"
+      : "empty";
     cleanup();
-    done();
+    done(outcome);
   };
   const onUp = (event: MapMouse) => {
     setBox([event.lngLat.lng, event.lngLat.lat]);
@@ -935,13 +969,25 @@ function buildPanel(container: HTMLElement): () => void {
       draw.addEventListener("click", () => {
         cancelDrawing?.();
         status.textContent = labels.dragBox;
-        cancelDrawing = beginBoxDraw(() => {
-          cancelDrawing = null;
-          status.textContent = promptBox
-            ? labels.boxAdded
-            : labels.drawBoxFirst;
-          refreshSummary();
-        }, refreshSummary);
+        cancelDrawing = beginBoxDraw(
+          (outcome) => {
+            cancelDrawing = null;
+            status.textContent =
+              outcome === "added"
+                ? labels.boxAdded
+                : outcome === "antimeridian"
+                ? labels.boxCrossesAntimeridian
+                : labels.drawBoxFirst;
+            refreshSummary();
+          },
+          (rejected) => {
+            status.textContent =
+              rejected === "antimeridian"
+                ? labels.boxCrossesAntimeridian
+                : labels.dragBox;
+            refreshSummary();
+          }
+        );
       });
       dynamic.append(draw, drawSummary);
       dynamic.append(...sizeFields());
@@ -1043,6 +1089,14 @@ function buildPanel(container: HTMLElement): () => void {
     }
     if (state.mode === "box" && !promptBox) {
       status.textContent = labels.drawBoxFirst;
+      return;
+    }
+    if (
+      state.mode === "box" &&
+      promptBox &&
+      crossesAntimeridian(promptBox[0], promptBox[2])
+    ) {
+      status.textContent = labels.boxCrossesAntimeridian;
       return;
     }
     run.disabled = true;

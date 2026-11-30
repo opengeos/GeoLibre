@@ -61,14 +61,19 @@ function normalizeLngLat(value: CesiumGeoAgentLngLatInput): [number, number] {
   return [Number(lng), Number(value.lat)];
 }
 
-function createGeoAgentPinElement(color: string): HTMLElement {
+function createGeoAgentPinElement(color: string): HTMLButtonElement {
   const doc = globalThis.document;
-  const el = doc.createElement("div");
+  const el = doc.createElement("button");
+  el.type = "button";
   el.className = "geolibre-cesium-geoagent-marker maplibregl-marker";
+  el.setAttribute("aria-label", "Map marker");
   el.dataset.color = color;
   Object.assign(el.style, {
+    display: "block",
     width: "24px",
     height: "24px",
+    padding: "0",
+    margin: "0",
     borderRadius: "50% 50% 50% 0",
     transform: "rotate(-45deg)",
     backgroundColor: color,
@@ -79,6 +84,7 @@ function createGeoAgentPinElement(color: string): HTMLElement {
     pointerEvents: "auto",
   });
   const dot = doc.createElement("span");
+  dot.setAttribute("aria-hidden", "true");
   Object.assign(dot.style, {
     display: "block",
     width: "8px",

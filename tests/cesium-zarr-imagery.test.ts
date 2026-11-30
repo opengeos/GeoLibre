@@ -495,20 +495,18 @@ describe("createZarrImageryProvider", () => {
     );
   });
 
-  it("guards requestImage below the regional minimum terrain level", async () => {
+  it("does not block capped imagery levels when source.minZoom exceeds provider.maximumLevel", async () => {
     const { module, built } = fakeZarrCesium();
     const provider = await createZarrImageryProvider(
       Cesium,
       module,
-      zarrLayer({ minZoom: 5 })
+      zarrLayer({ minZoom: 13 })
     );
-    assert.equal(provider.requestImage(0, 0, 0), undefined);
-    assert.equal(provider.requestImage(1, 2, 4), undefined);
-    assert.equal(built[0].requestedTiles.length, 0);
-
-    const tile = await provider.requestImage(3, 4, 5);
-    assert.deepEqual(tile, { x: 3, y: 4, level: 5 });
-    assert.deepEqual(built[0].requestedTiles, [{ x: 3, y: 4, level: 5 }]);
+    // Terrain gating belongs on ImageryLayer.minimumTerrainLevel; Cesium caps
+    // requestImage() level at provider.maximumLevel (default 12 in zarr-cesium).
+    const tile = await provider.requestImage(3, 4, 12);
+    assert.deepEqual(tile, { x: 3, y: 4, level: 12 });
+    assert.deepEqual(built[0].requestedTiles, [{ x: 3, y: 4, level: 12 }]);
   });
 });
 

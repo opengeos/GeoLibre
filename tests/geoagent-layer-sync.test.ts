@@ -464,4 +464,79 @@ describe("syncGeoAgentOverlaysToStore", () => {
     assert.equal(layer.opacity, 0.6);
     assert.equal(layer.metadata.geoAgentOverlayKind, "native");
   });
+
+  it("preserves the store geojson reference for an unchanged single Feature and updates when replaced", () => {
+    const firstFeature: GeoJSON.Feature = {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [-122.4, 37.8] },
+      properties: { name: "A" },
+    };
+    syncGeoAgentOverlaysToStore(overlayMap(geojsonOverlay({ data: firstFeature })));
+    const firstGeojson = useAppStore.getState().layers[0].geojson;
+    assert.ok(firstGeojson);
+    assert.equal(firstGeojson.features[0], firstFeature);
+
+    // Re-syncing the same Feature reference must keep the existing store wrapper.
+    syncGeoAgentOverlaysToStore(overlayMap(geojsonOverlay({ data: firstFeature })));
+    assert.equal(useAppStore.getState().layers[0].geojson, firstGeojson);
+
+    // Replacing the Feature updates the store layer.
+    const secondFeature: GeoJSON.Feature = {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [-122.3, 37.7] },
+      properties: { name: "B" },
+    };
+    syncGeoAgentOverlaysToStore(overlayMap(geojsonOverlay({ data: secondFeature })));
+    const updatedGeojson = useAppStore.getState().layers[0].geojson;
+    assert.notEqual(updatedGeojson, firstGeojson);
+    assert.equal(updatedGeojson?.features[0], secondFeature);
+  });
+
+  it("refreshes cluster style when clusterRadius changes on an existing cluster overlay", () => {
+    const quakes: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [-122, 37] },
+          properties: {},
+        },
+      ],
+    };
+    const makeClusterOverlay = (clusterRadius: number): GeoAgentOverlayRecord => ({
+      kind: "native",
+      name: "Quakes",
+      sourceIds: ["quakes-source"],
+      layerIds: ["quakes-clusters"],
+      sourceSpecs: {
+        "quakes-source": {
+          type: "geojson",
+          data: quakes,
+          cluster: true,
+          clusterRadius,
+          clusterMaxZoom: 12,
+        },
+      },
+      layerSpecs: [
+        {
+          layer: {
+            id: "quakes-clusters",
+            type: "circle",
+            source: "quakes-source",
+            paint: { "circle-color": "#11b4da" },
+          },
+        },
+      ],
+    });
+
+    syncGeoAgentOverlaysToStore(overlayMap(makeClusterOverlay(50)));
+    assert.equal(useAppStore.getState().layers[0].style.clusterRadius, 50);
+
+    // Update only clusterRadius while keeping the same name and features.
+    syncGeoAgentOverlaysToStore(overlayMap(makeClusterOverlay(85)));
+    const updated = useAppStore.getState().layers[0];
+    assert.equal(updated.style.pointRenderer, "cluster");
+    assert.equal(updated.style.clusterRadius, 85);
+    assert.equal(updated.style.clusterMaxZoom, 12);
+  });
 });

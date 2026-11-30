@@ -404,4 +404,123 @@ describe("PointCloudStreamer", () => {
     assert.ok(streamer.shownKeys.includes("0-0-0-0"));
     assert.ok(!streamer.shownKeys.includes("1-0-0-0"));
   });
+
+  it("preserves an armed moveEnd timer across pause and resume", async () => {
+    const { viewer, state, listeners } = fakeViewer();
+    const source = streamSource(fullTree(1, 1), []);
+    const streamer = new PointCloudStreamer(fakeCesium() as never, viewer as never, source, {
+      opacity: () => 1,
+    });
+    // Initial start loads only root (high camera).
+    state.height = 100_000;
+    await streamer.start();
+    assert.deepEqual(streamer.shownKeys, ["0-0-0-0"]);
+
+    // Camera moves closer and fires moveEnd, arming the refresh timer, then pause() runs before it fires.
+    state.height = 1;
+    listeners[0]();
+    streamer.pause();
+    await new Promise((r) => setTimeout(r, 320));
+    assert.deepEqual(streamer.shownKeys, ["0-0-0-0"], "stays paused without loading");
+
+    // Resuming restarts the deferred refresh without requiring another moveEnd.
+    streamer.resume();
+    await new Promise((r) => setTimeout(r, 350));
+    assert.equal(streamer.shownKeys.length, 5, "deferred refresh loaded finer nodes after resume");
+    streamer.destroy();
+  });
+
+  it("restarts an active refresh interrupted by pause once resumed", async () => {
+    const { viewer, state } = fakeViewer();
+    const source = streamSource(fullTree(1, 1), []);
+    let releaseSecondBatch: (() => void) | null = null;
+    let nodeCalls = 0;
+    const baseLoad = source.loadNode;
+    source.loadNode = async (key, signal) => {
+      nodeCalls++;
+      if (nodeCalls === 5) {
+        await new Promise<void>((resolve) => {
+          releaseSecondBatch = resolve;
+        });
+      }
+      return baseLoad(key, signal);
+    };
+    const streamer = new PointCloudStreamer(fakeCesium() as never, viewer as never, source, {
+      opacity: () => 1,
+    });
+    state.height = 1;
+    const initial = streamer.refresh();
+    for (let i = 0; i < 100 && !releaseSecondBatch; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    assert.ok(releaseSecondBatch, "second batch is pending");
+    streamer.pause();
+    (releaseSecondBatch as unknown as () => void)();
+    await initial;
+    const countWhilePaused = streamer.shownKeys.length;
+    assert.equal(countWhilePaused, 4, "interrupted refresh stopped before showing the second batch");
+
+    streamer.resume();
+    await new Promise((r) => setTimeout(r, 350));
+    assert.equal(streamer.shownKeys.length, 5, "resuming completed the interrupted refresh");
+    streamer.destroy();
+  });
+
+  it("coalesces onChange notifications across shown and hidden nodes in a refresh", async () => {
+    const { viewer, state } = fakeViewer();
+    const source = streamSource(fullTree(1, 1), []);
+    let changeCount = 0;
+    const streamer = new PointCloudStreamer(fakeCesium() as never, viewer as never, source, {
+      opacity: () => 1,
+      onChange: () => {
+        changeCount++;
+      },
+    });
+    state.height = 1;
+    await streamer.refresh();
+    assert.equal(streamer.shownKeys.length, 5);
+    assert.equal(changeCount, 1, "loading 5 nodes emits one coalesced change notification");
+
+    changeCount = 0;
+    state.height = 100_000;
+    await streamer.refresh();
+    assert.deepEqual(streamer.shownKeys, ["0-0-0-0"]);
+    assert.equal(changeCount, 1, "hiding 4 nodes emits one coalesced change notification");
+    streamer.destroy();
+  });
+
+  it("commits classifications from the snapshot that owns applyClassifications", async () => {
+    const { viewer, state } = fakeViewer();
+    const source = streamSource(fullTree(1, 1), []);
+    const baseLoad = source.loadNode;
+    source.loadNode = async (key, signal) => {
+      const node = await baseLoad(key, signal);
+      return { ...node, classifications: new Uint8Array([2]) };
+    };
+    const streamer = new PointCloudStreamer(fakeCesium() as never, viewer as never, source, {
+      opacity: () => 1,
+    });
+    state.height = 100_000;
+    await streamer.refresh();
+    const firstSnapshot = streamer.getSnapshot();
+    assert.equal(firstSnapshot.pointCount, 1);
+
+    // Load additional nodes, which invalidates snapshotCache while root remains cached.
+    state.height = 1;
+    await streamer.refresh();
+    assert.equal(streamer.shownKeys.length, 5);
+    // Even if another caller caches a newer snapshot before the first caller commits:
+    const newerSnapshot = streamer.getSnapshot();
+    assert.equal(newerSnapshot.classifications[0], 2);
+
+    // Committing on firstSnapshot still updates root in cache and invalidates the stale cache.
+    firstSnapshot.classifications[0] = 6;
+    firstSnapshot.applyClassifications();
+
+    const after = streamer.getSnapshot();
+    const rootRange = after.nodeRanges.find((r) => r.key === "0-0-0-0");
+    assert.ok(rootRange);
+    assert.equal(after.classifications[rootRange.offset], 6);
+    streamer.destroy();
+  });
 });

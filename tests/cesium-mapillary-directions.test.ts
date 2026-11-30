@@ -15,6 +15,7 @@ import {
   subscribeDirectionsState,
 } from "../packages/plugins/src/plugins/maplibre-directions";
 import {
+  __applyCurrentImageForTests,
   lngLatToSlippyTile,
   maplibreMapillaryPlugin,
   pickMapillaryTileFeature,
@@ -582,6 +583,213 @@ describe("Cesium Mapillary & Directions plugins", () => {
       await flush(10);
       assert.equal(overlay.entities.values.length, 0);
     });
+
+    it("guards malformed feature decode, late cache writes, hidden points, camera drift, and viewer sequence changes", async () => {
+      const harness = createCesiumHarness(doc, parent, {
+        "access-token": "MLY|edge-test",
+      });
+      activeHost = harness.host;
+      activeApp = harness.app;
+
+      const facade = harness.host.getControlMap() as maplibregl.Map & {
+        project: (lngLat: maplibregl.LngLatLike) => maplibregl.Point;
+        fire: (type: string, data?: unknown) => void;
+      };
+      let panOffsetX = 0;
+      facade.project = (lngLat: maplibregl.LngLatLike) => {
+        const ll = maplibregl.LngLat.convert(lngLat);
+        return new maplibregl.Point(
+          400 + panOffsetX + (ll.lng - -74.006) * 20000,
+          300 - (ll.lat - 40.7128) * 20000
+        );
+      };
+
+      const tile = lngLatToSlippyTile(-74.006, 40.7128, 14);
+      const mvtBytes = encodeMvtTile(
+        {
+          image: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [-74.006, 40.7128] },
+                properties: { id: "img-a", sequence_id: "seq-a" },
+              },
+            ],
+          },
+          sequence: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: {
+                  type: "LineString",
+                  coordinates: [
+                    [-74.0064, 40.7126],
+                    [-74.006, 40.7128],
+                  ],
+                },
+                properties: { id: "seq-a" },
+              },
+              {
+                type: "Feature",
+                geometry: {
+                  type: "LineString",
+                  coordinates: [
+                    [-74.006, 40.7128],
+                    [-74.0052, 40.7132],
+                  ],
+                },
+                properties: { id: "seq-b" },
+              },
+            ],
+          },
+        },
+        tile
+      );
+
+      // 1. Truncated/corrupt feature bytes never throw an unhandled error.
+      const truncated = new Uint8Array(mvtBytes.slice(0, Math.max(4, mvtBytes.byteLength - 7)));
+      assert.doesNotThrow(() =>
+        pickMapillaryTileFeature(
+          truncated,
+          tile,
+          { x: 400, y: 300 },
+          (lngLat) => facade.project(lngLat)
+        )
+      );
+
+      // 2. Late tile response after deactivation must not refill the cache.
+      let resolveDeferredFetch: (res: Response) => void = () => {};
+      let fetchCalls = 0;
+      globalThis.fetch = (() => {
+        fetchCalls += 1;
+        return new Promise<Response>((resolve) => {
+          resolveDeferredFetch = resolve;
+        });
+      }) as typeof fetch;
+
+      assert.notEqual(maplibreMapillaryPlugin.activate(harness.app), false);
+      harness.openedPanels.length = 0;
+
+      facade.fire("click", {
+        lngLat: new maplibregl.LngLat(-74.006, 40.7128),
+        point: new maplibregl.Point(400, 300),
+        preventDefault: () => {},
+      });
+      await flush(5);
+      assert.equal(fetchCalls, 1);
+
+      maplibreMapillaryPlugin.deactivate(harness.app);
+      resolveDeferredFetch?.(
+        new Response(new Uint8Array(mvtBytes), { status: 200 })
+      );
+      await flush(10);
+
+      // Re-activating must fetch again because the late response was not cached.
+      assert.notEqual(maplibreMapillaryPlugin.activate(harness.app), false);
+      harness.openedPanels.length = 0;
+
+      // 3. Hiding Mapillary Images while a tile fetch is pending aborts selection.
+      useAppStore.setState({
+        layers: [
+          {
+            id: "geolibre-mapillary-points-layer",
+            name: "Mapillary Images",
+            type: "vector-tiles",
+            source: { type: "vector" },
+            visible: true,
+            opacity: 1,
+            style: {},
+            metadata: {},
+          } as never,
+        ],
+      });
+      facade.fire("click", {
+        lngLat: new maplibregl.LngLat(-74.006, 40.7128),
+        point: new maplibregl.Point(400, 300),
+        preventDefault: () => {},
+      });
+      await flush(5);
+      assert.equal(fetchCalls, 2);
+      useAppStore
+        .getState()
+        .setLayerVisibility("geolibre-mapillary-points-layer", false);
+      resolveDeferredFetch?.(
+        new Response(new Uint8Array(mvtBytes), { status: 200 })
+      );
+      await flush(10);
+      assert.deepEqual(harness.openedPanels, []);
+
+      // 4. Panning during a tile fetch invalidates the stale pick.
+      useAppStore.getState().setLayerVisibility("geolibre-mapillary-points-layer", true);
+      // Force a fresh tile coord so it is not served from cache.
+      const panTile = lngLatToSlippyTile(-74.006, 40.7128, 13);
+      assert.ok(panTile);
+      globalThis.fetch = (() => {
+        fetchCalls += 1;
+        return new Promise<Response>((resolve) => {
+          resolveDeferredFetch = resolve;
+        });
+      }) as typeof fetch;
+      // Clear cache by reactivating cleanly.
+      maplibreMapillaryPlugin.deactivate(harness.app);
+      assert.notEqual(maplibreMapillaryPlugin.activate(harness.app), false);
+      harness.openedPanels.length = 0;
+
+      facade.fire("click", {
+        lngLat: new maplibregl.LngLat(-74.006, 40.7128),
+        point: new maplibregl.Point(400, 300),
+        preventDefault: () => {},
+      });
+      await flush(5);
+      panOffsetX = 120;
+      facade.fire("move", {});
+      resolveDeferredFetch?.(
+        new Response(new Uint8Array(mvtBytes), { status: 200 })
+      );
+      await flush(10);
+      assert.deepEqual(harness.openedPanels, []);
+
+      // 5. Viewer-driven transition from seq-a to seq-b updates the globe highlight.
+      panOffsetX = 0;
+      globalThis.fetch = (async () =>
+        new Response(new Uint8Array(mvtBytes), { status: 200 })) as typeof fetch;
+      facade.fire("click", {
+        lngLat: new maplibregl.LngLat(-74.006, 40.7128),
+        point: new maplibregl.Point(400, 300),
+        preventDefault: () => {},
+      });
+      await flush(15);
+
+      const readSeqIds = () => {
+        const style = facade.getStyle();
+        const data = (
+          style.sources["geolibre-mapillary-selected-sequence"] as {
+            data?: GeoJSON.FeatureCollection;
+          }
+        )?.data;
+        return (data?.features ?? []).map((f) => String(f.properties?.id));
+      };
+      assert.deepEqual(readSeqIds(), ["seq-a"]);
+
+      // Stepping within seq-a preserves existing highlight.
+      __applyCurrentImageForTests({
+        lngLat: { lng: -74.0061, lat: 40.7128 },
+        sequenceId: "seq-a",
+      });
+      assert.deepEqual(readSeqIds(), ["seq-a"]);
+
+      // Navigating to seq-b inside the viewer resolves and highlights seq-b.
+      __applyCurrentImageForTests({
+        lngLat: { lng: -74.0056, lat: 40.713 },
+        sequenceId: "seq-b",
+      });
+      await flush(15);
+      assert.deepEqual(readSeqIds(), ["seq-b"]);
+
+      maplibreMapillaryPlugin.deactivate(harness.app);
+    });
   });
 
   describe("Directions plugin on Cesium control facade", () => {
@@ -634,14 +842,27 @@ describe("Cesium Mapillary & Directions plugins", () => {
       }) as typeof fetch;
 
       let stateNotifications = 0;
+      let resolveAttach: (() => void) | null = null;
+      const attached = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("Timed out waiting for Directions to attach")),
+          5000
+        );
+        resolveAttach = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
       const unsubscribe = subscribeDirectionsState(() => {
         stateNotifications += 1;
+        resolveAttach?.();
+        resolveAttach = null;
       });
 
       try {
         maplibreDirectionsPlugin.activate(harness.app);
-        // Wait for the lazy dynamic import of @maplibre/maplibre-gl-directions.
-        await flush(60);
+        // Wait for the state notification emitted once lazy-imported Directions attaches.
+        await attached;
 
         const facade = harness.host.getControlMap() as maplibregl.Map & {
           fire: (type: string, data?: unknown) => void;

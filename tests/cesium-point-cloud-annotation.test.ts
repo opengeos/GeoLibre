@@ -25,7 +25,15 @@ import {
   createCesiumOffsetProjector,
   hasCesiumTilesetPointCloud,
 } from "../packages/plugins/src/plugins/point-cloud-annotation/cesium-backend";
-import { pointCloudAnnotationPlugin } from "../packages/plugins/src/plugins/point-cloud-annotation/index";
+import {
+  pointCloudAnnotationPlugin,
+  setPointCloudPrelabelRunner,
+} from "../packages/plugins/src/plugins/point-cloud-annotation/index";
+import { PointLabelStore } from "../packages/plugins/src/plugins/point-cloud-annotation/label-store";
+import {
+  resolveExportCrs,
+  writeLas,
+} from "../packages/plugins/src/plugins/point-cloud-annotation/las-writer";
 import { selectPointsInShape } from "../packages/plugins/src/plugins/point-cloud-annotation/selection";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
@@ -551,11 +559,18 @@ describe("CesiumPointCloudBridge", () => {
     assert.equal(copcSnap.ecefPositions.length, 9);
     assert.equal(copcSnap.coordinateOrigin[2], 0);
 
+    // Identify each collection by its known point count rather than primitives
+    // insertion order, which depends on async load completion order.
+    const collections = primitives as Array<
+      InstanceType<typeof Cesium.PointPrimitiveCollection>
+    >;
+    const copcCollection = collections.find((c) => c.length === 3);
+    const lasCollection = collections.find((c) => c.length === 2);
+    assert.ok(copcCollection, "COPC collection with 3 points is mounted");
+    assert.ok(lasCollection, "LAS collection with 2 points is mounted");
+
     // Switch to classification scheme, edit point 0 to Building (6), apply.
     sync.pointClouds.setColorScheme("copc-1", "classification");
-    const copcCollection = primitives[0] as InstanceType<
-      typeof Cesium.PointPrimitiveCollection
-    >;
     const building = classificationColor(6);
     copcSnap.classifications[0] = 6;
     copcSnap.applyClassifications();
@@ -576,9 +591,6 @@ describe("CesiumPointCloudBridge", () => {
     sync.pointClouds.refreshPointColors("las-1", {
       64: { color: [12, 34, 56] },
     });
-    const lasCollection = primitives[1] as InstanceType<
-      typeof Cesium.PointPrimitiveCollection
-    >;
     assert.ok(Math.abs(lasCollection.get(1).color.red - 12 / 255) < 1e-6);
     assert.ok(Math.abs(lasCollection.get(1).color.green - 34 / 255) < 1e-6);
     assert.ok(Math.abs(lasCollection.get(1).color.blue - 56 / 255) < 1e-6);
@@ -671,6 +683,45 @@ describe("createCesiumOffsetProjector and selectPointsInShape", () => {
       y1: out[1] + 20,
     });
     assert.deepEqual([...picked], [0]);
+  });
+
+  it("keeps a visible elevated point offset from the camera while rejecting globe-occluded points", () => {
+    const Cesium = makeFakeCesium();
+    const origin: [number, number, number] = [0, 0, 0];
+    const { viewer } = makeFakeViewer(Cesium, {
+      cameraLngLatHeight: [0, 0, 1000],
+      project: (world) => ({ x: world.x * 1e-4, y: world.y * 1e-4 }),
+    });
+    const globe = {
+      Cesium,
+      viewer,
+      scene: viewer.scene,
+      camera: viewer.camera,
+      clock: viewer.clock,
+      canvas: viewer.scene.canvas,
+      primary: true,
+      requestRender: () => viewer.scene.requestRender(),
+      registerMovingPointLayer: () => () => {},
+      readView: () => ({ center: [0, 0], zoom: 10, bearing: 0, pitch: 0 }),
+    } as unknown as CesiumSceneHandle;
+
+    const project = createCesiumOffsetProjector(globe, origin, 0);
+    const out = new Float64Array(2);
+
+    // 1 deg along the equator at 1,000 m has >750 m line-of-sight clearance above the ellipsoid.
+    assert.equal(
+      project(1, 0, 1000, out),
+      true,
+      "visible elevated offset point is not rejected by tangent-plane test"
+    );
+    // 3 deg along the equator at 1,000 m dips beneath the ellipsoid surface.
+    assert.equal(
+      project(3, 0, 1000, out),
+      false,
+      "point occluded by the ellipsoid curvature is rejected"
+    );
+    // Antipodal point stays rejected.
+    assert.equal(project(180, 0, 1000, out), false);
   });
 });
 
@@ -1034,5 +1085,357 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
     );
     // Keep store clean for other tests.
     useAppStore.setState({ layers: [] });
+  });
+
+  it("exports COPC heights using the decoder vertical unit for mixed feet/metre compound WKT", async () => {
+    const compoundWkt =
+      'COMPD_CS["Oregon Lambert ft + NAVD88 m",' +
+      'PROJCS["NAD83 / Oregon Lambert (ft)",GEOGCS["NAD83",DATUM["North_American_Datum_1983",' +
+      'SPHEROID["GRS 1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],' +
+      'PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",43],' +
+      'PARAMETER["standard_parallel_2",45.5],PARAMETER["latitude_of_origin",41.75],' +
+      'PARAMETER["central_meridian",-120.5],PARAMETER["false_easting",1312335.958],' +
+      'PARAMETER["false_northing",0],UNIT["foot",0.3048]],' +
+      'VERT_CS["NAVD88 height",VERT_DATUM["North American Vertical Datum 1988",2005],UNIT["metre",1]]]';
+
+    const Cesium = makeFakeCesium();
+    const fake = makeFakeViewer(Cesium);
+    const copc = fakeClassifiedCopc(compoundWkt);
+    const baseLoad = copc.Copc.loadPointDataView;
+    copc.Copc.loadPointDataView = async (...args) => {
+      const view = await baseLoad(...args);
+      return {
+        ...view,
+        getter: (name: string) =>
+          name === "Z" ? () => 30 : view.getter(name),
+      };
+    };
+    const sync = new CesiumLayerSync(
+      Cesium as never,
+      fake.viewer as never,
+      () => 15,
+      {
+        copcOptions: {
+          copc,
+          projector: async () => (x, y) => [x, y],
+          lazPerf: async () => ({}),
+        },
+      }
+    );
+    sync.sync([
+      makeLayer({
+        id: "mixed-copc",
+        name: "Mixed Units COPC",
+        source: { url: "https://example.com/mixed.copc.laz" },
+      }),
+    ]);
+    for (let i = 0; i < 8; i++) await flush();
+
+    const snap = sync.pointClouds.getCloudData("mixed-copc");
+    assert.ok(snap);
+    assert.equal(snap.verticalScale, 1);
+    assert.equal(snap.positions[2], 30);
+
+    // Without verticalScale, resolveExportCrs would scan the full WKT and see foot (0.3048).
+    assert.equal(resolveExportCrs(compoundWkt).zFactor, 0.3048);
+    assert.equal(resolveExportCrs(compoundWkt, snap.verticalScale).zFactor, 1);
+
+    const bytes = new Uint8Array(writeLas(snap));
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const zMin = view.getFloat64(219, true);
+    const zMax = view.getFloat64(211, true);
+    assert.ok(
+      Math.abs(zMin - 30) < 1e-3 && Math.abs(zMax - 30) < 1e-3,
+      `exported Z stays 30 m (got ${zMin}..${zMax}), not ~98.4 ft`
+    );
+    sync.destroy();
+  });
+
+  it("ignores a finished session pre-label result after a new session starts on the same cloud", async () => {
+    const { document, window } = parseHTML(
+      "<html><body><div id='map'></div><div id='panel'></div></body></html>"
+    );
+    const selectProto = (
+      window as unknown as { HTMLSelectElement: { prototype: object } }
+    ).HTMLSelectElement.prototype;
+    Object.defineProperty(selectProto, "value", {
+      configurable: true,
+      get(this: HTMLSelectElement) {
+        const stored = this.getAttribute("data-test-value");
+        if (stored !== null) return stored;
+        const first = this.querySelector("option");
+        return first
+          ? first.getAttribute("value") ?? first.textContent ?? ""
+          : "";
+      },
+      set(this: HTMLSelectElement, value: unknown) {
+        this.setAttribute("data-test-value", String(value));
+      },
+    });
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const prevHTMLElement = globalThis.HTMLElement;
+    const prevOption = globalThis.Option;
+    Object.assign(globalThis, {
+      document,
+      window,
+      HTMLElement: window.HTMLElement,
+      Option: class {
+        constructor(text?: string, value?: string) {
+          const opt = document.createElement("option");
+          opt.textContent = text ?? "";
+          if (value !== undefined) opt.setAttribute("value", value);
+          return opt;
+        }
+      },
+    });
+
+    try {
+      const Cesium = makeFakeCesium();
+      const fake = makeFakeViewer(Cesium);
+      const lasBytes = makeClassifiedLas([
+        { x: -123.07, y: 44.05, z: 50, cls: 1 },
+        { x: -123.071, y: 44.051, z: 60, cls: 1 },
+      ]);
+      const sync = new CesiumLayerSync(
+        Cesium as never,
+        fake.viewer as never,
+        () => 15,
+        {
+          lasOptions: {
+            fetchBytes: async () => lasBytes,
+            projector: async () => (x, y, z) => [x, y, z],
+          },
+        }
+      );
+      sync.sync([
+        makeLayer({
+          id: "las-prelabel",
+          name: "Prelabel LAS",
+          source: { url: "https://example.com/prelabel.las" },
+        }),
+      ]);
+      for (let i = 0; i < 8; i++) await flush();
+
+      const globe = {
+        Cesium,
+        viewer: fake.viewer,
+        scene: fake.viewer.scene,
+        camera: fake.viewer.camera,
+        clock: fake.viewer.clock,
+        canvas: fake.viewer.scene.canvas,
+        primary: true,
+        requestRender: () => fake.viewer.scene.requestRender(),
+        registerMovingPointLayer: () => () => {},
+        readView: () => ({
+          center: [-123.07, 44.05],
+          zoom: 15,
+          bearing: 0,
+          pitch: 0,
+        }),
+        pointClouds: sync.pointClouds,
+      } as unknown as CesiumSceneHandle;
+
+      const mapContainer = document.getElementById("map")!;
+      const canvas = document.createElement("canvas");
+      mapContainer.append(canvas);
+      const inert = () => ({
+        isEnabled: () => true,
+        disable: () => {},
+        enable: () => {},
+      });
+      const controlMapFacade = {
+        getContainer: () => mapContainer,
+        getCanvasContainer: () => mapContainer,
+        getCanvas: () => canvas,
+        dragPan: inert(),
+        boxZoom: inert(),
+        doubleClickZoom: inert(),
+        scrollZoom: inert(),
+        dragRotate: inert(),
+        touchZoomRotate: inert(),
+        keyboard: inert(),
+      };
+      const panelHost = document.getElementById("panel")!;
+      let panelCleanup: (() => void) | void;
+      const app = {
+        getMap: () => null,
+        getMapboxMap: () => null,
+        getCesiumControlMap: () => controlMapFacade as never,
+        getCesiumScene: () => globe,
+        registerRightPanel: (spec: {
+          render: (el: HTMLElement) => (() => void) | void;
+        }) => {
+          panelCleanup = spec.render(panelHost);
+          return () => {
+            panelCleanup?.();
+          };
+        },
+        openRightPanel: () => {},
+        closeRightPanel: () => {},
+      } as unknown as GeoLibreAppAPI;
+
+      let resolveRunner: ((bytes: Uint8Array) => void) | null = null;
+      let capturedInput: Uint8Array | null = null;
+      setPointCloudPrelabelRunner(async (_toolId, _params, input) => {
+        capturedInput = input;
+        return new Promise<Uint8Array>((resolve) => {
+          resolveRunner = resolve;
+        });
+      });
+
+      try {
+        pointCloudAnnotationPlugin.activate(app);
+        const startBtn = panelHost.querySelector(
+          '[data-testid="pc-annotation-start"]'
+        ) as HTMLButtonElement;
+        const prelabelBtn = panelHost.querySelector(
+          '[data-testid="pc-annotation-prelabel-run"]'
+        ) as HTMLButtonElement;
+
+        // Start session 1 and launch pre-labeling.
+        startBtn.click();
+        prelabelBtn.click();
+        for (let i = 0; i < 4; i++) await flush();
+        assert.ok(resolveRunner && capturedInput, "prelabel runner is pending");
+
+        // Finish session 1 and start session 2 on the same cloud before runner finishes.
+        startBtn.click();
+        startBtn.click();
+
+        // Rewrite all points to Building (6) in the returned LAS output.
+        const outBytes = new Uint8Array(capturedInput);
+        const view = new DataView(outBytes.buffer);
+        const pointOffset = view.getUint32(96, true);
+        const recordLength = view.getUint16(105, true);
+        const pointCount = Number(view.getBigUint64(247, true));
+        for (let i = 0; i < pointCount; i++) {
+          view.setUint8(pointOffset + i * recordLength + 16, 6);
+        }
+        (resolveRunner as unknown as (bytes: Uint8Array) => void)(outBytes);
+        for (let i = 0; i < 6; i++) await flush();
+
+        const snap = sync.pointClouds.getCloudData("las-prelabel");
+        assert.ok(snap);
+        assert.deepEqual(
+          [...snap.classifications],
+          [1, 1],
+          "stale pre-label result did not overwrite the new session"
+        );
+      } finally {
+        setPointCloudPrelabelRunner(null);
+        pointCloudAnnotationPlugin.deactivate(app);
+        pointCloudAnnotationPlugin.applyProjectState?.(app, undefined);
+        sync.destroy();
+      }
+    } finally {
+      Object.assign(globalThis, {
+        document: prevDoc,
+        window: prevWin,
+        HTMLElement: prevHTMLElement,
+        Option: prevOption,
+      });
+    }
+  });
+
+  it("replays saved Cesium labels when a cloud loads later with the panel closed", async () => {
+    const Cesium = makeFakeCesium();
+    const fake = makeFakeViewer(Cesium);
+    const sourceUrl = "https://example.com/restored.copc.laz";
+    const sync = new CesiumLayerSync(
+      Cesium as never,
+      fake.viewer as never,
+      () => 15,
+      {
+        copcOptions: {
+          copc: fakeClassifiedCopc(),
+          projector: async () => (x, y) => [x, y],
+          lazPerf: async () => ({}),
+        },
+      }
+    );
+    const globe = {
+      Cesium,
+      viewer: fake.viewer,
+      scene: fake.viewer.scene,
+      camera: fake.viewer.camera,
+      clock: fake.viewer.clock,
+      canvas: fake.viewer.scene.canvas,
+      primary: true,
+      requestRender: () => fake.viewer.scene.requestRender(),
+      registerMovingPointLayer: () => () => {},
+      readView: () => ({
+        center: [-123.07, 44.05],
+        zoom: 15,
+        bearing: 0,
+        pitch: 0,
+      }),
+      pointClouds: sync.pointClouds,
+    } as unknown as CesiumSceneHandle;
+    const app = {
+      getMap: () => null,
+      getMapboxMap: () => null,
+      getCesiumScene: () => globe,
+    } as unknown as GeoLibreAppAPI;
+
+    // Encode saved labels for point 0 of root node "0-0-0-0" -> class 6.
+    const store = new PointLabelStore();
+    store.record(
+      sourceUrl,
+      {
+        classifications: new Uint8Array([6, 6, 5]),
+        nodeRanges: [{ key: "0-0-0-0", start: 0, count: 3 }],
+      },
+      [0]
+    );
+    const savedState = {
+      version: 1,
+      sources: store.encode()?.sources ?? [],
+    };
+
+    try {
+      // Restore project state BEFORE the cloud loads, with the panel closed.
+      pointCloudAnnotationPlugin.applyProjectState?.(app, savedState);
+
+      // Now load the cloud asynchronously.
+      sync.sync([
+        makeLayer({
+          id: "restored-copc",
+          name: "Restored COPC",
+          source: { url: sourceUrl },
+        }),
+      ]);
+      for (let i = 0; i < 8; i++) await flush();
+
+      const snap = sync.pointClouds.getCloudData("restored-copc");
+      assert.ok(snap);
+      assert.deepEqual(
+        [...snap.classifications],
+        [6, 6, 5],
+        "saved label was replayed onto the late-loading cloud while panel was closed"
+      );
+
+      // Clearing project state releases the Cesium subscription so a reloaded cloud keeps its raw classes.
+      pointCloudAnnotationPlugin.applyProjectState?.(app, undefined);
+      sync.sync([]);
+      sync.sync([
+        makeLayer({
+          id: "restored-copc",
+          name: "Restored COPC",
+          source: { url: sourceUrl },
+        }),
+      ]);
+      for (let i = 0; i < 8; i++) await flush();
+      const reloaded = sync.pointClouds.getCloudData("restored-copc");
+      assert.ok(reloaded);
+      assert.deepEqual(
+        [...reloaded.classifications],
+        [2, 6, 5],
+        "reloaded cloud keeps original classifications after project state cleared"
+      );
+    } finally {
+      pointCloudAnnotationPlugin.applyProjectState?.(app, undefined);
+      sync.destroy();
+    }
   });
 });

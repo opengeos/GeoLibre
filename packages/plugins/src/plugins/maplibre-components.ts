@@ -26,7 +26,7 @@ import type {
   GeoLibrePlugin,
 } from "../types";
 import { INTERNAL_HELPER_LAYER_PATTERNS } from "./internal-layers";
-import { getStyleMap } from "./style-map";
+import { isCesiumHost } from "./style-map";
 import {
   colorbarControl,
   colorbarPanelVisible,
@@ -292,7 +292,7 @@ function applyComponentsProjectState(
 }
 
 function getComponentsOptions(app: GeoLibreAppAPI): ControlGridOptions {
-  const isCesium = !getStyleMap(app) && Boolean(app.getCesiumScene?.());
+  const isCesium = isCesiumHost(app);
   return {
     ...COMPONENTS_OPTIONS,
     ...(isCesium

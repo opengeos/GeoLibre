@@ -328,6 +328,45 @@ describe("CesiumGeomanDomMarker", () => {
     }
   });
 
+  it("restores display before reading offset dimensions when returning into view", () => {
+    const mock = makeCesiumScene();
+    try {
+      const el = document.createElement("div");
+      Object.defineProperty(el, "offsetWidth", {
+        get: () => (el.style.display === "none" ? 0 : 20),
+        configurable: true,
+      });
+      Object.defineProperty(el, "offsetHeight", {
+        get: () => (el.style.display === "none" ? 0 : 30),
+        configurable: true,
+      });
+
+      const marker = new CesiumGeomanDomMarker(
+        () => mock.handle,
+        { element: el, anchor: "bottom" },
+        [0, 0]
+      );
+      marker.addTo();
+
+      // Hide off-canvas so display becomes "none" (dimensions read as 0 while hidden).
+      mock.projected.x = 900;
+      mock.postRender.raiseEvent();
+      assert.equal(el.style.display, "none");
+
+      // Return into view: display must be restored before reading offsetWidth/offsetHeight.
+      mock.projected.x = 400;
+      mock.projected.y = 300;
+      mock.postRender.raiseEvent();
+      assert.equal(el.style.display, "");
+      assert.equal(el.style.left, "390px");
+      assert.equal(el.style.top, "270px");
+
+      marker.remove();
+    } finally {
+      mock.restore();
+    }
+  });
+
   it("keeps explicit pointer-events: none for passive cursor followers and forwards clicks on interactive handles", () => {
     const mock = makeCesiumScene();
     try {

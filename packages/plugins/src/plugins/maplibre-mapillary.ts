@@ -52,8 +52,10 @@ const CLICKABLE_LAYER_IDS = [IMAGE_LAYER_ID, OVERVIEW_LAYER_ID];
 // full-resolution `image` at and above it.
 const POINT_MIN_ZOOM = 14;
 const COVERAGE_MAX_ZOOM = 14;
+const SEQUENCE_MIN_ZOOM = 6;
 const WEB_MERCATOR_MAX_LAT = 85.05112878;
 const GLOBE_PICK_TOLERANCE_PX = 14;
+const GLOBE_CAMERA_DRIFT_TOLERANCE_PX = 0.5;
 const TILE_CACHE_MAX_ENTRIES = 64;
 
 // Mapillary green for coverage, orange for the currently viewed image, and a
@@ -178,6 +180,8 @@ let settingsButtonEl: HTMLButtonElement | null = null;
 // An image the user clicked before the viewer finished mounting.
 let pendingImageId: string | null = null;
 let highlightedSequenceId: string | null = null;
+let pendingGlobeSequenceId: string | null = null;
+let globeSequenceToken = 0;
 
 let clickHandler: ((event: MapLayerMouseEvent) => void) | null = null;
 let dblclickHandler: ((event: MapLayerMouseEvent) => void) | null = null;
@@ -185,7 +189,10 @@ let enterHandler: (() => void) | null = null;
 let leaveHandler: (() => void) | null = null;
 let globeClickHandler: ((event: MapMouseEvent) => void) | null = null;
 let globeDblclickHandler: ((event: MapMouseEvent) => void) | null = null;
+let globeMoveHandler: (() => void) | null = null;
 let globePickToken = 0;
+let globeTileSession = 0;
+let globeTileAbortController: AbortController | null = null;
 // Bounded in-memory MVT cache for globe-mode click picking, keyed by
 // `${token}:${z}/${x}/${y}`.
 const globeTileCache = new Map<string, Uint8Array | null>();
@@ -237,6 +244,52 @@ export function lngLatToSlippyTile(
   return { z, x, y };
 }
 
+function extractSequenceFeaturesFromVectorTile(
+  vectorTile: VectorTile,
+  tile: SlippyTileCoord,
+  sequenceId: string
+): GeoJSON.Feature[] {
+  const sequenceFeatures: GeoJSON.Feature[] = [];
+  let sequenceLayer: VectorTile["layers"][string] | undefined;
+  try {
+    sequenceLayer = vectorTile.layers.sequence;
+  } catch {
+    return sequenceFeatures;
+  }
+  if (!sequenceLayer) return sequenceFeatures;
+  for (let i = 0; i < sequenceLayer.length; i += 1) {
+    try {
+      const vectorFeature = sequenceLayer.feature(i);
+      const rawId = vectorFeature.properties?.id ?? vectorFeature.id;
+      if (rawId != null && String(rawId) === sequenceId) {
+        sequenceFeatures.push(
+          vectorFeature.toGeoJSON(tile.x, tile.y, tile.z) as GeoJSON.Feature
+        );
+      }
+    } catch {
+      // Skip malformed sequence features instead of failing the whole tile.
+    }
+  }
+  return sequenceFeatures;
+}
+
+function extractMapillarySequenceFeatures(
+  tileData: ArrayBuffer | Uint8Array,
+  tile: SlippyTileCoord,
+  sequenceId: string
+): GeoJSON.Feature[] {
+  const bytes =
+    tileData instanceof Uint8Array ? tileData : new Uint8Array(tileData);
+  if (bytes.byteLength === 0) return [];
+  let vectorTile: VectorTile;
+  try {
+    vectorTile = new VectorTile(new PbfReader(bytes));
+  } catch {
+    return [];
+  }
+  return extractSequenceFeaturesFromVectorTile(vectorTile, tile, sequenceId);
+}
+
 /**
  * Decode a Mapillary MVT coverage tile and find the closest image/overview
  * point to `clickPoint` within `maxDistancePx`, along with any matching
@@ -264,11 +317,22 @@ export function pickMapillaryTileFeature(
   let bestDist = Infinity;
 
   for (const layerName of ["image", "overview"] as const) {
-    const layer = vectorTile.layers[layerName];
+    let layer: VectorTile["layers"][string] | undefined;
+    try {
+      layer = vectorTile.layers[layerName];
+    } catch {
+      continue;
+    }
     if (!layer) continue;
     for (let i = 0; i < layer.length; i += 1) {
-      const vectorFeature = layer.feature(i);
-      const geojson = vectorFeature.toGeoJSON(tile.x, tile.y, tile.z);
+      let vectorFeature: ReturnType<typeof layer.feature>;
+      let geojson: ReturnType<typeof vectorFeature.toGeoJSON>;
+      try {
+        vectorFeature = layer.feature(i);
+        geojson = vectorFeature.toGeoJSON(tile.x, tile.y, tile.z);
+      } catch {
+        continue;
+      }
       if (geojson.geometry?.type !== "Point") continue;
       const [lng, lat] = geojson.geometry.coordinates;
       if (typeof lng !== "number" || typeof lat !== "number") continue;
@@ -302,20 +366,10 @@ export function pickMapillaryTileFeature(
 
   if (!bestFeature) return null;
 
-  const sequenceFeatures: GeoJSON.Feature[] = [];
   const sequenceId = sequenceIdFromFeature(bestFeature);
-  const sequenceLayer = sequenceId ? vectorTile.layers.sequence : undefined;
-  if (sequenceId && sequenceLayer) {
-    for (let i = 0; i < sequenceLayer.length; i += 1) {
-      const vectorFeature = sequenceLayer.feature(i);
-      const rawId = vectorFeature.properties?.id ?? vectorFeature.id;
-      if (rawId != null && String(rawId) === sequenceId) {
-        sequenceFeatures.push(
-          vectorFeature.toGeoJSON(tile.x, tile.y, tile.z) as GeoJSON.Feature
-        );
-      }
-    }
-  }
+  const sequenceFeatures = sequenceId
+    ? extractSequenceFeaturesFromVectorTile(vectorTile, tile, sequenceId)
+    : [];
 
   return { feature: bestFeature, sequenceFeatures, distancePx: bestDist };
 }
@@ -327,6 +381,21 @@ function coverageTileUrl(token: string, tile?: SlippyTileCoord): string {
         .replace("{y}", String(tile.y))
     : COVERAGE_TILE_BASE;
   return `${base}?access_token=${encodeURIComponent(token)}`;
+}
+
+function beginGlobeTileSession(): void {
+  globeTileSession += 1;
+  globeTileAbortController?.abort();
+  globeTileAbortController =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  globeTileCache.clear();
+}
+
+function resetGlobeTileSession(): void {
+  globeTileSession += 1;
+  globeTileAbortController?.abort();
+  globeTileAbortController = null;
+  globeTileCache.clear();
 }
 
 function setCachedGlobeTile(key: string, value: Uint8Array | null): void {
@@ -342,6 +411,7 @@ async function fetchGlobeCoverageTile(
   token: string,
   tile: SlippyTileCoord
 ): Promise<Uint8Array | null> {
+  const session = globeTileSession;
   const key = `${token}:${tile.z}/${tile.x}/${tile.y}`;
   if (globeTileCache.has(key)) {
     const cached = globeTileCache.get(key) ?? null;
@@ -350,14 +420,20 @@ async function fetchGlobeCoverageTile(
     globeTileCache.set(key, cached);
     return cached;
   }
+  const signal = globeTileAbortController?.signal;
   try {
-    const response = await fetch(coverageTileUrl(token, tile));
+    const response = await fetch(
+      coverageTileUrl(token, tile),
+      signal ? { signal } : undefined
+    );
+    if (session !== globeTileSession || !map) return null;
     if (response.status === 204 || response.status === 404) {
       setCachedGlobeTile(key, null);
       return null;
     }
     if (!response.ok) return null;
     const bytes = new Uint8Array(await response.arrayBuffer());
+    if (session !== globeTileSession || !map) return null;
     setCachedGlobeTile(key, bytes);
     return bytes;
   } catch {
@@ -554,7 +630,10 @@ function addCoverage(activeMap: MapLibreMap): void {
 
 function removeCoverage(activeMap: MapLibreMap): void {
   globePickToken += 1;
+  globeSequenceToken += 1;
   highlightedSequenceId = null;
+  pendingGlobeSequenceId = null;
+  resetGlobeTileSession();
   appRef?.unregisterExternalNativeLayer?.(LINES_STORE_LAYER_ID);
   appRef?.unregisterExternalNativeLayer?.(POINTS_STORE_LAYER_ID);
   for (const id of [
@@ -580,6 +659,7 @@ function removeCoverage(activeMap: MapLibreMap): void {
 function refreshCoverage(): void {
   if (!map) return;
   removeCoverage(map);
+  if (isGlobeMode) beginGlobeTileSession();
   addCoverage(map);
 }
 
@@ -623,22 +703,70 @@ function setSelectedSequenceOverlay(features: GeoJSON.Feature[]): void {
   raiseSelectionLayers();
 }
 
+/** Fetch the tile around `lngLat` on the globe and highlight `sequenceId` if still current. */
+function resolveGlobeSequenceHighlight(
+  activeMap: MapLibreMap,
+  sequenceId: string,
+  lngLat: { lng: number; lat: number }
+): void {
+  const token = activeToken();
+  if (!token) return;
+  const zoom = Math.min(
+    COVERAGE_MAX_ZOOM,
+    Math.max(SEQUENCE_MIN_ZOOM, Math.floor(activeMap.getZoom()))
+  );
+  const tile = lngLatToSlippyTile(lngLat.lng, lngLat.lat, zoom);
+  const seqToken = ++globeSequenceToken;
+  pendingGlobeSequenceId = sequenceId;
+  void fetchGlobeCoverageTile(token, tile).then((tileData) => {
+    if (
+      seqToken !== globeSequenceToken ||
+      map !== activeMap ||
+      !isGlobeMode
+    ) {
+      return;
+    }
+    pendingGlobeSequenceId = null;
+    if (!tileData) return;
+    const features = extractMapillarySequenceFeatures(
+      tileData,
+      tile,
+      sequenceId
+    );
+    if (features.length > 0) {
+      highlightedSequenceId = sequenceId;
+      setSelectedSequenceOverlay(features);
+    }
+  });
+}
+
 /** Light up the selected image's whole sequence (or clear it with null). */
 function highlightSequence(
   sequenceId: string | null,
-  sequenceFeatures?: GeoJSON.Feature[]
+  sequenceFeatures?: GeoJSON.Feature[],
+  lngLat?: { lng: number; lat: number }
 ): void {
   if (!map) return;
   if (isGlobeMode) {
     if (sequenceFeatures !== undefined) {
+      globeSequenceToken += 1;
+      pendingGlobeSequenceId = null;
       highlightedSequenceId = sequenceFeatures.length > 0 ? sequenceId : null;
       setSelectedSequenceOverlay(sequenceFeatures);
     } else if (!sequenceId) {
+      globeSequenceToken += 1;
+      pendingGlobeSequenceId = null;
       highlightedSequenceId = null;
       setSelectedSequenceOverlay([]);
-    } else if (sequenceId !== highlightedSequenceId) {
+    } else if (
+      sequenceId !== highlightedSequenceId &&
+      sequenceId !== pendingGlobeSequenceId
+    ) {
+      globeSequenceToken += 1;
+      pendingGlobeSequenceId = null;
       highlightedSequenceId = null;
       setSelectedSequenceOverlay([]);
+      if (lngLat) resolveGlobeSequenceHighlight(map, sequenceId, lngLat);
     }
     return;
   }
@@ -715,25 +843,46 @@ function selectFeature(
   showImage(id);
 }
 
+function isPointsLayerVisible(): boolean {
+  const pointsLayer = useAppStore
+    .getState()
+    .layers.find((layer) => layer.id === POINTS_STORE_LAYER_ID);
+  return !pointsLayer || pointsLayer.visible;
+}
+
 async function handleGlobeClick(
   activeMap: MapLibreMap,
   event: MapMouseEvent
 ): Promise<void> {
   const token = activeToken();
   if (!token || !event.lngLat || !event.point) return;
-  const pointsLayer = useAppStore
-    .getState()
-    .layers.find((layer) => layer.id === POINTS_STORE_LAYER_ID);
-  if (pointsLayer && !pointsLayer.visible) return;
+  if (!isPointsLayerVisible()) return;
 
   const zoom = Math.min(
     COVERAGE_MAX_ZOOM,
     Math.max(0, Math.floor(activeMap.getZoom()))
   );
+  const clickLngLat: [number, number] = [event.lngLat.lng, event.lngLat.lat];
+  const clickProjected = activeMap.project(clickLngLat);
   const tile = lngLatToSlippyTile(event.lngLat.lng, event.lngLat.lat, zoom);
   const pickToken = ++globePickToken;
   const tileData = await fetchGlobeCoverageTile(token, tile);
   if (!tileData || pickToken !== globePickToken || map !== activeMap) return;
+  if (!isPointsLayerVisible()) return;
+
+  const afterProjected = activeMap.project(clickLngLat);
+  if (
+    !Number.isFinite(clickProjected.x) ||
+    !Number.isFinite(clickProjected.y) ||
+    !Number.isFinite(afterProjected.x) ||
+    !Number.isFinite(afterProjected.y) ||
+    Math.hypot(
+      afterProjected.x - clickProjected.x,
+      afterProjected.y - clickProjected.y
+    ) > GLOBE_CAMERA_DRIFT_TOLERANCE_PX
+  ) {
+    return;
+  }
 
   const picked = pickMapillaryTileFeature(
     tileData,
@@ -754,8 +903,13 @@ function attachInteractions(activeMap: MapLibreMap): void {
       event.preventDefault();
       void handleGlobeClick(activeMap, event);
     };
+    globeMoveHandler = () => {
+      globePickToken += 1;
+    };
     activeMap.on("click", globeClickHandler);
     activeMap.on("dblclick", globeDblclickHandler);
+    activeMap.on("movestart", globeMoveHandler);
+    activeMap.on("move", globeMoveHandler);
     return;
   }
 
@@ -787,8 +941,13 @@ function attachInteractions(activeMap: MapLibreMap): void {
 function detachInteractions(activeMap: MapLibreMap): void {
   if (globeClickHandler) activeMap.off("click", globeClickHandler);
   if (globeDblclickHandler) activeMap.off("dblclick", globeDblclickHandler);
+  if (globeMoveHandler) {
+    activeMap.off("movestart", globeMoveHandler);
+    activeMap.off("move", globeMoveHandler);
+  }
   globeClickHandler = null;
   globeDblclickHandler = null;
+  globeMoveHandler = null;
   globePickToken += 1;
 
   for (const layerId of CLICKABLE_LAYER_IDS) {
@@ -1025,7 +1184,7 @@ async function doMountViewer(): Promise<void> {
 function applyCurrentImage(image: MapillaryImage): void {
   setSelectedMarker(image.lngLat);
   // Highlight the whole sequence the current image belongs to (#9).
-  highlightSequence(image.sequenceId ?? null);
+  highlightSequence(image.sequenceId ?? null, undefined, image.lngLat);
   // Keep the map centred on the image as the user plays/steps through the
   // sequence, so the orange marker does not walk off-screen (#7).
   if (map && image.lngLat) {
@@ -1034,6 +1193,14 @@ function applyCurrentImage(image: MapillaryImage): void {
       duration: 500,
     });
   }
+}
+
+/** Test seam for viewer-driven image transitions on the globe. */
+export function __applyCurrentImageForTests(image: {
+  lngLat: { lng: number; lat: number };
+  sequenceId?: string | null;
+}): void {
+  applyCurrentImage(image as MapillaryImage);
 }
 
 function destroyViewer(): void {
@@ -1126,6 +1293,7 @@ export const maplibreMapillaryPlugin: GeoLibrePlugin = {
     isGlobeMode = !getStyleMap(app);
     map = activeMap;
     appRef = app;
+    if (isGlobeMode) beginGlobeTileSession();
 
     ensureCoverageWhenReady(activeMap);
     attachInteractions(activeMap);
@@ -1172,7 +1340,9 @@ export const maplibreMapillaryPlugin: GeoLibrePlugin = {
     settingsButtonEl = null;
     pendingImageId = null;
     highlightedSequenceId = null;
-    globeTileCache.clear();
+    pendingGlobeSequenceId = null;
+    globeSequenceToken += 1;
+    resetGlobeTileSession();
     const activeMap = map ?? getControlMap(app);
     if (activeMap) {
       detachInteractions(activeMap);

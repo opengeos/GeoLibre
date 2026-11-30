@@ -324,9 +324,21 @@ function resolveSnap(
 // Geometry construction
 // ---------------------------------------------------------------------------
 
-function toLngLat(map: maplibregl.Map, x: number, y: number): Position {
+type GlobePickableMap = maplibregl.Map & {
+  pickLngLat?: (point: { x: number; y: number }) => [number, number] | null;
+};
+
+function toLngLat(map: maplibregl.Map, x: number, y: number): Position | null {
+  const pickLngLat = (map as GlobePickableMap).pickLngLat;
+  if (typeof pickLngLat === "function") {
+    const picked = pickLngLat.call(map, { x, y });
+    return picked && Number.isFinite(picked[0]) && Number.isFinite(picked[1])
+      ? picked
+      : null;
+  }
   const lngLat = map.unproject([x, y]);
-  return [lngLat.lng, lngLat.lat];
+  const pos: Position = [lngLat.lng, lngLat.lat];
+  return isValidPosition(pos) ? pos : null;
 }
 
 /**
@@ -378,12 +390,7 @@ function arrowheadFeature(
     baseX - perpX * ARROW_HALF_WIDTH_PX,
     baseY - perpY * ARROW_HALF_WIDTH_PX
   );
-  if (
-    !isValidPosition(tip) ||
-    !isValidPosition(left) ||
-    !isValidPosition(right)
-  )
-    return null;
+  if (!isValidPosition(tip) || !left || !right) return null;
   return {
     type: "Feature",
     geometry: {
@@ -456,12 +463,7 @@ export function buildLinearDimensionFeatures(
     (p1px.x + p2px.x) / 2 + perpX * offsetPx,
     (p1px.y + p2px.y) / 2 + perpY * offsetPx
   );
-  if (
-    !isValidPosition(o1) ||
-    !isValidPosition(o2) ||
-    !isValidPosition(labelPos)
-  )
-    return [];
+  if (!o1 || !o2 || !labelPos) return [];
 
   const lineProps = {
     stroke: color,
@@ -569,7 +571,7 @@ export function buildAngularDimensionFeatures(
       vpx.x + Math.cos(t) * arcRadiusPx,
       vpx.y + Math.sin(t) * arcRadiusPx
     );
-    if (!isValidPosition(pt)) return [];
+    if (!pt) return [];
     arcCoords.push(pt);
   }
 
@@ -626,7 +628,7 @@ export function buildAngularDimensionFeatures(
     vpx.x + Math.cos(midT) * (arcRadiusPx + LABEL_RADIUS_PADDING_PX),
     vpx.y + Math.sin(midT) * (arcRadiusPx + LABEL_RADIUS_PADDING_PX)
   );
-  if (!isValidPosition(labelPos)) return [];
+  if (!labelPos) return [];
   const label: Feature = {
     type: "Feature",
     geometry: { type: "Point", coordinates: labelPos },

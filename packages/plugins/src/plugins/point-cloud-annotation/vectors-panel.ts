@@ -206,9 +206,10 @@ export function vectorsToGeoJson(
  */
 export function vectorsToSegments(
   objects: readonly VectorObject[],
-  wkt: string | undefined
+  wkt: string | undefined,
+  verticalScale?: number
 ) {
-  const crs = resolveExportCrs(wkt);
+  const crs = resolveExportCrs(wkt, verticalScale);
   return {
     format_version: "0.2",
     annotations: objects.map(({ id, kind, classCode, points }) => ({
@@ -289,6 +290,7 @@ export interface VectorHost {
     cloudName: string;
     source: string | null;
     wkt?: string;
+    verticalScale?: number;
   } | null;
   data: () => PointCloudData | null;
   classifications: () => Uint8Array | undefined;
@@ -802,7 +804,9 @@ export class VectorSection {
     } else {
       this.host.exportText(
         `${stem}-vectors-segments.json`,
-        JSON.stringify(vectorsToSegments(objects, session.wkt))
+        JSON.stringify(
+          vectorsToSegments(objects, session.wkt, session.verticalScale)
+        )
       );
     }
     this.host.setStatus(

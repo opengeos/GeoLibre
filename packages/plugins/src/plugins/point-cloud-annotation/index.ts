@@ -250,6 +250,7 @@ interface Session {
   /** The cloud's source URL, which keys its saved labels; null for a local file. */
   source: string | null;
   wkt: string | undefined;
+  verticalScale?: number;
   resumeStreaming: (() => void) | null;
   previousColorScheme: ColorScheme | null;
   selection: Uint32Array;
@@ -736,6 +737,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
               cloudName: session.cloudName,
               source: session.source,
               wkt: session.wkt,
+              verticalScale: session.verticalScale,
             }
           : null,
       data: () => activeData(),
@@ -814,6 +816,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
               cloudName: session.cloudName,
               source: session.source,
               wkt: session.wkt,
+              verticalScale: session.verticalScale,
             }
           : null,
       data: () => activeData(),
@@ -2213,7 +2216,8 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
     const cloud = exported ? { ...exported, instances: undefined } : null;
     const classes = liveClassifications(session.cloudId);
     if (!cloud || !classes) return;
-    const cloudId = session.cloudId;
+    const activeSession = session;
+    const cloudId = activeSession.cloudId;
     const started = performance.now();
     prelabelButton.disabled = true;
     setStatus(
@@ -2233,6 +2237,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       const results = snapshot.slice();
       const owned = new Uint8Array(cloud.pointCount);
       for (const [n, tile] of tiles.entries()) {
+        if (session !== activeSession) break;
         if (tiles.length > 1) {
           setStatus(
             tr(
@@ -2252,6 +2257,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           tool.parameters,
           new Uint8Array(writeLas(subsetCloud(cloud, tile.input)))
         );
+        if (session !== activeSession) break;
         const tileClasses = readLasClassifications(output);
         if (tileClasses.length !== tile.input.length) {
           throw new Error(
@@ -2264,7 +2270,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         });
         for (const i of tile.core) owned[i] = 0;
       }
-      if (!session || session.cloudId !== cloudId) {
+      if (session !== activeSession) {
         setStatus(
           tr(
             app,
@@ -2329,7 +2335,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         indices
       );
     if (recorded > 0) {
-      startLabelSync();
+      startLabelSync(app);
       markChanged();
     }
   };
@@ -2489,6 +2495,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         cloudName: info.name,
         source: isPersistentSource(info.source) ? info.source : null,
         wkt: info.wkt ?? data.wkt,
+        verticalScale: data.verticalScale,
         resumeStreaming: bridge.pauseStreaming(info.id),
         previousColorScheme: "elevation",
         selection: new Uint32Array(0),
@@ -2608,6 +2615,9 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
           : undefined;
       })(),
       wkt: session.wkt,
+      ...(session.verticalScale !== undefined
+        ? { verticalScale: session.verticalScale }
+        : {}),
     };
   };
 
@@ -2777,7 +2787,6 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       );
       return;
     }
-    if (bridge && !labelStore.isEmpty) applyStoredLabelsToCesium(bridge);
     renderCloudOptions();
     if (session) {
       const data = activeData();
@@ -2806,7 +2815,6 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
       boundCesiumBridge = bridge;
       if (bridge) {
         unsubscribeCesiumBridge = bridge.subscribe(onCesiumBridgeChange);
-        if (!labelStore.isEmpty) applyStoredLabelsToCesium(bridge);
       }
       return;
     }
@@ -3117,10 +3125,19 @@ function isPersistentSource(source: string | undefined): source is string {
 }
 
 let labelSyncControl: LidarControl | null = null;
+let labelSyncApp: GeoLibreAppAPI | null = null;
+let labelSyncCesiumBridge: CesiumPointCloudBridge | null = null;
+let unsubscribeCesiumLabelSync: (() => void) | null = null;
 /** Called after stored labels changed loaded points (the open panel re-renders). */
 const labelAppliedListeners = new Set<() => void>();
 let labelSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let labelSyncPoll: ReturnType<typeof setInterval> | null = null;
+
+function detachCesiumLabelSync(): void {
+  unsubscribeCesiumLabelSync?.();
+  unsubscribeCesiumLabelSync = null;
+  labelSyncCesiumBridge = null;
+}
 
 /**
  * Writes saved labels into every loaded Cesium point cloud they belong to,
@@ -3177,22 +3194,46 @@ const onLabelSyncEvent: LidarControlEventHandler = () => {
   }, 300);
 };
 
-/** Keeps saved labels applied to the LiDAR control, whenever it exists. */
-function startLabelSync(): void {
-  const bind = () => {
+/** Keeps saved labels applied to the LiDAR control or Cesium bridge, whenever either exists. */
+function startLabelSync(app?: GeoLibreAppAPI): void {
+  if (app) labelSyncApp = app;
+  const bind = (forceReplay = false) => {
+    const bridge =
+      labelSyncApp && !labelStore.isEmpty
+        ? getCesiumPointCloudBridge(labelSyncApp)
+        : null;
+    if (bridge !== labelSyncCesiumBridge) {
+      detachCesiumLabelSync();
+      labelSyncCesiumBridge = bridge;
+      if (bridge) {
+        unsubscribeCesiumLabelSync = bridge.subscribe(() => {
+          if (!labelStore.isEmpty) applyStoredLabelsToCesium(bridge);
+        });
+        applyStoredLabelsToCesium(bridge);
+      }
+    } else if (forceReplay && bridge && !labelStore.isEmpty) {
+      applyStoredLabelsToCesium(bridge);
+    }
+
     const ctl = getLidarControl();
-    if (ctl === labelSyncControl) return;
-    labelSyncControl?.off("load", onLabelSyncEvent);
-    labelSyncControl?.off("streamingprogress", onLabelSyncEvent);
-    labelSyncControl = ctl;
-    applyClassStyles(ctl);
-    ctl?.on("load", onLabelSyncEvent);
-    ctl?.on("streamingprogress", onLabelSyncEvent);
-    onLabelSyncEvent({} as Parameters<LidarControlEventHandler>[0]);
+    if (ctl !== labelSyncControl) {
+      labelSyncControl?.off("load", onLabelSyncEvent);
+      labelSyncControl?.off("streamingprogress", onLabelSyncEvent);
+      labelSyncControl = ctl;
+      applyClassStyles(ctl);
+      ctl?.on("load", onLabelSyncEvent);
+      ctl?.on("streamingprogress", onLabelSyncEvent);
+      onLabelSyncEvent({} as Parameters<LidarControlEventHandler>[0]);
+    } else if (forceReplay && ctl && !labelStore.isEmpty) {
+      onLabelSyncEvent({} as Parameters<LidarControlEventHandler>[0]);
+    }
   };
-  bind();
-  // The control mounts lazily (and is rebuilt on a renderer swap).
-  labelSyncPoll ??= setInterval(bind, 2000);
+  bind(true);
+  // The control and Cesium scene mount lazily (and are rebuilt on renderer swaps).
+  if (!labelSyncPoll) {
+    labelSyncPoll = setInterval(() => bind(false), 2000);
+    (labelSyncPoll as unknown as { unref?: () => void }).unref?.();
+  }
 }
 
 function stopLabelSync(): void {
@@ -3200,6 +3241,8 @@ function stopLabelSync(): void {
   labelSyncPoll = null;
   if (labelSyncTimer) clearTimeout(labelSyncTimer);
   labelSyncTimer = null;
+  detachCesiumLabelSync();
+  labelSyncApp = null;
   labelSyncControl?.off("load", onLabelSyncEvent);
   labelSyncControl?.off("streamingprogress", onLabelSyncEvent);
   labelSyncControl = null;
@@ -3294,14 +3337,11 @@ export const pointCloudAnnotationPlugin: GeoLibrePlugin = {
           : [];
       })
     );
-    const bridge = getCesiumPointCloudBridge(app);
-    if (bridge) {
-      applyStoredLabelsToCesium(bridge);
+    applyClassStyles(getLidarControl());
+    if (labelStore.isEmpty && getCustomClasses().length === 0) {
+      stopLabelSync();
     } else {
-      applyClassStyles(getLidarControl());
-      if (labelStore.isEmpty && getCustomClasses().length === 0)
-        stopLabelSync();
-      else startLabelSync();
+      startLabelSync(app);
     }
   },
 };
