@@ -610,9 +610,7 @@ def _connection_nominated_headers(header_values: list[str]) -> set[str]:
     return nominated
 
 
-def _read_bounded_upstream_body(
-    upstream_response: httpx.Response, max_bytes: int
-) -> bytes | None:
+def _read_bounded_upstream_body(upstream_response: httpx.Response, max_bytes: int) -> bytes | None:
     """Stream-read an upstream response up to *max_bytes* without unbounded decompression."""
     if upstream_response.is_stream_consumed:
         data = upstream_response.content
