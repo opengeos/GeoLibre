@@ -99,7 +99,6 @@ ANALYST_POLICY = {
         ],
     },
     "sharing": {
-        "shareUrl": "https://projects.example.com",
         "collabUrl": "wss://relay.example.com",
         "embedOrigins": ["https://portal.example.com"],
     },
@@ -147,6 +146,26 @@ def test_validate_policy_accepts_complete_document_and_strips_schema():
     assert normalized["version"] == 1
     assert normalized["plugins"]["openPanel"] == "acme-analyst-panel"
     assert normalized["osm"]["overpassUrl"] == "http://127.0.0.1:8080/api/interpreter"
+    # Loopback registryUrl, sharing.shareUrl="off", fractional and safe integral floats are valid.
+    extra = validate_group_deployment_policy(
+        {
+            "version": 1,
+            "plugins": {"registryUrl": "http://127.0.0.1:8080/registry.json"},
+            "sharing": {"shareUrl": "off"},
+            "services": {
+                "catalog": [
+                    {
+                        "id": "num-svc",
+                        "name": "Numeric",
+                        "kind": "wms",
+                        "fields": {"opacity": 0.75, "maxZoom": 18.0},
+                    }
+                ]
+            },
+        }
+    )
+    assert extra["sharing"]["shareUrl"] == "off"
+    assert extra["plugins"]["registryUrl"] == "http://127.0.0.1:8080/registry.json"
 
 
 @pytest.mark.parametrize(
@@ -170,7 +189,13 @@ def test_validate_policy_accepts_complete_document_and_strips_schema():
         ({"version": 1, "interface": {"hiddenMenus": [" "]}}, "nonblank"),
         ({"version": 1, "interface": {"hiddenMenus": ["help", " help "]}}, "duplicate"),
         ({"version": 1, "plugins": {"fileAccess": {"p": ["/etc/a"]}}}, "fileAccess"),
-        ({"version": 1, "plugins": {"registryUrl": "   "}}, "nonblank"),
+        ({"version": 1, "plugins": {"registryUrl": "   "}}, "whitespace"),
+        ({"version": 1, "plugins": {"registryUrl": "http://evil.example/reg.json"}}, "https://"),
+        ({"version": 1, "plugins": {"registryUrl": "javascript:alert(1)"}}, "https://"),
+        (
+            {"version": 1, "plugins": {"registryUrl": "https://user:pass@plugins.example/r.json"}},
+            "credentials",
+        ),
         ({"version": 1, "plugins": {"openPanel": ""}}, "nonblank"),
         ({"version": 1, "services": {"catalog": "bad"}}, "list"),
         ({"version": 1, "services": {"catalog": ["bad"]}}, "object"),
@@ -277,13 +302,29 @@ def test_validate_policy_accepts_complete_document_and_strips_schema():
             },
             "fields",
         ),
-        ({"version": 1, "sharing": {"shareUrl": "http://evil.example"}}, "https://"),
-        ({"version": 1, "sharing": {"shareUrl": "https://user:pass@a.example"}}, "credentials"),
-        ({"version": 1, "sharing": {"shareUrl": "https://a.example?x=1"}}, "query"),
-        ({"version": 1, "sharing": {"shareUrl": "https://a.example/x y"}}, "whitespace"),
-        ({"version": 1, "sharing": {"shareUrl": "https://[bad"}}, "valid URL"),
-        ({"version": 1, "sharing": {"shareUrl": "https://a.example:99999"}}, "port"),
+        (
+            {
+                "version": 1,
+                "services": {
+                    "catalog": [
+                        {
+                            "id": "a",
+                            "name": "A",
+                            "kind": "wms",
+                            "fields": {"hugeFloat": 1e20},
+                        }
+                    ]
+                },
+            },
+            "fields",
+        ),
+        ({"version": 1, "sharing": {"shareUrl": "https://other.example"}}, 'must be "off"'),
+        ({"version": 1, "sharing": {"shareUrl": "http://evil.example"}}, 'must be "off"'),
         ({"version": 1, "sharing": {"collabUrl": "https://a.example"}}, "wss://"),
+        ({"version": 1, "sharing": {"collabUrl": "wss://user:pass@a.example"}}, "credentials"),
+        ({"version": 1, "sharing": {"collabUrl": "wss://a.example/x y"}}, "whitespace"),
+        ({"version": 1, "sharing": {"collabUrl": "wss://[bad"}}, "valid URL"),
+        ({"version": 1, "sharing": {"collabUrl": "wss://a.example:99999"}}, "port"),
         ({"version": 1, "sharing": {"embedOrigins": "https://a.example"}}, "list"),
         ({"version": 1, "sharing": {"embedOrigins": ["https://a.example/path"]}}, "origin"),
         (

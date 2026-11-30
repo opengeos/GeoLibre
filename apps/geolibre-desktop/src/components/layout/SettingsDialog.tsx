@@ -335,11 +335,12 @@ export function SettingsDialog({
   // applies or clears a group deployment policy while the dialog is open.
   useEffect(() => {
     if (!open) return;
+    const storedUiProfile = useDesktopSettingsStore.getState().desktopSettings.uiProfile;
     setDraftDesktopSettings((prev) => ({
       ...prev,
-      uiProfile: desktopSettings.uiProfile,
+      uiProfile: storedUiProfile,
     }));
-  }, [open, deploymentPolicyRevision, desktopSettings.uiProfile]);
+  }, [open, deploymentPolicyRevision]);
 
   // Seed the draft from the store only when the dialog opens. Depending on
   // preferences would reset in-progress edits if the store changed while the

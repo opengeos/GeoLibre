@@ -26,6 +26,8 @@ export function useGroupDeploymentPolicy(): void {
   const oauthSessionRevision = useShareOAuthStore((s) => s.sessionRevision);
   const shareToken = useDesktopSettingsStore((s) => s.desktopSettings.shareToken);
   const controllerRef = useRef<GroupPolicyController | null>(null);
+  const lastPatRef = useRef<string>("");
+  const patRevisionRef = useRef<number>(0);
 
   useEffect(() => {
     const controller = createGroupDeploymentPolicyController({
@@ -62,17 +64,25 @@ export function useGroupDeploymentPolicy(): void {
     if (!controller) return;
 
     const trimmedPat = shareToken.trim();
+    if (trimmedPat !== lastPatRef.current) {
+      lastPatRef.current = trimmedPat;
+      patRevisionRef.current += 1;
+    }
     const baseUrl = resolveBaseShareUrl();
     const identityKey = oauthIssuer
       ? `oauth:${oauthIssuer}#${oauthSessionRevision}`
       : trimmedPat
-        ? `pat:${baseUrl ?? ""}#${trimmedPat}`
+        ? `pat:${baseUrl ?? ""}#${patRevisionRef.current}`
         : null;
 
     void controller.syncAuthState({
       identityKey,
       baseUrl,
-      resolveToken: () => resolveShareRequestToken(trimmedPat, baseUrl ?? undefined),
+      // Never fall back to a saved PAT when an OAuth session is active: the PAT
+      // may belong to a different account. Let refresh failures surface through
+      // the normal warning path instead.
+      resolveToken: () =>
+        resolveShareRequestToken(oauthIssuer ? "" : trimmedPat, baseUrl ?? undefined),
     });
   }, [oauthIssuer, oauthSessionRevision, shareToken]);
 }

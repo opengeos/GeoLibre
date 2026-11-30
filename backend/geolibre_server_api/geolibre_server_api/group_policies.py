@@ -63,7 +63,6 @@ SERVICE_KINDS = ("wms", "wfs", "wmts", "xyz", "arcgis", "csw")
 CATALOG_ENTRY_KEYS = ("id", "name", "kind", "category", "fields")
 APP_NAME_MAX = 60
 SAFE_INTEGER = 2**53 - 1
-SHARE_LOOPBACK = ("localhost", "127.0.0.1")
 LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
 # Unicode whitespace removed by JS String.prototype.trim() (ECMAScript 2024).
@@ -101,7 +100,7 @@ FIELD_KINDS: dict[str, dict[str, str]] = {
         "hiddenMenuItems": "ids",
     },
     "plugins": {
-        "registryUrl": "nonblank",
+        "registryUrl": "registry",
         "allowed": "ids",
         "blocked": "ids",
         "sideload": "bool",
@@ -153,7 +152,9 @@ def _is_valid_field_value(value: Any) -> bool:
     if isinstance(value, int):
         return abs(value) <= SAFE_INTEGER
     if isinstance(value, float):
-        return math.isfinite(value)
+        if not math.isfinite(value):
+            return False
+        return not value.is_integer() or abs(value) <= SAFE_INTEGER
     return False
 
 
@@ -303,15 +304,14 @@ def _validate_field(path: str, kind: str, value: Any) -> Any:
         return value
     if not isinstance(value, str):
         _fail(path, "must be a string")
+    if kind == "registry":
+        return _validate_service_url(path, value, ("https",), ("http",), LOOPBACK)
     if kind == "share":
         if value != "off":
-            _validate_service_url(
+            _fail(
                 path,
-                value,
-                ("https",),
-                ("http",),
-                SHARE_LOOPBACK,
-                forbid_query_or_fragment=True,
+                'must be "off" in group deployment policies '
+                "(redirecting shareUrl to another host is not permitted)",
             )
         return value
     if kind == "collab":

@@ -86,12 +86,19 @@ export function applyConfiguredDocumentTitle(): void {
 /**
  * Apply deployment capabilities for the active policy (startup or dynamic switch).
  *
- * Precedence: active policy `capabilities` > runtime/build `VITE_GEOLIBRE_CAPABILITIES`
+ * Precedence: active policy `capabilities` > base `deployment.json` `capabilities`
+ * (so a group policy that omits `capabilities` cannot accidentally lift an
+ * operator's startup restriction) > runtime/build `VITE_GEOLIBRE_CAPABILITIES`
  * > default full grant (`ALL_DEPLOYMENT_CAPABILITIES`).
  */
 export function applyDeploymentCapabilities(policy: DeploymentPolicy | null): void {
   if (policy?.capabilities !== undefined) {
     useAppStore.getState().setDeploymentCapabilities(policy.capabilities);
+    return;
+  }
+  const baseCapabilities = getBaseDeploymentPolicy()?.capabilities;
+  if (baseCapabilities !== undefined) {
+    useAppStore.getState().setDeploymentCapabilities(baseCapabilities);
     return;
   }
   const configuredCapabilities = readDeploymentEnvValue("VITE_GEOLIBRE_CAPABILITIES");

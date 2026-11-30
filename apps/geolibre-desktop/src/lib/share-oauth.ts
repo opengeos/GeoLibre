@@ -933,8 +933,9 @@ export async function signOutOfShare(baseUrl?: string): Promise<void> {
   if (!supportsShareOAuth()) return;
   sessionGeneration += 1;
   const issuer =
-    resolveShareIssuer(baseUrl) ??
-    (baseUrl === undefined ? useShareOAuthStore.getState().issuer : null);
+    baseUrl === undefined
+      ? (useShareOAuthStore.getState().issuer ?? resolveShareIssuer())
+      : resolveShareIssuer(baseUrl);
   if (!issuer) return;
   const session = readSession(issuer);
   const deleted = clearStoredSession(issuer);

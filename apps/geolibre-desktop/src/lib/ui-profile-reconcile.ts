@@ -8,15 +8,22 @@ import { getGroupDeploymentPolicy } from "./deployment-env";
 import {
   DEFAULT_UI_PROFILE_SETTINGS,
   applyGroupPolicyUiProfile,
+  isGroupPolicyUiProfileActive,
   useDesktopSettingsStore,
   type UiProfileSettings,
 } from "../hooks/useDesktopSettings";
 
 let baseAdminApplied = false;
+let baseAdminProfileActive = false;
 let preAdminUserUiProfile: UiProfileSettings | null = null;
 let uiProfileReconcileGeneration = 0;
 
-function snapshotPreAdminUiProfile(): UiProfileSettings {
+function readCurrentUserUiProfile(): UiProfileSettings {
+  // When neither a base admin profile nor a group policy override is active,
+  // the store holds the user's latest UI profile edits; keep the snapshot fresh.
+  if (!isGroupPolicyUiProfileActive() && !baseAdminProfileActive) {
+    preAdminUserUiProfile = useDesktopSettingsStore.getState().desktopSettings.uiProfile;
+  }
   preAdminUserUiProfile ??= useDesktopSettingsStore.getState().desktopSettings.uiProfile;
   return preAdminUserUiProfile;
 }
@@ -31,7 +38,7 @@ export async function reconcileUiProfileForActivePolicy(
   pluginIds: readonly string[],
 ): Promise<void> {
   const generation = ++uiProfileReconcileGeneration;
-  const userBaseline = snapshotPreAdminUiProfile();
+  const userBaseline = readCurrentUserUiProfile();
   const groupPolicy = getGroupDeploymentPolicy();
 
   if (groupPolicy !== null) {
@@ -47,15 +54,16 @@ export async function reconcileUiProfileForActivePolicy(
     }
     // Complete group policy with no `interface` section: do not retain base
     // deployment.json's interface settings. Fall back to legacy admin-profile
-    // if present, otherwise the user's pre-policy profile unlocked.
+    // if present, otherwise the user's current pre-policy profile unlocked.
     const legacyPatch = await loadAdminProfile(pluginIds);
     if (generation !== uiProfileReconcileGeneration || getGroupDeploymentPolicy() !== groupPolicy) {
       return;
     }
+    const latestUserBaseline = readCurrentUserUiProfile();
     if (legacyPatch) {
-      applyGroupPolicyUiProfile({ ...userBaseline, ...legacyPatch });
+      applyGroupPolicyUiProfile({ ...latestUserBaseline, ...legacyPatch });
     } else {
-      applyGroupPolicyUiProfile({ ...userBaseline, locked: false });
+      applyGroupPolicyUiProfile({ ...latestUserBaseline, locked: false });
     }
     return;
   }
@@ -71,23 +79,33 @@ export async function reconcileUiProfileForActivePolicy(
   baseAdminApplied = true;
   const current = useDesktopSettingsStore.getState().desktopSettings;
   if (patch) {
+    baseAdminProfileActive = true;
+    preAdminUserUiProfile = userBaseline;
     useDesktopSettingsStore.getState().setDesktopSettings({
       ...current,
       uiProfile: { ...current.uiProfile, ...patch },
     });
-  } else if (current.uiProfile.locked) {
-    // The admin file is gone: release a lock a previous deployment left behind
-    // so the machine is not stuck locked forever (docs/ui-profiles.md).
-    useDesktopSettingsStore.getState().setDesktopSettings({
-      ...current,
-      uiProfile: { ...current.uiProfile, locked: false },
-    });
+  } else {
+    baseAdminProfileActive = false;
+    if (current.uiProfile.locked) {
+      // The admin file is gone: release a lock a previous deployment left behind
+      // so the machine is not stuck locked forever (docs/ui-profiles.md).
+      const unlocked = { ...current.uiProfile, locked: false };
+      preAdminUserUiProfile = unlocked;
+      useDesktopSettingsStore.getState().setDesktopSettings({
+        ...current,
+        uiProfile: unlocked,
+      });
+    } else {
+      preAdminUserUiProfile = current.uiProfile;
+    }
   }
 }
 
 /** Reset module-level reconcile state for unit tests. */
 export function resetUiProfileReconcileForTests(): void {
   baseAdminApplied = false;
+  baseAdminProfileActive = false;
   preAdminUserUiProfile = null;
   uiProfileReconcileGeneration = 0;
   applyGroupPolicyUiProfile(null);

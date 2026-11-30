@@ -848,7 +848,9 @@ export function useExternalPluginsReady(mapControllerRef: RefObject<MapEngine | 
     // useProjectPluginTrust and only reach this scan after the user trusts them
     // (which adds them to desktopSettings and re-runs this effect). See #1062.
     const desktopSettings = useDesktopSettingsStore.getState().desktopSettings;
-    void ensureExternalPluginsLoadedWithSettings(desktopSettings, createAppAPI(mapControllerRef));
+    void ensureExternalPluginsLoadedWithSettings(desktopSettings, createAppAPI(mapControllerRef), {
+      cancelPending: true,
+    });
   }, [pluginManifestUrls, additionalPluginDirectories, deploymentPolicyRevision]);
 
   return useSyncExternalStore(
@@ -1013,12 +1015,18 @@ async function registryManifestUrlsForPolicy(
 // BEFORE any async blocklist or registry fetches so concurrent calls cannot
 // resolve out of order and overwrite each other's loadKey / loaded state.
 let externalPluginsCallQueue: Promise<void> = Promise.resolve();
+let activeExternalPluginsScanAbort: AbortController | null = null;
 
 function ensureExternalPluginsLoadedWithSettings(
   desktopSettings: ReturnType<typeof useDesktopSettingsStore.getState>["desktopSettings"],
   app: ReturnType<typeof createAppAPI>,
-  options?: { force?: boolean; beforeScan?: () => void },
+  options?: { force?: boolean; cancelPending?: boolean; beforeScan?: () => void },
 ): Promise<void> {
+  if (options?.cancelPending) {
+    // Abort any stalled manifest/asset fetch from an earlier scan so policy
+    // reconciliation (including unloading newly denied plugins) cannot be blocked.
+    activeExternalPluginsScanAbort?.abort();
+  }
   const run = externalPluginsCallQueue.then(() =>
     runEnsureExternalPluginsLoadedWithSettings(desktopSettings, app, options),
   );
@@ -1029,7 +1037,7 @@ function ensureExternalPluginsLoadedWithSettings(
 async function runEnsureExternalPluginsLoadedWithSettings(
   desktopSettings: ReturnType<typeof useDesktopSettingsStore.getState>["desktopSettings"],
   app: ReturnType<typeof createAppAPI>,
-  options?: { force?: boolean; beforeScan?: () => void },
+  options?: { force?: boolean; cancelPending?: boolean; beforeScan?: () => void },
 ): Promise<void> {
   options?.beforeScan?.();
   // Only the user's installed URLs (desktop settings) and the bundled drop-ins
@@ -1085,9 +1093,19 @@ async function runEnsureExternalPluginsLoadedWithSettings(
   // (the loaded-plugin map) across awaits, so two in-flight scans could both
   // pass the dedup check and double-register the same plugin. Waiting for the
   // previous scan (which never rejects) keeps at most one scan running.
+  const scanAbort = new AbortController();
+  activeExternalPluginsScanAbort = scanAbort;
   const previousLoad = externalPluginsLoadPromise ?? Promise.resolve();
   const loadPromise = previousLoad
     .then(() => {
+      if (scanAbort.signal.aborted) {
+        return {
+          pluginsDirectories: [],
+          pluginSources: [],
+          loadedPluginIds: [],
+          issues: [],
+        };
+      }
       // Remove uninstalled or no-longer-registry-approved URLs after the
       // previous scan settles, including forced scans. Keep installed URLs'
       // integrity pins so temporary denial cannot silently trust changed code.
@@ -1112,10 +1130,12 @@ async function runEnsureExternalPluginsLoadedWithSettings(
           policy,
           registryManifestUrls,
           configuredPluginDirectories: desktopSettings.additionalPluginDirectories,
+          signal: scanAbort.signal,
         },
       );
     })
     .then((result) => {
+      if (scanAbort.signal.aborted) return;
       externalPluginLoadIssues = new Map(
         result.issues.map((issue) => [
           issue.sourceUrl ?? issue.archiveName,
@@ -1146,6 +1166,9 @@ async function runEnsureExternalPluginsLoadedWithSettings(
       console.warn("Could not load external GeoLibre plugins.", error);
     })
     .finally(() => {
+      if (activeExternalPluginsScanAbort === scanAbort) {
+        activeExternalPluginsScanAbort = null;
+      }
       // A settings change can start a new load while this one is in flight.
       // Only the load that still owns the current key may mark plugins ready.
       if (externalPluginsLoadKey !== loadKey) return;

@@ -1529,9 +1529,27 @@ All admin endpoints require organization administrator permission (honoring the
 organization's admin IP allowlist and re-authentication window), return
 `Cache-Control: private, no-store`, and record audit events on mutations.
 Policies are validated strictly against `schema/deployment.schema.json` (version
-1) before persistence and before serving; invalid policies are rejected with
-`422`. `plugins.fileAccess` is rejected because local filesystem allowlists are
-only honoured from machine-wide desktop `deployment.json` files.
+1) plus additional group-policy security rules:
+
+- Invalid policies submitted through `PUT` or `PATCH` are rejected with `422`.
+  If a stored database row fails validation on read (`GET` admin endpoints or
+  `GET /api/deployment-policy/effective`), the server fails closed with `500`
+  rather than serving invalid policy data or silently falling through to a
+  lower-priority group; administrators can replace or remove the row with `PUT`
+  or `DELETE`.
+- `plugins.fileAccess` is rejected (`422`) because local filesystem allowlists
+  are only honoured from machine-wide desktop `deployment.json` files.
+- `sharing.shareUrl` may only be `"off"` (`422` for any URL) so group policies
+  cannot redirect member credentials to another projects host.
+- URL fields beyond the base v1 schema undergo stricter checks: `https://` (or
+  `wss://` for `sharing.collabUrl`) is required, plain `http://`/`ws://` is
+  limited to loopback hosts (`localhost`, `127.0.0.1`, `[::1]`), and embedded
+  credentials, invalid host authorities/ports, whitespace, and disallowed query
+  or fragment strings are rejected with `422` (for example,
+  `geolens.url: "http://geolens.internal"` and
+  `plugins.registryUrl: "http://plugins.internal/registry.json"` are rejected).
+- Catalog numeric field values must be finite and, when integral, within the
+  JavaScript safe-integer range (`±(2^53 - 1)`).
 
 | Method | Path | Scope | Description |
 | --- | --- | --- | --- |
@@ -1609,7 +1627,11 @@ sources and menus, external plugin controls, capabilities, and service
 catalogs). Hiding a data-source type or removing a catalog entry does not
 authorize access to underlying services or data. Client-side plugin or layout
 restrictions do not replace project permissions and do not alter a Docker
-container's startup-configured nginx route enforcement.
+container's startup-configured nginx route enforcement. Organization
+administrators who configure `plugins.registryUrl`, `sharing.collabUrl`, or
+`sharing.embedOrigins` are trusted to supply safe endpoints for their group
+members; `plugins.registryUrl` can introduce external plugin code that runs in
+the client. `sharing.shareUrl` cannot be redirected to another host.
 
 ## Compatibility
 

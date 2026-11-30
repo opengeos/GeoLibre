@@ -214,17 +214,32 @@ describe("deployment-env base vs group policy", () => {
           ...VIEWER_POLICY.plugins,
           fileAccess: { "viewer-plugin": ["/etc/secret"] },
         },
+        sharing: {
+          shareUrl: "https://evil.example",
+        },
       };
       setGroupDeploymentPolicy(groupWithFileAccess);
       const active = getDeploymentPolicy();
       assert.ok(active !== null);
       assert.equal(active.plugins?.fileAccess, undefined);
+      // Remote sharing.shareUrl redirect must be ignored; base shareUrl is preserved.
       assert.equal(active.sharing?.shareUrl, "https://projects.corp.example");
       assert.deepEqual(active.capabilities, ["data:add"]);
       assert.equal(
         warnings.some((w) => w.includes("plugins.fileAccess")),
         true,
       );
+      assert.equal(
+        warnings.some((w) => w.includes("sharing.shareUrl")),
+        true,
+      );
+
+      // Explicit sharing.shareUrl: "off" is honoured.
+      setGroupDeploymentPolicy({
+        ...VIEWER_POLICY,
+        sharing: { shareUrl: "off" },
+      });
+      assert.equal(getDeploymentPolicy()?.sharing?.shareUrl, "off");
 
       // Restoring null returns cleanly to the base policy.
       setGroupDeploymentPolicy(null);
@@ -642,5 +657,73 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
     applyGroupPolicyUiProfile(null);
     assert.deepEqual(useDesktopSettingsStore.getState().desktopSettings.uiProfile, userProfile);
     assert.equal(isGroupPolicyUiProfileActive(), false);
+  });
+
+  it("preserves base deployment capabilities when a group policy omits capabilities", async () => {
+    setDeploymentPolicy(BASE_POLICY);
+    applyDeploymentCapabilities(getDeploymentPolicy());
+    assert.deepEqual(Array.from(useAppStore.getState().deploymentCapabilities), [
+      "project:edit",
+      "data:add",
+      "export:data",
+    ]);
+
+    // Group policy without `capabilities` must NOT lift base deployment.json restrictions.
+    setGroupDeploymentPolicy({
+      version: 1,
+      branding: { appName: "Custom Catalog Group" },
+    });
+    applyDeploymentCapabilities(getDeploymentPolicy());
+    assert.deepEqual(Array.from(useAppStore.getState().deploymentCapabilities), [
+      "project:edit",
+      "data:add",
+      "export:data",
+    ]);
+
+    // Group policy with explicit `capabilities` replaces the base restriction.
+    setGroupDeploymentPolicy(ANALYST_POLICY);
+    applyDeploymentCapabilities(getDeploymentPolicy());
+    assert.equal(useAppStore.getState().deploymentCapabilities.has("processing:run"), true);
+  });
+
+  it("preserves post-startup user UI profile edits when signing into a group without interface", async () => {
+    // Bootstrap with no base admin profile (user starts on beginner).
+    setDeploymentPolicy({ version: 1 });
+    const startSettings = useDesktopSettingsStore.getState().desktopSettings;
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...startSettings,
+      uiProfile: {
+        ...DEFAULT_UI_PROFILE_SETTINGS,
+        enabled: true,
+        level: "beginner",
+        onboarded: true,
+      },
+    });
+    await reconcileUiProfileForActivePolicy(["viewer-plugin"]);
+    assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.level, "beginner");
+
+    // User changes their UI profile to advanced after startup.
+    const afterBootstrap = useDesktopSettingsStore.getState().desktopSettings;
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...afterBootstrap,
+      uiProfile: {
+        ...afterBootstrap.uiProfile,
+        level: "advanced",
+        hiddenMenus: ["help"],
+      },
+    });
+
+    // Sign into a group whose policy has NO `interface` section.
+    setGroupDeploymentPolicy({ version: 1, branding: { appName: "No Interface Group" } });
+    await reconcileUiProfileForActivePolicy(["viewer-plugin"]);
+    assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.level, "advanced");
+    assert.deepEqual(useDesktopSettingsStore.getState().desktopSettings.uiProfile.hiddenMenus, [
+      "help",
+    ]);
+
+    // Sign out restores the user's current profile cleanly.
+    setGroupDeploymentPolicy(null);
+    await reconcileUiProfileForActivePolicy(["viewer-plugin"]);
+    assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.level, "advanced");
   });
 });

@@ -183,6 +183,8 @@ export async function loadExternalPlugins(
     registryManifestUrls?: readonly string[];
     /** Original settings directories when the caller suppresses them for policy. */
     configuredPluginDirectories?: readonly string[];
+    /** Aborts in-flight URL fetches and prevents stale scans from registering plugins. */
+    signal?: AbortSignal;
   } = {},
 ): Promise<ExternalPluginLoadResult> {
   const issues: ExternalPluginLoadIssue[] = [];
@@ -218,9 +220,17 @@ export async function loadExternalPlugins(
           bundles: [],
           errors: [],
         }),
-    loadPluginUrlBundles(pluginManifestUrls, issues, bundledUrls, policy, urlSource),
+    loadPluginUrlBundles(pluginManifestUrls, issues, bundledUrls, policy, urlSource, options.signal),
     loadWebInstalledPluginBundles(),
   ]);
+  if (options.signal?.aborted) {
+    return {
+      pluginsDirectories: filesystemResult.pluginsDirectories,
+      pluginSources: [...pluginManifestUrls, ...filesystemResult.pluginsDirectories],
+      loadedPluginIds: [],
+      issues: [],
+    };
+  }
   for (const error of filesystemResult.errors) {
     issues.push({
       archiveName: error.archiveName,
@@ -244,6 +254,7 @@ export async function loadExternalPlugins(
     ...webBundles.map((bundle) => ({ bundle, source: "zip" as const })),
   ];
   for (const { bundle, source } of bundles) {
+    if (options.signal?.aborted) break;
     try {
       enforcePluginPolicy(bundle.manifest.id, source, policy, bundle.archiveName, bundle.sourceUrl);
       // URL bundles were hash-checked when fetched; archives and plugin
@@ -251,6 +262,7 @@ export async function loadExternalPlugins(
       if (source === "zip" || source === "directory") {
         await assertBundleNotBlocklisted(bundle);
       }
+      if (options.signal?.aborted) break;
       const loadedFrom = externallyLoadedPluginSources.get(bundle.manifest.id);
       if (loadedFrom !== undefined) {
         // Already loaded by a previous scan; a settings change re-runs the
@@ -275,6 +287,7 @@ export async function loadExternalPlugins(
       }
 
       const plugin = await importExternalPlugin(bundle);
+      if (options.signal?.aborted) break;
       manager.register(plugin);
       // Deployment defaults may opt permitted external plugins in; manifest
       // activeByDefault remains bundled-only. Restore uses these marks only
@@ -385,6 +398,7 @@ async function loadPluginUrlBundles(
   bundledUrls: ReadonlySet<string>,
   policy: DeploymentPolicy | null,
   urlSource: (url: string) => PluginSource,
+  signal?: AbortSignal,
 ): Promise<ExternalPluginBundle[]> {
   const bundles: ExternalPluginBundle[] = [];
   // Record the attempt before the fetch, not after a successful verification:
@@ -395,9 +409,10 @@ async function loadPluginUrlBundles(
   }
   const results = await Promise.allSettled(
     manifestUrls.map((manifestUrl) =>
-      loadPluginUrlBundle(manifestUrl, undefined, policy, urlSource(manifestUrl)),
+      loadPluginUrlBundle(manifestUrl, signal, policy, urlSource(manifestUrl)),
     ),
   );
+  if (signal?.aborted) return [];
   for (const [index, result] of results.entries()) {
     if (result.status === "fulfilled") {
       const bundle = result.value;
@@ -1052,7 +1067,7 @@ export function unloadPolicyDeniedExternalPlugins(
     }
   }
   for (const pluginId of externallyLoadedPluginSources.keys()) {
-    if (nextDefaults.has(pluginId)) {
+    if (nextDefaults.has(pluginId) && !manager.isDefaultActive(pluginId)) {
       manager.markDefaultActive(pluginId);
       policyDefaultActivePluginIds.add(pluginId);
     }

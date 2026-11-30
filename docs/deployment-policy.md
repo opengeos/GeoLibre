@@ -357,7 +357,11 @@ Lifecycle on both web and desktop:
   it dynamically across capabilities, interface profile (hidden menus, items,
   and data-source types), external plugin allow/block/sideload controls and
   registry URL, curated service catalogs, regional basemaps, branding, and
-  endpoints. `plugins.fileAccess` is never honoured from remote group policies.
+  endpoints. When a group policy omits `capabilities`, any startup
+  `deployment.json` capability restriction remains in force rather than being
+  lifted. `plugins.fileAccess` is never honoured from remote group policies,
+  and remote `sharing.shareUrl` overrides are ignored except for `"off"` so
+  group policies cannot redirect member credentials to another host.
 - **Unmatched users or older servers:** When no group assignment matches
   (`policy: null`) or the server does not implement the endpoint (`404`),
   GeoLibre keeps the normal startup policy unchanged.
@@ -373,7 +377,9 @@ Lifecycle on both web and desktop:
 Group deployment policies are client-side experience controls. They do not
 authorize access to underlying data or services, do not replace project
 permissions, and do not change a container's startup-configured nginx route
-enforcement.
+enforcement. Organization administrators who set `plugins.registryUrl` control
+which external plugin registry members can install from, which can introduce
+third-party plugin code into members' clients.
 
 ## Precedence between sources
 

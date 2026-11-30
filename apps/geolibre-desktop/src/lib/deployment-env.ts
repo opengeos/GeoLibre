@@ -57,10 +57,23 @@ function sanitizeRemoteGroupPolicy(
     const { fileAccess: _ignored, ...restPlugins } = next.plugins;
     next = { ...next, plugins: restPlugins };
   }
-  // Preserve the base deployment's projects-server URL when the group policy
-  // does not set sharing.shareUrl, so desktop and web clients configured via
-  // deployment.json stay bound to the signed-in server for API calls and sign-out.
-  if (next.sharing?.shareUrl === undefined && base?.sharing?.shareUrl !== undefined) {
+  // Remote group policies may disable sharing ("off"), but must never redirect
+  // sharing.shareUrl to a different host (which could exfiltrate member
+  // credentials). Preserve the base deployment's shareUrl when set.
+  if (next.sharing?.shareUrl !== undefined && next.sharing.shareUrl !== "off") {
+    console.warn(
+      "[deployment-policy] ignoring 'sharing.shareUrl' redirect in group deployment policy; only 'off' is honoured",
+    );
+    const { shareUrl: _ignoredShareUrl, ...restSharing } = next.sharing;
+    next = {
+      ...next,
+      sharing: base?.sharing?.shareUrl !== undefined
+        ? { ...restSharing, shareUrl: base.sharing.shareUrl }
+        : Object.keys(restSharing).length > 0
+          ? restSharing
+          : undefined,
+    };
+  } else if (next.sharing?.shareUrl === undefined && base?.sharing?.shareUrl !== undefined) {
     next = {
       ...next,
       sharing: {
