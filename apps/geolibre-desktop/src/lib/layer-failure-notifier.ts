@@ -12,6 +12,7 @@
  */
 import type { GeoLibreLayer } from "@geolibre/core";
 import type { MapDiagnosticEvent } from "@geolibre/map";
+import { parseBrokerResponseStatus } from "./credential-broker";
 import type { DiagnosticRecord, NetworkResponseObservation } from "./diagnostics";
 import {
   EMPTY_TILE_STATUSES,
@@ -74,7 +75,25 @@ export function createLayerFailureNotifier(
     const { t } = options;
     // The warnings stay up like the error does: the layer stays broken until
     // its URL or key is fixed, so the notice should not time out unread.
-    if (notice.kind === "accessDenied") {
+    if (notice.kind === "brokerCapReached") {
+      notify.warning(t("notifications.layerBrokerCapReached", { name: layer.name }), {
+        description: t("notifications.layerBrokerCapReachedHint"),
+        dedupeKey,
+        durationMs: null,
+      });
+    } else if (notice.kind === "brokerUnavailable") {
+      const hintKey =
+        notice.brokerStatus === "expired"
+          ? "notifications.layerBrokerExpiredHint"
+          : notice.brokerStatus === "origin-denied"
+            ? "notifications.layerBrokerOriginDeniedHint"
+            : "notifications.layerBrokerRevokedHint";
+      notify.warning(t("notifications.layerBrokerUnavailable", { name: layer.name }), {
+        description: t(hintKey),
+        dedupeKey,
+        durationMs: null,
+      });
+    } else if (notice.kind === "accessDenied") {
       notify.warning(t("notifications.layerAccessDenied", { name: layer.name }), {
         description: t("notifications.layerAccessDeniedHint", { status: notice.status ?? 403 }),
         dedupeKey,
@@ -106,12 +125,35 @@ export function createLayerFailureNotifier(
       const notice = mapErrorNotice(event, options.getLayers());
       if (notice) show(notice, diagnostic);
     },
-    handleNetworkResponse({ url, status }) {
+    handleNetworkResponse({ url, status, brokerStatus: rawBrokerStatus }) {
+      const brokerStatus = parseBrokerResponseStatus(rawBrokerStatus);
       const ok = status >= 200 && status < 300 && status !== 204;
       const denied = status === 401 || status === 403;
-      if (!ok && !denied && !EMPTY_TILE_STATUSES.has(status)) return;
+      const isBrokerSignal =
+        brokerStatus === "cap-reached" ||
+        brokerStatus === "rate-limited" ||
+        brokerStatus === "revoked" ||
+        brokerStatus === "expired" ||
+        brokerStatus === "origin-denied";
+      if (!ok && !denied && !EMPTY_TILE_STATUSES.has(status) && !isBrokerSignal) return;
       const layer = layerForTileUrl(url, options.getLayers());
       if (!layer || notified.has(layer.id)) return;
+      if (brokerStatus === "cap-reached") {
+        show({ layer, kind: "brokerCapReached", status, brokerStatus });
+        return;
+      }
+      if (
+        brokerStatus === "revoked" ||
+        brokerStatus === "expired" ||
+        brokerStatus === "origin-denied"
+      ) {
+        show({ layer, kind: "brokerUnavailable", status, brokerStatus });
+        return;
+      }
+      if (brokerStatus === "rate-limited") {
+        show({ layer, kind: "rateLimited", status, brokerStatus });
+        return;
+      }
       if (denied) {
         show({ layer, kind: "accessDenied", status });
         return;

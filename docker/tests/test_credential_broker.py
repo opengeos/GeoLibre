@@ -1,0 +1,162 @@
+"""Unit coverage for container credential broker nginx config generation (#1679)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location(
+    "credential_broker", ROOT / "docker" / "credential_broker.py"
+)
+cb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cb)
+
+
+def _sample_route(**overrides):
+    route = {
+        "id": "mapbox-sat",
+        "upstreamBaseUrl": "https://api.mapbox.com/styles/v1/demo/",
+        "authType": "header",
+        "authName": "Authorization",
+        "authPrefix": "Bearer ",
+        "credentialEnv": "MAPBOX_SECRET",
+        "allowedOrigins": ["https://maps.example.org"],
+        "allowedMethods": ["GET", "HEAD"],
+        "rateLimitPerMinute": 120,
+    }
+    route.update(overrides)
+    return route
+
+
+def test_disabled_generates_not_found_stub(tmp_path):
+    http_conf = tmp_path / "http.conf"
+    proxy_conf = tmp_path / "proxy.conf"
+    manifest = cb.write_broker_configs(http_conf, proxy_conf, env={})
+    assert manifest == []
+    assert "disabled" in http_conf.read_text()
+    proxy = proxy_conf.read_text()
+    assert "location ^~ /broker/ {" in proxy
+    assert 'add_header X-GeoLibre-Broker-Status "not-found" always;' in proxy
+    assert "return 404" in proxy
+
+
+def test_header_and_query_routes_generate_hardened_nginx_configs(tmp_path):
+    routes = [
+        _sample_route(),
+        _sample_route(
+            id="google-3d",
+            upstreamBaseUrl="https://tile.googleapis.com/v1/3dtiles/",
+            authType="query",
+            authName="key",
+            authPrefix="",
+            credentialEnv="GOOGLE_KEY",
+            allowedOrigins=None,
+            rateLimitPerMinute=60,
+        ),
+    ]
+    # Remove None key to test optional allowedOrigins.
+    del routes[1]["allowedOrigins"]
+
+    env = {
+        "GEOLIBRE_CREDENTIAL_BROKER": json.dumps(routes),
+        "MAPBOX_SECRET": 'sk.abc$123"quoted',
+        "GOOGLE_KEY": "AIza+Secret/Key=",
+    }
+    http_conf = tmp_path / "http.conf"
+    proxy_conf = tmp_path / "proxy.conf"
+    manifest = cb.write_broker_configs(http_conf, proxy_conf, env=env)
+
+    # Public manifest must never expose secrets.
+    manifest_text = json.dumps(manifest)
+    assert "MAPBOX_SECRET" not in manifest_text
+    assert "sk.abc" not in manifest_text
+    assert "AIza" not in manifest_text
+    assert manifest == [
+        {
+            "id": "mapbox-sat",
+            "brokerUrl": "/broker/mapbox-sat",
+            "upstreamBaseUrl": "https://api.mapbox.com/styles/v1/demo/",
+        },
+        {
+            "id": "google-3d",
+            "brokerUrl": "/broker/google-3d",
+            "upstreamBaseUrl": "https://tile.googleapis.com/v1/3dtiles/",
+        },
+    ]
+
+    http_text = http_conf.read_text()
+    assert 'default "$";' in http_text
+    assert "limit_req_zone $binary_remote_addr zone=geolibre_broker_0:2m rate=120r/m;" in http_text
+    assert "limit_req_zone $binary_remote_addr zone=geolibre_broker_1:2m rate=60r/m;" in http_text
+    assert '"https://maps.example.org" 1;' in http_text
+
+    proxy_text = proxy_conf.read_text()
+    assert "location ^~ /broker/mapbox-sat/ {" in proxy_text
+    assert "proxy_pass https://api.mapbox.com/styles/v1/demo/;" in proxy_text
+    assert 'proxy_set_header Authorization "Bearer sk.abc${geolibre_broker_dollar}123\\"quoted";' in proxy_text
+    assert "proxy_redirect off;" in proxy_text
+    assert "proxy_hide_header Set-Cookie;" in proxy_text
+    assert "proxy_hide_header WWW-Authenticate;" in proxy_text
+    assert 'proxy_set_header Cookie "";' in proxy_text
+    assert "limit_except GET HEAD {" in proxy_text
+    assert "if ($geolibre_broker_origin_ok_0 = 0)" in proxy_text
+
+    assert "location ^~ /broker/google-3d/ {" in proxy_text
+    assert "key=AIza%2BSecret%2FKey%3D" in proxy_text
+
+
+def test_file_based_broker_config(tmp_path):
+    cfg_file = tmp_path / "broker.json"
+    cfg_file.write_text(json.dumps([_sample_route(credential="inline-secret", credentialEnv=None)]))
+    env = {"GEOLIBRE_CREDENTIAL_BROKER_FILE": str(cfg_file)}
+    routes = cb.load_broker_routes(env)
+    assert len(routes) == 1
+    assert routes[0]["secret"] == "inline-secret"
+
+
+@pytest.mark.parametrize(
+    "bad_route",
+    [
+        _sample_route(id="../escape"),
+        _sample_route(upstreamBaseUrl="http://api.mapbox.com/v1/"),
+        _sample_route(upstreamBaseUrl="https://127.0.0.1/tiles/"),
+        _sample_route(upstreamBaseUrl="https://api.mapbox.com:8443/v1/"),
+        _sample_route(upstreamBaseUrl="https://api.mapbox.com/v1/?key=1"),
+        _sample_route(upstreamBaseUrl="https://api.mapbox.com/v1/../secret"),
+        _sample_route(authType="header", authName="Cookie"),
+        _sample_route(authType="header", authName="Host"),
+        _sample_route(authType="query", authName="bad name"),
+        _sample_route(allowedMethods=["DELETE"]),
+        _sample_route(allowedOrigins=["https://maps.example.org/path"]),
+        _sample_route(allowedOrigins=["*"]),
+        _sample_route(rateLimitPerMinute=0),
+        _sample_route(credential="a\r\nb", credentialEnv=None),
+        _sample_route(credential="inline", credentialEnv="MAPBOX_SECRET"),
+    ],
+)
+def test_rejects_unsafe_route_configs(bad_route):
+    env = {
+        "GEOLIBRE_CREDENTIAL_BROKER": json.dumps([bad_route]),
+        "MAPBOX_SECRET": "valid-secret",
+    }
+    with pytest.raises(ValueError, match="ERROR:"):
+        cb.load_broker_routes(env)
+
+
+def test_rejects_missing_secret_env_and_both_sources(tmp_path):
+    with pytest.raises(ValueError, match="unset or empty"):
+        cb.load_broker_routes({"GEOLIBRE_CREDENTIAL_BROKER": json.dumps([_sample_route()])})
+
+    cfg = tmp_path / "b.json"
+    cfg.write_text("[]")
+    with pytest.raises(ValueError, match="not both"):
+        cb.load_broker_routes(
+            {
+                "GEOLIBRE_CREDENTIAL_BROKER": "[]",
+                "GEOLIBRE_CREDENTIAL_BROKER_FILE": str(cfg),
+            }
+        )

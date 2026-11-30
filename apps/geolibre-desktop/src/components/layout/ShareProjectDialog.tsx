@@ -910,6 +910,18 @@ export function ShareProjectDialog({
                               {t(copy.reason)}
                               {copy.advice ? ` ${t(copy.advice)}` : ""}
                             </p>
+                            {item.status === "credentialed" ? (
+                              <button
+                                type="button"
+                                className="text-xs underline underline-offset-2 text-primary hover:text-primary/80"
+                                onClick={() => {
+                                  onOpenChange(false);
+                                  openSettingsSection("environment");
+                                }}
+                              >
+                                {t("share.readinessManageBroker")}
+                              </button>
+                            ) : null}
                           </li>
                         );
                       })}
