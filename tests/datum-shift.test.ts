@@ -14,15 +14,12 @@ import {
 } from "@geolibre/core";
 import { polygonizeLabels } from "@geolibre/processing";
 import { datumShiftEpsgResolver } from "../packages/plugins/src/plugins/epsg-datum-resolver";
+import { metres } from "./helpers/metres";
 import { MONTE_MARIO_ITALY_1 } from "./helpers/monte-mario-prj";
 
 /** The British National Grid as the EPSG tables give it (no datum shift). */
 const bng = () =>
   (toProj4({ ProjectedCSTypeGeoKey: 27700 } as never).proj4 ?? "").replace(/\+axis=\w+\s*/g, "");
-
-/** Metres between two lon/lat points (small distances). */
-const metres = ([x1, y1]: number[], [x2, y2]: number[]) =>
-  Math.hypot((x1 - x2) * 111320 * Math.cos((y1 * Math.PI) / 180), (y1 - y2) * 111320);
 
 // PROJ (pyproj 3, best available OSGB36 to WGS84 transformation) for the
 // British National Grid point (292100, 329590).

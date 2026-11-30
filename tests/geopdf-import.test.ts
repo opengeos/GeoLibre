@@ -30,6 +30,7 @@ import {
   warpCorners,
   warpToMercator,
 } from "../apps/geolibre-desktop/src/lib/geopdf/warp";
+import { metres } from "./helpers/metres";
 
 // GeoPDF import (GH #3523): a small PDF object reader finds each page's ISO
 // 32000 geospatial viewport, and the fitted transform places the map frame.
@@ -358,11 +359,8 @@ describe("geoPdfCrsConverters", () => {
     assert.ok(converters);
     // PROJ 9.7.1 with EPSG:5239 selected, for an EPSG:5514 point in Prague.
     const [lng, lat] = converters.crsToWgs84(-736671.8, -1043435.909);
-    const metres = Math.hypot(
-      (lng - 14.50703868) * 111320 * Math.cos((lat * Math.PI) / 180),
-      (lat - 50.091188892) * 111320,
-    );
-    assert.ok(metres < 0.5, `${metres} m from PROJ`);
+    const off = metres([lng, lat], [14.50703868, 50.091188892]);
+    assert.ok(off < 0.5, `${off} m from PROJ`);
   });
 
   it("is null when nothing describes the CRS", async () => {
