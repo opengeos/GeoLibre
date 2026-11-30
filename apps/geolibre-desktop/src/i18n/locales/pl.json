@@ -137,7 +137,7 @@
     "postgresql": "PostgreSQL",
     "sqlServer": "SQL Server",
     "searchPlaceholder": "Szukaj źródeł danych",
-    "empty": "Nie ma jeszcze zapisanych usług ani ostatnich projektów.",
+    "empty": "Brak zapisanych usług i ostatnich projektów.",
     "emptyGroup": "Puste",
     "noMatches": "Brak wyników.",
     "addFailed": "Nie można dodać tego źródła danych.",
