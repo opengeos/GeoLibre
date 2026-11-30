@@ -557,8 +557,11 @@ describe("deckVizGlobeLayer", () => {
     );
     assert.ok(antimeridianHeat);
     const amBounds = antimeridianHeat.metadata.bounds as [number, number, number, number];
-    assert.ok(amBounds[0] > 179 && amBounds[2] < -179, `expected wrapped antimeridian bounds, got ${amBounds.join(",")}`);
-    const amSpan = (amBounds[2] + 360) - amBounds[0];
+    assert.ok(
+      amBounds[0] > 179 && amBounds[2] < -179,
+      `expected wrapped antimeridian bounds, got ${amBounds.join(",")}`,
+    );
+    const amSpan = amBounds[2] + 360 - amBounds[0];
     assert.ok(amSpan < 1, `expected narrow antimeridian span (<1 deg), got ${amSpan}`);
 
     // Unwrapped longitudes outside [-180, 180] (e.g. 270 -> -90) normalize before

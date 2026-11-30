@@ -645,7 +645,12 @@ describe("Cesium SamGeo plugin (#3749)", () => {
       const wideLngs = wideRing.map((c) => c[0]);
       const wideLats = wideRing.map((c) => c[1]);
       assert.deepEqual(
-        [Math.min(...wideLngs), Math.min(...wideLats), Math.max(...wideLngs), Math.max(...wideLats)],
+        [
+          Math.min(...wideLngs),
+          Math.min(...wideLats),
+          Math.max(...wideLngs),
+          Math.max(...wideLats),
+        ],
         [-100, 10, 100, 20],
       );
 

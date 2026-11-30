@@ -718,13 +718,11 @@ function highlightSequence(
   if (!map) return;
   if (isGlobeMode) {
     if (sequenceFeatures !== undefined) {
-      const target =
-        sequenceId && lngLat ? globeSequenceTileTarget(map, sequenceId, lngLat) : null;
+      const target = sequenceId && lngLat ? globeSequenceTileTarget(map, sequenceId, lngLat) : null;
       globeSequenceToken += 1;
       pendingGlobeSequenceKey = null;
       highlightedSequenceId = sequenceFeatures.length > 0 ? sequenceId : null;
-      highlightedSequenceKey =
-        sequenceFeatures.length > 0 ? (target?.key ?? sequenceId) : null;
+      highlightedSequenceKey = sequenceFeatures.length > 0 ? (target?.key ?? sequenceId) : null;
       setSelectedSequenceOverlay(sequenceFeatures);
     } else if (!sequenceId) {
       globeSequenceToken += 1;
@@ -740,7 +738,8 @@ function highlightSequence(
       if (!alreadyDisplayed) {
         const alreadyPending = target
           ? pendingGlobeSequenceKey === target.key
-          : pendingGlobeSequenceKey !== null && pendingGlobeSequenceKey.startsWith(`${sequenceId}|`);
+          : pendingGlobeSequenceKey !== null &&
+            pendingGlobeSequenceKey.startsWith(`${sequenceId}|`);
         if (!alreadyPending) {
           globeSequenceToken += 1;
           pendingGlobeSequenceKey = null;
