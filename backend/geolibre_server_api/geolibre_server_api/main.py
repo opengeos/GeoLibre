@@ -808,7 +808,9 @@ class PathCORSMiddleware:
         if path.startswith("/broker/"):
             # Broker routes enforce per-registration origin allowlists and CORS.
             await self.app(scope, receive, send)
-        elif path.startswith("/oauth/") or path.startswith("/.well-known/oauth-authorization-server"):
+        elif path.startswith("/oauth/") or path.startswith(
+            "/.well-known/oauth-authorization-server"
+        ):
             await self.oauth(scope, receive, send)
         else:
             await self.api(scope, receive, send)
@@ -1160,7 +1162,9 @@ def create_app(
         PathCORSMiddleware,
         api_origins=["*"] if wildcard else origins,
         api_credentials=not wildcard,
-        oauth_origins=sorted(oauth_origins) if oauth_config is not None else (["*"] if wildcard else origins),
+        oauth_origins=sorted(oauth_origins)
+        if oauth_config is not None
+        else (["*"] if wildcard else origins),
     )
 
     @app.get("/health")

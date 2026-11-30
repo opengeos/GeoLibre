@@ -97,7 +97,10 @@ def test_header_and_query_routes_generate_hardened_nginx_configs(tmp_path):
     proxy_text = proxy_conf.read_text()
     assert "location ^~ /broker/mapbox-sat/ {" in proxy_text
     assert "proxy_pass https://api.mapbox.com/styles/v1/demo/;" in proxy_text
-    assert 'proxy_set_header Authorization "Bearer sk.abc${geolibre_broker_dollar}123\\"quoted";' in proxy_text
+    assert (
+        'proxy_set_header Authorization "Bearer sk.abc${geolibre_broker_dollar}123\\"quoted";'
+        in proxy_text
+    )
     assert "proxy_redirect off;" in proxy_text
     assert "proxy_hide_header Set-Cookie;" in proxy_text
     assert "proxy_hide_header WWW-Authenticate;" in proxy_text

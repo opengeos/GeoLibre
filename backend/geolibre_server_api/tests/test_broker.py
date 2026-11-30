@@ -82,9 +82,7 @@ def test_broker_crud_owner_isolation_and_encryption_at_rest(tmp_path):
         assert listed.status_code == 200
         assert len(listed.json()["credentials"]) == 1
 
-        fetched = client.get(
-            f"/api/broker/credentials/{cred_id}", headers=auth_header(alice_token)
-        )
+        fetched = client.get(f"/api/broker/credentials/{cred_id}", headers=auth_header(alice_token))
         assert fetched.status_code == 200
         assert fetched.json()["id"] == cred_id
 
@@ -230,7 +228,10 @@ def test_broker_proxy_header_and_query_injection_and_sanitization(tmp_path):
         assert resp_q.status_code == 200
         assert resp_q.headers["access-control-allow-origin"] == "https://embed.example.org"
         assert len(seen) == 2
-        assert str(seen[1].url) == "https://tile.googleapis.com/v1/3dtiles/root.json?v=1&key=AIzaSecretKey123"
+        assert (
+            str(seen[1].url)
+            == "https://tile.googleapis.com/v1/3dtiles/root.json?v=1&key=AIzaSecretKey123"
+        )
 
 
 def test_broker_proxy_security_boundaries_redirects_and_traversal(tmp_path):
@@ -338,9 +339,7 @@ def test_broker_rate_limit_monthly_cap_rollover_expiry_and_revocation(tmp_path):
         assert cap.json()["code"] == "cap_reached"
 
         # Usage visibility reflects capReached and totals.
-        status = client.get(
-            f"/api/broker/credentials/{cid}", headers=auth_header(token)
-        ).json()
+        status = client.get(f"/api/broker/credentials/{cid}", headers=auth_header(token)).json()
         assert status["monthRequests"] == 3
         assert status["totalRequests"] == 5
         assert status["capReached"] is True
@@ -389,7 +388,9 @@ def test_broker_rejects_unsafe_registrations(tmp_path, patch):
             headers=auth_header(token),
             json=_register_payload(**patch),
         )
-        assert resp.status_code == 422, f"Expected 422 for {patch}, got {resp.status_code}: {resp.text}"
+        assert resp.status_code == 422, (
+            f"Expected 422 for {patch}, got {resp.status_code}: {resp.text}"
+        )
 
 
 def test_broker_refuses_registration_without_secret_keys(tmp_path, monkeypatch):

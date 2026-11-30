@@ -545,7 +545,11 @@ function outcomeForStatus(status: number, rawBrokerStatus?: string | null): Prob
   if (brokerStatus === "cap-reached") {
     return { status: "credentialed", reason: "broker-cap-reached" };
   }
-  if (brokerStatus === "expired" || brokerStatus === "revoked" || brokerStatus === "origin-denied") {
+  if (
+    brokerStatus === "expired" ||
+    brokerStatus === "revoked" ||
+    brokerStatus === "origin-denied"
+  ) {
     return { status: "credentialed", reason: "broker-unavailable" };
   }
   if (status === 401 || status === 403 || status === 407) {

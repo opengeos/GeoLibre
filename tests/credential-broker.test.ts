@@ -63,7 +63,10 @@ describe("credential broker client and helpers", () => {
 
   it("recognizes same-origin and remote broker paths", () => {
     assert.equal(isBrokerPathOrUrl("/broker/brk_abc123/tiles/0/0/0"), true);
-    assert.equal(isBrokerPathOrUrl("https://share.geolibre.app/broker/brk_abc123/tiles/0/0/0"), true);
+    assert.equal(
+      isBrokerPathOrUrl("https://share.geolibre.app/broker/brk_abc123/tiles/0/0/0"),
+      true,
+    );
     assert.equal(isBrokerPathOrUrl("/tmp/local-file.tif"), false);
     assert.equal(isBrokerPathOrUrl("https://example.com/tiles/0/0/0"), false);
   });
@@ -133,9 +136,12 @@ describe("credential broker client and helpers", () => {
       if (method === "PATCH") {
         return new Response(JSON.stringify({ ...cred, monthlyCap: 100_000 }), { status: 200 });
       }
-      return new Response(JSON.stringify({ ...cred, status: "revoked", revokedAt: "2026-11-02T00:00:00Z" }), {
-        status: 200,
-      });
+      return new Response(
+        JSON.stringify({ ...cred, status: "revoked", revokedAt: "2026-11-02T00:00:00Z" }),
+        {
+          status: 200,
+        },
+      );
     };
 
     const opts = { token: "glb_test", baseUrl: "https://share.example", fetchImpl };

@@ -132,9 +132,7 @@ def _validate_origin(raw: Any) -> str:
     elif parsed.scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
         pass
     else:
-        _fail(
-            f"broker route allowedOrigins must use https:// (or http://localhost): {raw!r}."
-        )
+        _fail(f"broker route allowedOrigins must use https:// (or http://localhost): {raw!r}.")
     host_part = f"[{host}]" if ":" in host else host
     port_part = f":{parsed.port}" if parsed.port is not None else ""
     return f"{parsed.scheme}://{host_part}{port_part}"
@@ -181,16 +179,16 @@ def _validate_route(entry: Any, env: dict[str, str], seen_ids: set[str]) -> dict
     has_inline = "credential" in entry and entry["credential"] is not None
     has_env = "credentialEnv" in entry and entry["credentialEnv"] is not None
     if has_inline == has_env:
-        _fail(
-            f"broker route {route_id!r}: specify exactly one of 'credential' or 'credentialEnv'."
-        )
+        _fail(f"broker route {route_id!r}: specify exactly one of 'credential' or 'credentialEnv'.")
     if has_env:
         env_name = entry["credentialEnv"]
         if not isinstance(env_name, str) or not ENV_NAME_RE.fullmatch(env_name):
             _fail(f"broker route {route_id!r}: invalid credentialEnv name {env_name!r}.")
         secret = env.get(env_name, "")
         if not secret:
-            _fail(f"broker route {route_id!r}: environment variable {env_name!r} is unset or empty.")
+            _fail(
+                f"broker route {route_id!r}: environment variable {env_name!r} is unset or empty."
+            )
     else:
         secret = entry["credential"]
         if not isinstance(secret, str) or not secret.strip():
@@ -308,7 +306,7 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
 
     http_lines = [
         "# Credential broker http-context zones and origin maps (generated at boot).",
-        'geo $geolibre_broker_dollar {',
+        "geo $geolibre_broker_dollar {",
         '    default "$";',
         "}",
         "",
@@ -345,9 +343,7 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
         rate = route["rateLimitPerMinute"]
         burst = max(5, min(60, rate // 2))
 
-        http_lines.append(
-            f"limit_req_zone $binary_remote_addr zone={zone_name}:2m rate={rate}r/m;"
-        )
+        http_lines.append(f"limit_req_zone $binary_remote_addr zone={zone_name}:2m rate={rate}r/m;")
         if route["allowedOrigins"]:
             http_lines.append(f"map $geolibre_broker_caller_origin {origin_var} {{")
             http_lines.append("    default 0;")

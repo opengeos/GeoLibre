@@ -114,7 +114,9 @@ class BrokerCredentialCreate(BaseModel):
     auth_name: str = Field(alias="authName", min_length=1, max_length=64)
     auth_prefix: str = Field(default="", alias="authPrefix", max_length=64)
     credential: str = Field(min_length=1, max_length=4096)
-    allowed_origins: list[str] = Field(alias="allowedOrigins", min_length=1, max_length=MAX_ALLOWED_ORIGINS)
+    allowed_origins: list[str] = Field(
+        alias="allowedOrigins", min_length=1, max_length=MAX_ALLOWED_ORIGINS
+    )
     allowed_methods: list[AllowedMethod] = Field(
         default_factory=lambda: ["GET", "HEAD"], alias="allowedMethods", min_length=1, max_length=3
     )
@@ -233,8 +235,16 @@ def validate_origin(raw: str) -> str:
         parsed = urlsplit(value)
     except ValueError as exc:
         raise HTTPException(422, f"invalid origin: {raw!r}") from exc
-    if parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
-        raise HTTPException(422, f"allowedOrigins entries must be bare origins without paths: {raw!r}")
+    if (
+        parsed.username
+        or parsed.password
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise HTTPException(
+            422, f"allowedOrigins entries must be bare origins without paths: {raw!r}"
+        )
     if parsed.path == "/":
         raise HTTPException(422, f"allowedOrigins entries must not have a trailing slash: {raw!r}")
     hostname = (parsed.hostname or "").lower()
@@ -279,7 +289,9 @@ def validate_allowed_methods(methods: list[str]) -> list[str]:
     return normalized
 
 
-def validate_auth_config(auth_type: AuthType, auth_name: str, auth_prefix: str, credential: str) -> tuple[str, str]:
+def validate_auth_config(
+    auth_type: AuthType, auth_name: str, auth_prefix: str, credential: str
+) -> tuple[str, str]:
     name = auth_name.strip()
     if auth_type == "header":
         if not HEADER_NAME_RE.fullmatch(name) or name.lower() in FORBIDDEN_AUTH_HEADERS:
@@ -395,7 +407,9 @@ def extract_caller_origin(request: Request) -> str | None:
     return None
 
 
-def _credential_status(row: BrokerCredential, now_epoch: int, current_month: str) -> tuple[str, int, bool]:
+def _credential_status(
+    row: BrokerCredential, now_epoch: int, current_month: str
+) -> tuple[str, int, bool]:
     month_used = row.month_requests if row.usage_month == current_month else 0
     cap_reached = month_used >= row.monthly_cap
     if row.revoked_at is not None:
@@ -464,7 +478,9 @@ class _MinuteRateLimiter:
             return True, 0
 
 
-def _cors_headers_for(origin: str | None, allowed_methods: list[str] | None = None) -> dict[str, str]:
+def _cors_headers_for(
+    origin: str | None, allowed_methods: list[str] | None = None
+) -> dict[str, str]:
     headers: dict[str, str] = {"Vary": "Origin"}
     if origin:
         headers["Access-Control-Allow-Origin"] = origin
@@ -512,7 +528,10 @@ def _atomic_consume_monthly_quota(
         )
         .values(
             month_requests=case(
-                (BrokerCredential.usage_month == current_month, BrokerCredential.month_requests + 1),
+                (
+                    BrokerCredential.usage_month == current_month,
+                    BrokerCredential.month_requests + 1,
+                ),
                 else_=1,
             ),
             usage_month=current_month,
@@ -854,7 +873,10 @@ def build_broker_router(base_url: str) -> APIRouter:
         if request.method == "POST" and body_bytes is not None:
             if len(body_bytes) > MAX_PROXY_REQUEST_BODY_BYTES:
                 return _broker_error(
-                    413, "request body exceeds broker limit", "payload-too-large", origin=cors_origin
+                    413,
+                    "request body exceeds broker limit",
+                    "payload-too-large",
+                    origin=cors_origin,
                 )
 
         http_client: httpx.Client = request.app.state.broker_http

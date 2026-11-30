@@ -46,4 +46,10 @@ class BrokerCredential(Base):
     updated_at: Mapped[str] = mapped_column(String(64))
 
 
-BROKER_INDEXES = (Index("ix_broker_credentials_owner_created", BrokerCredential.owner_id, BrokerCredential.created_at),)
+BROKER_INDEXES = (
+    Index(
+        "ix_broker_credentials_owner_created",
+        BrokerCredential.owner_id,
+        BrokerCredential.created_at,
+    ),
+)
