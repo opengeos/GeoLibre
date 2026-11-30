@@ -220,7 +220,14 @@ export async function loadExternalPlugins(
           bundles: [],
           errors: [],
         }),
-    loadPluginUrlBundles(pluginManifestUrls, issues, bundledUrls, policy, urlSource, options.signal),
+    loadPluginUrlBundles(
+      pluginManifestUrls,
+      issues,
+      bundledUrls,
+      policy,
+      urlSource,
+      options.signal,
+    ),
     loadWebInstalledPluginBundles(),
   ]);
   if (options.signal?.aborted) {

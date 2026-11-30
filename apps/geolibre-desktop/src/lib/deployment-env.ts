@@ -67,11 +67,12 @@ function sanitizeRemoteGroupPolicy(
     const { shareUrl: _ignoredShareUrl, ...restSharing } = next.sharing;
     next = {
       ...next,
-      sharing: base?.sharing?.shareUrl !== undefined
-        ? { ...restSharing, shareUrl: base.sharing.shareUrl }
-        : Object.keys(restSharing).length > 0
-          ? restSharing
-          : undefined,
+      sharing:
+        base?.sharing?.shareUrl !== undefined
+          ? { ...restSharing, shareUrl: base.sharing.shareUrl }
+          : Object.keys(restSharing).length > 0
+            ? restSharing
+            : undefined,
     };
   } else if (next.sharing?.shareUrl === undefined && base?.sharing?.shareUrl !== undefined) {
     next = {
