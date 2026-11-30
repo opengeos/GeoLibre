@@ -67,6 +67,46 @@ describe("datum shifts", () => {
     }
   });
 
+  it("shifts the Israeli TM Grid (EPSG:2039 and 6991) to within 1 cm of PROJ", () => {
+    // PROJ 9.8.1 (pyproj 3.8.0, best available transformation): WGS84 lon/lat
+    // to grid E, N for five points from Haifa to Eilat. 2039 uses "Israel 1993
+    // to WGS 84 (2)", 6991 its inverse "WGS 84 to IG05/12 Intermediate CRS".
+    const points: [number[], Record<number, number[]>][] = [
+      [[34.7818, 32.0853], { 2039: [179556.0303, 665855.3894], 6991: [179556.0299, 665855.3891] }],
+      [[35.2137, 31.7683], { 2039: [220333.4649, 630626.134], 6991: [220333.4645, 630626.1338] }],
+      [[34.9896, 32.794], { 2039: [199331.9317, 744389.5783], 6991: [199331.9313, 744389.578] }],
+      [[34.7915, 31.253], { 2039: [180122.6225, 573563.3386], 6991: [180122.6221, 573563.3383] }],
+      [[34.9519, 29.5577], { 2039: [194982.1158, 385574.2845], 6991: [194982.1154, 385574.2843] }],
+    ];
+    for (const code of [2039, 6991]) {
+      const raw = (toProj4({ ProjectedCSTypeGeoKey: code } as never).proj4 ?? "").replace(
+        /\+axis=\w+\s*/g,
+        "",
+      );
+      assert.doesNotMatch(raw, /towgs84/, `EPSG:${code}`);
+      const shifted = withDatumShift(raw, code);
+      for (const [lonLat, grid] of points) {
+        const off = (definition: string) => {
+          const [e, n] = proj4("EPSG:4326", definition, lonLat);
+          return Math.hypot(e - grid[code][0], n - grid[code][1]);
+        };
+        // About 78 m off without the shift; within 1 cm of PROJ with it.
+        assert.ok(off(raw) > 70, `EPSG:${code} at ${lonLat}`);
+        assert.ok(off(shifted) < 0.01, `EPSG:${code} at ${lonLat}: ${off(shifted)} m`);
+      }
+    }
+    // The geographic CRSs and the datums carry the same shift.
+    for (const code of [4141, 6990]) assert.equal(datumShiftFor(code), datumShiftFor(2039));
+    for (const datum of [6141, 1144]) assert.equal(datumShiftFor(null, datum), datumShiftFor(2039));
+    // IG05 (EPSG:6984) is a different datum, and Palestine 1923 (28191) is left alone.
+    assert.equal(datumShiftFor(6984), null);
+    assert.equal(datumShiftFor(28191), null);
+    for (const name of ["IG05_Intermediate_Datum", "D_Palestine_1923"]) {
+      const wkt = `GEOGCS["x",DATUM["${name}",SPHEROID["a",1,2]]]`;
+      assert.equal(withWktDatumShift(wkt), wkt, name);
+    }
+  });
+
   it("adds the shift to a .prj's WKT by datum name, ESRI or OGC", () => {
     assert.ok(
       withWktDatumShift(MONTE_MARIO_ITALY_1).includes(
@@ -131,6 +171,10 @@ describe("datum shifts", () => {
       ["GGRS_1987", "-199.87"],
       ["Greek_Geodetic_Reference_System_1987", "-199.87"],
       ["Hong_Kong_1980", "-162.619"],
+      ["Israel", "23.772"],
+      ["Israel_1993", "23.772"],
+      ["IG05(2012)_Intermediate_Datum", "23.772"],
+      ["IG05_12_Intermediate_Datum", "23.772"],
     ];
     for (const [name, dx] of names) {
       for (const datum of [`D_${name}`, name.toLowerCase()]) {
