@@ -498,9 +498,7 @@ def postgis_views(
         if table is not None and view.table != table:
             continue
         is_exempt = bool(
-            view.own_features_only
-            and caller is not None
-            and caller.has_any_role(view.exempt_roles)
+            view.own_features_only and caller is not None and caller.has_any_role(view.exempt_roles)
         )
         items.append(serialize_view_summary(view, is_exempt=is_exempt))
     items.sort(key=lambda entry: entry["name"])
@@ -520,9 +518,7 @@ def postgis_view_detail(view_name: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Saved view not found: {view_name}")
     caller = get_current_caller()
     is_exempt = bool(
-        view.own_features_only
-        and caller is not None
-        and caller.has_any_role(view.exempt_roles)
+        view.own_features_only and caller is not None and caller.has_any_role(view.exempt_roles)
     )
     return {"view": serialize_view_summary(view, is_exempt=is_exempt)}
 
@@ -726,7 +722,11 @@ def _validate_features_against_view(
                 )
         if compiled_view.allowed_fields is not None:
             for key in props:
-                if key in table_columns and key != primary_key and key not in compiled_view.allowed_fields:
+                if (
+                    key in table_columns
+                    and key != primary_key
+                    and key not in compiled_view.allowed_fields
+                ):
                     if (
                         view.own_features_only
                         and not compiled_view.is_exempt
@@ -737,9 +737,7 @@ def _validate_features_against_view(
                         continue
                     raise HTTPException(
                         status_code=403,
-                        detail=(
-                            f"Field '{key}' is not writable through saved view '{view.name}'."
-                        ),
+                        detail=(f"Field '{key}' is not writable through saved view '{view.name}'."),
                     )
 
 

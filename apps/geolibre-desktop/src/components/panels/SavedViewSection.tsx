@@ -1,8 +1,4 @@
-import {
-  layerSavedViewRef,
-  supportsServerSavedViews,
-  type GeoLibreLayer,
-} from "@geolibre/core";
+import { layerSavedViewRef, supportsServerSavedViews, type GeoLibreLayer } from "@geolibre/core";
 import { ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -42,13 +38,9 @@ export function SavedViewSection({ layer }: SavedViewSectionProps) {
               {t("style.savedView.serverEnforcedBadge")}
             </span>
           </div>
-          {view?.description ? (
-            <p className="text-muted-foreground">{view.description}</p>
-          ) : null}
+          {view?.description ? <p className="text-muted-foreground">{view.description}</p> : null}
           <div className="space-y-1">
-            <p className="font-medium text-muted-foreground">
-              {t("style.savedView.filterLabel")}
-            </p>
+            <p className="font-medium text-muted-foreground">{t("style.savedView.filterLabel")}</p>
             <p className="break-words rounded bg-background px-2 py-1 font-mono text-[11px] text-foreground">
               {view?.filterSummary ?? viewRef}
             </p>
@@ -74,9 +66,7 @@ export function SavedViewSection({ layer }: SavedViewSectionProps) {
               </p>
             </div>
           ) : null}
-          <p className="text-[11px] text-muted-foreground">
-            {t("style.savedView.enforcedNotice")}
-          </p>
+          <p className="text-[11px] text-muted-foreground">{t("style.savedView.enforcedNotice")}</p>
         </div>
       ) : (
         <p className="text-xs text-muted-foreground">{t("style.savedView.unfilteredNotice")}</p>

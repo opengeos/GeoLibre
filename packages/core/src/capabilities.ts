@@ -46,9 +46,7 @@ export function inferLayerCapabilities(layer: GeoLibreLayer): LayerCapabilityFla
  * capability overrides on top of inferred defaults, and narrowing further by
  * any server-enforced saved view capability restrictions.
  */
-export function resolveLayerCapabilities(
-  layer: GeoLibreLayer | undefined,
-): LayerCapabilityFlags {
+export function resolveLayerCapabilities(layer: GeoLibreLayer | undefined): LayerCapabilityFlags {
   if (!layer) {
     return {
       query: false,

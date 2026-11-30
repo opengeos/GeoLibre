@@ -284,7 +284,9 @@ def _validate_predicate_node(
             )
         raw_conditions = node.get("conditions")
         if not isinstance(raw_conditions, list) or not raw_conditions:
-            raise _config_error(f"view '{view_name}' '{op}' node requires a non-empty 'conditions' list")
+            raise _config_error(
+                f"view '{view_name}' '{op}' node requires a non-empty 'conditions' list"
+            )
         return {
             "op": op,
             "conditions": [
@@ -309,7 +311,9 @@ def _validate_predicate_node(
     # Leaf comparison node
     field = node.get("field")
     if not isinstance(field, str) or not field.strip():
-        raise _config_error(f"view '{view_name}' predicate leaf requires a non-empty string 'field'")
+        raise _config_error(
+            f"view '{view_name}' predicate leaf requires a non-empty string 'field'"
+        )
     field_name = field.strip()
 
     if op in _NULL_OPS:
@@ -373,9 +377,7 @@ def _parse_view_definition(raw: Any) -> SavedViewDefinition:
 
     raw_name = raw.get("name")
     if not isinstance(raw_name, str) or not VIEW_NAME_RE.fullmatch(raw_name.strip()):
-        raise _config_error(
-            f"view name {raw_name!r} must match {VIEW_NAME_RE.pattern}"
-        )
+        raise _config_error(f"view name {raw_name!r} must match {VIEW_NAME_RE.pattern}")
     name = raw_name.strip()
 
     raw_label = raw.get("label")
@@ -420,7 +422,9 @@ def _parse_view_definition(raw: Any) -> SavedViewDefinition:
     )
 
     raw_spatial = raw.get("spatial_filter")
-    spatial_filter = _validate_spatial_filter(raw_spatial, name) if raw_spatial is not None else None
+    spatial_filter = (
+        _validate_spatial_filter(raw_spatial, name) if raw_spatial is not None else None
+    )
 
     raw_fields = raw.get("fields")
     fields: Optional[tuple[str, ...]] = None
@@ -469,9 +473,7 @@ def _parse_view_definition(raw: Any) -> SavedViewDefinition:
         parsed_caps: dict[str, bool] = {}
         for key, value in raw_caps.items():
             if not isinstance(value, bool):
-                raise _config_error(
-                    f"view '{name}' capabilities.{key} must be a boolean"
-                )
+                raise _config_error(f"view '{name}' capabilities.{key} must be a boolean")
             parsed_caps[key] = value
         capabilities = parsed_caps or None
 
@@ -510,9 +512,7 @@ def parse_saved_view_store(raw: Any) -> SavedViewStore:
     req_tables: set[str] = set()
     for entry in raw_req_tables:
         if not isinstance(entry, str) or "." not in entry.strip():
-            raise _config_error(
-                "'require_view_for_tables' entries must use 'schema.table' format"
-            )
+            raise _config_error("'require_view_for_tables' entries must use 'schema.table' format")
         schema_part, table_part = entry.strip().split(".", 1)
         if not schema_part.strip() or not table_part.strip():
             raise _config_error(
@@ -549,16 +549,16 @@ def load_saved_view_store() -> SavedViewStore:
     file_path_raw = os.environ.get(SAVED_VIEWS_FILE_ENV, "").strip()
     inline_json_raw = os.environ.get(SAVED_VIEWS_JSON_ENV, "").strip()
     if file_path_raw and inline_json_raw:
-        raise _config_error(
-            f"cannot set both {SAVED_VIEWS_FILE_ENV} and {SAVED_VIEWS_JSON_ENV}"
-        )
+        raise _config_error(f"cannot set both {SAVED_VIEWS_FILE_ENV} and {SAVED_VIEWS_JSON_ENV}")
 
     if file_path_raw:
         resolved = Path(file_path_raw).expanduser().resolve()
         try:
             stat = resolved.stat()
         except OSError as exc:
-            raise _config_error(f"could not read {SAVED_VIEWS_FILE_ENV}: {exc.strerror or exc}") from exc
+            raise _config_error(
+                f"could not read {SAVED_VIEWS_FILE_ENV}: {exc.strerror or exc}"
+            ) from exc
         cache_key = str(resolved)
         cached = _FILE_CACHE.get(cache_key)
         if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
@@ -916,9 +916,7 @@ def compile_view_predicate(
 
     if view.own_features_only and not is_exempt:
         assert caller is not None  # checked above
-        clauses.append(
-            sql.SQL("({col} = %s)").format(col=sql.Identifier(view.creator_column))
-        )
+        clauses.append(sql.SQL("({col} = %s)").format(col=sql.Identifier(view.creator_column)))
         params.append(caller.user)
 
     combined = sql.SQL(" AND ").join(clauses) if clauses else None

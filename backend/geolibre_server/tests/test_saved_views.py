@@ -45,18 +45,24 @@ try:
 except Exception:  # pragma: no cover
     HAS_PSYCOPG = False
 
-requires_psycopg = pytest.mark.skipif(not HAS_PSYCOPG, reason="psycopg optional extra not installed")
+requires_psycopg = pytest.mark.skipif(
+    not HAS_PSYCOPG, reason="psycopg optional extra not installed"
+)
 
 
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _make_hs256_jwt(payload: dict[str, Any], secret: str, header: dict[str, Any] | None = None) -> str:
+def _make_hs256_jwt(
+    payload: dict[str, Any], secret: str, header: dict[str, Any] | None = None
+) -> str:
     hdr = header or {"alg": "HS256", "typ": "JWT"}
     h_seg = _b64url(json.dumps(hdr, separators=(",", ":")).encode("utf-8"))
     p_seg = _b64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-    sig = hmac.new(secret.encode("utf-8"), f"{h_seg}.{p_seg}".encode("ascii"), hashlib.sha256).digest()
+    sig = hmac.new(
+        secret.encode("utf-8"), f"{h_seg}.{p_seg}".encode("ascii"), hashlib.sha256
+    ).digest()
     return f"{h_seg}.{p_seg}.{_b64url(sig)}"
 
 
@@ -178,7 +184,10 @@ def test_jwt_verification_valid_and_rejections(monkeypatch) -> None:
 
     # When JWT secret is configured, plain unsigned headers are ignored
     monkeypatch.setenv("GEOLIBRE_IDENTITY_JWT_SECRET", secret)
-    assert resolve_caller_from_headers({"x-geolibre-user": "spoofed", "x-geolibre-roles": "admin"}) is None
+    assert (
+        resolve_caller_from_headers({"x-geolibre-user": "spoofed", "x-geolibre-roles": "admin"})
+        is None
+    )
     resolved = resolve_caller_from_headers({"x-geolibre-identity-token": token})
     assert resolved is not None
     assert resolved.user == "inspector-7"
@@ -257,11 +266,27 @@ def test_parse_and_load_views_from_file_and_env(tmp_path, monkeypatch) -> None:
         {"views": [{"name": "../bad", "table": "t"}]},
         {"views": [{"name": "dup", "table": "t"}, {"name": "dup", "table": "t"}]},
         {"views": [{"name": "v1", "table": "t", "where": {"op": "raw_sql", "sql": "1=1"}}]},
-        {"views": [{"name": "v1", "table": "t", "where": {"field": "a", "op": "eq", "value": None}}]},
-        {"views": [{"name": "v1", "table": "t", "where": {"field": "a", "op": "gt", "value": True}}]},
+        {
+            "views": [
+                {"name": "v1", "table": "t", "where": {"field": "a", "op": "eq", "value": None}}
+            ]
+        },
+        {
+            "views": [
+                {"name": "v1", "table": "t", "where": {"field": "a", "op": "gt", "value": True}}
+            ]
+        },
         {"views": [{"name": "v1", "table": "t", "where": {"field": "a", "op": "in", "value": []}}]},
-        {"views": [{"name": "v1", "table": "t", "where": {"field": "a", "op": "like", "value": 42}}]},
-        {"views": [{"name": "v1", "table": "t", "where": {"field": "a", "op": "is_null", "value": 1}}]},
+        {
+            "views": [
+                {"name": "v1", "table": "t", "where": {"field": "a", "op": "like", "value": 42}}
+            ]
+        },
+        {
+            "views": [
+                {"name": "v1", "table": "t", "where": {"field": "a", "op": "is_null", "value": 1}}
+            ]
+        },
         {"views": [{"name": "v1", "table": "t", "spatial_filter": {"bbox": [10, 0, -10, 10]}}]},
         {"views": [{"name": "v1", "table": "t", "spatial_filter": {"bbox": [-200, 0, 10, 10]}}]},
         {
@@ -358,7 +383,11 @@ def test_compile_view_predicate_parameterized_and_rejects_unknown_columns() -> N
                     "where": {
                         "op": "and",
                         "conditions": [
-                            {"field": "county", "op": "eq", "value": "Knox'; DROP TABLE reports;--"},
+                            {
+                                "field": "county",
+                                "op": "eq",
+                                "value": "Knox'; DROP TABLE reports;--",
+                            },
                             {"field": "priority", "op": "gte", "value": 2},
                         ],
                     },
@@ -385,7 +414,10 @@ def test_compile_view_predicate_parameterized_and_rejects_unknown_columns() -> N
 
     # Regular caller gets parameterized SQL (injection string stays in params, never in SQL)
     compiled = compile_view_predicate(
-        psycopg.sql, view, table_info, caller=CallerIdentity(user="alice", roles=frozenset({"editor"}))
+        psycopg.sql,
+        view,
+        table_info,
+        caller=CallerIdentity(user="alice", roles=frozenset({"editor"})),
     )
     rendered = compiled.clause.as_string(None)
     assert "DROP TABLE" not in rendered
@@ -670,12 +702,16 @@ def test_postgis_read_blocks_query_capability_false_and_hides_pk_when_not_allowe
 
     with pytest.raises(HTTPException) as exc:
         postgis_read(
-            PostgisReadRequest(connection="postgresql://ignored", table="parcels", view_name="no-query")
+            PostgisReadRequest(
+                connection="postgresql://ignored", table="parcels", view_name="no-query"
+            )
         )
     assert exc.value.status_code == 403
 
     res = postgis_read(
-        PostgisReadRequest(connection="postgresql://ignored", table="parcels", view_name="no-pk-view")
+        PostgisReadRequest(
+            connection="postgresql://ignored", table="parcels", view_name="no-pk-view"
+        )
     )
     feat = res["geojson"]["features"][0]
     assert feat["properties"] == {"county": "Knox"}
@@ -735,7 +771,11 @@ def test_postgis_write_enforces_own_features_creator_stamping_and_anti_tampering
                             {
                                 "type": "Feature",
                                 "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
-                                "properties": {"title": "Spoof", "status": "open", "created_by": "bob"},
+                                "properties": {
+                                    "title": "Spoof",
+                                    "status": "open",
+                                    "created_by": "bob",
+                                },
                             }
                         ],
                     },
@@ -757,7 +797,11 @@ def test_postgis_write_enforces_own_features_creator_stamping_and_anti_tampering
                             {
                                 "type": "Feature",
                                 "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
-                                "properties": {"title": "Sneaky", "status": "open", "secret": "hacked"},
+                                "properties": {
+                                    "title": "Sneaky",
+                                    "status": "open",
+                                    "secret": "hacked",
+                                },
                             }
                         ],
                     },
@@ -796,7 +840,9 @@ def test_postgis_write_enforces_own_features_creator_stamping_and_anti_tampering
         )
         assert result["inserted"] == 1
         assert fake_conn_insert.committed is True
-        insert_calls = [item for item in fake_conn_insert.executed if item[0].startswith("INSERT INTO")]
+        insert_calls = [
+            item for item in fake_conn_insert.executed if item[0].startswith("INSERT INTO")
+        ]
         assert len(insert_calls) == 1
         insert_sql, insert_params = insert_calls[0]
         assert '"created_by"' in insert_sql
@@ -1080,7 +1126,12 @@ def test_supervisor_exempt_role_can_update_and_insert_on_own_features_view(monke
     tok = set_current_caller(CallerIdentity(user="chief", roles=frozenset({"supervisor"})))
     try:
         conn = _FakePostgisConn(
-            columns=[("id", "integer"), ("title", "text"), ("status", "text"), ("created_by", "text")],
+            columns=[
+                ("id", "integer"),
+                ("title", "text"),
+                ("status", "text"),
+                ("created_by", "text"),
+            ],
             existing_rows=[
                 (1, '{"type":"Point","coordinates":[-83.9,35.95]}', 1, "Old", "open", "alice")
             ],

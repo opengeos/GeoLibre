@@ -121,7 +121,11 @@ export function normalizeSavedViewMetadata(raw: unknown): SavedViewMetadata | un
       result.fields = [...new Set(fields)];
     }
   }
-  if (obj.capabilities && typeof obj.capabilities === "object" && !Array.isArray(obj.capabilities)) {
+  if (
+    obj.capabilities &&
+    typeof obj.capabilities === "object" &&
+    !Array.isArray(obj.capabilities)
+  ) {
     const rawCaps = obj.capabilities as Record<string, unknown>;
     const caps: Partial<LayerCapabilityFlags> = {};
     let hasCap = false;
