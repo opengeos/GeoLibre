@@ -1313,7 +1313,11 @@
       "geometryColumn": "Geometry column",
       "tableReadOnly": "{{table}} (read-only: no primary key)",
       "errorSelectTable": "Select a table to load.",
-      "errorRuntimeMissing": "The processing server does not have the PostGIS runtime (psycopg) installed. Install the geolibre-server 'postgis' extra to load editable layers."
+      "errorRuntimeMissing": "The processing server does not have the PostGIS runtime (psycopg) installed. Install the geolibre-server 'postgis' extra to load editable layers.",
+      "savedView": "Saved view (server-enforced)",
+      "savedViewNone": "None (full table)",
+      "savedViewRequiredUnavailable": "This table requires a server-configured saved view, but none is configured for it.",
+      "savedViewEnforcedHint": "This filter is stored and enforced on the server for both reads and writes."
     },
     "iceberg": {
       "defaultName": "Iceberg layer",
@@ -11038,6 +11042,16 @@
       "blankName": "Column names cannot be blank.",
       "duplicateName": "Each tracking column needs a different name.",
       "columnTaken": "“{{name}}” is already an attribute column. Tracking would overwrite its values."
+    },
+    "savedView": {
+      "heading": "Saved view",
+      "serverEnforcedBadge": "Server-enforced",
+      "filterLabel": "Server filter",
+      "allowedFieldsLabel": "Allowed fields",
+      "ownFeaturesActive": "Own features only: rows are scoped to your authenticated account ({{column}}).",
+      "ownFeaturesExempt": "Own-features view ({{column}}): your role is exempt and can access all rows in this view.",
+      "enforcedNotice": "This filter is stored and enforced on the server. Changing local project settings cannot widen access.",
+      "unfilteredNotice": "No server-enforced saved view is attached to this PostGIS layer. Saved views are configured on the server and apply only to server-backed per-request layers."
     }
   },
   "quickFilters": {
@@ -11311,6 +11325,8 @@
     "showLayer": "Show layer",
     "editingGeometry": "Editing geometry",
     "arcgisEditsUnsent": "Edits are not on the ArcGIS service yet. Choose Layer actions → Save edits to ArcGIS service to send them.",
+    "savedViewBadge": "Server-enforced saved view: {{name}}",
+    "savedViewBadgeWithSummary": "Server-enforced saved view: {{name}} ({{summary}})",
     "rename": "Rename",
     "materializeToEditable": "Materialize to editable layer",
     "finishEditingGeometry": "Finish editing geometry",

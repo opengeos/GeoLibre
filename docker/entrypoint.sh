@@ -589,21 +589,29 @@ if auth0_domain:
         )
     auth0_frame_src = f" https://{auth0_host}"
 
-tenant_header_value = "\"\""
-trusted_tenant_header = os.environ.get("GEOLIBRE_TRUSTED_TENANT_HEADER", "").strip()
-if trusted_tenant_header:
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", trusted_tenant_header):
+def _trusted_header_value(env_name, example):
+    header = os.environ.get(env_name, "").strip()
+    if not header:
+        return "\"\""
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", header):
         raise SystemExit(
-            "ERROR: GEOLIBRE_TRUSTED_TENANT_HEADER must be a valid HTTP header name "
-            "(for example X-Auth-Request-User)."
+            f"ERROR: {env_name} must be a valid HTTP header name "
+            f"(for example {example})."
         )
-    nginx_var = "$http_" + trusted_tenant_header.lower().replace("-", "_")
-    tenant_header_value = nginx_var
+    return "$http_" + header.lower().replace("-", "_")
+
+tenant_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_TENANT_HEADER", "X-Auth-Request-User")
+user_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_USER_HEADER", "X-Auth-Request-User")
+roles_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_ROLES_HEADER", "X-Auth-Request-Groups")
 
 src = open("/etc/nginx/nginx.conf.template").read()
 open("/etc/nginx/conf.d/default.conf", "w").write(
     src.replace("__GEOLIBRE_SIDECAR_TOKEN__", token).replace(
         "__GEOLIBRE_TENANT_HEADER_VALUE__", tenant_header_value
+    ).replace(
+        "__GEOLIBRE_USER_HEADER_VALUE__", user_header_value
+    ).replace(
+        "__GEOLIBRE_ROLES_HEADER_VALUE__", roles_header_value
     ).replace(
         "__GEOLIBRE_COLLAB_CONNECT_SRC__", collab_src
     ).replace(

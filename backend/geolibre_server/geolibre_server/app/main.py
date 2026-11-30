@@ -22,6 +22,11 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
+from .caller_identity import (
+    reset_current_caller,
+    resolve_caller_from_headers,
+    set_current_caller,
+)
 from .conversion import router as conversion_router
 from .ml import router as ml_router
 from .ml import stop_child_server
@@ -125,6 +130,30 @@ async def bind_tenant_context(request: Request, call_next):
         return await call_next(request)
     finally:
         reset_current_tenant(token)
+
+
+@app.middleware("http")
+async def bind_caller_identity(request: Request, call_next):
+    """Bind optional authenticated caller identity and roles for the request.
+
+    Trust model: when ``GEOLIBRE_IDENTITY_JWT_SECRET`` is configured, only
+    verified HS256 JWTs in ``X-GeoLibre-Identity-Token`` are accepted.
+    Otherwise, an authenticating reverse proxy (such as nginx with
+    ``GEOLIBRE_TRUSTED_USER_HEADER`` and ``GEOLIBRE_TRUSTED_ROLES_HEADER``)
+    strips untrusted client headers and injects ``X-GeoLibre-User`` /
+    ``X-GeoLibre-Roles``.
+    """
+    if request.method == "OPTIONS" or request.url.path in _TOKEN_EXEMPT_PATHS:
+        return await call_next(request)
+    try:
+        caller = resolve_caller_from_headers(request.headers)
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    token = set_current_caller(caller)
+    try:
+        return await call_next(request)
+    finally:
+        reset_current_caller(token)
 
 
 # Reject requests whose Host header is not a loopback name, blocking

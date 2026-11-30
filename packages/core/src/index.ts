@@ -55,6 +55,7 @@ export * from "./zip-directory";
 export * from "./imdf-detect";
 export * from "./capabilities";
 export * from "./deployment-capabilities";
+export * from "./saved-views";
 export * from "./selection";
 export * from "./selection-actions";
 export * from "./scale-units";

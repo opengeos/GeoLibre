@@ -1,7 +1,9 @@
 import {
   fetchPostgisStatus,
   listPostgisTables,
+  listPostgisViews,
   readPostgisTable,
+  type PostgisSavedViewSummary,
   type PostgisTableInfo,
 } from "@geolibre/processing";
 import { Button, Input, Label, Select } from "@geolibre/ui";
@@ -26,6 +28,10 @@ import {
   EDIT_SYNC_BASELINE_KEY,
   postgisSyncBaseline,
 } from "../../../../lib/edit-sync/postgis-edit-sync";
+import {
+  mapServerSavedViewMetadata,
+  mergeSavedViewCapabilities,
+} from "../../../../lib/saved-view-metadata";
 import { IS_MAS_BUILD } from "../../../../lib/build-flags";
 import { ignoreSidecarStartError, startGeoLibreSidecar } from "../../../../lib/sidecar";
 import { isDesktopRuntime } from "../../../../lib/is-mobile";
@@ -88,6 +94,9 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
   const [postgisTables, setPostgisTables] = useState<PostgisTableInfo[]>([]);
   const [selectedTableKey, setSelectedTableKey] = useState("");
   const [selectedGeometryColumn, setSelectedGeometryColumn] = useState("");
+  const [availableViews, setAvailableViews] = useState<PostgisSavedViewSummary[]>([]);
+  const [selectedViewName, setSelectedViewName] = useState("");
+  const [viewRequiredForSelectedTable, setViewRequiredForSelectedTable] = useState(false);
   const [postgisStatus, setPostgisStatus] = useState<string | null>(null);
   // The connection string the table list was fetched with. The submit uses
   // this snapshot (not the live input) so editing the field after a Connect
@@ -97,6 +106,7 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
   // string bumps it, so an in-flight listing for the previous string cannot
   // repopulate the dropdown after its results stopped being relevant.
   const listRequestRef = useRef(0);
+  const viewsRequestRef = useRef(0);
   // Latest started editable-connect call. Only its own `finally` may clear
   // isSubmitting: an older, superseded call settling late must not re-enable
   // the controls mid-flight of a newer one. Separate from listRequestRef
@@ -150,8 +160,12 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
     // submitted against a different database.
     if (value.trim() !== postgisConnection) {
       listRequestRef.current += 1;
+      viewsRequestRef.current += 1;
       setPostgisTables([]);
       setSelectedTableKey("");
+      setAvailableViews([]);
+      setSelectedViewName("");
+      setViewRequiredForSelectedTable(false);
       setPostgisConnection("");
       setPostgisStatus(null);
       // A different database also invalidates the tiles-mode Martin
@@ -176,6 +190,9 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
     setPostgisTables([]);
     setSelectedTableKey("");
     setSelectedGeometryColumn("");
+    setAvailableViews([]);
+    setSelectedViewName("");
+    setViewRequiredForSelectedTable(false);
 
     try {
       if (!desktopRuntime) {
@@ -414,10 +431,13 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
       schema_name: table.schema,
       table: table.table,
       geometry_column: table.geometry_column,
+      ...(selectedViewName ? { view_name: selectedViewName } : {}),
     });
+    const savedView = mapServerSavedViewMetadata(result.view);
+    const capabilities = mergeSavedViewCapabilities(undefined, result.view);
     const layer = {
       ...createBaseLayer(
-        source.layerName.trim() || table.table,
+        source.layerName.trim() || result.view?.label || table.table,
         "geojson",
         {
           type: "geojson",
@@ -434,6 +454,7 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
           postgisGeometryColumn: result.geometry_column,
           postgisSrid: result.srid,
           postgisConnectionLabel: savedPostgresConnectionLabel(connectionString),
+          ...(result.view?.name ? { postgisViewName: result.view.name } : {}),
           // Persisted with the project so the deletion-scoping baseline
           // survives a reload (keys are not credentials).
           postgisBaselineKeys: databaseFeatureKeys(result.geojson),
@@ -443,6 +464,8 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
         { geojson: result.geojson },
       ),
       geojson: result.geojson,
+      ...(capabilities ? { capabilities } : {}),
+      ...(savedView ? { savedView } : {}),
     };
     registerPostgisConnection(layer.id, connectionString);
     source.addAndClose(layer, { fit: true });
@@ -472,6 +495,57 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
   const selectedTableGeometries = postgisTables.filter(
     (table) => databaseTableKey(table) === selectedTableKey,
   );
+  const selectedEditableTable = useMemo(
+    () =>
+      postgisTables.find(
+        (table) =>
+          databaseTableKey(table) === selectedTableKey &&
+          (!selectedGeometryColumn || table.geometry_column === selectedGeometryColumn),
+      ),
+    [postgisTables, selectedTableKey, selectedGeometryColumn],
+  );
+
+  // Discover any server-configured saved views for the selected PostGIS table.
+  // Only runs in editable (sidecar per-request) mode; Martin vector tiles use
+  // published PostgreSQL views/functions instead of sidecar runtime predicates.
+  useEffect(() => {
+    const token = ++viewsRequestRef.current;
+    if (loadMode !== "editable" || !postgisConnection || !selectedEditableTable) {
+      setAvailableViews([]);
+      setSelectedViewName("");
+      setViewRequiredForSelectedTable(false);
+      return;
+    }
+    const { schema, table, geometry_column } = selectedEditableTable;
+    void listPostgisViews({ schema_name: schema, table })
+      .then((res) => {
+        if (viewsRequestRef.current !== token) return;
+        const matching = res.views.filter(
+          (view) => !view.geometry_column || view.geometry_column === geometry_column,
+        );
+        const required =
+          res.require_view || res.require_view_for_tables.includes(`${schema}.${table}`);
+        setAvailableViews(matching);
+        setViewRequiredForSelectedTable(required);
+        setSelectedViewName((current) => {
+          if (current && matching.some((view) => view.name === current)) {
+            return current;
+          }
+          return required && matching.length > 0 ? matching[0].name : "";
+        });
+      })
+      .catch(() => {
+        if (viewsRequestRef.current !== token) return;
+        setAvailableViews([]);
+        setSelectedViewName("");
+        setViewRequiredForSelectedTable(false);
+      });
+  }, [loadMode, postgisConnection, selectedEditableTable]);
+
+  const selectedViewSummary = useMemo(
+    () => availableViews.find((view) => view.name === selectedViewName),
+    [availableViews, selectedViewName],
+  );
 
   return (
     <AddDataSourceForm
@@ -483,7 +557,9 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
       error={source.error}
       submitDisabled={
         source.isSubmitting ||
-        (loadMode === "editable" ? !selectedTableKey : !martin.server || !martin.selectedSourceId)
+        (loadMode === "editable"
+          ? !selectedTableKey || (viewRequiredForSelectedTable && !selectedViewName)
+          : !martin.server || !martin.selectedSourceId)
       }
     >
       <div className="space-y-3">
@@ -601,6 +677,45 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
                 </option>
               ))}
             </Select>
+          </div>
+        ) : null}
+        {loadMode === "editable" &&
+        selectedEditableTable &&
+        (availableViews.length > 0 || viewRequiredForSelectedTable) ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="postgis-saved-view">{t("addData.postgres.savedView")}</Label>
+            <Select
+              id="postgis-saved-view"
+              value={selectedViewName}
+              onChange={(event) => setSelectedViewName(event.target.value)}
+            >
+              {!viewRequiredForSelectedTable ? (
+                <option value="">{t("addData.postgres.savedViewNone")}</option>
+              ) : null}
+              {availableViews.map((view) => (
+                <option key={view.name} value={view.name}>
+                  {view.label}
+                </option>
+              ))}
+            </Select>
+            {viewRequiredForSelectedTable && availableViews.length === 0 ? (
+              <p className="text-xs text-destructive">
+                {t("addData.postgres.savedViewRequiredUnavailable")}
+              </p>
+            ) : null}
+            {selectedViewSummary ? (
+              <div className="space-y-1 rounded-md border border-border bg-muted/40 p-2 text-xs">
+                <p className="font-mono text-[11px] text-foreground">
+                  {selectedViewSummary.filter_summary}
+                </p>
+                {selectedViewSummary.description ? (
+                  <p className="text-muted-foreground">{selectedViewSummary.description}</p>
+                ) : null}
+                <p className="text-[11px] text-muted-foreground">
+                  {t("addData.postgres.savedViewEnforcedHint")}
+                </p>
+              </div>
+            ) : null}
           </div>
         ) : null}
         {loadMode === "tiles" && martin.sources.length > 0 ? (

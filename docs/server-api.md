@@ -1515,6 +1515,116 @@ behalf of viewers while enforcing:
   `X-GeoLibre-Broker-Status: redirect-blocked`) and re-checks method allowlist
   when `303` converts `POST` to `GET`.
 
+## Saved view definitions (sidecar PostGIS)
+
+For PostGIS layers served per request through the Python sidecar
+(`backend/geolibre_server`), operators can publish **saved view definitions**
+stored strictly on the server via `GEOLIBRE_SAVED_VIEWS_FILE` (a mounted JSON
+file) or `GEOLIBRE_SAVED_VIEWS` (inline JSON). Clients reference a view by name
+(stored in `layer.capabilities.view`) and receive non-authoritative display
+metadata (`filter_summary`, `fields`, `own_features_only`, `capabilities`), so
+the UI reports active restrictions honestly while client-side edits cannot
+widen or bypass server enforcement.
+
+### Configuration schema
+
+```json
+{
+  "require_view": false,
+  "require_view_for_tables": ["public.parcels", "public.field_reports"],
+  "views": [
+    {
+      "name": "knox-public",
+      "label": "Knox County (Public Parcels)",
+      "description": "Public parcel records in Knox County without private owner fields.",
+      "schema_name": "public",
+      "table": "parcels",
+      "geometry_column": "geom",
+      "where": {
+        "op": "and",
+        "conditions": [
+          { "field": "county", "op": "eq", "value": "Knox" },
+          { "field": "status", "op": "in", "value": ["active", "pending"] },
+          { "field": "archived_at", "op": "is_null" }
+        ]
+      },
+      "spatial_filter": {
+        "bbox": [-84.25, 35.80, -83.70, 36.15]
+      },
+      "fields": ["id", "county", "status", "acreage"],
+      "capabilities": { "create": false, "update": false, "delete": false }
+    },
+    {
+      "name": "field-reports-mine",
+      "label": "My Field Reports",
+      "schema_name": "public",
+      "table": "field_reports",
+      "own_features_only": true,
+      "creator_column": "created_by",
+      "exempt_roles": ["supervisor", "admin"],
+      "where": { "field": "status", "op": "neq", "value": "archived" },
+      "spatial_filter": {
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [[[-84.2, 35.8], [-83.7, 35.8], [-83.7, 36.1], [-84.2, 36.1], [-84.2, 35.8]]]
+        }
+      }
+    }
+  ]
+}
+```
+
+- **Structured `where` predicates:** Supports recursive `and`, `or`, `not`
+  combinators and leaf operators `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `in`,
+  `not_in`, `like`, `ilike`, `is_null`, and `is_not_null`. Every column is
+  validated against `information_schema.columns` and quoted with
+  `psycopg.sql.Identifier`; every value is bound as a query parameter (`%s`).
+  Raw client SQL is never accepted or concatenated.
+- **Spatial predicates (`spatial_filter`):** Accepts a WGS84 `bbox`
+  (`[min_x, min_y, max_x, max_y]`) and/or a WGS84 GeoJSON `Polygon` or
+  `MultiPolygon` (`geometry`), compiled with parameterized `ST_Intersects`
+  and `ST_Transform` into the table's stored SRID.
+- **Field allowlist (`fields`):** Restricts both returned properties on
+  `/postgis/read` and writable columns on `/postgis/write` (writes referencing
+  disallowed table columns fail with HTTP 403).
+- **Own-features-only mode (`own_features_only`):** Resolves to
+  `creator_column = <authenticated caller>` (default `created_by`, matching
+  GeoLibre's editor tracking column). Callers holding any role in `exempt_roles`
+  bypass only the creator filter while remaining subject to `where`,
+  `spatial_filter`, `fields`, and `capabilities`. Unauthenticated callers
+  receive HTTP 401. On `/postgis/write`, non-exempt callers cannot spoof or
+  alter `creator_column`, and new rows are stamped server-side with the
+  authenticated caller.
+- **Write compliance and rollback:** Every `UPDATE`, `INSERT`, and `DELETE`
+  on `/postgis/write` executes inside a single transaction constrained by the
+  view predicate. Targeting a primary key outside the view or writing a row
+  whose resulting attributes or geometry fail the view predicate raises
+  HTTP 403 and rolls the transaction back.
+- **Caller identity:** Configure `GEOLIBRE_IDENTITY_JWT_SECRET` (HS256 JWT in
+  `X-GeoLibre-Identity-Token`, with optional `GEOLIBRE_IDENTITY_JWT_ISSUER` and
+  `GEOLIBRE_IDENTITY_JWT_AUDIENCE`), or run behind an authenticating reverse
+  proxy using `GEOLIBRE_TRUSTED_USER_HEADER` and
+  `GEOLIBRE_TRUSTED_ROLES_HEADER` (nginx strips client-supplied
+  `X-GeoLibre-User` and `X-GeoLibre-Roles` by default).
+
+### Sidecar endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/postgis/views` | List non-authoritative saved view summaries (optional `schema_name`, `table` query filters) plus `require_view` and `require_view_for_tables`. |
+| `GET` | `/postgis/views/{view_name}` | Return non-authoritative metadata for one saved view. |
+| `POST` | `/postgis/read` | Accepts optional `view_name`. Enforces view predicates, field allowlist, and `query` capability, and returns `view` summary metadata in the response. |
+| `POST` | `/postgis/write` | Accepts optional `view_name`. Enforces view predicates, field allowlist, server capabilities, own-features creator ownership, and post-write view compliance inside one transaction. |
+
+### Scope and Martin distinction
+
+Saved view definitions apply only to server-backed per-request endpoints.
+Client-resident layers (local files, embedded GeoJSON, COG, PMTiles, MBTiles,
+Zarr, DuckDB/SQL queries) cannot be subset securely by a client-side filter;
+publish physically derived subsets for those layers instead. For Martin vector
+tiles, create a dedicated PostgreSQL `VIEW` or `ST_AsMVT` function rather than
+relying on sidecar runtime predicates.
+
 ## Compatibility
 
 The API is additive within version 1. Implementations must not repurpose fields

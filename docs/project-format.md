@@ -455,11 +455,21 @@ opened. For that class of layer the flag hides the copy in the file, not the
 data itself.
 
 `capabilities` describes the layer, and the app enforces it in the UI; it is not
-an access-control mechanism. The PostGIS sidecar refuses writes that contradict
-the capabilities the client sends with a save, which keeps an in-app edit from
-contradicting the layer's own configuration, but the sidecar has no independent
-record of a table's capabilities and cannot tell one caller from another. Use
-database grants for restrictions that must hold against an untrusted client.
+an access-control mechanism on its own. For PostGIS tables served through the
+sidecar, `capabilities.view` can reference a server-stored **saved view
+definition** (see [Server API: Saved view definitions](server-api.md#saved-view-definitions-sidecar-postgis)).
+When loaded through a saved view, the sidecar enforces the view's attribute
+predicate, spatial filter, field allowlist, own-features-only rule, and
+capability limits on both reads and writes, and returns non-authoritative
+display metadata in `layer.savedView` (`name`, `label`, `filterSummary`,
+`ownFeaturesOnly`, `fields`, `capabilities`, `enforcedServerSide: true`) so the
+UI can describe the active restriction honestly. Editing `layer.savedView` or
+widening `layer.capabilities` in the project file never widens server-side
+enforcement, and `savedView` is stripped from client-resident layers (local
+files, embedded GeoJSON, COG, PMTiles, Martin vector tiles) where a runtime
+view predicate cannot be enforced. Without a server-enforced saved view (and
+`GEOLIBRE_POSTGIS_REQUIRE_VIEW` / `require_view_for_tables`), use database
+grants for restrictions that must hold against an untrusted client.
 
 For WFS GetFeature and GeoJSON URL layers, `metadata.refresh` can persist an
 optional auto-refresh interval. `intervalMs` can be any positive interval in

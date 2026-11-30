@@ -24,7 +24,12 @@
  * its masked label, exactly like a direct save.
  */
 
-import { resolveLayerCapabilities, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import {
+  layerSavedViewRef,
+  resolveLayerCapabilities,
+  useAppStore,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import {
   PostgisRequestError,
   PostgisWriteRejectedError,
@@ -35,6 +40,7 @@ import {
 import type { Feature, FeatureCollection } from "geojson";
 import { databaseBaselineKeys, databaseFeatureKeys } from "../database-tables";
 import { resolvePostgisConnection } from "../postgis-connections";
+import { mapServerSavedViewMetadata } from "../saved-view-metadata";
 import {
   buildChangeSet,
   EditSyncConflictRaceError,
@@ -69,6 +75,8 @@ export interface PostgisOutboxTarget {
   primaryKey: string;
   /** Password-masked label of the connection the layer was read with. */
   connectionLabel: string;
+  /** Optional server-enforced saved view reference (issue #1675). */
+  viewName?: string;
   capabilities?: { create: boolean; update: boolean; delete: boolean };
   /**
    * The largest key in the base when every key is numeric: a lost insert is
@@ -142,6 +150,7 @@ export function postgisOutboxTarget(layer: GeoLibreLayer): PostgisOutboxTarget |
     return null;
   }
   const caps = resolveLayerCapabilities(layer);
+  const viewName = layerSavedViewRef(layer);
   return {
     schema: typeof metadata.postgisSchema === "string" ? metadata.postgisSchema : "public",
     table: metadata.postgisTable,
@@ -151,6 +160,7 @@ export function postgisOutboxTarget(layer: GeoLibreLayer): PostgisOutboxTarget |
     primaryKey: metadata.postgisPrimaryKey,
     connectionLabel:
       typeof metadata.postgisConnectionLabel === "string" ? metadata.postgisConnectionLabel : "",
+    ...(viewName ? { viewName } : {}),
     capabilities: { create: caps.create, update: caps.update, delete: caps.delete },
     ...maxNumericKey(layer),
   };
@@ -175,13 +185,15 @@ function maxNumericKey(layer: GeoLibreLayer): { maxBaseKey?: number; baseKeys?: 
  * one layer's change set never replaces the other's queued edits.
  */
 export function postgisOutboxId(target: PostgisOutboxTarget, layerId: string): string {
-  return `postgis:${JSON.stringify([
+  const parts = [
     target.connectionLabel,
     target.schema,
     target.table,
     target.geometryColumn ?? "",
     layerId,
-  ])}`;
+    ...(target.viewName ? [target.viewName] : []),
+  ];
+  return `postgis:${JSON.stringify(parts)}`;
 }
 
 /**
@@ -380,6 +392,7 @@ export function createPostgisSyncAdapter(
           schema_name: target.schema,
           table: target.table,
           geometry_column: target.geometryColumn,
+          ...(target.viewName ? { view_name: target.viewName } : {}),
         });
       } catch (error) {
         throw readFailure(error);
@@ -450,6 +463,7 @@ export function createPostgisSyncAdapter(
           schema_name: target.schema,
           table: target.table,
           geometry_column: target.geometryColumn,
+          ...(target.viewName ? { view_name: target.viewName } : {}),
           geojson: { type: "FeatureCollection", features },
           // Always a list: omitting it would make the sidecar delete every row
           // missing from this (partial) payload.
@@ -530,6 +544,7 @@ export async function refreshPostgisLayerAfterSync(
     schema_name: current.schema,
     table: current.table,
     geometry_column: current.geometryColumn,
+    ...(current.viewName ? { view_name: current.viewName } : {}),
   });
   const live = getLayer(entry.layerId);
   if (!live?.geojson) return false;
@@ -553,8 +568,10 @@ export async function refreshPostgisLayerAfterSync(
     [EDIT_SYNC_REFRESH_REQUIRED_KEY]: _refreshed,
     ...metadata
   } = live.metadata;
+  const savedView = mapServerSavedViewMetadata(fresh.view);
   updateLayer(entry.layerId, {
     geojson: overlayLocalOps(fresh.geojson, unsynced, keyOfTarget(current)),
+    ...(savedView ? { savedView } : {}),
     metadata: {
       ...metadata,
       ...(unsynced.length ? { geometryEdited: true } : {}),

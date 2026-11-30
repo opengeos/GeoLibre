@@ -12,6 +12,7 @@ import {
   hasActiveLayerFilter,
   isCesiumOnlyLayer,
   isDuckDBQueryLayer,
+  layerSavedViewRef,
   pluginOwnsPaint,
   rendererAppliesOpacity,
   resolveLayerCapabilities,
@@ -43,6 +44,7 @@ import {
   MousePointerClick,
   Palette,
   PencilRuler,
+  ShieldCheck,
   Trash2,
   ZoomIn,
 } from "lucide-react";
@@ -178,6 +180,7 @@ export function LayerRow({
   // `create`/`update`/`delete` the feature writes, `export` the
   // paths that copy the layer's data out.
   const layerCaps = resolveLayerCapabilities(layer);
+  const savedViewRef = layerSavedViewRef(layer);
   const canIdentify =
     layerCaps.query &&
     (layer.type === "geojson" ||
@@ -454,6 +457,27 @@ export function LayerRow({
             <Filter
               className="h-3 w-3 shrink-0 text-primary"
               aria-label={t(layerFilteredHintKey(layer))}
+            />
+          </span>
+        )}
+        {/* Server-enforced saved view indicator (issue #1675). Only shown on
+            server-backed per-request layers with an active view reference. */}
+        {savedViewRef && (
+          <span
+            title={
+              layer.savedView?.filterSummary
+                ? t("layers.savedViewBadgeWithSummary", {
+                    name: layer.savedView.label ?? savedViewRef,
+                    summary: layer.savedView.filterSummary,
+                  })
+                : t("layers.savedViewBadge", { name: savedViewRef })
+            }
+          >
+            <ShieldCheck
+              className="h-3 w-3 shrink-0 text-primary"
+              aria-label={t("layers.savedViewBadge", {
+                name: layer.savedView?.label ?? savedViewRef,
+              })}
             />
           </span>
         )}

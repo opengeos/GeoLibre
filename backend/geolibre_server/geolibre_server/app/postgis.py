@@ -30,6 +30,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from .caller_identity import get_current_caller
 from .db_common import (
     allowlist_from_env,
     check_optimistic_concurrency,
@@ -43,6 +44,15 @@ from .db_common import (
     row_state_hash,
     scrub_secrets,
     validate_bbox,
+)
+from .saved_views import (
+    CompiledViewPredicate,
+    SavedViewDefinition,
+    compile_view_predicate,
+    load_saved_view_store,
+    resolve_effective_capabilities,
+    resolve_saved_view,
+    serialize_view_summary,
 )
 
 router = APIRouter(prefix="/postgis", tags=["postgis"])
@@ -173,6 +183,8 @@ class PostgisReadRequest(BaseModel):
     excluded_fields: list[str] = []
     # Optional WGS84 bounding box [min_x, min_y, max_x, max_y] for spatial filtering.
     bbox: Optional[list[float]] = None
+    # Optional name of a server-stored saved view definition (issue #1675).
+    view_name: Optional[str] = None
 
 
 class PostgisWriteRequest(BaseModel):
@@ -190,14 +202,15 @@ class PostgisWriteRequest(BaseModel):
     baseline_keys: Optional[list] = None
     # The layer's declared capabilities, forwarded by the client so a save
     # cannot quietly perform an operation the layer's own configuration
-    # disallows. This is a consistency guard, not an access-control boundary:
-    # the sidecar has no independent record of a table's capabilities, so a
-    # caller that omits the field (or sends its own) is trusted. Anything that
-    # must hold against an untrusted caller belongs in database grants.
+    # disallows. When a server-stored saved view also declares capability
+    # restrictions, the server view always takes precedence and cannot be
+    # widened by client input.
     capabilities: Optional[dict[str, bool]] = None
     # Optional map of stringified primary key -> SHA-256 state hash returned by
     # /postgis/read for optimistic concurrency checks (HTTP 409 on conflict).
     expected_row_hashes: Optional[dict[str, str]] = None
+    # Optional name of a server-stored saved view definition (issue #1675).
+    view_name: Optional[str] = None
 
 
 # Client-side libpq messages for a server that could not be reached. They are
@@ -465,6 +478,55 @@ def postgis_tables(request: PostgisTablesRequest) -> dict[str, Any]:
     return {"tables": tables}
 
 
+@router.get("/views")
+def postgis_views(
+    schema_name: Optional[str] = None,
+    table: Optional[str] = None,
+) -> dict[str, Any]:
+    """List server-configured saved view metadata summaries.
+
+    Returns non-authoritative metadata describing each view so clients can
+    select views and display honest filter summaries. Definitions remain
+    read-only and enforced server-side.
+    """
+    store = load_saved_view_store()
+    caller = get_current_caller()
+    items = []
+    for view in store.views.values():
+        if schema_name is not None and view.schema_name != schema_name:
+            continue
+        if table is not None and view.table != table:
+            continue
+        is_exempt = bool(
+            view.own_features_only
+            and caller is not None
+            and caller.has_any_role(view.exempt_roles)
+        )
+        items.append(serialize_view_summary(view, is_exempt=is_exempt))
+    items.sort(key=lambda entry: entry["name"])
+    return {
+        "views": items,
+        "require_view": store.require_view,
+        "require_view_for_tables": sorted(store.require_view_for_tables),
+    }
+
+
+@router.get("/views/{view_name}")
+def postgis_view_detail(view_name: str) -> dict[str, Any]:
+    """Return metadata for a single server-configured saved view."""
+    store = load_saved_view_store()
+    view = store.views.get(view_name.strip())
+    if view is None:
+        raise HTTPException(status_code=404, detail=f"Saved view not found: {view_name}")
+    caller = get_current_caller()
+    is_exempt = bool(
+        view.own_features_only
+        and caller is not None
+        and caller.has_any_role(view.exempt_roles)
+    )
+    return {"view": serialize_view_summary(view, is_exempt=is_exempt)}
+
+
 @router.post("/read")
 def postgis_read(request: PostgisReadRequest) -> dict[str, Any]:
     """Read a PostGIS table as a WGS84 GeoJSON FeatureCollection.
@@ -472,17 +534,37 @@ def postgis_read(request: PostgisReadRequest) -> dict[str, Any]:
     Geometries are transformed to EPSG:4326 server-side (the app stores and
     edits every vector layer as WGS84 GeoJSON). The primary-key value is kept
     both as ``feature.id`` and as a property so edits round-trip through the
-    write endpoint keyed on it.
+    write endpoint keyed on it. When ``view_name`` is supplied, the server
+    resolves and enforces that saved view's attribute, spatial, own-features,
+    field-allowlist, and capability constraints.
     """
     _require_psycopg()
     psycopg = _import_psycopg()
     sql = psycopg.sql
     limit = db_max_features()
     bbox = validate_bbox(request.bbox)
+    view = resolve_saved_view(
+        request.view_name,
+        schema_name=request.schema_name,
+        table=request.table,
+        geometry_column=request.geometry_column,
+    )
+    if view is not None and view.capabilities and view.capabilities.get("query") is False:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Saved view '{view.name}' does not allow querying features.",
+        )
+    effective_geometry_column = request.geometry_column or (
+        view.geometry_column if view is not None else None
+    )
+    caller = get_current_caller()
+    compiled_view: Optional[CompiledViewPredicate] = None
 
     try:
         with _connect(request.connection) as conn:
-            info = _table_info(conn, request.schema_name, request.table, request.geometry_column)
+            info = _table_info(conn, request.schema_name, request.table, effective_geometry_column)
+            if view is not None:
+                compiled_view = compile_view_predicate(sql, view, info, caller)
             geom = sql.Identifier(info["geometry_column"])
             # A zero/unknown SRID cannot be transformed; serve the coordinates
             # as stored (the common convention for srid 0 data is lon/lat
@@ -494,13 +576,17 @@ def postgis_read(request: PostgisReadRequest) -> dict[str, Any]:
             )
             pk = info["primary_key"]
             # Always fetch all table columns so row_state_hash matches the write
-            # endpoint even when excluded_fields omits columns from the response.
+            # endpoint even when excluded_fields or a view field allowlist omits
+            # columns from the response.
             read_columns = list(info["columns"])
             column_list = sql.SQL(", ").join(
                 [geom_expr] + [sql.Identifier(col) for col in read_columns]
             )
             params: list[Any] = []
-            where_clause = sql.SQL("")
+            where_parts: list[Any] = []
+            if compiled_view is not None and compiled_view.clause is not None:
+                where_parts.append(compiled_view.clause)
+                params.extend(compiled_view.params)
             if bbox is not None:
                 envelope = (
                     sql.SQL("ST_Transform(ST_MakeEnvelope(%s, %s, %s, %s, 4326), {srid})").format(
@@ -511,10 +597,15 @@ def postgis_read(request: PostgisReadRequest) -> dict[str, Any]:
                         "ST_SetSRID(ST_MakeEnvelope(%s, %s, %s, %s, 4326), {srid})"
                     ).format(srid=sql.Literal(info["srid"]))
                 )
-                where_clause = sql.SQL(" WHERE ST_Intersects({geom}, {env})").format(
-                    geom=geom, env=envelope
+                where_parts.append(
+                    sql.SQL("ST_Intersects({geom}, {env})").format(geom=geom, env=envelope)
                 )
                 params.extend(bbox)
+            where_clause = (
+                sql.SQL(" WHERE ") + sql.SQL(" AND ").join(where_parts)
+                if where_parts
+                else sql.SQL("")
+            )
             query = sql.SQL("SELECT {columns} FROM {schema}.{table}{where} LIMIT %s").format(
                 columns=column_list,
                 schema=sql.Identifier(request.schema_name),
@@ -545,6 +636,9 @@ def postgis_read(request: PostgisReadRequest) -> dict[str, Any]:
         raise feature_limit_error(limit, "editable layers", _VECTOR_TILES_HINT)
 
     pk = info["primary_key"]
+    allowed_fields = compiled_view.allowed_fields if compiled_view is not None else None
+    excluded_set = set(request.excluded_fields)
+    pk_visible = pk is not None and (allowed_fields is None or pk in allowed_fields)
     features = []
     row_hashes: dict[str, str] = {}
     for row in rows:
@@ -556,24 +650,29 @@ def postgis_read(request: PostgisReadRequest) -> dict[str, Any]:
             "type": "Feature",
             "geometry": geometry,
             "properties": {
-                k: v for k, v in properties_raw.items() if k not in request.excluded_fields
+                k: v
+                for k, v in properties_raw.items()
+                if k not in excluded_set and (allowed_fields is None or k in allowed_fields)
             },
         }
-        if pk is not None and properties_raw.get(pk) is not None:
+        if pk_visible and pk is not None and properties_raw.get(pk) is not None:
             feature["id"] = properties_raw[pk]
             row_hashes[str(properties_raw[pk])] = row_state_hash(geometry, properties_raw)
         features.append(feature)
 
-    return {
+    response: dict[str, Any] = {
         "geojson": {"type": "FeatureCollection", "features": features},
         "schema": request.schema_name,
         "table": request.table,
         "geometry_column": info["geometry_column"],
         "srid": info["srid"],
-        "primary_key": pk,
+        "primary_key": pk if pk_visible else None,
         "feature_count": len(features),
         "row_hashes": row_hashes,
     }
+    if view is not None and compiled_view is not None:
+        response["view"] = serialize_view_summary(view, is_exempt=compiled_view.is_exempt)
+    return response
 
 
 def _geometry_param(sql: Any, srid: int) -> Any:
@@ -592,6 +691,58 @@ def _geometry_param(sql: Any, srid: int) -> Any:
     )
 
 
+def _adapt_pg_value(psycopg: Any, column: str, value: Any, column_types: dict[str, str]) -> Any:
+    """Adapt a JSON property value for psycopg binding based on the column's PostgreSQL type."""
+    if isinstance(value, list) and column_types.get(column) == "ARRAY":
+        return value
+    if isinstance(value, (dict, list)):
+        return psycopg.types.json.Json(value)
+    return value
+
+
+def _validate_features_against_view(
+    features: list[dict],
+    *,
+    view: SavedViewDefinition,
+    compiled_view: CompiledViewPredicate,
+    table_columns: set[str],
+    primary_key: str,
+    caller: Any,
+) -> None:
+    """Reject submitted features that tamper with disallowed fields or creator ownership."""
+    for feature in features:
+        props = feature.get("properties") or {}
+        if not isinstance(props, dict):
+            continue
+        if view.own_features_only and not compiled_view.is_exempt:
+            assert caller is not None
+            if view.creator_column in props and props[view.creator_column] != caller.user:
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        f"Cannot set or modify creator column '{view.creator_column}' in "
+                        f"own-features-only saved view '{view.name}'."
+                    ),
+                )
+        if compiled_view.allowed_fields is not None:
+            for key in props:
+                if key in table_columns and key != primary_key and key not in compiled_view.allowed_fields:
+                    if (
+                        view.own_features_only
+                        and not compiled_view.is_exempt
+                        and caller is not None
+                        and key == view.creator_column
+                        and props[key] == caller.user
+                    ):
+                        continue
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(
+                            f"Field '{key}' is not writable through saved view '{view.name}'."
+                        ),
+                    )
+
+
 @router.post("/write")
 def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
     """Commit edited features back to the source PostGIS table.
@@ -599,15 +750,20 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
     Diffs the incoming FeatureCollection against the table by primary key and
     issues parameterized statements in one transaction:
 
-    - features whose primary-key property matches an existing row → ``UPDATE``
+    - features whose primary-key property matches an existing row -> ``UPDATE``
       (geometry plus every property that maps to a real column), skipped when
       the payload matches the stored row so untouched features are not
       rewritten (no spurious triggers/replication/MVCC churn);
-    - features without a primary-key value → ``INSERT`` (the key comes from the
+    - features without a primary-key value -> ``INSERT`` (the key comes from the
       column's identity/default);
-    - rows whose key is absent from the payload → ``DELETE``, scoped to the
+    - rows whose key is absent from the payload -> ``DELETE``, scoped to the
       session's ``baseline_keys`` when provided so concurrently inserted rows
       survive.
+
+    When ``view_name`` is supplied (or required by server configuration), every
+    read, diff, update, insert, and delete is constrained by the server-stored
+    saved view predicate. Writes that target rows outside the view or would
+    place a row outside the view are refused with HTTP 403 and rolled back.
 
     Any failure rolls the entire commit back. Properties that do not match a
     table column are skipped and reported in ``messages`` (adding columns is a
@@ -616,6 +772,16 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
     _require_psycopg()
     psycopg = _import_psycopg()
     sql = psycopg.sql
+    view = resolve_saved_view(
+        request.view_name,
+        schema_name=request.schema_name,
+        table=request.table,
+        geometry_column=request.geometry_column,
+    )
+    effective_geometry_column = request.geometry_column or (
+        view.geometry_column if view is not None else None
+    )
+    caller = get_current_caller()
 
     submitted = request.geojson.get("features") if request.geojson else None
     # A delete-only change set from the offline edit outbox (it sends just the
@@ -633,7 +799,7 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
     )
 
     with _connect(request.connection) as conn:
-        info = _table_info(conn, request.schema_name, request.table, request.geometry_column)
+        info = _table_info(conn, request.schema_name, request.table, effective_geometry_column)
         pk = info["primary_key"]
         if pk is None:
             raise HTTPException(
@@ -644,25 +810,59 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                 ),
             )
 
-        writable = [column for column in info["columns"] if column != pk]
+        compiled_view: Optional[CompiledViewPredicate] = None
+        if view is not None:
+            compiled_view = compile_view_predicate(sql, view, info, caller)
+            _validate_features_against_view(
+                features,
+                view=view,
+                compiled_view=compiled_view,
+                table_columns=set(info["columns"]),
+                primary_key=pk,
+                caller=caller,
+            )
+
+        writable = [
+            column
+            for column in info["columns"]
+            if column != pk
+            and (
+                compiled_view is None
+                or compiled_view.allowed_fields is None
+                or column in compiled_view.allowed_fields
+            )
+        ]
+        effective_capabilities = resolve_effective_capabilities(
+            view.capabilities if view is not None else None,
+            request.capabilities,
+        )
         schema_ident = sql.Identifier(request.schema_name)
         table_ident = sql.Identifier(request.table)
         geom_ident = sql.Identifier(info["geometry_column"])
         geom_param = _geometry_param(sql, info["srid"])
 
+        view_where_sql = (
+            sql.SQL(" WHERE ") + compiled_view.clause
+            if compiled_view is not None and compiled_view.clause is not None
+            else sql.SQL("")
+        )
+        view_where_params = compiled_view.params if compiled_view is not None else ()
+
         skipped: set[str] = set()
         inserted = updated = 0
         try:
             with conn.cursor() as cur:
-                # The diff needs the table's full key set in memory; refuse
-                # tables beyond the editable-layer cap (such a table could not
-                # have been loaded through /read either), bounding both this
+                # The diff needs the table's (or view's) full key set in memory;
+                # refuse tables beyond the editable-layer cap (such a table could
+                # not have been loaded through /read either), bounding both this
                 # query and the set below.
-                cur.execute(
-                    sql.SQL("SELECT count(*) FROM {schema}.{table}").format(
-                        schema=schema_ident, table=table_ident
-                    )
+                count_query = sql.SQL("SELECT count(*) FROM {schema}.{table}{where}").format(
+                    schema=schema_ident, table=table_ident, where=view_where_sql
                 )
+                if view_where_params:
+                    cur.execute(count_query, view_where_params)
+                else:
+                    cur.execute(count_query)
                 limit = db_max_features()
                 if cur.fetchone()[0] > limit:
                     raise feature_limit_error(limit, "editable write-back")
@@ -679,7 +879,7 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                     else sql.SQL("ST_AsGeoJSON({geom})").format(geom=geom_ident)
                 )
                 base_select = sql.SQL(
-                    "SELECT {pk}, {geom_expr}, {columns} FROM {schema}.{table}"
+                    "SELECT {pk}, {geom_expr}, {columns} FROM {schema}.{table}{where}"
                 ).format(
                     pk=sql.Identifier(pk),
                     geom_expr=geom_expr,
@@ -688,6 +888,7 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                     ),
                     schema=schema_ident,
                     table=table_ident,
+                    where=view_where_sql,
                 )
                 if request.expected_row_hashes:
                     # Lock candidate rows when the DB role holds UPDATE privilege
@@ -696,10 +897,13 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                     # PostgreSQL grants do not permit SELECT ... FOR UPDATE.
                     cur.execute("SAVEPOINT geolibre_occ_lock")
                     try:
-                        cur.execute(
-                            base_select
-                            + sql.SQL(" ORDER BY {pk} FOR UPDATE").format(pk=sql.Identifier(pk))
+                        lock_query = base_select + sql.SQL(" ORDER BY {pk} FOR UPDATE").format(
+                            pk=sql.Identifier(pk)
                         )
+                        if view_where_params:
+                            cur.execute(lock_query, view_where_params)
+                        else:
+                            cur.execute(lock_query)
                         selected_rows = cur.fetchall()
                         cur.execute("RELEASE SAVEPOINT geolibre_occ_lock")
                     except Exception as lock_exc:
@@ -709,12 +913,18 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                         ):
                             cur.execute("ROLLBACK TO SAVEPOINT geolibre_occ_lock")
                             cur.execute("RELEASE SAVEPOINT geolibre_occ_lock")
-                            cur.execute(base_select)
+                            if view_where_params:
+                                cur.execute(base_select, view_where_params)
+                            else:
+                                cur.execute(base_select)
                             selected_rows = cur.fetchall()
                         else:
                             raise
                 else:
-                    cur.execute(base_select)
+                    if view_where_params:
+                        cur.execute(base_select, view_where_params)
+                    else:
+                        cur.execute(base_select)
                     selected_rows = cur.fetchall()
                 existing_rows: dict[Any, tuple[Any, dict[str, Any]]] = {}
                 for row in selected_rows:
@@ -734,7 +944,7 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                     pk_is_generated=info["pk_is_generated"],
                     insert_explicit_key=True,
                     baseline_keys=request.baseline_keys,
-                    capabilities=request.capabilities,
+                    capabilities=effective_capabilities,
                     table_label=f"{request.schema_name}.{request.table}",
                 )
                 submitted_missing_expected_keys = []
@@ -758,28 +968,142 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                     + submitted_missing_expected_keys,
                 )
                 skipped = set(diff.skipped_fields)
+                if view is not None and view.own_features_only:
+                    skipped.discard(view.creator_column)
                 inserted = len(diff.inserts)
                 updated = len(diff.updates)
-                # Pipeline mode batches per-feature statements into fewer
-                # network round trips. Counts follow the chosen branch because
-                # reading rowcount per statement would force a sync each time.
-                # A concurrent delete after the snapshot can therefore make
-                # an UPDATE match zero rows while still counting as updated;
-                # conflict detection is a separate concern (issue #1070).
-                with conn.pipeline():
+
+                if view is None:
+                    # Pipeline mode batches per-feature statements into fewer
+                    # network round trips. Counts follow the chosen branch because
+                    # reading rowcount per statement would force a sync each time.
+                    # A concurrent delete after the snapshot can therefore make
+                    # an UPDATE match zero rows while still counting as updated;
+                    # conflict detection is a separate concern (issue #1070).
+                    with conn.pipeline():
+                        for change in diff.updates:
+                            columns = list(change.values)
+                            values = [
+                                _adapt_pg_value(
+                                    psycopg, column, change.values[column], info["column_types"]
+                                )
+                                for column in columns
+                            ]
+                            assignments = []
+                            params: list[Any] = []
+                            if change.geometry_changed:
+                                geometry_value = (
+                                    json.dumps(change.geometry) if change.geometry else None
+                                )
+                                assignments.append(
+                                    sql.SQL("{col} = ").format(col=geom_ident)
+                                    + (
+                                        geom_param
+                                        if geometry_value is not None
+                                        else sql.SQL("NULL")
+                                    )
+                                )
+                                if geometry_value is not None:
+                                    params.append(geometry_value)
+                            for column, value in zip(columns, values):
+                                assignments.append(
+                                    sql.SQL("{col} = %s").format(col=sql.Identifier(column))
+                                )
+                                params.append(value)
+                            params.append(change.key)
+                            cur.execute(
+                                sql.SQL(
+                                    "UPDATE {schema}.{table} SET {assignments} WHERE {pk} = %s"
+                                ).format(
+                                    schema=schema_ident,
+                                    table=table_ident,
+                                    assignments=sql.SQL(", ").join(assignments),
+                                    pk=sql.Identifier(pk),
+                                ),
+                                params,
+                            )
+                        for change in diff.inserts:
+                            columns = list(change.values)
+                            values = [
+                                _adapt_pg_value(
+                                    psycopg, column, change.values[column], info["column_types"]
+                                )
+                                for column in columns
+                            ]
+                            overriding = sql.SQL("")
+                            if change.key is not None:
+                                columns.append(pk)
+                                values.append(change.key)
+                                if info["pk_always_identity"]:
+                                    overriding = sql.SQL(" OVERRIDING SYSTEM VALUE")
+                            column_idents = [geom_ident] + [
+                                sql.Identifier(column) for column in columns
+                            ]
+                            geometry_value = (
+                                json.dumps(change.geometry) if change.geometry else None
+                            )
+                            value_exprs = [
+                                geom_param if geometry_value is not None else sql.SQL("NULL")
+                            ] + [sql.SQL("%s")] * len(values)
+                            params = (
+                                [geometry_value] if geometry_value is not None else []
+                            ) + values
+                            cur.execute(
+                                sql.SQL(
+                                    "INSERT INTO {schema}.{table} ({columns})"
+                                    "{overriding} VALUES ({values})"
+                                ).format(
+                                    schema=schema_ident,
+                                    table=table_ident,
+                                    columns=sql.SQL(", ").join(column_idents),
+                                    overriding=overriding,
+                                    values=sql.SQL(", ").join(value_exprs),
+                                ),
+                                params,
+                            )
+                else:
+                    assert compiled_view is not None
+                    # Refuse explicit-key inserts that target rows already
+                    # present outside the view.
+                    explicit_insert_keys = [
+                        change.key for change in diff.inserts if change.key is not None
+                    ]
+                    if explicit_insert_keys:
+                        cur.execute(
+                            sql.SQL(
+                                "SELECT {pk} FROM {schema}.{table} WHERE {pk}::text = ANY(%s)"
+                            ).format(
+                                pk=sql.Identifier(pk),
+                                schema=schema_ident,
+                                table=table_ident,
+                            ),
+                            ([str(k) for k in explicit_insert_keys],),
+                        )
+                        outside_rows = cur.fetchall()
+                        if outside_rows:
+                            sample = ", ".join(str(json_safe(r[0])) for r in outside_rows[:5])
+                            raise HTTPException(
+                                status_code=403,
+                                detail=(
+                                    f"Cannot modify feature(s) outside saved view '{view.name}': "
+                                    f"{sample}."
+                                ),
+                            )
+
+                    touched_keys: list[Any] = []
                     for change in diff.updates:
-                        columns = list(change.values)
+                        update_values = dict(change.values)
+                        if view.own_features_only and not compiled_view.is_exempt:
+                            update_values.pop(view.creator_column, None)
+                        columns = list(update_values)
                         values = [
-                            change.values[column]
-                            if isinstance(change.values[column], list)
-                            and info["column_types"].get(column) == "ARRAY"
-                            else psycopg.types.json.Json(change.values[column])
-                            if isinstance(change.values[column], (dict, list))
-                            else change.values[column]
+                            _adapt_pg_value(
+                                psycopg, column, update_values[column], info["column_types"]
+                            )
                             for column in columns
                         ]
                         assignments = []
-                        params: list[Any] = []
+                        params = []
                         if change.geometry_changed:
                             geometry_value = (
                                 json.dumps(change.geometry) if change.geometry else None
@@ -796,26 +1120,52 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                             )
                             params.append(value)
                         params.append(change.key)
-                        cur.execute(
-                            sql.SQL(
-                                "UPDATE {schema}.{table} SET {assignments} WHERE {pk} = %s"
+                        if compiled_view.clause is not None:
+                            update_stmt = sql.SQL(
+                                "UPDATE {schema}.{table} SET {assignments} "
+                                "WHERE {pk} = %s AND ({view_clause}) RETURNING {pk}"
                             ).format(
                                 schema=schema_ident,
                                 table=table_ident,
                                 assignments=sql.SQL(", ").join(assignments),
                                 pk=sql.Identifier(pk),
-                            ),
-                            params,
-                        )
+                                view_clause=compiled_view.clause,
+                            )
+                            params.extend(compiled_view.params)
+                        else:
+                            update_stmt = sql.SQL(
+                                "UPDATE {schema}.{table} SET {assignments} "
+                                "WHERE {pk} = %s RETURNING {pk}"
+                            ).format(
+                                schema=schema_ident,
+                                table=table_ident,
+                                assignments=sql.SQL(", ").join(assignments),
+                                pk=sql.Identifier(pk),
+                            )
+                        cur.execute(update_stmt, params)
+                        returned = cur.fetchone()
+                        if returned is None:
+                            raise HTTPException(
+                                status_code=403,
+                                detail=(
+                                    f"Cannot update feature '{change.key}' outside saved view "
+                                    f"'{view.name}'."
+                                ),
+                            )
+                        touched_keys.append(json_safe(returned[0]))
+
                     for change in diff.inserts:
-                        columns = list(change.values)
+                        insert_values = dict(change.values)
+                        if view.own_features_only and caller is not None:
+                            if not compiled_view.is_exempt:
+                                insert_values[view.creator_column] = caller.user
+                            elif insert_values.get(view.creator_column) is None:
+                                insert_values[view.creator_column] = caller.user
+                        columns = list(insert_values)
                         values = [
-                            change.values[column]
-                            if isinstance(change.values[column], list)
-                            and info["column_types"].get(column) == "ARRAY"
-                            else psycopg.types.json.Json(change.values[column])
-                            if isinstance(change.values[column], (dict, list))
-                            else change.values[column]
+                            _adapt_pg_value(
+                                psycopg, column, insert_values[column], info["column_types"]
+                            )
                             for column in columns
                         ]
                         overriding = sql.SQL("")
@@ -835,16 +1185,50 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                         cur.execute(
                             sql.SQL(
                                 "INSERT INTO {schema}.{table} ({columns})"
-                                "{overriding} VALUES ({values})"
+                                "{overriding} VALUES ({values}) RETURNING {pk}"
                             ).format(
                                 schema=schema_ident,
                                 table=table_ident,
                                 columns=sql.SQL(", ").join(column_idents),
                                 overriding=overriding,
                                 values=sql.SQL(", ").join(value_exprs),
+                                pk=sql.Identifier(pk),
                             ),
                             params,
                         )
+                        returned = cur.fetchone()
+                        if returned is not None:
+                            touched_keys.append(json_safe(returned[0]))
+
+                    # Verify every inserted or updated row satisfies the saved
+                    # view's full SQL predicate (attribute + spatial + creator)
+                    # before committing. COALESCE handles SQL three-valued NULL
+                    # so rows evaluating to UNKNOWN are treated as violations.
+                    if touched_keys and compiled_view.clause is not None:
+                        cur.execute(
+                            sql.SQL(
+                                "SELECT {pk} FROM {schema}.{table} "
+                                "WHERE {pk}::text = ANY(%s) "
+                                "AND NOT COALESCE(({view_clause}), FALSE)"
+                            ).format(
+                                pk=sql.Identifier(pk),
+                                schema=schema_ident,
+                                table=table_ident,
+                                view_clause=compiled_view.clause,
+                            ),
+                            ([str(k) for k in touched_keys], *compiled_view.params),
+                        )
+                        violations = cur.fetchall()
+                        if violations:
+                            sample = ", ".join(str(json_safe(r[0])) for r in violations[:5])
+                            raise HTTPException(
+                                status_code=403,
+                                detail=(
+                                    f"Write rejected: feature(s) {sample} would fall outside "
+                                    f"saved view '{view.name}'."
+                                ),
+                            )
+
                 to_delete = diff.deletes
                 deleted = 0
                 if to_delete:
@@ -853,14 +1237,30 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                     # keys. Timestamp and floating-point textual formatting
                     # can differ between Python and Postgres, causing those
                     # uncommon key types' deletes to match no rows.
-                    cur.execute(
-                        sql.SQL("DELETE FROM {schema}.{table} WHERE {pk}::text = ANY(%s)").format(
-                            schema=schema_ident,
-                            table=table_ident,
-                            pk=sql.Identifier(pk),
-                        ),
-                        ([str(value) for value in to_delete],),
-                    )
+                    if compiled_view is not None and compiled_view.clause is not None:
+                        cur.execute(
+                            sql.SQL(
+                                "DELETE FROM {schema}.{table} "
+                                "WHERE {pk}::text = ANY(%s) AND ({view_clause})"
+                            ).format(
+                                schema=schema_ident,
+                                table=table_ident,
+                                pk=sql.Identifier(pk),
+                                view_clause=compiled_view.clause,
+                            ),
+                            ([str(value) for value in to_delete], *compiled_view.params),
+                        )
+                    else:
+                        cur.execute(
+                            sql.SQL(
+                                "DELETE FROM {schema}.{table} WHERE {pk}::text = ANY(%s)"
+                            ).format(
+                                schema=schema_ident,
+                                table=table_ident,
+                                pk=sql.Identifier(pk),
+                            ),
+                            ([str(value) for value in to_delete],),
+                        )
                     deleted = cur.rowcount
             conn.commit()
         except HTTPException:
