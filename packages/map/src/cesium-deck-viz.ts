@@ -507,7 +507,7 @@ function shortestLongitudeInterval(lngs: readonly number[]): {
   wrapped: boolean;
 } {
   if (lngs.length <= 1) {
-    return { start: lngs[0] ?? 0, span: 0, wrapped: false };
+    return { start: lngs.length === 1 ? normalizeLng(lngs[0]) : 0, span: 0, wrapped: false };
   }
   const sorted = lngs.map(normalizeLng).sort((a, b) => a - b);
   let maxGap = sorted[0] + 360 - sorted[sorted.length - 1];
