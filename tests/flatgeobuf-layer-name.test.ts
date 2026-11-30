@@ -9,6 +9,7 @@ import {
   flatGeobufLayerName,
   openFlatGeobufAddVectorLayerPanel,
   teardownFlatGeobufControl,
+  usesVectorImporterForFlatGeobuf,
 } from "../packages/plugins/src/plugins/components/flatgeobuf";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
@@ -170,5 +171,15 @@ describe("flatGeobufLayerName", () => {
 
   it("shows a generated id for inline GeoJSON as before", () => {
     assert.equal(flatGeobufLayerName({ id: "addvec-abc1234", url: "" }), "addvec-abc1234");
+  });
+});
+
+describe("usesVectorImporterForFlatGeobuf", () => {
+  it("routes Mapbox, ArcGIS, and Cesium through the store-bridged Vector panel", () => {
+    assert.equal(usesVectorImporterForFlatGeobuf("maplibre"), false);
+    assert.equal(usesVectorImporterForFlatGeobuf(undefined), false);
+    assert.equal(usesVectorImporterForFlatGeobuf("mapbox"), true);
+    assert.equal(usesVectorImporterForFlatGeobuf("arcgis"), true);
+    assert.equal(usesVectorImporterForFlatGeobuf("cesium"), true);
   });
 });

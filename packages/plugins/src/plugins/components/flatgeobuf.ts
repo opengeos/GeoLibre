@@ -30,10 +30,21 @@ let flatGeobufControl: AddVectorControl | null = null;
 let flatGeobufControlMounted = false;
 let flatGeobufStoreUnsubscribe: (() => void) | null = null;
 
-export function openFlatGeobufAddVectorLayerPanel(app: GeoLibreAppAPI): void {
-  const renderer = app.getMapRenderer?.();
+/**
+ * Whether Add Data -> FlatGeobuf should open the store-bridged Vector panel
+ * instead of MapLibre's standalone AddVectorControl.
+ *
+ * Mapbox, ArcGIS, and Cesium do not render standalone `type: "flatgeobuf"`
+ * control layers; routing through `openVectorLayerPanel` materializes
+ * FlatGeobuf into a shared GeoJSON store layer every engine draws natively.
+ */
+export function usesVectorImporterForFlatGeobuf(renderer: string | undefined): boolean {
   // eslint-disable-next-line local/no-renderer-kind-checks -- picks the engine's own adapter
-  if (renderer === "mapbox" || renderer === "arcgis") {
+  return renderer === "mapbox" || renderer === "arcgis" || renderer === "cesium";
+}
+
+export function openFlatGeobufAddVectorLayerPanel(app: GeoLibreAppAPI): void {
+  if (usesVectorImporterForFlatGeobuf(app.getMapRenderer?.())) {
     // The vector importer materializes FlatGeobuf into the shared layer store.
     // The standalone control owns MapLibre layers outside that bridge.
     void import("../maplibre-vector")
