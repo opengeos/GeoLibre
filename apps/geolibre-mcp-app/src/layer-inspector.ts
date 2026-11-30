@@ -6,6 +6,7 @@ import {
 } from "@geolibre/core";
 import { getLayerBounds } from "@geolibre/map/headless";
 import { createElement, Eye, EyeOff, LocateFixed, RotateCcw, X } from "lucide";
+import { sanitizeCssColor } from "./legend-panel";
 import { previewI18n } from "./preview-i18n";
 import { classifyPreviewLayer, type PreviewRenderKind } from "./unsupported-content";
 
@@ -120,14 +121,13 @@ function layerSwatchColor(layer: GeoLibreLayer): string | null {
       layer.style.vectorStyleMode === "categorized") &&
     Array.isArray(stops) &&
     stops.length > 0 &&
-    typeof stops[0]?.color === "string" &&
-    stops[0].color.trim()
+    typeof stops[0]?.color === "string"
   ) {
-    return stops[0].color.trim();
+    return sanitizeCssColor(stops[0].color, "") || null;
   }
   if (layer.type === "geojson" || layer.type === "vector-tiles" || layer.type === "pmtiles") {
     const color = styleValue(layer.style, "fillColor") || styleValue(layer.style, "strokeColor");
-    if (typeof color === "string" && color.trim()) return color.trim();
+    if (typeof color === "string") return sanitizeCssColor(color, "") || null;
   }
   return null;
 }

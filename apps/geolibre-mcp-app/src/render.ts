@@ -4,15 +4,12 @@ import {
   createLayerSync,
   getRegisteredPMTilesArchive,
   isMapboxStyleUrl,
-  registerPMTilesSource,
   resolveMapStyle,
-  styleLayerZoomRange,
   unregisterPMTilesArchive,
   type LayerSync,
 } from "@geolibre/map/headless";
 import type { RequestTransformFunction } from "maplibre-gl";
 import * as maplibregl from "maplibre-gl";
-import { SharedPromiseCache } from "pmtiles";
 import { loadCogPreview } from "./cog-preview";
 import {
   collectClickedFeatures,
@@ -22,24 +19,23 @@ import {
 import { boundsFromCorners, getPreviewLayerBounds, type BoundsTuple } from "./layer-inspector";
 import type { NetworkConsent } from "./network-consent";
 import {
-  ConsentPMTilesSource,
-  decompressPreviewPMTiles,
-  decompressPreviewPMTilesDirectory,
   discoverPreviewPMTilesLayer,
   isRegisteredPMTilesRequest,
   needsPMTilesDiscovery,
   pmtilesArchiveKey,
-  pmtilesArchiveUrl,
   previewPMTilesStyleLayerIds,
 } from "./pmtiles-preview";
 import { getPreviewLocale, previewI18n } from "./preview-i18n";
 import {
+  attachCogPreviewLayer,
   encodeRgbaPng,
   findErrorLayer,
   fitMapToBounds,
   formatErrorSource,
+  moveNewLayersBeforeAnchor,
   planPreviewLayers,
-  prefersReducedMotion,
+  registerConsentPMTiles,
+  resetMapCamera,
   safeErrorMessage,
   type PlannedPreviewLayer,
   type PreviewMapError,
@@ -95,35 +91,19 @@ export function renderProject(
   const discoveredBounds = new Map<string, BoundsTuple>();
   const layerSyncs = new Map<string, LayerSync>();
   const mountedLayers = new Set<string>();
-  const pendingAsync = new Set<string>();
+  const pendingAsync = new Map<string, number>();
   const failedLayerIds = new Set<string>();
-
   const pmtilesKeys = new Set<string>();
-  const ensurePMTilesRegistered = (layer: GeoLibreLayer): void => {
-    const key = pmtilesArchiveKey(layer);
-    const url = pmtilesArchiveUrl(layer);
-    if (!key || !url || pmtilesKeys.has(key)) return;
-    registerPMTilesSource(
-      new ConsentPMTilesSource(key, url, options.fetchRange, lifecycle.signal),
-      {
-        decompress: (buffer, compression) =>
-          decompressPreviewPMTiles(buffer, compression, lifecycle.signal),
-        cache: new SharedPromiseCache(16, undefined, (buffer, compression) =>
-          decompressPreviewPMTilesDirectory(buffer, compression, lifecycle.signal),
-        ),
-      },
-    );
-    pmtilesKeys.add(key);
-  };
+  const ownCogUrls = new Set<string>();
 
   for (const { layer, kind } of plannedLayers) {
-    if (kind === "pmtiles" && layer.visible) ensurePMTilesRegistered(layer);
+    if (kind === "pmtiles" && layer.visible) {
+      registerConsentPMTiles(layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
+    }
   }
 
-  const ownCogUrls = new Set<string>();
   const transformRequest: RequestTransformFunction = (url, resourceType) => {
-    if (isRegisteredPMTilesRequest(url, pmtilesKeys)) return { url };
-    if (ownCogUrls.has(url)) return { url };
+    if (isRegisteredPMTilesRequest(url, pmtilesKeys) || ownCogUrls.has(url)) return { url };
     return options.transformRequest(url, resourceType);
   };
   maplibregl.addProtocol(COG_PROTOCOL, async (request) => {
@@ -146,17 +126,10 @@ export function renderProject(
 
   let styleReady = false;
   let usedBlankFallback = useBlankStyle;
+  let basemapFailed = false;
   let notifiedReady = false;
   let styleGeneration = 0;
-
-  const moveNewLayersBeforeAnchor = (beforeOrder: ReadonlySet<string>, anchorId: string): void => {
-    if (!map.getLayer(anchorId)) return;
-    for (const id of map.getLayersOrder()) {
-      if (!beforeOrder.has(id) && id !== anchorId && map.getLayer(id)) {
-        map.moveLayer(id, anchorId);
-      }
-    }
-  };
+  let asyncAttemptSeq = 0;
 
   const addCogLayer = async (
     planned: PlannedPreviewLayer,
@@ -164,7 +137,8 @@ export function renderProject(
   ): Promise<void> => {
     const { layer, anchorId } = planned;
     if (pendingAsync.has(layer.id)) return;
-    pendingAsync.add(layer.id);
+    const attemptToken = ++asyncAttemptSeq;
+    pendingAsync.set(layer.id, attemptToken);
     failedLayerIds.delete(layer.id);
     try {
       const image = await loadCogPreview(layer, options.fetchRange, lifecycle.signal);
@@ -184,21 +158,13 @@ export function renderProject(
       const url = `${COG_PROTOCOL}://${(cogImageSequence += 1)}`;
       cogImages.set(url, png);
       ownCogUrls.add(url);
-      const id = `${layer.id}-cog-preview`;
-      if (map.getLayer(id)) map.removeLayer(id);
-      if (map.getSource(id)) map.removeSource(id);
-      const isVisible = visibilityById.get(layer.id) !== false;
-      map.addSource(id, { type: "image", url, coordinates: image.corners });
-      map.addLayer(
-        {
-          id,
-          type: "raster",
-          source: id,
-          ...styleLayerZoomRange(layer.style),
-          layout: { visibility: isVisible ? "visible" : "none" },
-          paint: { "raster-opacity": layer.opacity, "raster-fade-duration": 0 },
-        },
-        map.getLayer(anchorId) ? anchorId : undefined,
+      attachCogPreviewLayer(
+        map,
+        layer,
+        url,
+        image.corners,
+        visibilityById.get(layer.id) !== false,
+        anchorId,
       );
       mountedLayers.add(layer.id);
       options.onStateChange?.();
@@ -210,7 +176,7 @@ export function renderProject(
         safeErrorMessage(error instanceof Error ? error.message : String(error)),
       );
     } finally {
-      pendingAsync.delete(layer.id);
+      if (pendingAsync.get(layer.id) === attemptToken) pendingAsync.delete(layer.id);
     }
   };
 
@@ -220,11 +186,12 @@ export function renderProject(
   ): Promise<void> => {
     const { layer, anchorId } = planned;
     if (pendingAsync.has(layer.id)) return;
-    pendingAsync.add(layer.id);
+    const attemptToken = ++asyncAttemptSeq;
+    pendingAsync.set(layer.id, attemptToken);
     failedLayerIds.delete(layer.id);
     try {
       lifecycle.signal.throwIfAborted();
-      ensurePMTilesRegistered(layer);
+      registerConsentPMTiles(layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
       const key = pmtilesArchiveKey(layer);
       const archive = key ? getRegisteredPMTilesArchive(key) : undefined;
       if (!archive) throw new Error(previewI18n.t("mcpPreview.pmtiles.archiveUnavailable"));
@@ -242,7 +209,7 @@ export function renderProject(
       for (const id of previewPMTilesStyleLayerIds(visibleResolved)) {
         if (map.getLayer(id) && map.getLayer(anchorId)) map.moveLayer(id, anchorId);
       }
-      moveNewLayersBeforeAnchor(beforeOrder, anchorId);
+      moveNewLayersBeforeAnchor(map, beforeOrder, anchorId);
       discoveredLayers.set(layer.id, resolved);
       mountedLayers.add(layer.id);
       const bounds = getPreviewLayerBounds(resolved);
@@ -256,7 +223,7 @@ export function renderProject(
         safeErrorMessage(error instanceof Error ? error.message : String(error)),
       );
     } finally {
-      pendingAsync.delete(layer.id);
+      if (pendingAsync.get(layer.id) === attemptToken) pendingAsync.delete(layer.id);
     }
   };
 
@@ -269,7 +236,7 @@ export function renderProject(
         return;
       }
       if (kind === "pmtiles") {
-        ensurePMTilesRegistered(layer);
+        registerConsentPMTiles(layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
         if (needsPMTilesDiscovery(layer) && !discoveredLayers.has(layer.id)) {
           void addDiscoveredPMTilesLayer(planned, styleGeneration);
           return;
@@ -283,7 +250,7 @@ export function renderProject(
       }
       const beforeOrder = new Set(map.getLayersOrder());
       sync.sync([{ ...target, visible: true }]);
-      moveNewLayersBeforeAnchor(beforeOrder, anchorId);
+      moveNewLayersBeforeAnchor(map, beforeOrder, anchorId);
       mountedLayers.add(layer.id);
       failedLayerIds.delete(layer.id);
     } catch {
@@ -309,7 +276,11 @@ export function renderProject(
   map.on("error", (event) => {
     const previewError = event as PreviewMapError;
     const failedLayer = findErrorLayer(previewError, renderable);
-    if (failedLayer) failedLayerIds.add(failedLayer.id);
+    if (failedLayer) {
+      failedLayerIds.add(failedLayer.id);
+    } else if (!useBlankStyle) {
+      basemapFailed = true;
+    }
     options.onError(
       formatErrorSource(previewError, renderable),
       safeErrorMessage(previewError.error.message),
@@ -328,7 +299,11 @@ export function renderProject(
 
   map.addControl(new maplibregl.NavigationControl(), "top-right");
 
-  const popup = new maplibregl.Popup({ closeButton: true, maxWidth: "360px" });
+  const popup = new maplibregl.Popup({
+    closeButton: true,
+    closeOnClick: false,
+    maxWidth: "360px",
+  });
   let activeIdentify: { items: IdentifiedFeatureItem[]; lngLat: maplibregl.LngLat } | null = null;
 
   const renderIdentifyPopup = (): void => {
@@ -343,7 +318,8 @@ export function renderProject(
         popup.remove();
       },
     });
-    popup.setLngLat(activeIdentify.lngLat).setDOMContent(content).addTo(map);
+    popup.setLngLat(activeIdentify.lngLat).setDOMContent(content);
+    if (!popup.isOpen()) popup.addTo(map);
   };
 
   popup.on("close", () => {
@@ -351,13 +327,7 @@ export function renderProject(
   });
 
   map.on("click", (event) => {
-    const items = collectClickedFeatures(
-      map,
-      event.point,
-      layers,
-      visibilityById,
-      discoveredLayers,
-    );
+    const items = collectClickedFeatures(map, event.point, layers, visibilityById, discoveredLayers);
     if (items.length === 0) {
       activeIdentify = null;
       popup.remove();
@@ -397,7 +367,7 @@ export function renderProject(
         if (sync) {
           const beforeOrder = new Set(map.getLayersOrder());
           sync.sync([{ ...target, visible }]);
-          moveNewLayersBeforeAnchor(beforeOrder, planned.anchorId);
+          moveNewLayersBeforeAnchor(map, beforeOrder, planned.anchorId);
         }
       } else if (visible) {
         mountLayer(planned);
@@ -431,24 +401,15 @@ export function renderProject(
     return true;
   };
 
-  const resetView = (): void => {
-    map.easeTo({
-      center: project.mapView.center,
-      zoom: project.mapView.zoom,
-      bearing: project.mapView.bearing ?? 0,
-      pitch: project.mapView.pitch ?? 0,
-      duration: prefersReducedMotion() ? 0 : 450,
-    });
-  };
-
   const retryFailed = (): boolean => {
     const toRetry = new Set(failedLayerIds);
     failedLayerIds.clear();
 
-    if (usedBlankFallback && !useBlankStyle) {
+    if ((usedBlankFallback || basemapFailed) && !useBlankStyle) {
       styleGeneration += 1;
       styleReady = false;
       usedBlankFallback = false;
+      basemapFailed = false;
       notifiedReady = false;
       layerSyncs.clear();
       mountedLayers.clear();
@@ -469,7 +430,7 @@ export function renderProject(
         continue;
       }
       if (planned.kind === "pmtiles") {
-        ensurePMTilesRegistered(planned.layer);
+        registerConsentPMTiles(planned.layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
         if (needsPMTilesDiscovery(planned.layer) && !discoveredLayers.has(id)) {
           void addDiscoveredPMTilesLayer(planned, styleGeneration);
           continue;
@@ -491,7 +452,7 @@ export function renderProject(
     map,
     setLayerVisible,
     zoomToLayer,
-    resetView,
+    resetView: () => resetMapCamera(map, project.mapView),
     retryFailed,
     getVisibilityMap: () => visibilityById,
     getDiscoveredBounds: () => discoveredBounds,

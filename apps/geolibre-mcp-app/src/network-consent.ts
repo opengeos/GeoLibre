@@ -230,8 +230,16 @@ export function createNetworkConsent(
     }
     for (const [origin, entry] of pending) entry.resolve(decisions.get(origin) === true);
     pending.clear();
+    // If a blocked-origins review was interrupted by a new pending origin,
+    // cancel the stale review cleanly without silently unblocking earlier blocks.
+    let interruptedReview: { resolve: (allowed: boolean) => void } | null = null;
+    if (reviewing) {
+      interruptedReview = reviewing;
+      reviewing = null;
+    }
     showPrompt();
     onStateChange?.();
+    interruptedReview?.resolve(false);
   }
 
   function showPrompt(): void {

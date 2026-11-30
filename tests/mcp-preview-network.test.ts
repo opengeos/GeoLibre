@@ -488,4 +488,20 @@ describe("MCP preview network consent", () => {
     assert.equal(view.grants().length, 1);
     assert.equal(view.fetches().length, 1);
   });
+
+  it("cancels an open review cleanly if a new undecided origin arrives and is answered", async () => {
+    noBrowserNetwork();
+    const view = harness({ origins: ["https://blocked.example.test"] });
+    const first = assert.rejects(view.load("https://blocked.example.test/a"), /declined/);
+    await click(view.panel, 1);
+    await first;
+
+    const review = view.consent.reviewBlockedOrigins();
+    const newReq = view.load("https://new.example.test/tile");
+    await click(view.panel, 0);
+    await newReq;
+    assert.equal(await review, false);
+    assert.equal(view.panel.hidden, true);
+    assert.deepEqual(view.consent.getBlockedOrigins(), ["https://blocked.example.test"]);
+  });
 });

@@ -157,6 +157,17 @@ body {
   max-inline-size: min(240px, calc(100% - 20px));
 }
 
+#preview-shell[data-compact="true"] #toolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+#preview-shell[data-compact="true"] #toolbar .toolbar-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
 #preview-shell[data-compact="true"] .preview-layers-panel,
 #preview-shell[data-compact="true"] .preview-legend-panel {
   inset-block-start: 46px;
@@ -494,6 +505,32 @@ body {
   opacity: 0.85;
 }
 
+.legend-colorbar-vertical-body {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-block-start: 4px;
+}
+
+.legend-gradient-bar-vertical {
+  inline-size: 14px;
+  block-size: 112px;
+  margin-block-start: 0;
+  flex: none;
+}
+
+.legend-gradient-ticks-vertical {
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding-block: 1px;
+}
+
+.legend-section-ungrouped + .legend-section-ungrouped {
+  padding-block-start: 4px;
+  border-block-start: none;
+}
+
 /* ── Feature Inspector Popup ──────────────────────────────────────────────── */
 
 .maplibregl-popup-content {
@@ -740,6 +777,8 @@ body {
   gap: 6px;
   inline-size: min(560px, 100%);
   max-block-size: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   pointer-events: auto;
 }
 
@@ -753,6 +792,7 @@ body {
   box-shadow: 0 4px 16px rgb(0 0 0 / 18%);
   backdrop-filter: blur(6px);
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .status-bar-loading,

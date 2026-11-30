@@ -25,8 +25,32 @@ const t = previewI18n.getFixedT(null, "translation", "mcpPreview.legend");
 const NEUTRAL_COLOR = "#94a3b8";
 const GRAYSCALE_RAMP = ["#1f2937", "#9ca3af", "#f9fafb"];
 const MAX_LEGEND_ITEMS = 60;
-const SAFE_COLOR_RE =
-  /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgb|hsl)a?\(\s*[0-9.,%\s/+-]+\)|[a-z]{3,24})$/i;
+const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const FUNC_COLOR_RE = /^(?:rgb|hsl)a?\(\s*[0-9.,%\s/+-]+\)$/i;
+const CSS_NAMED_COLORS = new Set([
+  "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black",
+  "blanchedalmond", "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse",
+  "chocolate", "coral", "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan",
+  "darkgoldenrod", "darkgray", "darkgreen", "darkgrey", "darkkhaki", "darkmagenta",
+  "darkolivegreen", "darkorange", "darkorchid", "darkred", "darksalmon", "darkseagreen",
+  "darkslateblue", "darkslategray", "darkslategrey", "darkturquoise", "darkviolet", "deeppink",
+  "deepskyblue", "dimgray", "dimgrey", "dodgerblue", "firebrick", "floralwhite", "forestgreen",
+  "fuchsia", "gainsboro", "ghostwhite", "gold", "goldenrod", "gray", "green", "greenyellow",
+  "grey", "honeydew", "hotpink", "indianred", "indigo", "ivory", "khaki", "lavender",
+  "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan",
+  "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey", "lightpink", "lightsalmon",
+  "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue",
+  "lightyellow", "lime", "limegreen", "linen", "magenta", "maroon", "mediumaquamarine",
+  "mediumblue", "mediumorchid", "mediumpurple", "mediumseagreen", "mediumslateblue",
+  "mediumspringgreen", "mediumturquoise", "mediumvioletred", "midnightblue", "mintcream",
+  "mistyrose", "moccasin", "navajowhite", "navy", "oldlace", "olive", "olivedrab", "orange",
+  "orangered", "orchid", "palegoldenrod", "palegreen", "paleturquoise", "palevioletred",
+  "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "purple", "rebeccapurple",
+  "red", "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell",
+  "sienna", "silver", "skyblue", "slateblue", "slategray", "slategrey", "snow", "springgreen",
+  "steelblue", "tan", "teal", "thistle", "tomato", "transparent", "turquoise", "violet", "wheat",
+  "white", "whitesmoke", "yellow", "yellowgreen",
+]);
 
 export interface PreviewLegendSwatchItem {
   label: string;
@@ -48,6 +72,8 @@ export interface PreviewLegendSection {
   items: PreviewLegendSwatchItem[];
   gradient?: PreviewLegendGradient;
   opacity: number;
+  /** When true, omit the per-layer heading (used when `groupByLayer` is false). */
+  hideHeading?: boolean;
 }
 
 export interface PreviewColorbarEntry {
@@ -65,6 +91,7 @@ export interface PreviewColorbarEntry {
 
 export interface PreviewLegendModel {
   title: string;
+  groupByLayer: boolean;
   sections: PreviewLegendSection[];
   colorbars: PreviewColorbarEntry[];
   /** True when the project explicitly authored a legend or colorbar. */
@@ -79,7 +106,16 @@ export interface PreviewLegendModel {
 export function sanitizeCssColor(value: unknown, fallback = NEUTRAL_COLOR): string {
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim();
-  return SAFE_COLOR_RE.test(trimmed) ? trimmed : fallback;
+  if (!trimmed) return fallback;
+  if (HEX_COLOR_RE.test(trimmed)) return trimmed;
+  if (CSS_NAMED_COLORS.has(trimmed.toLowerCase())) return trimmed;
+  if (FUNC_COLOR_RE.test(trimmed)) {
+    if (typeof CSS !== "undefined" && typeof CSS.supports === "function") {
+      return CSS.supports("color", trimmed) ? trimmed : fallback;
+    }
+    return trimmed;
+  }
+  return fallback;
 }
 
 function normalizeShape(value: unknown): LegendCustomShape {
@@ -96,6 +132,26 @@ export function formatLegendNumber(value: number, locale?: string): string {
   if (abs >= 10_000) return `${(value / 1_000).toLocaleString(locale, oneDigit)}K`;
   if (Number.isInteger(value)) return value.toLocaleString(locale);
   return value.toLocaleString(locale, { maximumFractionDigits: 2 });
+}
+
+/**
+ * Format two numeric bounds so distinct values never collapse onto identical
+ * compact labels (for example 10001 and 10002 both rounding to "10.0K").
+ */
+export function formatDistinctLegendPair(
+  low: number,
+  high: number,
+  locale?: string,
+): [string, string] {
+  const lowCompact = formatLegendNumber(low, locale);
+  const highCompact = formatLegendNumber(high, locale);
+  if (low === high || lowCompact !== highCompact) return [lowCompact, highCompact];
+  for (const digits of [0, 2, 4, 6]) {
+    const lowFull = low.toLocaleString(locale, { maximumFractionDigits: digits });
+    const highFull = high.toLocaleString(locale, { maximumFractionDigits: digits });
+    if (lowFull !== highFull) return [lowFull, highFull];
+  }
+  return [String(low), String(high)];
 }
 
 function sampleLut(lut: Uint8Array, steps = 8): string[] {
@@ -163,9 +219,9 @@ function layerDefaultShape(layer: GeoLibreLayer): LegendCustomShape {
 }
 
 function rangeLabel(bounds: number[], index: number, locale?: string): string {
-  const from = formatLegendNumber(bounds[index], locale);
-  if (index >= bounds.length - 1) return `>= ${from}`;
-  return `${from} - ${formatLegendNumber(bounds[index + 1], locale)}`;
+  if (index >= bounds.length - 1) return `>= ${formatLegendNumber(bounds[index], locale)}`;
+  const [from, to] = formatDistinctLegendPair(bounds[index], bounds[index + 1], locale);
+  return `${from} - ${to}`;
 }
 
 function buildStopItems(
@@ -182,7 +238,9 @@ function buildStopItems(
       shape,
     }));
   }
-  const bounds = limited.map((stop) => Number(stop.value));
+  // Keep one extra stop beyond the display cap so the last shown row keeps its
+  // real upper bound instead of turning into an open-ended `>=` range.
+  const bounds = stops.slice(0, MAX_LEGEND_ITEMS + 1).map((stop) => Number(stop.value));
   return limited.map((stop, index) => ({
     label: stop.label?.trim() || rangeLabel(bounds, index, locale),
     color: sanitizeCssColor(stop.color),
@@ -203,20 +261,28 @@ function deriveLayerLegendSection(
   const opacity = Math.min(1, Math.max(0.2, typeof layer.opacity === "number" ? layer.opacity : 1));
   const defaultTitle = customEntry?.title?.trim() || layer.name;
   const title = entryOverride?.label?.trim() || defaultTitle;
+  const groupByLayer = config?.groupByLayer !== false;
 
   if (customEntry && Array.isArray(customEntry.items) && customEntry.items.length > 0) {
-    return {
-      id: layer.id,
-      title,
-      items: customEntry.items.slice(0, MAX_LEGEND_ITEMS).map((item, index) => {
+    const items = customEntry.items
+      .slice(0, MAX_LEGEND_ITEMS)
+      .map((item, index) => {
         const rowOverride = config?.overrides?.[`${layer.id}::p:${index}`];
+        if (rowOverride?.hidden) return null;
         return {
           label: rowOverride?.label?.trim() || item.label,
           color: sanitizeCssColor(item.color),
           shape: normalizeShape(item.shape),
         };
-      }),
+      })
+      .filter((item): item is PreviewLegendSwatchItem => item !== null);
+    if (items.length === 0) return null;
+    return {
+      id: layer.id,
+      title,
+      items,
       opacity: 1,
+      hideHeading: !groupByLayer,
     };
   }
 
@@ -236,14 +302,17 @@ function deriveLayerLegendSection(
           Number.isFinite(firstRescale[0]) &&
           Number.isFinite(firstRescale[1]);
         const colors = resolveColorbarColors(colormap, undefined, "named", reversed);
+        const [minLabel, maxLabel] = hasRescale
+          ? formatDistinctLegendPair(Number(firstRescale[0]), Number(firstRescale[1]), locale)
+          : [t("low"), t("high")];
         return {
           id: layer.id,
           title,
           items: [],
           gradient: {
             colors,
-            minLabel: hasRescale ? formatLegendNumber(Number(firstRescale[0]), locale) : t("low"),
-            maxLabel: hasRescale ? formatLegendNumber(Number(firstRescale[1]), locale) : t("high"),
+            minLabel,
+            maxLabel,
           },
           opacity,
         };
@@ -288,12 +357,14 @@ function deriveLayerLegendSection(
         };
       })
       .filter((item): item is PreviewLegendSwatchItem => item !== null);
+    if (items.length === 0) return null;
     return {
       id: layer.id,
       title,
-      fieldLabel: style.vectorStyleProperty?.trim() || undefined,
+      fieldLabel: groupByLayer ? style.vectorStyleProperty?.trim() || undefined : undefined,
       items,
       opacity,
+      hideHeading: !groupByLayer,
     };
   }
 
@@ -306,13 +377,13 @@ function deriveLayerLegendSection(
     }));
     if (elseRule && isHexColor(elseRule.color)) {
       items.push({
-        label: elseRule.label || "Other",
+        label: elseRule.label || t("other"),
         color: sanitizeCssColor(elseRule.color),
         shape,
       });
     }
     if (items.length > 0) {
-      return { id: layer.id, title, items, opacity };
+      return { id: layer.id, title, items, opacity, hideHeading: !groupByLayer };
     }
   }
 
@@ -417,6 +488,8 @@ function extractComponentColorbars(
     const units = typeof entry.units === "string" ? entry.units.trim() : "";
     const orientation = entry.orientation === "vertical" ? "vertical" : "horizontal";
     const mid = (vmin + vmax) / 2;
+    const [minFormatted, maxFormatted] = formatDistinctLegendPair(vmin, vmax, locale);
+    const [, midFormatted] = formatDistinctLegendPair(vmin, mid, locale);
     const withUnits = (formatted: string) => (units ? `${formatted} ${units}` : formatted);
     entries.push({
       id: `component-colorbar-${index}`,
@@ -424,9 +497,9 @@ function extractComponentColorbars(
       units,
       vmin,
       vmax,
-      minText: withUnits(formatLegendNumber(vmin, locale)),
-      midText: formatLegendNumber(mid, locale),
-      maxText: withUnits(formatLegendNumber(vmax, locale)),
+      minText: withUnits(minFormatted),
+      midText: midFormatted,
+      maxText: withUnits(maxFormatted),
       colors: resolveColorbarColors(colormap, customColors, mode),
       orientation,
     });
@@ -482,11 +555,18 @@ export function buildPreviewLegendModel(
     if (layerIds.has(id)) continue;
     const override = legendConfig?.overrides?.[id];
     if (override?.hidden) continue;
-    const items = (entry.items ?? []).slice(0, MAX_LEGEND_ITEMS).map((item) => ({
-      label: item.label,
-      color: sanitizeCssColor(item.color),
-      shape: normalizeShape(item.shape),
-    }));
+    const items = (entry.items ?? [])
+      .slice(0, MAX_LEGEND_ITEMS)
+      .map((item, index) => {
+        const rowOverride = legendConfig?.overrides?.[`${id}::p:${index}`];
+        if (rowOverride?.hidden) return null;
+        return {
+          label: rowOverride?.label?.trim() || item.label,
+          color: sanitizeCssColor(item.color),
+          shape: normalizeShape(item.shape),
+        };
+      })
+      .filter((item): item is PreviewLegendSwatchItem => item !== null);
     if (items.length === 0) continue;
     autoSections.push({
       id,
@@ -511,6 +591,7 @@ export function buildPreviewLegendModel(
 
   return {
     title: legendConfig?.title?.trim() || t("title"),
+    groupByLayer: legendConfig?.groupByLayer !== false,
     sections,
     colorbars,
     hasExplicitContent,
@@ -603,9 +684,13 @@ export function renderLegendPanel(
 
   // Render explicit colorbars first for immediate visual clarity.
   for (const colorbar of model.colorbars) {
+    const isVertical = colorbar.orientation === "vertical";
     const block = document.createElement("div");
-    block.className = "legend-section legend-colorbar";
+    block.className = isVertical
+      ? "legend-section legend-colorbar legend-colorbar-vertical"
+      : "legend-section legend-colorbar";
     block.dataset.colorbarId = colorbar.id;
+    block.dataset.orientation = colorbar.orientation;
 
     const labelText = colorbar.label || t("colorbarDefaultLabel");
     if (colorbar.label) {
@@ -616,7 +701,7 @@ export function renderLegendPanel(
     }
 
     const bar = document.createElement("div");
-    bar.className = "legend-gradient-bar";
+    bar.className = isVertical ? "legend-gradient-bar legend-gradient-bar-vertical" : "legend-gradient-bar";
     bar.setAttribute("role", "img");
     bar.setAttribute(
       "aria-label",
@@ -626,10 +711,14 @@ export function renderLegendPanel(
         max: colorbar.maxText,
       }),
     );
-    bar.style.background = `linear-gradient(to right, ${colorbar.colors.join(", ")})`;
+    bar.style.background = isVertical
+      ? `linear-gradient(to top, ${colorbar.colors.join(", ")})`
+      : `linear-gradient(to right, ${colorbar.colors.join(", ")})`;
 
     const ticks = document.createElement("div");
-    ticks.className = "legend-gradient-ticks";
+    ticks.className = isVertical
+      ? "legend-gradient-ticks legend-gradient-ticks-vertical"
+      : "legend-gradient-ticks";
     const minEl = document.createElement("span");
     minEl.textContent = colorbar.minText;
     const midEl = document.createElement("span");
@@ -637,33 +726,43 @@ export function renderLegendPanel(
     midEl.textContent = colorbar.midText;
     const maxEl = document.createElement("span");
     maxEl.textContent = colorbar.maxText;
-    ticks.append(minEl, midEl, maxEl);
+    if (isVertical) {
+      ticks.append(maxEl, midEl, minEl);
+      const layout = document.createElement("div");
+      layout.className = "legend-colorbar-vertical-body";
+      layout.append(bar, ticks);
+      block.append(layout);
+    } else {
+      ticks.append(minEl, midEl, maxEl);
+      block.append(bar, ticks);
+    }
 
-    block.append(bar, ticks);
     body.append(block);
   }
 
   for (const section of model.sections) {
     const block = document.createElement("div");
-    block.className = "legend-section";
+    block.className = section.hideHeading ? "legend-section legend-section-ungrouped" : "legend-section";
     block.dataset.legendSectionId = section.id;
 
-    const titleRow = document.createElement("div");
-    titleRow.className = "legend-section-header";
-    if (section.headerSwatch) {
-      titleRow.append(
-        createSwatchElement(
-          section.headerSwatch.color,
-          section.headerSwatch.shape,
-          section.opacity,
-        ),
-      );
+    if (!section.hideHeading) {
+      const titleRow = document.createElement("div");
+      titleRow.className = "legend-section-header";
+      if (section.headerSwatch) {
+        titleRow.append(
+          createSwatchElement(
+            section.headerSwatch.color,
+            section.headerSwatch.shape,
+            section.opacity,
+          ),
+        );
+      }
+      const title = document.createElement("span");
+      title.className = "legend-section-title";
+      title.textContent = section.title;
+      titleRow.append(title);
+      block.append(titleRow);
     }
-    const title = document.createElement("span");
-    title.className = "legend-section-title";
-    title.textContent = section.title;
-    titleRow.append(title);
-    block.append(titleRow);
 
     if (section.fieldLabel) {
       const field = document.createElement("div");

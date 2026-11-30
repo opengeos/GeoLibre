@@ -121,6 +121,7 @@
       "empty": "No legend entries for visible layers.",
       "low": "Low",
       "high": "High",
+      "other": "Other",
       "colorbarAria": "Colorbar {{label}}, from {{min}} to {{max}}",
       "colorbarDefaultLabel": "Continuous scale"
     },

@@ -49,7 +49,8 @@ function featureDedupKey(layerId: string, feature: maplibregl.MapGeoJSONFeature)
   const entries = Object.entries(props)
     .sort(([a], [b]) => a.localeCompare(b))
     .slice(0, 12);
-  return `${layerId}::props::${feature.geometry?.type ?? ""}::${JSON.stringify(entries)}`;
+  const geometryFingerprint = JSON.stringify(feature.geometry ?? null);
+  return `${layerId}::props::${geometryFingerprint}::${JSON.stringify(entries)}`;
 }
 
 /**
@@ -254,7 +255,10 @@ export function createFeatureInspectorElement(
 
   if (items.length === 0) return root;
 
-  let activeIndex = Math.max(0, Math.min(items.length - 1, options.initialIndex ?? 0));
+  const rawIndex = options.initialIndex;
+  const normalizedIndex =
+    typeof rawIndex === "number" && Number.isFinite(rawIndex) ? Math.trunc(rawIndex) : 0;
+  let activeIndex = Math.max(0, Math.min(items.length - 1, normalizedIndex));
 
   const renderActive = (announce: boolean): void => {
     const item = items[activeIndex];
@@ -448,9 +452,11 @@ export function createFeatureInspectorElement(
     }
     if (items.length > 1 && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault();
-      const delta = event.key === "ArrowRight" ? 1 : -1;
+      const navTarget = event.key === "ArrowRight" ? "next" : "prev";
+      const delta = navTarget === "next" ? 1 : -1;
       activeIndex = (activeIndex + delta + items.length) % items.length;
       renderActive(true);
+      root.querySelector<HTMLButtonElement>(`button[data-feature-nav="${navTarget}"]`)?.focus();
     }
   });
 

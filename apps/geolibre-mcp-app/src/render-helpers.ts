@@ -1,7 +1,17 @@
-import type { GeoLibreLayer } from "@geolibre/core";
-import { sourceId } from "@geolibre/map/headless";
+import type { GeoLibreLayer, GeoLibreProject } from "@geolibre/core";
+import { registerPMTilesSource, sourceId, styleLayerZoomRange } from "@geolibre/map/headless";
 import type * as maplibregl from "maplibre-gl";
+import { SharedPromiseCache } from "pmtiles";
+import type { CogPreviewImage } from "./cog-preview";
 import type { BoundsTuple } from "./layer-inspector";
+import type { NetworkConsent } from "./network-consent";
+import {
+  ConsentPMTilesSource,
+  decompressPreviewPMTiles,
+  decompressPreviewPMTilesDirectory,
+  pmtilesArchiveKey,
+  pmtilesArchiveUrl,
+} from "./pmtiles-preview";
 import { previewI18n } from "./preview-i18n";
 import {
   classifyPreviewLayer,
@@ -141,5 +151,78 @@ export function fitMapToBounds(
       [east, north],
     ],
     { padding: 36, maxZoom: 15, duration },
+  );
+}
+
+/** Reset the map camera back to the project's saved `mapView`. */
+export function resetMapCamera(
+  map: { easeTo(options: maplibregl.EaseToOptions): unknown },
+  mapView: GeoLibreProject["mapView"],
+): void {
+  map.easeTo({
+    center: mapView.center,
+    zoom: mapView.zoom,
+    bearing: mapView.bearing ?? 0,
+    pitch: mapView.pitch ?? 0,
+    duration: prefersReducedMotion() ? 0 : 450,
+  });
+}
+
+/** Move any newly added MapLibre layers immediately below their reserved anchor. */
+export function moveNewLayersBeforeAnchor(
+  map: Pick<maplibregl.Map, "getLayer" | "getLayersOrder" | "moveLayer">,
+  beforeOrder: ReadonlySet<string>,
+  anchorId: string,
+): void {
+  if (!map.getLayer(anchorId)) return;
+  for (const id of map.getLayersOrder()) {
+    if (!beforeOrder.has(id) && id !== anchorId && map.getLayer(id)) {
+      map.moveLayer(id, anchorId);
+    }
+  }
+}
+
+/** Register one remote PMTiles archive through preview network consent if not yet registered. */
+export function registerConsentPMTiles(
+  layer: GeoLibreLayer,
+  pmtilesKeys: Set<string>,
+  fetchRange: NetworkConsent["fetchRange"],
+  signal: AbortSignal,
+): void {
+  const key = pmtilesArchiveKey(layer);
+  const url = pmtilesArchiveUrl(layer);
+  if (!key || !url || pmtilesKeys.has(key)) return;
+  registerPMTilesSource(new ConsentPMTilesSource(key, url, fetchRange, signal), {
+    decompress: (buffer, compression) => decompressPreviewPMTiles(buffer, compression, signal),
+    cache: new SharedPromiseCache(16, undefined, (buffer, compression) =>
+      decompressPreviewPMTilesDirectory(buffer, compression, signal),
+    ),
+  });
+  pmtilesKeys.add(key);
+}
+
+/** Add or replace one decoded COG raster image layer below its reserved anchor. */
+export function attachCogPreviewLayer(
+  map: maplibregl.Map,
+  layer: GeoLibreLayer,
+  url: string,
+  corners: CogPreviewImage["corners"],
+  visible: boolean,
+  anchorId: string,
+): void {
+  const id = `${layer.id}-cog-preview`;
+  if (map.getLayer(id)) map.removeLayer(id);
+  if (map.getSource(id)) map.removeSource(id);
+  map.addSource(id, { type: "image", url, coordinates: corners });
+  map.addLayer(
+    {
+      id,
+      type: "raster",
+      source: id,
+      ...styleLayerZoomRange(layer.style),
+      layout: { visibility: visible ? "visible" : "none" },
+      paint: { "raster-opacity": layer.opacity, "raster-fade-duration": 0 },
+    },
+    map.getLayer(anchorId) ? anchorId : undefined,
   );
 }

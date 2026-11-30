@@ -1,11 +1,148 @@
+import { parseProject, type GeoLibreProject } from "@geolibre/core";
 import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import { createElement, Info, Layers, List, RotateCcw, ShieldAlert } from "lucide";
 import { z } from "zod";
+import {
+  buildLayerInspectorEntries,
+  renderLayerInspector,
+  type BoundsTuple,
+} from "./layer-inspector";
+import { renderLegendPanel, type PreviewLegendModel } from "./legend-panel";
 import { previewI18n } from "./preview-i18n";
 
 const tToolbar = previewI18n.getFixedT(null, "translation", "mcpPreview.toolbar");
+const tLayers = previewI18n.getFixedT(null, "translation", "mcpPreview.layers");
 const tStatus = previewI18n.getFixedT(null, "translation", "mcpPreview.status");
 const summarySchema = z.object({ path: z.string().optional() });
+const previewSchema = z.object({ project: z.unknown(), previewId: z.string().min(1) });
+const previewSessionSchema = z.object({ previewId: z.string().min(1) });
+
+/** Extract `previewId` from a late or failed `get_map_preview` payload, if present. */
+export function extractPreviewSessionId(structuredContent: unknown): string | null {
+  const parsed = previewSessionSchema.safeParse(structuredContent);
+  return parsed.success ? parsed.data.previewId : null;
+}
+
+/** Validate a `get_map_preview` tool result into a parsed project and preview session id. */
+export function parsePreviewResponse(data: {
+  isError?: boolean;
+  content?: Array<{ type?: string; text?: string }>;
+  structuredContent?: unknown;
+}):
+  | { ok: true; project: GeoLibreProject; previewId: string }
+  | { ok: false; error: string; shouldCloseSession: boolean } {
+  if (data.isError) {
+    return {
+      ok: false,
+      error: data.content?.find((item) => item.type === "text")?.text ?? "get_map_preview failed",
+      shouldCloseSession: false,
+    };
+  }
+  const preview = previewSchema.safeParse(data.structuredContent);
+  if (!preview.success) {
+    return {
+      ok: false,
+      error:
+        "The server returned an invalid preview session. Reopen the preview or update the GeoLibre MCP server.",
+      shouldCloseSession: true,
+    };
+  }
+  try {
+    const project = parseProject(JSON.stringify(preview.data.project));
+    return { ok: true, project, previewId: preview.data.previewId };
+  } catch (error) {
+    return {
+      ok: false,
+      error: `Could not load the preview: ${error instanceof Error ? error.message : String(error)}`,
+      shouldCloseSession: true,
+    };
+  }
+}
+
+export interface PreviewDrawersOptions {
+  inspectorEl: HTMLElement;
+  legendEl: HTMLElement;
+  toolbarEl: HTMLElement;
+  project: GeoLibreProject | undefined;
+  visibilityById: ReadonlyMap<string, boolean> | undefined;
+  discoveredBounds: ReadonlyMap<string, BoundsTuple> | undefined;
+  legendModel: PreviewLegendModel | null;
+  layersOpen: boolean;
+  legendOpen: boolean;
+  legendCollapsed: boolean;
+  onToggleVisibility(layerId: string, visible: boolean): boolean;
+  onZoomToLayer(layerId: string): boolean;
+  onResetView(): void;
+  onCloseLayers(): void;
+  onToggleLegendCollapsed(): void;
+  onCloseLegend(): void;
+  onAnnounce(message: string): void;
+}
+
+/** Render or clear the collapsible Layers and Legend drawers with focus preservation. */
+export function renderPreviewDrawers(opts: PreviewDrawersOptions): void {
+  const { inspectorEl, legendEl, toolbarEl, project, visibilityById, legendModel } = opts;
+  if (!project || !visibilityById) {
+    inspectorEl.hidden = true;
+    inspectorEl.replaceChildren();
+    legendEl.hidden = true;
+    legendEl.replaceChildren();
+    return;
+  }
+
+  inspectorEl.hidden = !opts.layersOpen;
+  if (opts.layersOpen) {
+    const entries = buildLayerInspectorEntries(project, visibilityById, opts.discoveredBounds);
+    renderLayerInspector(inspectorEl, entries, {
+      onToggleVisibility: (layerId, visible) => {
+        if (!opts.onToggleVisibility(layerId, visible)) return;
+        const entry = entries.find((item) => item.id === layerId);
+        if (entry) {
+          opts.onAnnounce(tLayers(visible ? "announcedShown" : "announcedHidden", { name: entry.name }));
+        }
+        inspectorEl
+          .querySelector<HTMLButtonElement>(
+            `button[data-layer-toggle="${escapeSelectorValue(layerId)}"]`,
+          )
+          ?.focus();
+      },
+      onZoomToLayer: (layerId) => {
+        if (!opts.onZoomToLayer(layerId)) return;
+        const entry = entries.find((item) => item.id === layerId);
+        if (entry) opts.onAnnounce(tLayers("announcedZoomed", { name: entry.name }));
+      },
+      onResetView: () => {
+        opts.onResetView();
+        opts.onAnnounce(tLayers("announcedResetView"));
+      },
+      onClose: () => {
+        opts.onCloseLayers();
+        focusToolbarButton(toolbarEl, "layers");
+      },
+    });
+  } else {
+    inspectorEl.replaceChildren();
+  }
+
+  const hasLegend = Boolean(
+    legendModel && (legendModel.hasContent || legendModel.hasExplicitContent),
+  );
+  legendEl.hidden = !opts.legendOpen || !hasLegend || !legendModel;
+  if (!legendEl.hidden && legendModel) {
+    renderLegendPanel(legendEl, legendModel, opts.legendCollapsed, {
+      onToggleCollapsed: () => {
+        opts.onToggleLegendCollapsed();
+        legendEl.querySelector<HTMLButtonElement>('button[data-legend-action="collapse"]')?.focus();
+      },
+      onClose: () => {
+        opts.onCloseLegend();
+        focusToolbarButton(toolbarEl, "legend");
+      },
+    });
+  } else {
+    legendEl.replaceChildren();
+  }
+}
 
 /** Validate a host `show_map` tool result into a project path or user-facing error. */
 export function parseToolResultPath(result: {

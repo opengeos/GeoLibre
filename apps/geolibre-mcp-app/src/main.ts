@@ -1,11 +1,9 @@
 import "./maplibre-worker";
 import "./style.css";
-import { parseProject, type GeoLibreProject } from "@geolibre/core";
+import type { GeoLibreProject } from "@geolibre/core";
 import { App, applyDocumentTheme, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import { addProtocol, removeProtocol } from "maplibre-gl";
-import { z } from "zod";
-import { buildLayerInspectorEntries, renderLayerInspector } from "./layer-inspector";
-import { buildPreviewLegendModel, renderLegendPanel } from "./legend-panel";
+import { buildPreviewLegendModel } from "./legend-panel";
 import { closeMapPreview, createNetworkConsent, type NetworkConsent } from "./network-consent";
 import {
   getPreviewLocale,
@@ -15,10 +13,12 @@ import {
 } from "./preview-i18n";
 import {
   createScreenReaderAnnouncer,
-  escapeSelectorValue,
+  extractPreviewSessionId,
   focusToolbarButton,
   isCompactViewport,
+  parsePreviewResponse,
   parseToolResultPath,
+  renderPreviewDrawers,
   renderPreviewToolbar,
   resolveHostHeight,
   updatePreviewLandmarks,
@@ -55,10 +55,9 @@ let legendCollapsed = false;
 let statusDetailsExpanded = false;
 let noticesDismissed = false;
 let compactViewport = false;
+let statusFrame: number | undefined;
 
 const announce = createScreenReaderAnnouncer(announcerEl);
-const previewSchema = z.object({ project: z.unknown(), previewId: z.string().min(1) });
-const previewSessionSchema = z.object({ previewId: z.string().min(1) });
 
 function updateViewportCompactness(): void {
   const rect = shellEl.getBoundingClientRect();
@@ -99,22 +98,17 @@ function renderStatus(): void {
       onDismissNotices: () => {
         noticesDismissed = true;
         statusDetailsExpanded = false;
-        renderUi();
+        renderStatusAndToolbar();
       },
     },
   );
   mapEl.setAttribute("aria-busy", String(Boolean(loading)));
 }
 
-function renderUi(): void {
-  updatePreviewLandmarks(shellEl, mapEl, toolbarEl);
-  const legendModel =
-    activeProject && controller
-      ? buildPreviewLegendModel(activeProject, controller.getVisibilityMap(), getPreviewLocale())
-      : null;
-  const hasLegend = Boolean(
-    legendModel && (legendModel.hasContent || legendModel.hasExplicitContent),
-  );
+function renderToolbar(hasLegend: boolean): void {
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const focusedAction =
+    activeEl && toolbarEl.contains(activeEl) ? activeEl.dataset.toolbarAction : undefined;
 
   renderPreviewToolbar(
     toolbarEl,
@@ -125,7 +119,7 @@ function renderUi(): void {
       hasLegend,
       legendOpen,
       blockedOriginCount: consent?.getBlockedOrigins().length ?? 0,
-      dismissedNoticeCount: noticesDismissed && failures.size === 0 ? notices.length : 0,
+      dismissedNoticeCount: noticesDismissed ? notices.length : 0,
       compact: compactViewport,
     },
     {
@@ -154,109 +148,119 @@ function renderUi(): void {
       onShowNotices: () => {
         noticesDismissed = false;
         statusDetailsExpanded = true;
-        renderUi();
+        renderStatusAndToolbar();
       },
     },
   );
 
-  if (!activeProject || !controller) {
-    inspectorEl.hidden = true;
-    inspectorEl.replaceChildren();
-    legendEl.hidden = true;
-    legendEl.replaceChildren();
-    renderStatus();
-    return;
-  }
+  if (focusedAction) focusToolbarButton(toolbarEl, focusedAction);
+}
 
-  inspectorEl.hidden = !layersOpen;
-  if (layersOpen) {
-    const entries = buildLayerInspectorEntries(
-      activeProject,
-      controller.getVisibilityMap(),
-      controller.getDiscoveredBounds(),
-    );
-    renderLayerInspector(inspectorEl, entries, {
-      onToggleVisibility: (layerId, visible) => {
-        if (!controller?.setLayerVisible(layerId, visible)) return;
-        const entry = entries.find((item) => item.id === layerId);
-        if (entry) {
-          announce(tLayers(visible ? "announcedShown" : "announcedHidden", { name: entry.name }));
-        }
-        renderUi();
-        inspectorEl
-          .querySelector<HTMLButtonElement>(
-            `button[data-layer-toggle="${escapeSelectorValue(layerId)}"]`,
-          )
-          ?.focus();
-      },
-      onZoomToLayer: (layerId) => {
-        if (!controller?.zoomToLayer(layerId)) return;
-        const entry = entries.find((item) => item.id === layerId);
-        if (entry) announce(tLayers("announcedZoomed", { name: entry.name }));
-      },
-      onResetView: () => {
-        controller?.resetView();
-        announce(tLayers("announcedResetView"));
-      },
-      onClose: () => {
-        layersOpen = false;
-        renderUi();
-        focusToolbarButton(toolbarEl, "layers");
-      },
-    });
-  } else {
-    inspectorEl.replaceChildren();
-  }
+function currentLegendModel() {
+  return activeProject && controller
+    ? buildPreviewLegendModel(activeProject, controller.getVisibilityMap(), getPreviewLocale())
+    : null;
+}
 
-  legendEl.hidden = !legendOpen || !hasLegend || !legendModel;
-  if (!legendEl.hidden && legendModel) {
-    renderLegendPanel(legendEl, legendModel, legendCollapsed, {
-      onToggleCollapsed: () => {
-        legendCollapsed = !legendCollapsed;
-        renderUi();
-        legendEl.querySelector<HTMLButtonElement>('button[data-legend-action="collapse"]')?.focus();
-      },
-      onClose: () => {
-        legendOpen = false;
-        renderUi();
-        focusToolbarButton(toolbarEl, "legend");
-      },
-    });
-  } else {
-    legendEl.replaceChildren();
-  }
+/** Update only the status banner and toolbar without rebuilding open drawers. */
+function renderStatusAndToolbar(): void {
+  const legendModel = currentLegendModel();
+  const hasLegend = Boolean(
+    legendModel && (legendModel.hasContent || legendModel.hasExplicitContent),
+  );
+  renderToolbar(hasLegend);
+  renderStatus();
+}
 
+/** Coalesce bursty error/notice updates into one animation frame. */
+function scheduleStatusRender(): void {
+  if (statusFrame !== undefined) return;
+  statusFrame = window.requestAnimationFrame(() => {
+    statusFrame = undefined;
+    renderStatusAndToolbar();
+  });
+}
+
+function renderUi(): void {
+  if (statusFrame !== undefined) {
+    window.cancelAnimationFrame(statusFrame);
+    statusFrame = undefined;
+  }
+  updatePreviewLandmarks(shellEl, mapEl, toolbarEl);
+  const legendModel = currentLegendModel();
+  const hasLegend = Boolean(
+    legendModel && (legendModel.hasContent || legendModel.hasExplicitContent),
+  );
+  renderToolbar(hasLegend);
+  renderPreviewDrawers({
+    inspectorEl,
+    legendEl,
+    toolbarEl,
+    project: activeProject,
+    visibilityById: controller?.getVisibilityMap(),
+    discoveredBounds: controller?.getDiscoveredBounds(),
+    legendModel,
+    layersOpen,
+    legendOpen,
+    legendCollapsed,
+    onToggleVisibility: (layerId, visible) => {
+      const ok = controller?.setLayerVisible(layerId, visible) ?? false;
+      if (ok) renderUi();
+      return ok;
+    },
+    onZoomToLayer: (layerId) => controller?.zoomToLayer(layerId) ?? false,
+    onResetView: () => controller?.resetView(),
+    onCloseLayers: () => {
+      layersOpen = false;
+      renderUi();
+    },
+    onToggleLegendCollapsed: () => {
+      legendCollapsed = !legendCollapsed;
+      renderUi();
+    },
+    onCloseLegend: () => {
+      legendOpen = false;
+      renderUi();
+    },
+    onAnnounce: announce,
+  });
   renderStatus();
 }
 
 async function handleReviewConnections(): Promise<void> {
   if (!consent) return;
+  const current = generation;
   const allowed = await consent.reviewBlockedOrigins();
+  if (current !== generation) return;
   if (allowed) {
     failures.clear();
     loading = tStatus("retrying");
-    renderUi();
+    renderStatusAndToolbar();
     const reloadingStyle = controller?.retryFailed() ?? false;
     announce(tStatus("announcedAllowed"));
     if (!reloadingStyle) {
       loading = "";
-      renderUi();
+      renderStatusAndToolbar();
     }
   } else {
     announce(tStatus("announcedKeptBlocked"));
-    renderUi();
+    renderStatusAndToolbar();
   }
+  const hasConnectionsBtn = Boolean(
+    toolbarEl.querySelector('button[data-toolbar-action="connections"]'),
+  );
+  focusToolbarButton(toolbarEl, hasConnectionsBtn ? "connections" : "layers");
 }
 
 async function handleRetry(): Promise<void> {
   if (controller) {
     failures.clear();
     loading = tStatus("retrying");
-    renderUi();
+    renderStatusAndToolbar();
     const reloadingStyle = controller.retryFailed();
     if (!reloadingStyle) {
       loading = "";
-      renderUi();
+      renderStatusAndToolbar();
     }
     return;
   }
@@ -281,11 +285,9 @@ async function disposePreview(): Promise<void> {
 }
 
 function closeLatePreview(data: { structuredContent?: unknown }): void {
-  const parsed = previewSessionSchema.safeParse(data.structuredContent);
-  if (!parsed.success) return;
-  void closeMapPreview(parsed.data.previewId, (params, options) =>
-    app.callServerTool(params, options),
-  );
+  const previewId = extractPreviewSessionId(data.structuredContent);
+  if (!previewId) return;
+  void closeMapPreview(previewId, (params, options) => app.callServerTool(params, options));
 }
 
 app.onteardown = async () => {
@@ -298,7 +300,7 @@ function showFailure(message: string): void {
   loading = "";
   failures.set("Project", { count: 1, message });
   statusDetailsExpanded = true;
-  renderUi();
+  renderStatusAndToolbar();
 }
 
 function applyContext(context: McpUiHostContext): void {
@@ -337,44 +339,31 @@ async function loadProjectPath(path: string): Promise<void> {
 
   try {
     const data = await app.callServerTool({ name: "get_map_preview", arguments: { path } });
-    const preview = previewSchema.safeParse(data.structuredContent);
     if (current !== generation) {
       closeLatePreview(data);
       return;
     }
-    if (data.isError) {
-      showFailure(
-        data.content?.find((item) => item.type === "text")?.text ?? "get_map_preview failed",
-      );
+    const parsed = parsePreviewResponse(data);
+    if (!parsed.ok) {
+      if (parsed.shouldCloseSession) closeLatePreview(data);
+      showFailure(parsed.error);
       return;
     }
-    if (!preview.success) {
-      closeLatePreview(data);
-      throw new Error(
-        "The server returned an invalid preview session. Reopen the preview or update the GeoLibre MCP server.",
-      );
-    }
-    let project: ReturnType<typeof parseProject>;
-    try {
-      project = parseProject(JSON.stringify(preview.data.project));
-    } catch (error) {
-      closeLatePreview(data);
-      throw error;
-    }
+    const { project, previewId } = parsed;
     activeProject = project;
     consent = createNetworkConsent(
       consentEl,
-      preview.data.previewId,
+      previewId,
       (params, options) => app.callServerTool(params, options),
       (notice) => {
         if (current !== generation) return;
         if (!notices.includes(notice)) notices.push(notice);
-        renderUi();
+        scheduleStatusRender();
       },
       previewOrigins(project),
       () => {
         if (current !== generation) return;
-        renderUi();
+        renderStatusAndToolbar();
       },
     );
     addProtocol("geolibre-preview", consent.load);
@@ -386,18 +375,18 @@ async function loadProjectPath(path: string): Promise<void> {
       onNotice(notice) {
         if (current !== generation) return;
         if (!notices.includes(notice)) notices.push(notice);
-        renderUi();
+        scheduleStatusRender();
       },
       onReady() {
         if (current !== generation) return;
         loading = "";
-        renderUi();
+        renderStatusAndToolbar();
       },
       onError(source, message) {
         if (current !== generation) return;
         const previous = failures.get(source);
         failures.set(source, { count: (previous?.count ?? 0) + 1, message });
-        renderUi();
+        scheduleStatusRender();
       },
       onStateChange() {
         if (current !== generation) return;
@@ -407,12 +396,8 @@ async function loadProjectPath(path: string): Promise<void> {
     });
 
     updateViewportCompactness();
-    const legendModel = buildPreviewLegendModel(
-      project,
-      controller.getVisibilityMap(),
-      getPreviewLocale(),
-    );
-    if (legendModel.hasExplicitContent && legendModel.hasContent) {
+    const legendModel = currentLegendModel();
+    if (legendModel && legendModel.hasExplicitContent && legendModel.hasContent) {
       legendOpen = !compactViewport;
       legendCollapsed = legendModel.defaultCollapsed;
     }
@@ -428,7 +413,7 @@ async function loadProjectPath(path: string): Promise<void> {
 }
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !consentEl.hidden) return;
+  if (event.key !== "Escape" || event.defaultPrevented || !consentEl.hidden) return;
   if (controller?.closePopup()) {
     event.preventDefault();
     return;

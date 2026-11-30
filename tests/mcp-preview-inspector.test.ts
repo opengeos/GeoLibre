@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, parseProject, type GeoLibreLayer } from "@geolibre/core";
 import { sourceId } from "@geolibre/map/headless";
+import { cogPreviewStyle } from "../apps/geolibre-mcp-app/src/cog-preview";
 import {
   collectClickedFeatures,
   createFeatureInspectorElement,
@@ -17,6 +18,7 @@ import {
 } from "../apps/geolibre-mcp-app/src/layer-inspector";
 import {
   buildPreviewLegendModel,
+  formatDistinctLegendPair,
   renderLegendPanel,
   resolveColorbarColors,
   sanitizeCssColor,
@@ -25,14 +27,17 @@ import {
   getPreviewLocale,
   onPreviewLocaleChange,
   previewI18n,
+  registerPreviewCatalog,
   resolvePreviewLocale,
   setPreviewLocale,
 } from "../apps/geolibre-mcp-app/src/preview-i18n";
 import {
   createScreenReaderAnnouncer,
   escapeSelectorValue,
+  extractPreviewSessionId,
   focusToolbarButton,
   isCompactViewport,
+  parsePreviewResponse,
   parseToolResultPath,
   renderPreviewToolbar,
   resolveHostHeight,
@@ -782,5 +787,155 @@ describe("MCP preview toolbar and render helpers", () => {
     assert.equal(eased, true);
     fitMapToBounds(mockMap, [-84, 35, -83, 36]);
     assert.equal(fitted, true);
+  });
+
+  it("handles review edge cases across feature dedup, legends, COG reversal, and session parsing", () => {
+    // Distinct overlapping polygons without IDs stay separate while fill+outline dedups.
+    const polyLayer = makeLayer("zones", "geojson", { name: "Zones" });
+    const polyA = {
+      type: "Polygon",
+      coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]],
+    };
+    const polyB = {
+      type: "Polygon",
+      coordinates: [[[0, 0], [2, 0], [2, 2], [0, 0]]],
+    };
+    const hits = collectClickedFeatures(
+      {
+        getLayer: (id: string) => (id === "layer-zones-fill" ? ({ id } as never) : undefined),
+        queryRenderedFeatures: () =>
+          [
+            { type: "Feature", properties: { zone: "Park" }, geometry: polyA },
+            { type: "Feature", properties: { zone: "Park" }, geometry: polyA },
+            { type: "Feature", properties: { zone: "Park" }, geometry: polyB },
+          ] as never,
+      },
+      [0, 0],
+      [polyLayer],
+      new Map(),
+      new Map(),
+    );
+    assert.equal(hits.length, 2);
+
+    // Fractional initialIndex normalizes safely and ArrowRight preserves focus on pager.
+    const el = createFeatureInspectorElement(hits, { initialIndex: 0.5 });
+    document.body.append(el);
+    assert.ok(el.textContent?.includes("1 of 2"));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    assert.ok(el.textContent?.includes("2 of 2"));
+    assert.equal(
+      (document.activeElement as HTMLElement | null)?.dataset.featureNav,
+      "next",
+    );
+
+    // Invalid CSS named colors are rejected; distinct compact bounds stay distinct.
+    assert.equal(sanitizeCssColor("notacolor"), "#94a3b8");
+    assert.equal(sanitizeCssColor("rebeccapurple"), "rebeccapurple");
+    assert.deepEqual(resolveColorbarColors("viridis", ["red", "notacolor", "blue"], "custom"), [
+      "red",
+      "blue",
+    ]);
+    assert.deepEqual(formatDistinctLegendPair(10001, 10002, "en-US"), ["10,001", "10,002"]);
+
+    // Truncated graduated stops preserve next stop boundary instead of >= on row 60.
+    const stops61 = Array.from({ length: 61 }, (_, i) => ({ value: i, color: "#3b82f6" }));
+    const gradProject = makeProject(
+      [
+        makeLayer("many", "geojson", {
+          name: "Many",
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            vectorStyleMode: "graduated",
+            vectorStyleStops: stops61,
+          },
+          geojson: { type: "FeatureCollection", features: [] },
+        }),
+      ],
+      {
+        legend: {
+          title: "Flat",
+          groupByLayer: false,
+          order: [],
+          overrides: {
+            "custom:1::p:0": { hidden: true },
+          },
+          customEntries: {
+            "custom:1": {
+              title: "Custom",
+              items: [
+                { label: "Hidden item", color: "#000000" },
+                { label: "Shown item", color: "#ffffff" },
+              ],
+            },
+          },
+        },
+        plugins: {
+          manifestUrls: [],
+          activePluginIds: [],
+          mapControlPositions: {},
+          settings: {
+            "maplibre-gl-components": {
+              colorbar: {
+                visible: true,
+                colorbars: [
+                  {
+                    mode: "named",
+                    colormap: "viridis",
+                    vmin: 10001,
+                    vmax: 10002,
+                    label: "Narrow",
+                    units: "",
+                    orientation: "vertical",
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    );
+    const model = buildPreviewLegendModel(gradProject, new Map(), "en-US");
+    assert.equal(model.groupByLayer, false);
+    assert.equal(model.sections[0].hideHeading, true);
+    assert.equal(model.sections[0].items.length, 60);
+    assert.equal(model.sections[0].items[59].label, "59 - 60");
+    assert.deepEqual(
+      model.sections[1].items.map((item) => item.label),
+      ["Shown item"],
+    );
+    assert.equal(model.colorbars[0].minText, "10,001");
+    assert.equal(model.colorbars[0].maxText, "10,002");
+
+    const legendPanel = document.createElement("aside");
+    document.body.append(legendPanel);
+    renderLegendPanel(legendPanel, model, false, {
+      onToggleCollapsed: () => {},
+      onClose: () => {},
+    });
+    assert.ok(legendPanel.querySelector(".legend-colorbar-vertical"));
+    assert.equal(
+      legendPanel.querySelector('[data-legend-section-id="many"] .legend-section-header'),
+      null,
+    );
+
+    // COG reversal flag matches legend reversal.
+    assert.equal(cogPreviewStyle({ colormap: "viridis", reversed: true }, 1).colormap, "viridis_r");
+    assert.equal(cogPreviewStyle({ colormap: "viridis_r", reversed: true }, 1).colormap, "viridis");
+
+    // Invalid layer swatch color is sanitized.
+    const badSwatchProject = makeProject([
+      makeLayer("bad-swatch", "geojson", {
+        style: { ...DEFAULT_LAYER_STYLE, fillColor: "notacolor" },
+        geojson: { type: "FeatureCollection", features: [] },
+      }),
+    ]);
+    assert.equal(buildLayerInspectorEntries(badSwatchProject, new Map())[0].swatchColor, null);
+
+    // Runtime catalog registration and session response parsing.
+    registerPreviewCatalog("es", { layers: { title: "Capas" } });
+    setPreviewLocale("es");
+    assert.equal(previewI18n.t("mcpPreview.layers.title"), "Capas");
+    assert.equal(extractPreviewSessionId({ previewId: "abc" }), "abc");
+    assert.equal(parsePreviewResponse({ isError: true }).ok, false);
   });
 });

@@ -1,63 +1,39 @@
 import { createInstance } from "i18next";
 import {
   DEFAULT_LANGUAGE,
+  LANGUAGE_NAMES,
   languageDirection,
   resolveLanguage,
   type LanguageDirection,
 } from "../../geolibre-desktop/src/i18n/languages";
-import { mcpPreview as ar } from "../../geolibre-desktop/src/i18n/locales/ar.json";
-import { mcpPreview as az } from "../../geolibre-desktop/src/i18n/locales/az.json";
-import { mcpPreview as de } from "../../geolibre-desktop/src/i18n/locales/de.json";
 import { mcpPreview as en } from "../../geolibre-desktop/src/i18n/locales/en.json";
-import { mcpPreview as es } from "../../geolibre-desktop/src/i18n/locales/es.json";
-import { mcpPreview as fa } from "../../geolibre-desktop/src/i18n/locales/fa.json";
-import { mcpPreview as fr } from "../../geolibre-desktop/src/i18n/locales/fr.json";
-import { mcpPreview as he } from "../../geolibre-desktop/src/i18n/locales/he.json";
-import { mcpPreview as hi } from "../../geolibre-desktop/src/i18n/locales/hi.json";
-import { mcpPreview as id } from "../../geolibre-desktop/src/i18n/locales/id.json";
-import { mcpPreview as it } from "../../geolibre-desktop/src/i18n/locales/it.json";
-import { mcpPreview as ja } from "../../geolibre-desktop/src/i18n/locales/ja.json";
-import { mcpPreview as ka } from "../../geolibre-desktop/src/i18n/locales/ka.json";
-import { mcpPreview as ko } from "../../geolibre-desktop/src/i18n/locales/ko.json";
-import { mcpPreview as nl } from "../../geolibre-desktop/src/i18n/locales/nl.json";
-import { mcpPreview as pt } from "../../geolibre-desktop/src/i18n/locales/pt.json";
-import { mcpPreview as ru } from "../../geolibre-desktop/src/i18n/locales/ru.json";
-import { mcpPreview as th } from "../../geolibre-desktop/src/i18n/locales/th.json";
-import { mcpPreview as tr } from "../../geolibre-desktop/src/i18n/locales/tr.json";
-import { mcpPreview as vi } from "../../geolibre-desktop/src/i18n/locales/vi.json";
-import { mcpPreview as zhHK } from "../../geolibre-desktop/src/i18n/locales/zh-HK.json";
-import { mcpPreview as zhMO } from "../../geolibre-desktop/src/i18n/locales/zh-MO.json";
-import { mcpPreview as zhTW } from "../../geolibre-desktop/src/i18n/locales/zh-TW.json";
-import { mcpPreview as zh } from "../../geolibre-desktop/src/i18n/locales/zh.json";
 
-const CATALOGS: Record<string, Record<string, unknown>> = {
-  en,
-  ar,
-  az,
-  de,
-  es,
-  fa,
-  fr,
-  he,
-  hi,
-  id,
-  it,
-  ja,
-  ka,
-  ko,
-  nl,
-  pt,
-  ru,
-  th,
-  tr,
-  vi,
-  zh,
-  "zh-HK": zhHK,
-  "zh-MO": zhMO,
-  "zh-TW": zhTW,
-};
+const CATALOGS: Record<string, Record<string, unknown>> = { en };
 
-export const PREVIEW_LOCALE_CODES: readonly string[] = Object.freeze(Object.keys(CATALOGS));
+// Load non-English `mcpPreview` subtrees via Vite glob so TypeScript does not
+// type-check all 24 full desktop locale JSON files during `tsc` runs, while
+// Vite still tree-shakes only `mcpPreview` into the single-file bundle.
+const globCatalogs =
+  typeof import.meta.glob === "function"
+    ? import.meta.glob<Record<string, unknown>>(
+        [
+          "../../geolibre-desktop/src/i18n/locales/*.json",
+          "!../../geolibre-desktop/src/i18n/locales/en.json",
+        ],
+        { eager: true, import: "mcpPreview" },
+      )
+    : {};
+
+for (const [path, catalog] of Object.entries(globCatalogs)) {
+  const code = path.split("/").pop()?.replace(/\.json$/, "");
+  if (code && catalog && typeof catalog === "object") {
+    CATALOGS[code] = catalog;
+  }
+}
+
+export const PREVIEW_LOCALE_CODES: readonly string[] = Object.freeze(
+  Object.keys(CATALOGS).length > 1 ? Object.keys(CATALOGS) : Object.keys(LANGUAGE_NAMES),
+);
 
 const resources = Object.fromEntries(
   Object.entries(CATALOGS).map(([code, mcpPreview]) => [code, { translation: { mcpPreview } }]),
@@ -72,6 +48,12 @@ void previewI18n.init({
   resources,
   interpolation: { escapeValue: false },
 });
+
+/** Register or update one locale's `mcpPreview` bundle at runtime (used in tests). */
+export function registerPreviewCatalog(code: string, mcpPreview: Record<string, unknown>): void {
+  CATALOGS[code] = mcpPreview;
+  previewI18n.addResourceBundle(code, "translation", { mcpPreview }, true, true);
+}
 
 let activeLocaleTag = DEFAULT_LANGUAGE;
 const localeListeners = new Set<(locale: string) => void>();
