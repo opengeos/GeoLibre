@@ -371,10 +371,16 @@ describe("CesiumControlHost recording facade", () => {
       const overlay = viewer.dataSources.get(0) as Cesium.CustomDataSource;
       assert.equal(overlay.entities.values.length, 1);
       // Serialized source still preserves the original URL string.
-      assert.equal(map.getSource("remote-states").serialize().data, "https://example.test/states.geojson");
+      assert.equal(
+        map.getSource("remote-states").serialize().data,
+        "https://example.test/states.geojson",
+      );
       // Remote features are pickable via the control overlay.
-      (host as unknown as { facade: { project: () => { x: number; y: number }; pickLngLat: () => null } }).facade.project =
-        () => ({ x: 100, y: 50 });
+      (
+        host as unknown as {
+          facade: { project: () => { x: number; y: number }; pickLngLat: () => null };
+        }
+      ).facade.project = () => ({ x: 100, y: 50 });
       (host as unknown as { facade: { pickLngLat: () => null } }).facade.pickLngLat = () => null;
       const hits = host.pickControlLayer([0.5, 0.5], "choropleth-fill", "remote-states");
       assert.equal(hits.length, 1);

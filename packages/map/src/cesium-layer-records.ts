@@ -13,10 +13,7 @@ import {
 } from "@geolibre/core";
 import { cogSourceUrl } from "./cesium-cog-imagery";
 import { isDrapedLayer } from "./cesium-drape";
-import {
-  DECK_VIZ_GLOBE_METADATA_KEY,
-  isGlobeDeckVizLayer,
-} from "./cesium-deck-viz";
+import { DECK_VIZ_GLOBE_METADATA_KEY, isGlobeDeckVizLayer } from "./cesium-deck-viz";
 import { getZarrStore } from "./zarr-source";
 import { isSplatTilesetUrl, pointCloudSourceKind } from "./cesium-point-cloud";
 import {

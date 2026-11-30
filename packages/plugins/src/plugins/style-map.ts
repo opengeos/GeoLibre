@@ -90,14 +90,9 @@ export function getControlMap(
  */
 export function isCesiumHost(
   app:
-    | Pick<
-        GeoLibreAppAPI,
-        "getMap" | "getMapboxMap" | "getArcgisView" | "getCesiumScene"
-      >
+    | Pick<GeoLibreAppAPI, "getMap" | "getMapboxMap" | "getArcgisView" | "getCesiumScene">
     | null
     | undefined,
 ): boolean {
-  return Boolean(
-    app && !getStyleMap(app) && !app.getArcgisView?.() && app.getCesiumScene?.(),
-  );
+  return Boolean(app && !getStyleMap(app) && !app.getArcgisView?.() && app.getCesiumScene?.());
 }

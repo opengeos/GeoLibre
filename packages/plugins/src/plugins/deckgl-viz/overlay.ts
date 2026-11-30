@@ -7,10 +7,7 @@ import {
 import type { Layer } from "@deck.gl/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../../types";
 import { ensureMercatorProjection } from "../map-projection-utils";
-import {
-  ensureSharedDeckOverlay,
-  setSharedDeckLayers,
-} from "../shared-deck-overlay";
+import { ensureSharedDeckOverlay, setSharedDeckLayers } from "../shared-deck-overlay";
 import { isCesiumHost } from "../style-map";
 import { buildDiagramLayers, isDiagramLayer } from "./diagrams";
 import { buildElevation3dLayers, isElevation3dLayer } from "./elevation";

@@ -501,9 +501,11 @@ function normalizeLng(lng: number): number {
  * longitude `< start` by `+360` places every point on one contiguous range
  * `[start, start + span]`.
  */
-function shortestLongitudeInterval(
-  lngs: readonly number[]
-): { start: number; span: number; wrapped: boolean } {
+function shortestLongitudeInterval(lngs: readonly number[]): {
+  start: number;
+  span: number;
+  wrapped: boolean;
+} {
   if (lngs.length <= 1) {
     return { start: lngs[0] ?? 0, span: 0, wrapped: false };
   }
@@ -539,12 +541,7 @@ function rectRing(w: number, e: number, s: number, n: number): Position[] {
 }
 
 /** Wrap a cell rectangle into `[-180, 180]`, splitting at the antimeridian if needed. */
-function wrappedCellGeometry(
-  x0: number,
-  x1: number,
-  y0: number,
-  y1: number
-): Geometry {
+function wrappedCellGeometry(x0: number, x1: number, y0: number, y1: number): Geometry {
   const s = Math.max(-90, Math.min(90, y0));
   const n = Math.max(-90, Math.min(90, y1));
   if (x1 - x0 >= 360) {
@@ -600,9 +597,7 @@ function screenGridFeatures(rows: Row[], config: VizConfig): Feature[] {
   const heightM = (maxLat - minLat) * METERS_PER_DEGREE;
   const longestM = Math.max(widthM, heightM);
   const cellSize =
-    longestM > 0
-      ? Math.max(1, longestM / SCREEN_GRID_TARGET_CELLS)
-      : DEFAULT_VIZ_STYLE.cellSize;
+    longestM > 0 ? Math.max(1, longestM / SCREEN_GRID_TARGET_CELLS) : DEFAULT_VIZ_STYLE.cellSize;
   const degX = 1 / (METERS_PER_DEGREE * cosLat);
   const degY = 1 / METERS_PER_DEGREE;
   const bins = new Map<string, { cx: number; cy: number; value: number }>();
@@ -626,15 +621,12 @@ function screenGridFeatures(rows: Row[], config: VizConfig): Feature[] {
   const span = max - min;
   return [...bins.values()].map((bin) => {
     const t = span > 0 ? (bin.value - min) / span : 1;
-    const color =
-      COLOR_RANGE[
-        Math.min(COLOR_RANGE.length - 1, Math.floor(t * COLOR_RANGE.length))
-      ];
+    const color = COLOR_RANGE[Math.min(COLOR_RANGE.length - 1, Math.floor(t * COLOR_RANGE.length))];
     const geometry = wrappedCellGeometry(
       bin.cx * degX,
       (bin.cx + cellSize) * degX,
       bin.cy * degY,
-      (bin.cy + cellSize) * degY
+      (bin.cy + cellSize) * degY,
     );
     return feature(geometry, {
       value: bin.value,

@@ -440,10 +440,8 @@ export const CesiumCanvas = memo(function CesiumCanvas({
 
         if (viewId === undefined) {
           const host = new CesiumControlHost(viewer, container, Cesium, {
-            identify: (lngLat, layerId) =>
-              engine.identifyFeatures(lngLat, layerId),
-            identifyBox: (box, layerId) =>
-              engine.identifyInScreenBox(box, layerId),
+            identify: (lngLat, layerId) => engine.identifyFeatures(lngLat, layerId),
+            identifyBox: (box, layerId) => engine.identifyInScreenBox(box, layerId),
             fitBounds: (bounds) => engine.fitBounds(bounds),
             setTerrain: (enabled) => {
               engine.setTerrainEnabled(enabled);

@@ -42,7 +42,7 @@ export interface CesiumVectorItem {
  * (not MapLibre or Mapbox), else `null`.
  */
 export function getCesiumGlobe(app: GeoLibreAppAPI): CesiumSceneHandle | null {
-  return isCesiumHost(app) ? app.getCesiumScene?.() ?? null : null;
+  return isCesiumHost(app) ? (app.getCesiumScene?.() ?? null) : null;
 }
 
 /**
@@ -132,10 +132,8 @@ export function createCesiumOffsetProjector(
   const camera = globe.camera;
   const [lng0, lat0, z0] = origin;
   const extraZ = Number.isFinite(zOffset) ? zOffset : 0;
-  const scratchWorld =
-    typeof C.Cartesian3 === "function" ? new C.Cartesian3() : undefined;
-  const scratchWindow =
-    typeof C.Cartesian2 === "function" ? new C.Cartesian2() : undefined;
+  const scratchWorld = typeof C.Cartesian3 === "function" ? new C.Cartesian3() : undefined;
+  const scratchWindow = typeof C.Cartesian2 === "function" ? new C.Cartesian2() : undefined;
   const cameraPos = camera?.positionWC;
   const ellipsoidRadii =
     (
@@ -153,9 +151,7 @@ export function createCesiumOffsetProjector(
   const invRx = 1 / (ellipsoidRadii?.x || WGS84_RADII_X);
   const invRy = 1 / (ellipsoidRadii?.y || WGS84_RADII_Y);
   const invRz = 1 / (ellipsoidRadii?.z || WGS84_RADII_Z);
-  const checkHorizon = Boolean(
-    C.SceneMode && scene?.mode === C.SceneMode.SCENE3D && cameraPos
-  );
+  const checkHorizon = Boolean(C.SceneMode && scene?.mode === C.SceneMode.SCENE3D && cameraPos);
   const isAlive = () => !globe.viewer?.isDestroyed?.();
 
   return (dLng, dLat, z, out) => {

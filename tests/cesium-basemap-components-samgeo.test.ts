@@ -486,15 +486,13 @@ describe("Cesium SamGeo plugin (#3749)", () => {
     const panel = fixture.panelElements.get("samgeo-segmentation-panel");
     assert.ok(panel);
 
-    const modeSelect = panel.querySelector<HTMLSelectElement>(
-      '[data-testid="samgeo-mode"]'
-    );
+    const modeSelect = panel.querySelector<HTMLSelectElement>('[data-testid="samgeo-mode"]');
     assert.ok(modeSelect);
     modeSelect.value = "box";
     modeSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
 
     const drawBoxButton = [...panel.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("Draw box")
+      b.textContent?.includes("Draw box"),
     );
     assert.ok(drawBoxButton);
     drawBoxButton.click();
@@ -507,13 +505,13 @@ describe("Cesium SamGeo plugin (#3749)", () => {
     fixture.controlMap.fire("mousemove", {
       lngLat: { lng: -179, lat: 11 },
     });
-    const duringSource = fixture.controlMap.getStyle().sources[
-      "samgeo-prompt-source"
-    ] as { data?: FeatureCollection } | undefined;
+    const duringSource = fixture.controlMap.getStyle().sources["samgeo-prompt-source"] as
+      | { data?: FeatureCollection }
+      | undefined;
     assert.equal(
       duringSource?.data?.features.length ?? 0,
       0,
-      "antimeridian-crossing drag must not preview a global box"
+      "antimeridian-crossing drag must not preview a global box",
     );
 
     fixture.controlMap.fire("mouseup", {
@@ -522,9 +520,9 @@ describe("Cesium SamGeo plugin (#3749)", () => {
 
     const status = panel.querySelector('[data-testid="samgeo-status"]');
     assert.match(status?.textContent ?? "", /antimeridian/i);
-    const afterSource = fixture.controlMap.getStyle().sources[
-      "samgeo-prompt-source"
-    ] as { data?: FeatureCollection } | undefined;
+    const afterSource = fixture.controlMap.getStyle().sources["samgeo-prompt-source"] as
+      | { data?: FeatureCollection }
+      | undefined;
     assert.equal(afterSource?.data?.features.length ?? 0, 0);
   });
 });

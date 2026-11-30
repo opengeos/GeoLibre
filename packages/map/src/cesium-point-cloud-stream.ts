@@ -510,12 +510,8 @@ export class PointCloudStreamer {
       nodeRanges,
       zMin,
       zMax,
-      ...(this.wkt ?? meta?.fallbackWkt
-        ? { wkt: this.wkt ?? meta?.fallbackWkt }
-        : {}),
-      ...(this.verticalScale !== undefined
-        ? { verticalScale: this.verticalScale }
-        : {}),
+      ...((this.wkt ?? meta?.fallbackWkt) ? { wkt: this.wkt ?? meta?.fallbackWkt } : {}),
+      ...(this.verticalScale !== undefined ? { verticalScale: this.verticalScale } : {}),
       ecefPositions,
       applyClassifications: (customStyles?: PointCloudClassStyleMap) => {
         this.syncSnapshotToCache(snapshot, snapshotNodes);
@@ -532,7 +528,7 @@ export class PointCloudStreamer {
 
   private syncSnapshotToCache(
     snapshot: PointCloudAnnotationSnapshot | null = this.snapshotCache,
-    expectedNodes?: ReadonlyMap<string, DecodedPointCloud>
+    expectedNodes?: ReadonlyMap<string, DecodedPointCloud>,
   ): void {
     if (!snapshot) return;
     for (const range of snapshot.nodeRanges) {

@@ -1809,17 +1809,11 @@ type GlobePickableMap = maplibregl.Map & {
   pickLngLat?: (point: { x: number; y: number }) => [number, number] | null;
 };
 
-function unprojectChecked(
-  map: maplibregl.Map,
-  x: number,
-  y: number
-): Position | null {
+function unprojectChecked(map: maplibregl.Map, x: number, y: number): Position | null {
   const pickLngLat = (map as GlobePickableMap).pickLngLat;
   if (typeof pickLngLat === "function") {
     const picked = pickLngLat.call(map, { x, y });
-    return picked && Number.isFinite(picked[0]) && Number.isFinite(picked[1])
-      ? picked
-      : null;
+    return picked && Number.isFinite(picked[0]) && Number.isFinite(picked[1]) ? picked : null;
   }
   const pos = toPos(map.unproject([x, y]));
   return Number.isFinite(pos[0]) && Number.isFinite(pos[1]) ? pos : null;
@@ -1860,16 +1854,8 @@ export function arrowFeatures(
   const baseY = endPx.y - uy * headLength;
 
   const tip = toPos(end);
-  const left = unprojectChecked(
-    map,
-    baseX + px * headHalfWidth,
-    baseY + py * headHalfWidth
-  );
-  const right = unprojectChecked(
-    map,
-    baseX - px * headHalfWidth,
-    baseY - py * headHalfWidth
-  );
+  const left = unprojectChecked(map, baseX + px * headHalfWidth, baseY + py * headHalfWidth);
+  const right = unprojectChecked(map, baseX - px * headHalfWidth, baseY - py * headHalfWidth);
   if (!left || !right) {
     return [shaft];
   }

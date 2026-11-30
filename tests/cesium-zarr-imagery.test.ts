@@ -402,11 +402,7 @@ describe("createZarrImageryProvider", () => {
 
   it("does not block capped imagery levels when source.minZoom exceeds provider.maximumLevel", async () => {
     const { module, built } = fakeZarrCesium();
-    const provider = await createZarrImageryProvider(
-      Cesium,
-      module,
-      zarrLayer({ minZoom: 13 })
-    );
+    const provider = await createZarrImageryProvider(Cesium, module, zarrLayer({ minZoom: 13 }));
     // Terrain gating belongs on ImageryLayer.minimumTerrainLevel; Cesium caps
     // requestImage() level at provider.maximumLevel (default 12 in zarr-cesium).
     const tile = await provider.requestImage(3, 4, 12);

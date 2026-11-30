@@ -24,11 +24,7 @@ import {
   type TimeSliderConfig,
   type TimeSliderOptions,
 } from "maplibre-gl-time-slider";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreMapControlPosition,
-  GeoLibrePlugin,
-} from "../types";
+import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
 import { getControlMap, isCesiumHost } from "./style-map";
 import {
   buildTimeFilter,
@@ -224,7 +220,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       ? {
           ...config,
           sources: config.sources.map((source) =>
-            isAuthoredCog(source) ? { ...source, type: "cog" } : source
+            isAuthoredCog(source) ? { ...source, type: "cog" } : source,
           ),
         }
       : undefined;
@@ -282,8 +278,8 @@ const AUTHORED_COG_SYMBOL = Symbol("geolibre:authored-cog");
 function isAuthoredCog(spec: unknown): boolean {
   return Boolean(
     spec &&
-      typeof spec === "object" &&
-      (spec as Record<PropertyKey, unknown>)[AUTHORED_COG_SYMBOL] === true
+    typeof spec === "object" &&
+    (spec as Record<PropertyKey, unknown>)[AUTHORED_COG_SYMBOL] === true,
   );
 }
 
@@ -332,11 +328,7 @@ function rememberConfigOnRemove(control: TimeSliderControl): TimeSliderControl {
   const origSetSourceProperty = control.setSourceProperty.bind(control);
   control.setSourceProperty = (id: string, patch: Partial<SourceSpec>) => {
     origSetSourceProperty(id, patch);
-    if (
-      forwardingDisplayToControl ||
-      timeSliderControl !== control ||
-      !isCesiumHost(activeHost)
-    ) {
+    if (forwardingDisplayToControl || timeSliderControl !== control || !isCesiumHost(activeHost)) {
       return;
     }
     const storePatch: Partial<GeoLibreLayer> = {};
@@ -349,17 +341,12 @@ function rememberConfigOnRemove(control: TimeSliderControl): TimeSliderControl {
     if (Object.keys(storePatch).length === 0) return;
     const store = useAppStore.getState();
     const existing = store.layers.find(
-      (layer) =>
-        layer.id === id &&
-        layer.metadata.sourceKind === STORE_LAYER_SOURCE_KIND
+      (layer) => layer.id === id && layer.metadata.sourceKind === STORE_LAYER_SOURCE_KIND,
     );
     if (!existing) return;
     const nextOpacity = storePatch.opacity ?? existing.opacity ?? 1;
     const nextVisible = storePatch.visible ?? existing.visible !== false;
-    if (
-      existing.opacity === nextOpacity &&
-      (existing.visible !== false) === nextVisible
-    ) {
+    if (existing.opacity === nextOpacity && (existing.visible !== false) === nextVisible) {
       return;
     }
     lastDisplay.set(id, { opacity: nextOpacity, visible: nextVisible });
@@ -1210,9 +1197,7 @@ export function enforceEngineSupport(
     for (const spec of [...control.getSources()]) {
       if (!spec.id) continue;
       const isMosaic = spec.type === "mosaic";
-      const isClientCog =
-        spec.type === "cog" &&
-        (spec.engine === "gpu" || spec.engine === "wasm");
+      const isClientCog = spec.type === "cog" && (spec.engine === "gpu" || spec.engine === "wasm");
       if (!isMosaic && !isClientCog) continue;
       // Preserve single COGs that were authored with `type: "cog"` before the
       // library wrapped GPU/WASM COGs in MosaicAdapter, even when their URL is
@@ -1220,7 +1205,7 @@ export function enforceEngineSupport(
       const url = typeof spec.url === "string" ? spec.url : "";
       if (isMosaic && !isAuthoredCog(spec) && usesMosaicManifest(spec, url)) {
         console.warn(
-          `[time-slider] Dropped source "${spec.id}": mosaic manifests render through maplibre-gl-raster, which the ${rendererLabel} renderer cannot host.`
+          `[time-slider] Dropped source "${spec.id}": mosaic manifests render through maplibre-gl-raster, which the ${rendererLabel} renderer cannot host.`,
         );
         control.removeSource(spec.id);
         continue;
@@ -1256,10 +1241,7 @@ const cesiumGeoJsonCache = new Map<string, FeatureCollection>();
 /** Pending remote GeoJSON fetches keyed by `${sourceId}|${url}` -> generation. */
 const cesiumGeoJsonInFlight = new Map<string, number>();
 /** Bounded retry state for failed remote GeoJSON fetches keyed by `${sourceId}|${url}`. */
-const cesiumGeoJsonFailures = new Map<
-  string,
-  { attempts: number; nextRetryAt: number }
->();
+const cesiumGeoJsonFailures = new Map<string, { attempts: number; nextRetryAt: number }>();
 /** Currently active URL per source id so URL swaps invalidate older fetches. */
 const cesiumGeoJsonActiveUrl = new Map<string, string>();
 /** Generation counter per source id to invalidate stale in-flight GeoJSON fetches. */
@@ -1323,18 +1305,13 @@ function forgetCesiumGeoJson(id: string): void {
 }
 
 /** Fetch a URL-backed GeoJSON dock source on Cesium with bounded retry and re-sync when it lands. */
-function ensureCesiumGeoJson(
-  control: TimeSliderControl,
-  id: string,
-  url: string
-): void {
+function ensureCesiumGeoJson(control: TimeSliderControl, id: string, url: string): void {
   const key = `${id}|${url}`;
   if (cesiumGeoJsonCache.has(key) || cesiumGeoJsonInFlight.has(key)) return;
   const failure = cesiumGeoJsonFailures.get(key);
   if (
     failure &&
-    (failure.attempts >= CESIUM_GEOJSON_MAX_ATTEMPTS ||
-      Date.now() < failure.nextRetryAt)
+    (failure.attempts >= CESIUM_GEOJSON_MAX_ATTEMPTS || Date.now() < failure.nextRetryAt)
   ) {
     return;
   }
@@ -1373,8 +1350,7 @@ function ensureCesiumGeoJson(
         const attempts = (cesiumGeoJsonFailures.get(key)?.attempts ?? 0) + 1;
         cesiumGeoJsonFailures.set(key, {
           attempts,
-          nextRetryAt:
-            Date.now() + CESIUM_GEOJSON_RETRY_BASE_MS * 2 ** (attempts - 1),
+          nextRetryAt: Date.now() + CESIUM_GEOJSON_RETRY_BASE_MS * 2 ** (attempts - 1),
         });
       }
     }
@@ -1465,8 +1441,7 @@ export function applyCesiumMirrorToStoreLayer(
       }
       geojson = inlineSpecData;
     } else {
-      const directData =
-        rawSource && "data" in rawSource ? rawSource.data : undefined;
+      const directData = rawSource && "data" in rawSource ? rawSource.data : undefined;
       const cached = cesiumGeoJsonSnapshotCache.get(sourceId);
       if (
         directData !== undefined &&
@@ -1499,9 +1474,7 @@ export function applyCesiumMirrorToStoreLayer(
               forgetCesiumGeoJson(sourceId);
             }
             const refKey =
-              directData !== undefined &&
-              typeof directData === "object" &&
-              directData !== null
+              directData !== undefined && typeof directData === "object" && directData !== null
                 ? directData
                 : serialized?.data;
             const signature = JSON.stringify(facadeData);
@@ -1521,15 +1494,15 @@ export function applyCesiumMirrorToStoreLayer(
               typeof serialized?.data === "string"
                 ? serialized.data
                 : typeof spec.data === "string"
-                ? spec.data
-                : "";
+                  ? spec.data
+                  : "";
             if (urlCandidate && isSafeSourceUrl(urlCandidate)) {
               const key = `${sourceId}|${urlCandidate}`;
               if (cesiumGeoJsonActiveUrl.get(sourceId) !== urlCandidate) {
                 cesiumGeoJsonActiveUrl.set(sourceId, urlCandidate);
                 cesiumGeoJsonGeneration.set(
                   sourceId,
-                  (cesiumGeoJsonGeneration.get(sourceId) ?? 0) + 1
+                  (cesiumGeoJsonGeneration.get(sourceId) ?? 0) + 1,
                 );
                 clearCesiumGeoJsonEntries(sourceId, key);
               }

@@ -458,7 +458,11 @@ describe("PointCloudStreamer", () => {
     (releaseSecondBatch as unknown as () => void)();
     await initial;
     const countWhilePaused = streamer.shownKeys.length;
-    assert.equal(countWhilePaused, 4, "interrupted refresh stopped before showing the second batch");
+    assert.equal(
+      countWhilePaused,
+      4,
+      "interrupted refresh stopped before showing the second batch",
+    );
 
     streamer.resume();
     await new Promise((r) => setTimeout(r, 350));

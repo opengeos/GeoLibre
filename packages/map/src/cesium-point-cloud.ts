@@ -982,9 +982,7 @@ export async function loadLasPointCloud(
         }
       : {}),
     ...(crs.wkt ? { wkt: crs.wkt } : {}),
-    ...(project.verticalScale !== undefined
-      ? { verticalScale: project.verticalScale }
-      : {}),
+    ...(project.verticalScale !== undefined ? { verticalScale: project.verticalScale } : {}),
     count,
     ...heightRange(positions, count),
     truncated: stride > 1,
@@ -1152,9 +1150,7 @@ export async function openEptSource(
     project,
     counts,
     wkt: crs.wkt,
-    ...(project.verticalScale !== undefined
-      ? { verticalScale: project.verticalScale }
-      : {}),
+    ...(project.verticalScale !== undefined ? { verticalScale: project.verticalScale } : {}),
     loadSubtree: (key, subtreeSignal) => readPage(key, subtreeSignal),
     loadNode,
   };
@@ -1204,9 +1200,7 @@ function decodeView(view: LasPointView, project: LasProjector, wkt?: string): De
         }
       : {}),
     ...(wkt ? { wkt } : {}),
-    ...(project.verticalScale !== undefined
-      ? { verticalScale: project.verticalScale }
-      : {}),
+    ...(project.verticalScale !== undefined ? { verticalScale: project.verticalScale } : {}),
     count,
     ...heightRange(positions, count),
     truncated: false,

@@ -522,9 +522,7 @@ describe("CesiumPointCloudBridge", () => {
 
     // Identify each collection by its known point count rather than primitives
     // insertion order, which depends on async load completion order.
-    const collections = primitives as Array<
-      InstanceType<typeof Cesium.PointPrimitiveCollection>
-    >;
+    const collections = primitives as Array<InstanceType<typeof Cesium.PointPrimitiveCollection>>;
     const copcCollection = collections.find((c) => c.length === 3);
     const lasCollection = collections.find((c) => c.length === 2);
     assert.ok(copcCollection, "COPC collection with 3 points is mounted");
@@ -667,13 +665,13 @@ describe("createCesiumOffsetProjector and selectPointsInShape", () => {
     assert.equal(
       project(1, 0, 1000, out),
       true,
-      "visible elevated offset point is not rejected by tangent-plane test"
+      "visible elevated offset point is not rejected by tangent-plane test",
     );
     // 3 deg along the equator at 1,000 m dips beneath the ellipsoid surface.
     assert.equal(
       project(3, 0, 1000, out),
       false,
-      "point occluded by the ellipsoid curvature is rejected"
+      "point occluded by the ellipsoid curvature is rejected",
     );
     // Antipodal point stays rejected.
     assert.equal(project(180, 0, 1000, out), false);
@@ -1024,22 +1022,16 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
       const view = await baseLoad(...args);
       return {
         ...view,
-        getter: (name: string) =>
-          name === "Z" ? () => 30 : view.getter(name),
+        getter: (name: string) => (name === "Z" ? () => 30 : view.getter(name)),
       };
     };
-    const sync = new CesiumLayerSync(
-      Cesium as never,
-      fake.viewer as never,
-      () => 15,
-      {
-        copcOptions: {
-          copc,
-          projector: async () => (x, y) => [x, y],
-          lazPerf: async () => ({}),
-        },
-      }
-    );
+    const sync = new CesiumLayerSync(Cesium as never, fake.viewer as never, () => 15, {
+      copcOptions: {
+        copc,
+        projector: async () => (x, y) => [x, y],
+        lazPerf: async () => ({}),
+      },
+    });
     sync.sync([
       makeLayer({
         id: "mixed-copc",
@@ -1064,27 +1056,24 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
     const zMax = view.getFloat64(211, true);
     assert.ok(
       Math.abs(zMin - 30) < 1e-3 && Math.abs(zMax - 30) < 1e-3,
-      `exported Z stays 30 m (got ${zMin}..${zMax}), not ~98.4 ft`
+      `exported Z stays 30 m (got ${zMin}..${zMax}), not ~98.4 ft`,
     );
     sync.destroy();
   });
 
   it("ignores a finished session pre-label result after a new session starts on the same cloud", async () => {
     const { document, window } = parseHTML(
-      "<html><body><div id='map'></div><div id='panel'></div></body></html>"
+      "<html><body><div id='map'></div><div id='panel'></div></body></html>",
     );
-    const selectProto = (
-      window as unknown as { HTMLSelectElement: { prototype: object } }
-    ).HTMLSelectElement.prototype;
+    const selectProto = (window as unknown as { HTMLSelectElement: { prototype: object } })
+      .HTMLSelectElement.prototype;
     Object.defineProperty(selectProto, "value", {
       configurable: true,
       get(this: HTMLSelectElement) {
         const stored = this.getAttribute("data-test-value");
         if (stored !== null) return stored;
         const first = this.querySelector("option");
-        return first
-          ? first.getAttribute("value") ?? first.textContent ?? ""
-          : "";
+        return first ? (first.getAttribute("value") ?? first.textContent ?? "") : "";
       },
       set(this: HTMLSelectElement, value: unknown) {
         this.setAttribute("data-test-value", String(value));
@@ -1115,17 +1104,12 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
         { x: -123.07, y: 44.05, z: 50, cls: 1 },
         { x: -123.071, y: 44.051, z: 60, cls: 1 },
       ]);
-      const sync = new CesiumLayerSync(
-        Cesium as never,
-        fake.viewer as never,
-        () => 15,
-        {
-          lasOptions: {
-            fetchBytes: async () => lasBytes,
-            projector: async () => (x, y, z) => [x, y, z],
-          },
-        }
-      );
+      const sync = new CesiumLayerSync(Cesium as never, fake.viewer as never, () => 15, {
+        lasOptions: {
+          fetchBytes: async () => lasBytes,
+          projector: async () => (x, y, z) => [x, y, z],
+        },
+      });
       sync.sync([
         makeLayer({
           id: "las-prelabel",
@@ -1181,9 +1165,7 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
         getMapboxMap: () => null,
         getCesiumControlMap: () => controlMapFacade as never,
         getCesiumScene: () => globe,
-        registerRightPanel: (spec: {
-          render: (el: HTMLElement) => (() => void) | void;
-        }) => {
+        registerRightPanel: (spec: { render: (el: HTMLElement) => (() => void) | void }) => {
           panelCleanup = spec.render(panelHost);
           return () => {
             panelCleanup?.();
@@ -1205,10 +1187,10 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
       try {
         pointCloudAnnotationPlugin.activate(app);
         const startBtn = panelHost.querySelector(
-          '[data-testid="pc-annotation-start"]'
+          '[data-testid="pc-annotation-start"]',
         ) as HTMLButtonElement;
         const prelabelBtn = panelHost.querySelector(
-          '[data-testid="pc-annotation-prelabel-run"]'
+          '[data-testid="pc-annotation-prelabel-run"]',
         ) as HTMLButtonElement;
 
         // Start session 1 and launch pre-labeling.
@@ -1238,7 +1220,7 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
         assert.deepEqual(
           [...snap.classifications],
           [1, 1],
-          "stale pre-label result did not overwrite the new session"
+          "stale pre-label result did not overwrite the new session",
         );
       } finally {
         setPointCloudPrelabelRunner(null);
@@ -1260,18 +1242,13 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
     const Cesium = makeFakeCesium();
     const fake = makeFakeViewer(Cesium);
     const sourceUrl = "https://example.com/restored.copc.laz";
-    const sync = new CesiumLayerSync(
-      Cesium as never,
-      fake.viewer as never,
-      () => 15,
-      {
-        copcOptions: {
-          copc: fakeClassifiedCopc(),
-          projector: async () => (x, y) => [x, y],
-          lazPerf: async () => ({}),
-        },
-      }
-    );
+    const sync = new CesiumLayerSync(Cesium as never, fake.viewer as never, () => 15, {
+      copcOptions: {
+        copc: fakeClassifiedCopc(),
+        projector: async () => (x, y) => [x, y],
+        lazPerf: async () => ({}),
+      },
+    });
     const globe = {
       Cesium,
       viewer: fake.viewer,
@@ -1304,7 +1281,7 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
         classifications: new Uint8Array([6, 6, 5]),
         nodeRanges: [{ key: "0-0-0-0", start: 0, count: 3 }],
       },
-      [0]
+      [0],
     );
     const savedState = {
       version: 1,
@@ -1330,7 +1307,7 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
       assert.deepEqual(
         [...snap.classifications],
         [6, 6, 5],
-        "saved label was replayed onto the late-loading cloud while panel was closed"
+        "saved label was replayed onto the late-loading cloud while panel was closed",
       );
 
       // Clearing project state releases the Cesium subscription so a reloaded cloud keeps its raw classes.
@@ -1349,7 +1326,7 @@ describe("pointCloudAnnotationPlugin on Cesium", () => {
       assert.deepEqual(
         [...reloaded.classifications],
         [2, 6, 5],
-        "reloaded cloud keeps original classifications after project state cleared"
+        "reloaded cloud keeps original classifications after project state cleared",
       );
     } finally {
       pointCloudAnnotationPlugin.applyProjectState?.(app, undefined);

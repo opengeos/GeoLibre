@@ -230,7 +230,7 @@ export function lngLatToSlippyTile(lng: number, lat: number, zoom: number): Slip
 function extractSequenceFeaturesFromVectorTile(
   vectorTile: VectorTile,
   tile: SlippyTileCoord,
-  sequenceId: string
+  sequenceId: string,
 ): GeoJSON.Feature[] {
   const sequenceFeatures: GeoJSON.Feature[] = [];
   let sequenceLayer: VectorTile["layers"][string] | undefined;
@@ -245,9 +245,7 @@ function extractSequenceFeaturesFromVectorTile(
       const vectorFeature = sequenceLayer.feature(i);
       const rawId = vectorFeature.properties?.id ?? vectorFeature.id;
       if (rawId != null && String(rawId) === sequenceId) {
-        sequenceFeatures.push(
-          vectorFeature.toGeoJSON(tile.x, tile.y, tile.z) as GeoJSON.Feature
-        );
+        sequenceFeatures.push(vectorFeature.toGeoJSON(tile.x, tile.y, tile.z) as GeoJSON.Feature);
       }
     } catch {
       // Skip malformed sequence features instead of failing the whole tile.
@@ -259,10 +257,9 @@ function extractSequenceFeaturesFromVectorTile(
 function extractMapillarySequenceFeatures(
   tileData: ArrayBuffer | Uint8Array,
   tile: SlippyTileCoord,
-  sequenceId: string
+  sequenceId: string,
 ): GeoJSON.Feature[] {
-  const bytes =
-    tileData instanceof Uint8Array ? tileData : new Uint8Array(tileData);
+  const bytes = tileData instanceof Uint8Array ? tileData : new Uint8Array(tileData);
   if (bytes.byteLength === 0) return [];
   let vectorTile: VectorTile;
   try {
@@ -360,8 +357,7 @@ function coverageTileUrl(token: string, tile?: SlippyTileCoord): string {
 function beginGlobeTileSession(): void {
   globeTileSession += 1;
   globeTileAbortController?.abort();
-  globeTileAbortController =
-    typeof AbortController !== "undefined" ? new AbortController() : null;
+  globeTileAbortController = typeof AbortController !== "undefined" ? new AbortController() : null;
   globeTileCache.clear();
 }
 
@@ -396,10 +392,7 @@ async function fetchGlobeCoverageTile(
   }
   const signal = globeTileAbortController?.signal;
   try {
-    const response = await fetch(
-      coverageTileUrl(token, tile),
-      signal ? { signal } : undefined
-    );
+    const response = await fetch(coverageTileUrl(token, tile), signal ? { signal } : undefined);
     if (session !== globeTileSession || !map) return null;
     if (response.status === 204 || response.status === 404) {
       setCachedGlobeTile(key, null);
@@ -676,32 +669,24 @@ function setSelectedSequenceOverlay(features: GeoJSON.Feature[]): void {
 function resolveGlobeSequenceHighlight(
   activeMap: MapLibreMap,
   sequenceId: string,
-  lngLat: { lng: number; lat: number }
+  lngLat: { lng: number; lat: number },
 ): void {
   const token = activeToken();
   if (!token) return;
   const zoom = Math.min(
     COVERAGE_MAX_ZOOM,
-    Math.max(SEQUENCE_MIN_ZOOM, Math.floor(activeMap.getZoom()))
+    Math.max(SEQUENCE_MIN_ZOOM, Math.floor(activeMap.getZoom())),
   );
   const tile = lngLatToSlippyTile(lngLat.lng, lngLat.lat, zoom);
   const seqToken = ++globeSequenceToken;
   pendingGlobeSequenceId = sequenceId;
   void fetchGlobeCoverageTile(token, tile).then((tileData) => {
-    if (
-      seqToken !== globeSequenceToken ||
-      map !== activeMap ||
-      !isGlobeMode
-    ) {
+    if (seqToken !== globeSequenceToken || map !== activeMap || !isGlobeMode) {
       return;
     }
     pendingGlobeSequenceId = null;
     if (!tileData) return;
-    const features = extractMapillarySequenceFeatures(
-      tileData,
-      tile,
-      sequenceId
-    );
+    const features = extractMapillarySequenceFeatures(tileData, tile, sequenceId);
     if (features.length > 0) {
       highlightedSequenceId = sequenceId;
       setSelectedSequenceOverlay(features);
@@ -713,7 +698,7 @@ function resolveGlobeSequenceHighlight(
 function highlightSequence(
   sequenceId: string | null,
   sequenceFeatures?: GeoJSON.Feature[],
-  lngLat?: { lng: number; lat: number }
+  lngLat?: { lng: number; lat: number },
 ): void {
   if (!map) return;
   if (isGlobeMode) {
@@ -727,10 +712,7 @@ function highlightSequence(
       pendingGlobeSequenceId = null;
       highlightedSequenceId = null;
       setSelectedSequenceOverlay([]);
-    } else if (
-      sequenceId !== highlightedSequenceId &&
-      sequenceId !== pendingGlobeSequenceId
-    ) {
+    } else if (sequenceId !== highlightedSequenceId && sequenceId !== pendingGlobeSequenceId) {
       globeSequenceToken += 1;
       pendingGlobeSequenceId = null;
       highlightedSequenceId = null;
@@ -810,18 +792,12 @@ function isPointsLayerVisible(): boolean {
   return !pointsLayer || pointsLayer.visible;
 }
 
-async function handleGlobeClick(
-  activeMap: MapLibreMap,
-  event: MapMouseEvent
-): Promise<void> {
+async function handleGlobeClick(activeMap: MapLibreMap, event: MapMouseEvent): Promise<void> {
   const token = activeToken();
   if (!token || !event.lngLat || !event.point) return;
   if (!isPointsLayerVisible()) return;
 
-  const zoom = Math.min(
-    COVERAGE_MAX_ZOOM,
-    Math.max(0, Math.floor(activeMap.getZoom()))
-  );
+  const zoom = Math.min(COVERAGE_MAX_ZOOM, Math.max(0, Math.floor(activeMap.getZoom())));
   const clickLngLat: [number, number] = [event.lngLat.lng, event.lngLat.lat];
   const clickProjected = activeMap.project(clickLngLat);
   const tile = lngLatToSlippyTile(event.lngLat.lng, event.lngLat.lat, zoom);
@@ -836,10 +812,8 @@ async function handleGlobeClick(
     !Number.isFinite(clickProjected.y) ||
     !Number.isFinite(afterProjected.x) ||
     !Number.isFinite(afterProjected.y) ||
-    Math.hypot(
-      afterProjected.x - clickProjected.x,
-      afterProjected.y - clickProjected.y
-    ) > GLOBE_CAMERA_DRIFT_TOLERANCE_PX
+    Math.hypot(afterProjected.x - clickProjected.x, afterProjected.y - clickProjected.y) >
+      GLOBE_CAMERA_DRIFT_TOLERANCE_PX
   ) {
     return;
   }

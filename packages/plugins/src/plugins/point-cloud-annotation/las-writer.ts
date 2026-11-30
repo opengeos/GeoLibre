@@ -93,14 +93,9 @@ export interface ExportCrs {
  * @param verticalScale - Metres per source vertical unit from the decoder, overriding WKT scanning.
  * @returns The CRS to write.
  */
-export function resolveExportCrs(
-  wkt: string | undefined,
-  verticalScale?: number,
-): ExportCrs {
+export function resolveExportCrs(wkt: string | undefined, verticalScale?: number): ExportCrs {
   const explicitZFactor =
-    typeof verticalScale === "number" &&
-    Number.isFinite(verticalScale) &&
-    verticalScale > 0
+    typeof verticalScale === "number" && Number.isFinite(verticalScale) && verticalScale > 0
       ? verticalScale
       : undefined;
   if (wkt && wkt.trim()) {

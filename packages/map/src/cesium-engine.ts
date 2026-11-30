@@ -957,14 +957,14 @@ export class CesiumEngine implements MapEngine {
       point,
       FEATURE_PICK_APERTURE_PX,
       FEATURE_PICK_APERTURE_PX,
-      layerId
+      layerId,
     );
   }
 
   /** Features inside a screen-space box, for control `queryRenderedFeatures` box queries. */
   identifyInScreenBox(
     box: { minX: number; minY: number; maxX: number; maxY: number },
-    layerId?: string
+    layerId?: string,
   ): IdentifiedFeature[] {
     const viewer = this.live();
     if (
@@ -995,16 +995,11 @@ export class CesiumEngine implements MapEngine {
     center: Cartesian2,
     width: number,
     height: number,
-    layerId?: string
+    layerId?: string,
   ): IdentifiedFeature[] {
     const results: IdentifiedFeature[] = [];
     const seen = new Set<string>();
-    for (const picked of viewer.scene.drillPick(
-      center,
-      undefined,
-      width,
-      height
-    )) {
+    for (const picked of viewer.scene.drillPick(center, undefined, width, height)) {
       const entity = picked?.id ?? picked?.primitive?.id;
       if (!entity || typeof entity !== "object") continue;
       const feature = this.layerSync.resolveFeature(entity);

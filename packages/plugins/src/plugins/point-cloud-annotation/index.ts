@@ -1912,13 +1912,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         for (const i of tile.core) owned[i] = 0;
       }
       if (session !== activeSession) {
-        setStatus(
-          tr(
-            app,
-            "prelabelCancelled",
-            "Pre-label cancelled: the session changed."
-          )
-        );
+        setStatus(tr(app, "prelabelCancelled", "Pre-label cancelled: the session changed."));
         return;
       }
       const merged = mergePrelabels(snapshot, results, cloud.pointCount, {
@@ -2199,9 +2193,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI): () => void {
         return ids?.subarray(0, count).some((id) => id !== 0) ? ids.subarray(0, count) : undefined;
       })(),
       wkt: session.wkt,
-      ...(session.verticalScale !== undefined
-        ? { verticalScale: session.verticalScale }
-        : {}),
+      ...(session.verticalScale !== undefined ? { verticalScale: session.verticalScale } : {}),
     };
   };
 
@@ -2717,9 +2709,7 @@ function startLabelSync(app?: GeoLibreAppAPI): void {
   if (app) labelSyncApp = app;
   const bind = (forceReplay = false) => {
     const bridge =
-      labelSyncApp && !labelStore.isEmpty
-        ? getCesiumPointCloudBridge(labelSyncApp)
-        : null;
+      labelSyncApp && !labelStore.isEmpty ? getCesiumPointCloudBridge(labelSyncApp) : null;
     if (bridge !== labelSyncCesiumBridge) {
       detachCesiumLabelSync();
       labelSyncCesiumBridge = bridge;

@@ -460,8 +460,8 @@ describe("deckVizGlobeLayer", () => {
             [179.9, 0],
             [-179.9, 0],
           ],
-        }
-      )
+        },
+      ),
     );
     assert.ok(antimeridian);
     const amFeatures = antimeridian.geojson?.features ?? [];
@@ -485,9 +485,7 @@ describe("deckVizGlobeLayer", () => {
 
   it("handles polar latitudes, large finite weights, and wide bounds in heatmaps", () => {
     // Polar point above 85 deg produces a valid heatmap within [-90, 90].
-    const polar = deckVizGlobeLayer(
-      vizLayer("heatmap", { lng: 0, lat: 1 }, { rows: [[0, 86]] })
-    );
+    const polar = deckVizGlobeLayer(vizLayer("heatmap", { lng: 0, lat: 1 }, { rows: [[0, 86]] }));
     assert.ok(polar);
     const polarBounds = polar.metadata.bounds as [number, number, number, number];
     assert.ok(polarBounds[1] < 86 && polarBounds[3] > 86 && polarBounds[3] <= 90);
@@ -495,7 +493,7 @@ describe("deckVizGlobeLayer", () => {
     // 16 collocated rows with weight 1e308 do not overflow Float64.
     const hugeRows = Array.from({ length: 16 }, () => [-74.0, 40.7, 1e308]);
     const huge = deckVizGlobeLayer(
-      vizLayer("heatmap", { lng: 0, lat: 1, weight: 2 }, { rows: hugeRows })
+      vizLayer("heatmap", { lng: 0, lat: 1, weight: 2 }, { rows: hugeRows }),
     );
     assert.ok(huge);
     assert.ok(String(huge.source.url ?? "").startsWith("data:image/png;base64,"));
@@ -512,8 +510,8 @@ describe("deckVizGlobeLayer", () => {
             [0, 0],
             [120, 0],
           ],
-        }
-      )
+        },
+      ),
     );
     assert.ok(wideHeat);
     const wideBounds = wideHeat.metadata.bounds as [number, number, number, number];
@@ -531,8 +529,8 @@ describe("deckVizGlobeLayer", () => {
             [0, 0],
             [150, 0],
           ],
-        }
-      )
+        },
+      ),
     );
     assert.ok(globalHeat);
     const globalResolved = imageBounds(globalHeat);
@@ -561,21 +559,17 @@ describe("deckVizGlobeLayer", () => {
                   },
                 ],
               },
-            }
+            },
           );
         case "text":
-          return vizLayer(
-            "text",
-            { lng: 0, lat: 1, text: 2 },
-            { rows: [[0, 0, "Origin"]] }
-          );
+          return vizLayer("text", { lng: 0, lat: 1, text: 2 }, { rows: [[0, 0, "Origin"]] });
         case "arc":
         case "line":
         case "great-circle":
           return vizLayer(
             kind,
             { sourceLng: 0, sourceLat: 1, targetLng: 2, targetLat: 3 },
-            { rows: [[0, 0, 1, 1]] }
+            { rows: [[0, 0, 1, 1]] },
           );
         case "trips":
           return vizLayer(
@@ -591,7 +585,7 @@ describe("deckVizGlobeLayer", () => {
                   [0, 10],
                 ],
               ],
-            }
+            },
           );
         case "contour":
           return vizLayer(
@@ -605,7 +599,7 @@ describe("deckVizGlobeLayer", () => {
                 [0.01, 0.01, 1],
               ],
             },
-            { style: { cellSize: 500 } }
+            { style: { cellSize: 500 } },
           );
         case "scenegraph":
           return vizLayer(
@@ -620,7 +614,7 @@ describe("deckVizGlobeLayer", () => {
                 bearing: 0,
                 altitude: 0,
               },
-            }
+            },
           );
         default:
           return vizLayer(kind, { lng: 0, lat: 1 }, { rows: [[0, 0]] });
@@ -635,22 +629,18 @@ describe("deckVizGlobeLayer", () => {
       assert.ok(derived, `${def.kind} should convert to a globe record`);
       if (def.kind === "heatmap") {
         assert.equal(derived.type, "image", def.kind);
-        assert.ok(
-          String(derived.source.url ?? "").startsWith("data:image/png;base64,"),
-          def.kind
-        );
+        assert.ok(String(derived.source.url ?? "").startsWith("data:image/png;base64,"), def.kind);
       } else if (def.kind === "scenegraph") {
         assert.equal(derived.source.type, "czml", def.kind);
         assert.ok(
-          Array.isArray(derived.source.czmlData) &&
-            derived.source.czmlData.length >= 2,
-          def.kind
+          Array.isArray(derived.source.czmlData) && derived.source.czmlData.length >= 2,
+          def.kind,
         );
       } else {
         assert.equal(derived.type, "geojson", def.kind);
         assert.ok(
           (derived.geojson?.features.length ?? 0) > 0,
-          `${def.kind} should emit at least one GeoJSON feature`
+          `${def.kind} should emit at least one GeoJSON feature`,
         );
       }
     }

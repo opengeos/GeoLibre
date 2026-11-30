@@ -540,7 +540,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
         const ll = maplibregl.LngLat.convert(lngLat);
         return new maplibregl.Point(
           400 + panOffsetX + (ll.lng - -74.006) * 20000,
-          300 - (ll.lat - 40.7128) * 20000
+          300 - (ll.lat - 40.7128) * 20000,
         );
       };
 
@@ -585,18 +585,15 @@ describe("Cesium Mapillary & Directions plugins", () => {
             ],
           },
         },
-        tile
+        tile,
       );
 
       // 1. Truncated/corrupt feature bytes never throw an unhandled error.
       const truncated = new Uint8Array(mvtBytes.slice(0, Math.max(4, mvtBytes.byteLength - 7)));
       assert.doesNotThrow(() =>
-        pickMapillaryTileFeature(
-          truncated,
-          tile,
-          { x: 400, y: 300 },
-          (lngLat) => facade.project(lngLat)
-        )
+        pickMapillaryTileFeature(truncated, tile, { x: 400, y: 300 }, (lngLat) =>
+          facade.project(lngLat),
+        ),
       );
 
       // 2. Late tile response after deactivation must not refill the cache.
@@ -621,9 +618,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
       assert.equal(fetchCalls, 1);
 
       maplibreMapillaryPlugin.deactivate(harness.app);
-      resolveDeferredFetch?.(
-        new Response(new Uint8Array(mvtBytes), { status: 200 })
-      );
+      resolveDeferredFetch?.(new Response(new Uint8Array(mvtBytes), { status: 200 }));
       await flush(10);
 
       // Re-activating must fetch again because the late response was not cached.
@@ -652,12 +647,8 @@ describe("Cesium Mapillary & Directions plugins", () => {
       });
       await flush(5);
       assert.equal(fetchCalls, 2);
-      useAppStore
-        .getState()
-        .setLayerVisibility("geolibre-mapillary-points-layer", false);
-      resolveDeferredFetch?.(
-        new Response(new Uint8Array(mvtBytes), { status: 200 })
-      );
+      useAppStore.getState().setLayerVisibility("geolibre-mapillary-points-layer", false);
+      resolveDeferredFetch?.(new Response(new Uint8Array(mvtBytes), { status: 200 }));
       await flush(10);
       assert.deepEqual(harness.openedPanels, []);
 
@@ -685,9 +676,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
       await flush(5);
       panOffsetX = 120;
       facade.fire("move", {});
-      resolveDeferredFetch?.(
-        new Response(new Uint8Array(mvtBytes), { status: 200 })
-      );
+      resolveDeferredFetch?.(new Response(new Uint8Array(mvtBytes), { status: 200 }));
       await flush(10);
       assert.deepEqual(harness.openedPanels, []);
 
@@ -786,7 +775,7 @@ describe("Cesium Mapillary & Directions plugins", () => {
       const attached = new Promise<void>((resolve, reject) => {
         const timer = setTimeout(
           () => reject(new Error("Timed out waiting for Directions to attach")),
-          5000
+          5000,
         );
         resolveAttach = () => {
           clearTimeout(timer);

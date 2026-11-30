@@ -309,9 +309,7 @@ function toLngLat(map: maplibregl.Map, x: number, y: number): Position | null {
   const pickLngLat = (map as GlobePickableMap).pickLngLat;
   if (typeof pickLngLat === "function") {
     const picked = pickLngLat.call(map, { x, y });
-    return picked && Number.isFinite(picked[0]) && Number.isFinite(picked[1])
-      ? picked
-      : null;
+    return picked && Number.isFinite(picked[0]) && Number.isFinite(picked[1]) ? picked : null;
   }
   const lngLat = map.unproject([x, y]);
   const pos: Position = [lngLat.lng, lngLat.lat];
@@ -526,11 +524,7 @@ export function buildAngularDimensionFeatures(
   const arcCoords: Position[] = [];
   for (let i = 0; i <= ARC_SEGMENTS; i += 1) {
     const t = a1 + delta * (i / ARC_SEGMENTS);
-    const pt = toLngLat(
-      map,
-      vpx.x + Math.cos(t) * arcRadiusPx,
-      vpx.y + Math.sin(t) * arcRadiusPx
-    );
+    const pt = toLngLat(map, vpx.x + Math.cos(t) * arcRadiusPx, vpx.y + Math.sin(t) * arcRadiusPx);
     if (!pt) return [];
     arcCoords.push(pt);
   }

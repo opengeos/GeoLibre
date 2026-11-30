@@ -98,13 +98,9 @@ function unwrap<T>(prop: unknown): T {
   return prop as T;
 }
 
-function createMockGlobe(
-  initialHeading = 0,
-  options: { deferDataSourceAdd?: boolean } = {}
-) {
+function createMockGlobe(initialHeading = 0, options: { deferDataSourceAdd?: boolean } = {}) {
   const addedDataSources: MockCustomDataSource[] = [];
-  const removedDataSources: { ds: MockCustomDataSource; destroy: boolean }[] =
-    [];
+  const removedDataSources: { ds: MockCustomDataSource; destroy: boolean }[] = [];
   const pendingAdds: Array<() => void> = [];
   const cameraViews: MapViewState[] = [];
   let renderCalls = 0;
@@ -494,11 +490,11 @@ describe("CesiumRouteAnimationEngine", () => {
     assert.equal(
       mock.addedDataSources.length,
       0,
-      "late-added DataSource must not linger after panel close"
+      "late-added DataSource must not linger after panel close",
     );
     assert.ok(
       mock.removedDataSources.some((entry) => entry.destroy === true),
-      "late-add cleanup should remove the DataSource with destroy=true"
+      "late-add cleanup should remove the DataSource with destroy=true",
     );
 
     restoreRouteAnimation(cesiumApp, undefined);

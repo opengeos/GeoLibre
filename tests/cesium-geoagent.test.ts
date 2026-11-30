@@ -370,20 +370,14 @@ describe("CesiumGeoAgentMarker and CesiumGeoAgentPopup lifecycle (#3746)", () =>
     const customMarker = new CesiumGeoAgentMarker(
       { element: custom },
       () => fixture.sceneHandle,
-      () => fixture.facade
+      () => fixture.facade,
     );
     assert.equal(customMarker.getElement(), custom);
   });
 
   it("handles SecurityError when reading sessionStorage or localStorage globals in projectValue", () => {
-    const prevSessionDesc = Object.getOwnPropertyDescriptor(
-      globalThis,
-      "sessionStorage"
-    );
-    const prevLocalDesc = Object.getOwnPropertyDescriptor(
-      globalThis,
-      "localStorage"
-    );
+    const prevSessionDesc = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    const prevLocalDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     try {
       Object.defineProperty(globalThis, "sessionStorage", {
         configurable: true,
@@ -395,8 +389,7 @@ describe("CesiumGeoAgentMarker and CesiumGeoAgentPopup lifecycle (#3746)", () =>
         configurable: true,
         get() {
           return {
-            getItem: (key: string) =>
-              key === "test.ee_project_id" ? "local-project" : null,
+            getItem: (key: string) => (key === "test.ee_project_id" ? "local-project" : null),
           };
         },
       });

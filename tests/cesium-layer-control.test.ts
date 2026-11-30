@@ -246,65 +246,33 @@ describe("CesiumEngine Layer Control (#3739)", () => {
       const first = new CesiumEngine(Cesium, viewer);
       try {
         assert.equal(first.mountLayerControl(), true);
-        assert.equal(
-          host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length,
-          1
-        );
+        assert.equal(host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length, 1);
 
         // Repeated visible=true does not stack a duplicate control.
         assert.equal(first.setBuiltInControlVisible("layer-control", true), true);
-        assert.equal(
-          host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length,
-          1
-        );
+        assert.equal(host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length, 1);
 
         // Move to bottom-left while mounted.
-        assert.equal(
-          first.setBuiltInControlPosition("layer-control", "bottom-left"),
-          true
-        );
-        assert.equal(
-          first.getBuiltInControlPosition("layer-control"),
-          "bottom-left"
-        );
+        assert.equal(first.setBuiltInControlPosition("layer-control", "bottom-left"), true);
+        assert.equal(first.getBuiltInControlPosition("layer-control"), "bottom-left");
         assert.ok(
           host
             .getContainer()
-            .querySelector(
-              `.maplibregl-ctrl-bottom-left ${LAYER_CONTROL_SELECTOR}`
-            )
+            .querySelector(`.maplibregl-ctrl-bottom-left ${LAYER_CONTROL_SELECTOR}`),
         );
 
         // Hide removes it from DOM and remembers the hidden state.
-        assert.equal(
-          first.setBuiltInControlVisible("layer-control", false),
-          true
-        );
-        assert.equal(
-          host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length,
-          0
-        );
+        assert.equal(first.setBuiltInControlVisible("layer-control", false), true);
+        assert.equal(host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length, 0);
 
         // Repositioning while hidden is remembered for the next show.
-        assert.equal(
-          first.setBuiltInControlPosition("layer-control", "top-left"),
-          true
-        );
-        assert.equal(
-          first.getBuiltInControlPosition("layer-control"),
-          "top-left"
-        );
+        assert.equal(first.setBuiltInControlPosition("layer-control", "top-left"), true);
+        assert.equal(first.getBuiltInControlPosition("layer-control"), "top-left");
 
         // Destroy tears down and refuses late toggles.
         first.destroy();
-        assert.equal(
-          first.setBuiltInControlVisible("layer-control", true),
-          false
-        );
-        assert.equal(
-          first.setBuiltInControlPosition("layer-control", "bottom-right"),
-          false
-        );
+        assert.equal(first.setBuiltInControlVisible("layer-control", true), false);
+        assert.equal(first.setBuiltInControlPosition("layer-control", "bottom-right"), false);
       } finally {
         first.destroy();
       }
@@ -312,33 +280,19 @@ describe("CesiumEngine Layer Control (#3739)", () => {
       // A second primary engine (after renderer swap) respects remembered hidden state and corner.
       const second = new CesiumEngine(Cesium, viewer);
       try {
-        assert.equal(
-          second.getBuiltInControlPosition("layer-control"),
-          "top-left"
-        );
+        assert.equal(second.getBuiltInControlPosition("layer-control"), "top-left");
         assert.equal(second.mountLayerControl(), false);
-        assert.equal(
-          host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length,
-          0
-        );
+        assert.equal(host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length, 0);
 
         // Re-enabling mounts in the remembered top-left corner.
-        assert.equal(
-          second.setBuiltInControlVisible("layer-control", true),
-          true
-        );
+        assert.equal(second.setBuiltInControlVisible("layer-control", true), true);
         assert.ok(
-          host
-            .getContainer()
-            .querySelector(`.maplibregl-ctrl-top-left ${LAYER_CONTROL_SELECTOR}`)
+          host.getContainer().querySelector(`.maplibregl-ctrl-top-left ${LAYER_CONTROL_SELECTOR}`),
         );
 
         // Destroying the active engine unmounts the control.
         second.destroy();
-        assert.equal(
-          host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length,
-          0
-        );
+        assert.equal(host.getContainer().querySelectorAll(LAYER_CONTROL_SELECTOR).length, 0);
       } finally {
         second.destroy();
       }

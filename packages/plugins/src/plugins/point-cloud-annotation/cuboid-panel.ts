@@ -227,7 +227,7 @@ export function cuboidsToGeoJson(
 export function cuboidsToSegments(
   objects: readonly CuboidObject[],
   wkt: string | undefined,
-  verticalScale?: number
+  verticalScale?: number,
 ) {
   const crs = resolveExportCrs(wkt, verticalScale);
   return {
@@ -923,9 +923,7 @@ export class CuboidSection {
     } else {
       this.host.exportText(
         `${stem}-cuboids-segments-label.json`,
-        JSON.stringify(
-          cuboidsToSegments(objects, session.wkt, session.verticalScale)
-        )
+        JSON.stringify(cuboidsToSegments(objects, session.wkt, session.verticalScale)),
       );
     }
     this.host.setStatus(

@@ -170,14 +170,8 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
     return host.self();
   };
   const cloneValue = (value: unknown): unknown =>
-    value !== null && typeof value === "object"
-      ? structuredClone(value)
-      : value;
-  const readProperty = (
-    layerId: string,
-    group: "paint" | "layout",
-    name: string
-  ) => {
+    value !== null && typeof value === "object" ? structuredClone(value) : value;
+  const readProperty = (layerId: string, group: "paint" | "layout", name: string) => {
     const layer = layers[layerIndex(layerId)] as
       | (LayerSpecification & Record<"paint" | "layout", Record<string, unknown> | undefined>)
       | undefined;
@@ -365,9 +359,7 @@ export function createShadowStyle(host: ShadowStyleHost): ShadowStyleMethods & {
         results.push({
           type: "Feature",
           id: feature.id,
-          properties: structuredClone(
-            (feature.properties ?? {}) as Record<string, unknown>
-          ),
+          properties: structuredClone((feature.properties ?? {}) as Record<string, unknown>),
           geometry: structuredClone(feature.geometry),
           source: sourceId,
           state: {},

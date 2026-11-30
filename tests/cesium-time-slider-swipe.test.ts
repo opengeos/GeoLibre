@@ -523,7 +523,7 @@ describe("Cesium Time Slider (#3745)", () => {
       {} as TimeSliderControl,
       spec,
       createStoreLayer(spec),
-      facade
+      facade,
     );
     assert.equal(mirrored.geojson, quakes);
     assert.equal(serializeCalls, 0);
@@ -567,9 +567,7 @@ describe("Cesium Time Slider (#3745)", () => {
         if (fetchCount === 1) {
           return Promise.resolve(new Response("busy", { status: 503 }));
         }
-        return Promise.resolve(
-          new Response(JSON.stringify(fcV1), { status: 200 })
-        );
+        return Promise.resolve(new Response(JSON.stringify(fcV1), { status: 200 }));
       }
       return new Promise<Response>((resolve) => {
         deferredByUrl.set(url, resolve);
@@ -607,9 +605,8 @@ describe("Cesium Time Slider (#3745)", () => {
       await flushMicrotasks();
       assert.equal(fetchCount, 1);
       assert.equal(
-        useAppStore.getState().layers.find((l) => l.id === "flaky-src")
-          ?.geojson,
-        undefined
+        useAppStore.getState().layers.find((l) => l.id === "flaky-src")?.geojson,
+        undefined,
       );
 
       // Trigger another sync immediately (within backoff): no second fetch yet.
@@ -624,9 +621,8 @@ describe("Cesium Time Slider (#3745)", () => {
       await flushMicrotasks();
       assert.equal(fetchCount, 2);
       assert.deepEqual(
-        useAppStore.getState().layers.find((l) => l.id === "flaky-src")
-          ?.geojson,
-        fcV1
+        useAppStore.getState().layers.find((l) => l.id === "flaky-src")?.geojson,
+        fcV1,
       );
 
       // 2. Switching URL on the same source ID: late old URL must not clobber new URL.
@@ -661,22 +657,22 @@ describe("Cesium Time Slider (#3745)", () => {
 
       // Resolve new URL first, then stale old URL second.
       deferredByUrl.get("https://example.test/new.geojson")!(
-        new Response(JSON.stringify(fcV2), { status: 200 })
-      );
-      await flushMicrotasks();
-      assert.deepEqual(
-        useAppStore.getState().layers.find((l) => l.id === "swap-src")?.geojson,
-        fcV2
-      );
-
-      deferredByUrl.get("https://example.test/old.geojson")!(
-        new Response(JSON.stringify(fcV1), { status: 200 })
+        new Response(JSON.stringify(fcV2), { status: 200 }),
       );
       await flushMicrotasks();
       assert.deepEqual(
         useAppStore.getState().layers.find((l) => l.id === "swap-src")?.geojson,
         fcV2,
-        "stale response for old URL must not replace or clear new URL data"
+      );
+
+      deferredByUrl.get("https://example.test/old.geojson")!(
+        new Response(JSON.stringify(fcV1), { status: 200 }),
+      );
+      await flushMicrotasks();
+      assert.deepEqual(
+        useAppStore.getState().layers.find((l) => l.id === "swap-src")?.geojson,
+        fcV2,
+        "stale response for old URL must not replace or clear new URL data",
       );
     } finally {
       Date.now = origNow;
@@ -702,8 +698,7 @@ describe("Cesium Time Slider (#3745)", () => {
       const control = getActiveTimeSliderControl()!;
 
       // 1. Authored COGs with resolver URL or extensionless URL survive MosaicAdapter conversion.
-      const resolver = (date: Date) =>
-        `https://example.test/cog/${date.getUTCFullYear()}`;
+      const resolver = (date: Date) => `https://example.test/cog/${date.getUTCFullYear()}`;
       const liveSources: Array<Record<string, unknown>> = [];
       const controlInternal = control as unknown as {
         _emit: (event: string) => void;
@@ -747,8 +742,7 @@ describe("Cesium Time Slider (#3745)", () => {
       const rawAdd = (spec: SourceSpec) => {
         const record = spec as unknown as Record<string, unknown>;
         const stored =
-          record.type === "cog" &&
-          (record.engine === "gpu" || record.engine === "wasm")
+          record.type === "cog" && (record.engine === "gpu" || record.engine === "wasm")
             ? { ...record, type: "mosaic" }
             : { ...record };
         liveSources.push(stored);
@@ -777,9 +771,8 @@ describe("Cesium Time Slider (#3745)", () => {
       };
       control.addSource = (spec: SourceSpec) => rawAdd(spec);
       // Tag both via configToOptions (same path as restore) and push as MosaicAdapter specs.
-      const { configToOptions } = await import(
-        "../packages/plugins/src/plugins/maplibre-time-slider"
-      );
+      const { configToOptions } =
+        await import("../packages/plugins/src/plugins/maplibre-time-slider");
       const opts = configToOptions(taggedConfig);
       for (const s of opts.sources ?? []) {
         liveSources.push({
@@ -800,12 +793,8 @@ describe("Cesium Time Slider (#3745)", () => {
       assert.equal(c2?.url, resolver);
 
       // Existing store rows kept their saved opacity/visibility and order (no nested prune).
-      const storeCog1 = useAppStore
-        .getState()
-        .layers.find((l) => l.id === "cog-1");
-      const storeCog2 = useAppStore
-        .getState()
-        .layers.find((l) => l.id === "cog-2");
+      const storeCog1 = useAppStore.getState().layers.find((l) => l.id === "cog-1");
+      const storeCog2 = useAppStore.getState().layers.find((l) => l.id === "cog-2");
       assert.equal(storeCog1?.opacity, 0.42);
       assert.equal(storeCog1?.visible, false);
       assert.equal(storeCog2?.opacity, 0.77);
@@ -813,15 +802,9 @@ describe("Cesium Time Slider (#3745)", () => {
 
       // 2. Explicit dock visibility/opacity edits via setSourceProperty update the store on Cesium.
       control.setSourceProperty("cog-2", { visible: false });
-      assert.equal(
-        useAppStore.getState().layers.find((l) => l.id === "cog-2")?.visible,
-        false
-      );
+      assert.equal(useAppStore.getState().layers.find((l) => l.id === "cog-2")?.visible, false);
       control.setSourceProperty("cog-2", { opacity: 0.35 });
-      assert.equal(
-        useAppStore.getState().layers.find((l) => l.id === "cog-2")?.opacity,
-        0.35
-      );
+      assert.equal(useAppStore.getState().layers.find((l) => l.id === "cog-2")?.opacity, 0.35);
     } finally {
       maplibreTimeSliderPlugin.deactivate(host);
     }
@@ -1052,13 +1035,11 @@ describe("Cesium Layer Swipe (#3747)", () => {
       img1Right.dispatchEvent(new dom.win.Event("change", { bubbles: true }) as unknown as Event);
       assert.equal(splitCalls.at(-1)?.get("imagery-1"), "right");
       assert.equal(splitCalls.at(-1)?.get("imagery-2"), "left");
-      const focusedAfterLayerToggle = dom.document
-        .activeElement as unknown as HTMLElement | null;
+      const focusedAfterLayerToggle = dom.document.activeElement as unknown as HTMLElement | null;
       assert.equal(focusedAfterLayerToggle?.dataset.side, "right");
       assert.equal(
-        (focusedAfterLayerToggle?.closest("[data-layer-id]") as HTMLElement)
-          ?.dataset.layerId,
-        "imagery-1"
+        (focusedAfterLayerToggle?.closest("[data-layer-id]") as HTMLElement)?.dataset.layerId,
+        "imagery-1",
       );
 
       const img2Right = panelHost.querySelector(
@@ -1076,19 +1057,13 @@ describe("Cesium Layer Swipe (#3747)", () => {
 
       // Active toggle off resets splitPosition = 0, calls setLayerSplitDirections(null), removes divider,
       // and keeps keyboard focus on the Active checkbox.
-      const activeBox = panelHost.querySelector(
-        'input[aria-label="Active"]'
-      ) as HTMLInputElement;
+      const activeBox = panelHost.querySelector('input[aria-label="Active"]') as HTMLInputElement;
       activeBox.focus();
       activeBox.checked = false;
-      activeBox.dispatchEvent(
-        new dom.win.Event("change", { bubbles: true }) as unknown as Event
-      );
+      activeBox.dispatchEvent(new dom.win.Event("change", { bubbles: true }) as unknown as Event);
       assert.equal(
-        (
-          dom.document.activeElement as unknown as HTMLElement | null
-        )?.getAttribute("aria-label"),
-        "Active"
+        (dom.document.activeElement as unknown as HTMLElement | null)?.getAttribute("aria-label"),
+        "Active",
       );
       assert.equal(scene.splitPosition, 0);
       assert.equal(splitCalls.at(-1), null);

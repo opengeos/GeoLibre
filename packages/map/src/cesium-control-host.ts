@@ -719,7 +719,7 @@ export interface CesiumControlHostHooks {
   /** Store features inside a screen-space box for one store layer (`CesiumEngine.identifyInScreenBox`). */
   identifyBox?: (
     box: { minX: number; minY: number; maxX: number; maxY: number },
-    layerId: string
+    layerId: string,
   ) => IdentifiedFeature[];
   /** Frame a west/south/east/north extent (`CesiumEngine.fitBounds`). */
   fitBounds: (bounds: [number, number, number, number]) => void;
@@ -891,9 +891,10 @@ export class CesiumControlHost {
     if (mirrors.length) {
       if (this.hooks.identifyBox) {
         return mirrors.flatMap((layer) =>
-          this.hooks
-            .identifyBox!({ minX, minY, maxX, maxY }, layer.id)
-            .map((hit) => ({ ...hit, layerId: layer.id }))
+          this.hooks.identifyBox!({ minX, minY, maxX, maxY }, layer.id).map((hit) => ({
+            ...hit,
+            layerId: layer.id,
+          })),
         );
       }
       if (!centerLngLat) return [];
@@ -968,18 +969,9 @@ export class CesiumControlHost {
       if (!("source" in layer) || typeof layer.source !== "string") continue;
       const sourceId = layer.source;
       if (this.mirrorsOf(layer.id, sourceId).length > 0) continue;
-      if (
-        (layer.layout as { visibility?: string } | undefined)?.visibility ===
-        "none"
-      )
-        continue;
+      if ((layer.layout as { visibility?: string } | undefined)?.visibility === "none") continue;
       const source = style.sources[sourceId];
-      if (
-        !source ||
-        source.type !== "geojson" ||
-        typeof source.data !== "string"
-      )
-        continue;
+      if (!source || source.type !== "geojson" || typeof source.data !== "string") continue;
       const url = source.data.trim();
       if (!url) continue;
       const cached = this.urlGeoJsonCache.get(sourceId);
@@ -1006,8 +998,7 @@ export class CesiumControlHost {
           return response.json();
         })
         .then((json: unknown) => {
-          if (this.destroyed || this.urlGeoJsonCache.get(sourceId) !== entry)
-            return;
+          if (this.destroyed || this.urlGeoJsonCache.get(sourceId) !== entry) return;
           if (!json || typeof json !== "object") {
             entry.status = "error";
             return;
@@ -1025,9 +1016,7 @@ export class CesiumControlHost {
     for (const [sourceId, cached] of this.urlGeoJsonCache) {
       const source = style.sources[sourceId];
       const currentUrl =
-        source?.type === "geojson" && typeof source.data === "string"
-          ? source.data.trim()
-          : "";
+        source?.type === "geojson" && typeof source.data === "string" ? source.data.trim() : "";
       if (!currentUrl || currentUrl !== cached.url) {
         cached.abort.abort();
         this.urlGeoJsonCache.delete(sourceId);

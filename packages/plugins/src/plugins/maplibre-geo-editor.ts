@@ -65,11 +65,7 @@ import {
   tagViewFeaturesForImport,
 } from "./geo-editor-view-import";
 import { getControlMap, isCesiumHost } from "./style-map";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreMapControlPosition,
-  GeoLibrePlugin,
-} from "../types";
+import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
 import { GEO_EDITOR_PLUGIN_ID } from "../plugin-ids";
 
 export { canEditLayerGeometry, SKETCHES_SOURCE_KIND } from "./geo-editor-geometry";
@@ -2181,9 +2177,7 @@ function setSketchesMapLayerSuppressed(suppress: boolean): void {
   if (!layer) {
     sketchesMapLayerSuppressed = false;
     if (suppressedCesiumLayerId) {
-      const cesiumScene = isCesiumHost(appApi)
-        ? appApi?.getCesiumScene?.() ?? null
-        : null;
+      const cesiumScene = isCesiumHost(appApi) ? (appApi?.getCesiumScene?.() ?? null) : null;
       cesiumScene?.setLayerSuppressed?.(suppressedCesiumLayerId, false);
       suppressedCesiumLayerId = null;
     }
@@ -2195,9 +2189,7 @@ function setSketchesMapLayerSuppressed(suppress: boolean): void {
 }
 
 function setSketchesMapLayersVisibility(layer: GeoLibreLayer): void {
-  const cesiumScene = isCesiumHost(appApi)
-    ? appApi?.getCesiumScene?.() ?? null
-    : null;
+  const cesiumScene = isCesiumHost(appApi) ? (appApi?.getCesiumScene?.() ?? null) : null;
   if (cesiumScene?.setLayerSuppressed) {
     if (suppressedCesiumLayerId && suppressedCesiumLayerId !== layer.id) {
       cesiumScene.setLayerSuppressed(suppressedCesiumLayerId, false);

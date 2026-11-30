@@ -1,11 +1,7 @@
 import { useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import type { CesiumSceneHandle } from "@geolibre/map";
 import type { SwipeState } from "maplibre-gl-swipe";
-import {
-  createPluginTranslator,
-  pluginDisplayTitle,
-  type PluginTranslate,
-} from "../plugin-i18n";
+import { createPluginTranslator, pluginDisplayTitle, type PluginTranslate } from "../plugin-i18n";
 import { SWIPE_PLUGIN_ID } from "../plugin-ids";
 import type { GeoLibreAppAPI } from "../types";
 
@@ -39,8 +35,7 @@ const DEFAULT_POSITION = 50;
 export function isCesiumSwipeableLayer(layer: GeoLibreLayer): boolean {
   if (!CESIUM_SWIPEABLE_LAYER_TYPES.has(layer.type)) return false;
   if (layer.type === "pmtiles" || layer.type === "mbtiles") {
-    const rasterArchive =
-      layer.metadata?.tileType === "raster" || layer.source?.type === "raster";
+    const rasterArchive = layer.metadata?.tileType === "raster" || layer.source?.type === "raster";
     if (!rasterArchive) return false;
   }
   const sourceKind =
@@ -353,10 +348,7 @@ export class CesiumSwipeController {
     handle.className = HANDLE_CLASS;
     handle.setAttribute("role", "slider");
     handle.setAttribute("tabindex", "0");
-    handle.setAttribute(
-      "aria-label",
-      this.tr("dividerLabel", "Layer swipe divider")
-    );
+    handle.setAttribute("aria-label", this.tr("dividerLabel", "Layer swipe divider"));
     handle.setAttribute("aria-orientation", "horizontal");
     handle.setAttribute("aria-valuemin", "0");
     handle.setAttribute("aria-valuemax", "100");
@@ -489,8 +481,7 @@ export class CesiumSwipeController {
     const focusSide = hadFocus ? activeEl?.dataset?.side : undefined;
     const focusLayerId =
       hadFocus && focusSide
-        ? (activeEl?.closest?.("[data-layer-id]") as HTMLElement | null)
-            ?.dataset?.layerId
+        ? (activeEl?.closest?.("[data-layer-id]") as HTMLElement | null)?.dataset?.layerId
         : undefined;
     let nextFocusEl: HTMLElement | null = null;
 
@@ -557,7 +548,7 @@ export class CesiumSwipeController {
       "font-size:11px;line-height:1.45;color:hsl(var(--muted-foreground));";
     note.textContent = this.tr(
       "cesiumNote",
-      "Cesium supports vertical (left/right) split for imagery and 3D Tiles layers. Vector GeoJSON layers stay full-globe."
+      "Cesium supports vertical (left/right) split for imagery and 3D Tiles layers. Vector GeoJSON layers stay full-globe.",
     );
     root.appendChild(note);
 
@@ -590,7 +581,7 @@ export class CesiumSwipeController {
         "padding:12px 10px;font-size:11px;color:hsl(var(--muted-foreground));text-align:center;";
       empty.textContent = this.tr(
         "emptyState",
-        "No imagery or 3D Tiles layers to swipe. Add a raster, COG, WMS/WMTS, Zarr, PMTiles, image, or 3D Tiles layer to compare."
+        "No imagery or 3D Tiles layers to swipe. Add a raster, COG, WMS/WMTS, Zarr, PMTiles, image, or 3D Tiles layer to compare.",
       );
       listSection.appendChild(empty);
     } else {
@@ -623,7 +614,7 @@ export class CesiumSwipeController {
         leftBox.dataset.side = "left";
         leftBox.setAttribute(
           "aria-label",
-          this.tr("showOnLeft", "Show {{name}} on left", { name: layer.name })
+          this.tr("showOnLeft", "Show {{name}} on left", { name: layer.name }),
         );
         leftBox.addEventListener("change", () => {
           this.setLayerSideChecked(layer.id, "left", leftBox.checked);
@@ -641,7 +632,7 @@ export class CesiumSwipeController {
         rightBox.dataset.side = "right";
         rightBox.setAttribute(
           "aria-label",
-          this.tr("showOnRight", "Show {{name}} on right", { name: layer.name })
+          this.tr("showOnRight", "Show {{name}} on right", { name: layer.name }),
         );
         rightBox.addEventListener("change", () => {
           this.setLayerSideChecked(layer.id, "right", rightBox.checked);

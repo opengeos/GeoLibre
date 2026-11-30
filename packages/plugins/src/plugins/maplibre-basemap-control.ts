@@ -20,10 +20,7 @@ import {
 import { pluginDisplayTitle } from "../plugin-i18n";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
 import { installBasemapThumbnails } from "./basemap-thumbnails";
-import {
-  mountMapControlInPanel,
-  unmountMapControlFromPanel,
-} from "./dockable-map-control";
+import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
 import { getControlMap, isCesiumHost } from "./style-map";
 
 const basemapEnv = (
@@ -417,8 +414,7 @@ export function isCesiumSupportedBasemap(basemap: BasemapDefinition): boolean {
 function getBasemapCatalogOptions(
   app: GeoLibreAppAPI,
 ): Pick<BasemapControlOptions, "basemaps" | "includeDefaultBasemaps"> {
-  const blockRegional =
-    useAppStore.getState().regionalBasemapPolicy === "block";
+  const blockRegional = useAppStore.getState().regionalBasemapPolicy === "block";
   const isCesium = isCesiumHost(app);
   if (isCesium) {
     const base = blockRegional ? withoutMainlandChinaBasemaps(DEFAULT_BASEMAPS) : DEFAULT_BASEMAPS;

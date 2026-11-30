@@ -239,8 +239,7 @@ export function installCesiumInteractions(
     } else {
       state.selectFeature(null);
     }
-    const shouldQueryPixels =
-      target === IDENTIFY_ALL_LAYERS_ID || content.childElementCount === 0;
+    const shouldQueryPixels = target === IDENTIFY_ALL_LAYERS_ID || content.childElementCount === 0;
     if (!shouldQueryPixels) return;
     const pointer = engine.readPointerAtScreen(event.position);
     const identifyPixelAt = timeSliderBridge()?.identifyPixelAt;
@@ -257,10 +256,7 @@ export function installCesiumInteractions(
                 isPixelIdentifyLayer(l),
             )
         : state.layers.filter(
-            (l) =>
-              l.id === target &&
-              isPopupClickEnabled(l.popup) &&
-              isPixelIdentifyLayer(l),
+            (l) => l.id === target && isPopupClickEnabled(l.popup) && isPixelIdentifyLayer(l),
           );
     if (!candidates.length) return;
     const controller = new AbortController();

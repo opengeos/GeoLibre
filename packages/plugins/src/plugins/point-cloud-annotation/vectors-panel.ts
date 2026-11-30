@@ -196,7 +196,7 @@ export function vectorsToGeoJson(
 export function vectorsToSegments(
   objects: readonly VectorObject[],
   wkt: string | undefined,
-  verticalScale?: number
+  verticalScale?: number,
 ) {
   const crs = resolveExportCrs(wkt, verticalScale);
   return {
@@ -744,9 +744,7 @@ export class VectorSection {
     } else {
       this.host.exportText(
         `${stem}-vectors-segments.json`,
-        JSON.stringify(
-          vectorsToSegments(objects, session.wkt, session.verticalScale)
-        )
+        JSON.stringify(vectorsToSegments(objects, session.wkt, session.verticalScale)),
       );
     }
     this.host.setStatus(

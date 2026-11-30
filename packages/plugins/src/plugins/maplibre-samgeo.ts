@@ -485,7 +485,7 @@ function crossesAntimeridian(startLng: number, endLng: number): boolean {
 
 function beginBoxDraw(
   done: (outcome: BoxDrawOutcome) => void,
-  onProgress?: (rejected?: "antimeridian") => void
+  onProgress?: (rejected?: "antimeridian") => void,
 ): (() => void) | null {
   const map = getControlMap(appRef);
   if (!map) return null;
@@ -545,8 +545,8 @@ function beginBoxDraw(
     const outcome: BoxDrawOutcome = crossedAntimeridian
       ? "antimeridian"
       : promptBox
-      ? "added"
-      : "empty";
+        ? "added"
+        : "empty";
     cleanup();
     done(outcome);
   };
@@ -921,17 +921,15 @@ function buildPanel(container: HTMLElement): () => void {
               outcome === "added"
                 ? labels.boxAdded
                 : outcome === "antimeridian"
-                ? labels.boxCrossesAntimeridian
-                : labels.drawBoxFirst;
+                  ? labels.boxCrossesAntimeridian
+                  : labels.drawBoxFirst;
             refreshSummary();
           },
           (rejected) => {
             status.textContent =
-              rejected === "antimeridian"
-                ? labels.boxCrossesAntimeridian
-                : labels.dragBox;
+              rejected === "antimeridian" ? labels.boxCrossesAntimeridian : labels.dragBox;
             refreshSummary();
-          }
+          },
         );
       });
       dynamic.append(draw, drawSummary);
@@ -1029,11 +1027,7 @@ function buildPanel(container: HTMLElement): () => void {
       status.textContent = labels.drawBoxFirst;
       return;
     }
-    if (
-      state.mode === "box" &&
-      promptBox &&
-      crossesAntimeridian(promptBox[0], promptBox[2])
-    ) {
+    if (state.mode === "box" && promptBox && crossesAntimeridian(promptBox[0], promptBox[2])) {
       status.textContent = labels.boxCrossesAntimeridian;
       return;
     }

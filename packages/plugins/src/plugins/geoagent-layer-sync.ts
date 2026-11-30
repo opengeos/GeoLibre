@@ -50,9 +50,7 @@ export type GeoAgentOverlayRecord = {
  */
 export type GeoAgentSyncableMap = {
   getLayer(id: string): { type: string } | undefined;
-  getSource?(
-    id: string
-  ): { data?: unknown; serialize?: () => unknown } | undefined;
+  getSource?(id: string): { data?: unknown; serialize?: () => unknown } | undefined;
   setLayoutProperty(id: string, property: string, value: unknown): unknown;
   setPaintProperty(id: string, property: string, value: unknown): unknown;
 };
@@ -123,7 +121,7 @@ function isSyncableOverlay(overlay: GeoAgentOverlayRecord): boolean {
 export function createGeoAgentStoreLayer(
   overlay: GeoAgentOverlayRecord,
   map?: GeoAgentSyncableMap,
-  reusedGeoJson?: FeatureCollection
+  reusedGeoJson?: FeatureCollection,
 ): GeoLibreLayer {
   // Native overlays may only reference sources that already exist on the
   // map, so sourceIds can legitimately be empty; omit sourceId rather than
@@ -160,9 +158,7 @@ export function createGeoAgentStoreLayer(
     // read it back from `map.getSource(sourceId).serialize().data` so renderers
     // that draw from the store (CesiumLayerSync) get the features too.
     const sourceSpec =
-      overlay.data || reusedGeoJson !== undefined
-        ? undefined
-        : readOverlaySourceSpec(overlay, map);
+      overlay.data || reusedGeoJson !== undefined ? undefined : readOverlaySourceSpec(overlay, map);
     const geojson =
       reusedGeoJson ??
       extractFeatureCollection(overlay.data) ??
@@ -346,38 +342,28 @@ export function syncGeoAgentOverlaysToStore(
 
     for (const overlay of syncable) {
       const layerId = geoAgentStoreLayerId(overlay.name);
-      const existing = useAppStore
-        .getState()
-        .layers.find((current) => current.id === layerId);
+      const existing = useAppStore.getState().layers.find((current) => current.id === layerId);
       const primarySourceId = overlayPrimarySourceId(overlay);
       const liveDataRef =
-        overlay.data === undefined
-          ? readLiveSourceDataRef(primarySourceId, activeMap)
-          : undefined;
+        overlay.data === undefined ? readLiveSourceDataRef(primarySourceId, activeMap) : undefined;
       const cachedSource = lastSyncedSourceData.get(layerId);
       const sourceRefUnchanged = Boolean(
         existing &&
-          primarySourceId &&
-          liveDataRef !== undefined &&
-          cachedSource &&
-          cachedSource.sourceId === primarySourceId &&
-          cachedSource.rawRef === liveDataRef &&
-          existing.geojson === cachedSource.geojson
+        primarySourceId &&
+        liveDataRef !== undefined &&
+        cachedSource &&
+        cachedSource.sourceId === primarySourceId &&
+        cachedSource.rawRef === liveDataRef &&
+        existing.geojson === cachedSource.geojson,
       );
       const layer = createGeoAgentStoreLayer(
         overlay,
         activeMap,
-        overlay.kind === "geojson" && sourceRefUnchanged
-          ? existing?.geojson
-          : undefined
+        overlay.kind === "geojson" && sourceRefUnchanged ? existing?.geojson : undefined,
       );
 
       if (!existing) {
-        if (
-          overlay.data === undefined &&
-          primarySourceId &&
-          liveDataRef !== undefined
-        ) {
+        if (overlay.data === undefined && primarySourceId && liveDataRef !== undefined) {
           lastSyncedSourceData.set(layer.id, {
             sourceId: primarySourceId,
             rawRef: liveDataRef,
@@ -404,8 +390,7 @@ export function syncGeoAgentOverlaysToStore(
       // skip re-stringifying while the live source data reference matches the
       // last synced snapshot, falling back to structural comparison otherwise.
       const typeChanged = existing.type !== layer.type;
-      const isClusterOverlay =
-        overlay.kind === "native" && layer.style.pointRenderer === "cluster";
+      const isClusterOverlay = overlay.kind === "native" && layer.style.pointRenderer === "cluster";
       const clusterStyleChanged =
         isClusterOverlay &&
         (existing.style.pointRenderer !== layer.style.pointRenderer ||
@@ -415,13 +400,9 @@ export function syncGeoAgentOverlaysToStore(
         overlay.data !== undefined
           ? !sameDirectGeoJson(existing.geojson, layer.geojson, overlay.data)
           : sourceRefUnchanged
-          ? false
-          : !geojsonEqual(existing.geojson, layer.geojson);
-      if (
-        overlay.data === undefined &&
-        primarySourceId &&
-        liveDataRef !== undefined
-      ) {
+            ? false
+            : !geojsonEqual(existing.geojson, layer.geojson);
+      if (overlay.data === undefined && primarySourceId && liveDataRef !== undefined) {
         lastSyncedSourceData.set(layer.id, {
           sourceId: primarySourceId,
           rawRef: liveDataRef,
@@ -460,15 +441,15 @@ export function syncGeoAgentOverlaysToStore(
           ...(typeChanged
             ? { style: layer.style }
             : clusterStyleChanged
-            ? {
-                style: {
-                  ...existing.style,
-                  pointRenderer: layer.style.pointRenderer,
-                  clusterRadius: layer.style.clusterRadius,
-                  clusterMaxZoom: layer.style.clusterMaxZoom,
-                },
-              }
-            : {}),
+              ? {
+                  style: {
+                    ...existing.style,
+                    pointRenderer: layer.style.pointRenderer,
+                    clusterRadius: layer.style.clusterRadius,
+                    clusterMaxZoom: layer.style.clusterMaxZoom,
+                  },
+                }
+              : {}),
         });
       }
     }
@@ -642,18 +623,11 @@ function applyGeoAgentCustomLayerState(
   }
 }
 
-function overlayPrimarySourceId(
-  overlay: GeoAgentOverlayRecord
-): string | undefined {
-  return (
-    overlay.sourceIds[0] ?? stringValue(overlay.layerSpecs?.[0]?.layer.source)
-  );
+function overlayPrimarySourceId(overlay: GeoAgentOverlayRecord): string | undefined {
+  return overlay.sourceIds[0] ?? stringValue(overlay.layerSpecs?.[0]?.layer.source);
 }
 
-function readLiveSourceDataRef(
-  sourceId: string | undefined,
-  map?: GeoAgentSyncableMap
-): unknown {
+function readLiveSourceDataRef(sourceId: string | undefined, map?: GeoAgentSyncableMap): unknown {
   if (!sourceId) return undefined;
   const source = map?.getSource?.(sourceId);
   return source && "data" in source ? source.data : undefined;
@@ -825,7 +799,7 @@ function extractFeatureCollection(data: unknown): FeatureCollection | undefined 
 function sameDirectGeoJson(
   existing: FeatureCollection | undefined,
   next: FeatureCollection | undefined,
-  rawData: GeoJSON.GeoJSON
+  rawData: GeoJSON.GeoJSON,
 ): boolean {
   if (existing === next) return true;
   if (!existing || !next) return false;
@@ -840,10 +814,7 @@ function sameDirectGeoJson(
   return false;
 }
 
-function geojsonEqual(
-  a: FeatureCollection | undefined,
-  b: FeatureCollection | undefined
-): boolean {
+function geojsonEqual(a: FeatureCollection | undefined, b: FeatureCollection | undefined): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   if (a.features.length !== b.features.length) return false;

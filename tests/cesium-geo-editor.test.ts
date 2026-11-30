@@ -337,7 +337,7 @@ describe("CesiumGeomanDomMarker", () => {
       const marker = new CesiumGeomanDomMarker(
         () => mock.handle,
         { element: el, anchor: "bottom" },
-        [0, 0]
+        [0, 0],
       );
       marker.addTo();
 
