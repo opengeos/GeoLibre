@@ -81,8 +81,13 @@ map through `getControlMap` in `packages/plugins/src/plugins/style-map.ts`.
 A custom layer has no WebGL context to render into on the globe, so
 `addLayer` with `type: "custom"` throws and a control that needs one fails to
 mount, as before. Raster files added through the host's COG helpers import as
-store `cog` records the globe draws natively. The LiDAR and Gaussian splat
-panels cannot mount and are disabled in Add Data on the globe.
+store `cog` records the globe draws natively, FlatGeobuf routes through the
+store-bridged Vector panel so imported features render as GeoJSON on the globe,
+and **Deck.gl layer** and **3D model (glTF)** stay available in Add Data
+(drawn natively via `cesium-deck-viz`). The LiDAR, Gaussian splat, and DuckDB
+panels rely on deck.gl or custom WebGL layers that cannot mount on the globe's
+control host, so they are disabled in Add Data and the command palette on the
+globe.
 
 The Web Services catalogs (FEMA NFHL, USGS National Map, US EPA EnviroAtlas,
 NASA Earthdata, NASA Earthaccess, Earthdata GIS, Ocean Data Platform, GeoLens,

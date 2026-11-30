@@ -2487,17 +2487,21 @@ over its canvas — so the scoped CSS in `index.css` keeps applying — and hand
   shapes MapLibre's globe projection answers with, so a control keeps running
   instead of throwing mid-render.
 - `setStyle(url)`, routed to the project basemap.
+- Style Spec mutations (`addSource`, `removeSource`, `addLayer`, `removeLayer`,
+  `setPaintProperty`, `setLayoutProperty`, `setFilter`, `getStyle`,
+  `queryRenderedFeatures`, `querySourceFeatures`, and layer-scoped pointer
+  events) are recorded into a shadow style, matching the ArcGIS control host.
+  Layers mirrored into the GeoLibre store draw through `CesiumLayerSync`; other
+  GeoJSON layers draw as ground-clamped globe entities (see "Plugin controls"
+  in [the Cesium renderer](cesium-renderer.md)).
 
-Everything that paints through the Mapbox Style Spec, including `addSource`,
-`removeSource`, `addLayer`, `removeLayer`,
-`setPaintProperty`, `setLayoutProperty`, `getStyle` — **throws**. That is the
-honest boundary: a control that draws its own map layers has no globe
-representation, and a silent no-op would leave it reporting success while
-nothing appears. `addMapControl` catches the throw and returns `false`, so a
-control that trips it fails to mount rather than taking plugin activation down
-with it. A plugin whose control needs those methods should keep the default
-`engines: ["maplibre"]` and, if the globe matters, add a Cesium branch through
-`app.getCesiumScene()`.
+Only `addLayer` with `type: "custom"` **throws**: a MapLibre custom layer
+expects MapLibre's own WebGL render pass, which does not exist on the globe, so
+a silent no-op would leave a control reporting success while nothing appears.
+`addMapControl` catches the throw and returns `false`, so a control that trips
+it fails to mount rather than taking plugin activation down with it. A plugin
+that needs custom WebGL or Cesium-native 3D geometry can add a globe branch
+through `app.getCesiumScene()`, or keep the default `engines: ["maplibre"]`.
 
 ### Updating the browser address
 

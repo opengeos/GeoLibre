@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { BUILT_IN_PLUGIN_METADATA } from "../packages/plugins/src/builtin-plugin-metadata";
 import { isPluginEngineSupported, type GeoLibrePlugin } from "../packages/plugins/src/types";
 
 /** The identity fields plus the optional engine list the check reads. */
@@ -242,6 +243,13 @@ describe("Tier 1 built-in plugin engine support audit", () => {
     assert.deepEqual(maplibreDirectionsPlugin.engines, ["maplibre", "cesium"]);
     assert.deepEqual(maplibreDeckGlVizPlugin.engines, ["maplibre", "mapbox", "arcgis", "cesium"]);
     assert.deepEqual(maplibreComponentsPlugin.engines, ["maplibre", "cesium"]);
+  });
+
+  it("declares Cesium support on every built-in plugin in the catalog (#2262)", () => {
+    const missing = BUILT_IN_PLUGIN_METADATA.filter(
+      (meta) => !isPluginEngineSupported(meta, "cesium"),
+    ).map((meta) => meta.id);
+    assert.deepEqual(missing, []);
   });
 
   it("defaults MapLibre-only plugins without explicit engines to maplibre", () => {
