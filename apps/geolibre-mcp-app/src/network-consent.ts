@@ -3,7 +3,7 @@ import type { AddProtocolAction, RequestTransformFunction } from "maplibre-gl";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import { createElement, Map as MapIcon } from "lucide";
-import { previewI18n } from "./preview-i18n";
+import { onPreviewLocaleChange, previewI18n } from "./preview-i18n";
 
 const t = previewI18n.getFixedT(null, "translation", "mcpPreview.networkConsent");
 
@@ -33,6 +33,13 @@ export interface PreviewRange {
 
 export type PreviewToolTransport = App["callServerTool"];
 
+export type OriginDecisionStatus = "allowed" | "blocked" | "pending";
+
+export interface OriginStatus {
+  origin: string;
+  status: OriginDecisionStatus;
+}
+
 export interface NetworkConsent {
   transformRequest: RequestTransformFunction;
   load: AddProtocolAction;
@@ -48,6 +55,16 @@ export interface NetworkConsent {
     length: number,
     signal?: AbortSignal,
   ): Promise<PreviewRange>;
+  /** Origins currently declined by the user in this preview session. */
+  getBlockedOrigins(): string[];
+  /** Current decision state for every origin known to this preview session. */
+  getOriginStatuses(): OriginStatus[];
+  /**
+   * Open the consent dialog to let the user review and optionally allow
+   * previously blocked origins in this session. Returns true if blocked
+   * origins were allowed.
+   */
+  reviewBlockedOrigins(): Promise<boolean>;
   dispose(): Promise<void>;
 }
 
@@ -142,6 +159,7 @@ export function createNetworkConsent(
   callServerTool: PreviewToolTransport,
   onUnsupported: (message: string) => void,
   initialOrigins: readonly string[],
+  onStateChange?: () => void,
 ): NetworkConsent {
   if (!previewId)
     throw new Error(
@@ -169,9 +187,42 @@ export function createNetworkConsent(
   const lifecycle = new AbortController();
   let disposal: Promise<void> | undefined;
   let previousFocus: HTMLElement | null = null;
+  let reviewing: { promise: Promise<boolean>; resolve: (allowed: boolean) => void } | null = null;
+
+  function getBlockedOrigins(): string[] {
+    const blocked: string[] = [];
+    for (const origin of origins) {
+      if (decisions.get(origin) === false) blocked.push(origin);
+    }
+    return blocked;
+  }
+
+  function getOriginStatuses(): OriginStatus[] {
+    return [...origins].map((origin) => {
+      const decision = decisions.get(origin);
+      return {
+        origin,
+        status: decision === true ? "allowed" : decision === false ? "blocked" : "pending",
+      };
+    });
+  }
 
   function decideAll(allowed: boolean): void {
     if (lifecycle.signal.aborted) return;
+    if (reviewing && pending.size === 0) {
+      const activeReview = reviewing;
+      reviewing = null;
+      if (allowed) {
+        // Flip only blocked origins currently displayed in this session.
+        for (const origin of origins) {
+          if (decisions.get(origin) === false) decisions.set(origin, true);
+        }
+      }
+      showPrompt();
+      onStateChange?.();
+      activeReview.resolve(allowed);
+      return;
+    }
     // Consent covers the displayed project origins, even if their requests have
     // not started yet. Never approve an origin discovered after this decision.
     for (const origin of origins) {
@@ -180,16 +231,19 @@ export function createNetworkConsent(
     for (const [origin, entry] of pending) entry.resolve(decisions.get(origin) === true);
     pending.clear();
     showPrompt();
+    onStateChange?.();
   }
 
   function showPrompt(): void {
+    const isReviewMode = reviewing !== null && pending.size === 0;
+    const shouldShow = pending.size > 0 || isReviewMode;
     const wasOpen = !panel.hidden && panel.childElementCount > 0;
     const focusedAction = (document.activeElement as HTMLElement | null)?.dataset.consentAction;
-    if (!wasOpen && pending.size) {
+    if (!wasOpen && shouldShow) {
       previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
     panel.replaceChildren();
-    panel.hidden = pending.size === 0;
+    panel.hidden = !shouldShow;
     if (panel.hidden) {
       if (wasOpen) previousFocus?.focus();
       return;
@@ -208,19 +262,20 @@ export function createNetworkConsent(
     label.textContent = t("previewLabel");
     const title = document.createElement("h2");
     title.id = "consent-title";
-    title.textContent = t("title");
+    title.textContent = t(isReviewMode ? "reviewTitle" : "title");
     heading.append(label, title);
     header.append(mark, heading);
     const description = document.createElement("p");
     description.id = "consent-description";
     description.className = "consent-description";
-    description.textContent = t("description");
+    description.textContent = t(isReviewMode ? "reviewDescription" : "description");
+    const visibleOrigins = isReviewMode ? getBlockedOrigins() : [...origins];
     const count = document.createElement("p");
     count.className = "consent-count";
-    count.textContent = t("servers", { count: origins.size });
+    count.textContent = t("servers", { count: visibleOrigins.length });
     const list = document.createElement("ul");
     list.className = "consent-origins";
-    for (const origin of origins) {
+    for (const origin of visibleOrigins) {
       const item = document.createElement("li");
       const address = document.createElement("code");
       address.dir = "ltr";
@@ -248,18 +303,36 @@ export function createNetworkConsent(
     const block = document.createElement("button");
     block.type = "button";
     block.dataset.consentAction = "block";
-    block.textContent = t("blockAll");
+    block.textContent = t(isReviewMode ? "keepBlocked" : "blockAll");
     block.addEventListener("click", () => decideAll(false));
     const allow = document.createElement("button");
     allow.type = "button";
     allow.dataset.consentAction = "allow";
     allow.className = "consent-allow";
-    allow.textContent = t("allowAll");
+    allow.textContent = t(isReviewMode ? "allowBlocked" : "allowAll");
     allow.addEventListener("click", () => decideAll(true));
     actions.append(block, allow);
     card.append(header, description, count, list, privacy, scope, actions);
     panel.append(card);
     (focusedAction === "allow" ? allow : block).focus();
+  }
+
+  const unsubscribeLocale = onPreviewLocaleChange(() => {
+    if (!panel.hidden) showPrompt();
+  });
+
+  function reviewBlockedOrigins(): Promise<boolean> {
+    if (lifecycle.signal.aborted || pending.size > 0 || getBlockedOrigins().length === 0) {
+      return Promise.resolve(false);
+    }
+    if (reviewing) return reviewing.promise;
+    let resolve!: (allowed: boolean) => void;
+    const promise = new Promise<boolean>((done) => {
+      resolve = done;
+    });
+    reviewing = { promise, resolve };
+    showPrompt();
+    return promise;
   }
 
   function onKeyDown(event: KeyboardEvent): void {
@@ -314,7 +387,7 @@ export function createNetworkConsent(
     signal.throwIfAborted();
     if (!allowed)
       throw new Error(
-        `Fetching from ${origin} was declined. Reopen the preview to change this choice.`,
+        `Fetching from ${origin} was declined. Review blocked connections or reopen the preview to change this choice.`,
       );
   }
 
@@ -539,9 +612,18 @@ export function createNetworkConsent(
     transformRequest,
     load,
     fetchRange,
+    getBlockedOrigins,
+    getOriginStatuses,
+    reviewBlockedOrigins,
     dispose(): Promise<void> {
       if (disposal) return disposal;
       lifecycle.abort(new DOMException("Preview closed", "AbortError"));
+      unsubscribeLocale();
+      if (reviewing) {
+        const activeReview = reviewing;
+        reviewing = null;
+        activeReview.resolve(false);
+      }
       for (const entry of pending.values()) entry.resolve(false);
       pending.clear();
       decisions.clear();

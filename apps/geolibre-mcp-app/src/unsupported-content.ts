@@ -98,29 +98,96 @@ function hasImagePopupFields(layer: GeoLibreLayer): boolean {
   return layer.popup?.fields?.some((field) => field.kind === "image") ?? false;
 }
 
+/** Classification of a single project layer for preview rendering and inspection. */
+export interface PreviewLayerClassification {
+  /** Render path when supported, or null when the preview cannot draw this layer. */
+  kind: PreviewRenderKind | null;
+  /** Human-readable layer kind label. */
+  kindName: string;
+  /** Why the layer cannot be rendered in this preview, when `kind === null`. */
+  unsupportedReason?: string;
+  /** Whether the layer has popup image fields downgraded to text. */
+  hasImagePopupFields: boolean;
+}
+
+/** Classify one layer regardless of its visibility state. */
+export function classifyPreviewLayer(layer: GeoLibreLayer): PreviewLayerClassification {
+  const kindName = layerKindName(layer);
+  const imagePopups = hasImagePopupFields(layer);
+  const missing = missingData(layer);
+  const desktopOnly = isDesktopOnly(layer);
+  const pluginOwned =
+    layer.metadata?.externalNativeLayer === true ||
+    layer.metadata?.sourceKind === "maplibre-gl-vector";
+  const kind = classifyLayer(layer);
+  const pluginKind = layerKindSupport(MAPLIBRE_SUPPORTED_LAYER_KINDS, kind) === "plugin";
+
+  if (isPreviewPMTilesLayer(layer)) {
+    return { kind: "pmtiles", kindName, hasImagePopupFields: imagePopups };
+  }
+  if (isPreviewCogLayer(layer) && !desktopOnly) {
+    return { kind: "cog", kindName, hasImagePopupFields: imagePopups };
+  }
+
+  const unsupportedReason =
+    layer.type === "video"
+      ? "video loading bypasses the consent-gated request path"
+      : layer.type === "pmtiles" && !desktopOnly
+        ? t("pmtilesUnreadable")
+        : missing
+          ? missing
+          : desktopOnly
+            ? "requires a desktop-local source"
+            : isDeckOnlyGeoJson(layer)
+              ? "requires the deck.gl elevation renderer"
+              : pluginOwned
+                ? "owned by a plugin/native map control not loaded in this preview"
+                : pluginKind
+                  ? "requires a plugin renderer not loaded in this preview"
+                  : layerKindSupport(MAPLIBRE_SUPPORTED_LAYER_KINDS, kind) === "unsupported"
+                    ? "not supported by this preview renderer"
+                    : undefined;
+
+  if (unsupportedReason) {
+    return { kind: null, kindName, unsupportedReason, hasImagePopupFields: imagePopups };
+  }
+
+  const native =
+    !pluginOwned &&
+    layerKindSupport(MAPLIBRE_SUPPORTED_LAYER_KINDS, kind) === "native" &&
+    layer.type !== "video" &&
+    layer.type !== "mbtiles" &&
+    layer.type !== "pmtiles" &&
+    layer.type !== "cog" &&
+    !missing &&
+    !desktopOnly &&
+    !isDeckOnlyGeoJson(layer);
+
+  return {
+    kind: native ? "native" : null,
+    kindName,
+    unsupportedReason: native ? undefined : "not supported by this preview renderer",
+    hasImagePopupFields: imagePopups,
+  };
+}
+
+/** Prepare a layer for its preview render path (e.g. normalize PMTiles archive URL). */
+export function normalizePreviewLayer(
+  layer: GeoLibreLayer,
+  kind: PreviewRenderKind,
+): GeoLibreLayer {
+  if (kind === "pmtiles") {
+    const url = pmtilesArchiveUrl(layer);
+    if (url) return { ...layer, source: { ...layer.source, url } };
+  }
+  return layer;
+}
+
 /** Native MapLibre layers this preview can instantiate with consent-gated requests. */
 export function previewableLayers(project: GeoLibreProject): GeoLibreLayer[] {
   return project.layers.filter((layer) => {
-    if (
-      !layer.visible ||
-      layer.metadata?.externalNativeLayer === true ||
-      layer.metadata?.sourceKind === "maplibre-gl-vector"
-    )
-      return false;
-    const kind = classifyLayer(layer);
-    if (layerKindSupport(MAPLIBRE_SUPPORTED_LAYER_KINDS, kind) !== "native") return false;
-    if (
-      layer.type === "video" ||
-      layer.type === "mbtiles" ||
-      // Drawn through the preview's own consent-gated loaders, see previewRenderLayers.
-      layer.type === "pmtiles" ||
-      layer.type === "cog" ||
-      missingData(layer) ||
-      isDesktopOnly(layer) ||
-      isDeckOnlyGeoJson(layer)
-    )
-      return false;
-    return true;
+    if (!layer.visible) return false;
+    return classifyPreviewLayer(layer).kind === "native";
   });
 }
 
@@ -135,20 +202,12 @@ export type PreviewRenderKind = "native" | "pmtiles" | "cog";
 export function previewRenderLayers(
   project: GeoLibreProject,
 ): Array<{ layer: GeoLibreLayer; kind: PreviewRenderKind }> {
-  const native = new Set(previewableLayers(project));
   const layers: Array<{ layer: GeoLibreLayer; kind: PreviewRenderKind }> = [];
   for (const layer of project.layers) {
     if (!layer.visible) continue;
-    if (native.has(layer)) layers.push({ layer, kind: "native" });
-    else if (isPreviewPMTilesLayer(layer)) {
-      // Use the same validated address for native layer sync and consent's
-      // archive registration, including a sourcePath fallback.
-      layers.push({
-        layer: { ...layer, source: { ...layer.source, url: pmtilesArchiveUrl(layer)! } },
-        kind: "pmtiles",
-      });
-    } else if (isPreviewCogLayer(layer) && !isDesktopOnly(layer))
-      layers.push({ layer, kind: "cog" });
+    const { kind } = classifyPreviewLayer(layer);
+    if (!kind) continue;
+    layers.push({ layer: normalizePreviewLayer(layer, kind), kind });
   }
   return layers;
 }
@@ -204,39 +263,14 @@ export function unsupportedContent(project: GeoLibreProject): string[] {
   const notices: string[] = [];
   for (const layer of applyGroupEffects(project.layers, project.layerGroups ?? [])) {
     if (!layer.visible) continue;
-    const missing = missingData(layer);
-    const previewDrawn =
-      isPreviewPMTilesLayer(layer) || (isPreviewCogLayer(layer) && !isDesktopOnly(layer));
-    const pluginOwned =
-      layer.metadata?.externalNativeLayer === true ||
-      layer.metadata?.sourceKind === "maplibre-gl-vector";
-    const desktopOnly = isDesktopOnly(layer);
-    const kind = classifyLayer(layer);
-    const pluginKind = layerKindSupport(MAPLIBRE_SUPPORTED_LAYER_KINDS, kind) === "plugin";
-    const reason = previewDrawn
-      ? undefined
-      : layer.type === "video"
-        ? "video loading bypasses the consent-gated request path"
-        : layer.type === "pmtiles" && !desktopOnly
-          ? t("pmtilesUnreadable")
-          : missing
-            ? missing
-            : desktopOnly
-              ? "requires a desktop-local source"
-              : isDeckOnlyGeoJson(layer)
-                ? "requires the deck.gl elevation renderer"
-                : pluginOwned
-                  ? "owned by a plugin/native map control not loaded in this preview"
-                  : pluginKind
-                    ? "requires a plugin renderer not loaded in this preview"
-                    : layerKindSupport(MAPLIBRE_SUPPORTED_LAYER_KINDS, kind) === "unsupported"
-                      ? "not supported by this preview renderer"
-                      : undefined;
-    if (reason) notices.push(t("layer", { name: layer.name, kind: layerKindName(layer), reason }));
-    if (previewDrawn && layer.type === "cog") {
-      notices.push(t("cogPreview", { name: layer.name, kind: layerKindName(layer) }));
+    const info = classifyPreviewLayer(layer);
+    if (info.unsupportedReason) {
+      notices.push(t("layer", { name: layer.name, kind: info.kindName, reason: info.unsupportedReason }));
     }
-    if (hasImagePopupFields(layer)) {
+    if (info.kind === "cog") {
+      notices.push(t("cogPreview", { name: layer.name, kind: info.kindName }));
+    }
+    if (info.hasImagePopupFields) {
       notices.push(
         `Layer “${layer.name}”: configured popup image fields are shown as text because popup images bypass preview network consent.`,
       );
@@ -248,9 +282,6 @@ export function unsupportedContent(project: GeoLibreProject): string[] {
 
   if (project.plugins?.activePluginIds.length)
     notices.push("Active plugins are not loaded in this preview.");
-  if (project.legend?.panelVisible || Object.keys(project.legend?.customEntries ?? {}).length > 0) {
-    notices.push("The configured legend is not shown in this preview.");
-  }
   if (Object.values(project.interaction?.controls ?? {}).some(Boolean))
     notices.push("Configured map controls are not shown in this preview.");
   if (

@@ -449,4 +449,43 @@ describe("MCP preview network consent", () => {
     );
     assert.equal(view.fetches().length, 0);
   });
+
+  it("lets the user review blocked origins and explicitly allow them in-session", async () => {
+    noBrowserNetwork();
+    const view = harness({
+      origins: ["https://styles.example.test", "https://tiles.example.test"],
+    });
+    const declined = assert.rejects(
+      view.load("https://styles.example.test/style.json"),
+      /declined/,
+    );
+    await click(view.panel, 1);
+    await declined;
+    assert.deepEqual(view.consent.getBlockedOrigins(), [
+      "https://styles.example.test",
+      "https://tiles.example.test",
+    ]);
+
+    // Keeping them blocked leaves decisions untouched and sends no requests.
+    const keepReview = view.consent.reviewBlockedOrigins();
+    await click(view.panel, 1);
+    assert.equal(await keepReview, false);
+    assert.equal(view.consent.getBlockedOrigins().length, 2);
+    assert.deepEqual(view.calls, []);
+
+    // Explicitly allowing blocked origins enables subsequent retries.
+    const allowReview = view.consent.reviewBlockedOrigins();
+    await click(view.panel, 0);
+    assert.equal(await allowReview, true);
+    assert.deepEqual(view.consent.getBlockedOrigins(), []);
+    assert.deepEqual(
+      view.consent.getOriginStatuses().map((item) => item.status),
+      ["allowed", "allowed"],
+    );
+
+    const loaded = await view.load("https://tiles.example.test/tile.json");
+    assert.deepEqual(loaded.data, { served: true });
+    assert.equal(view.grants().length, 1);
+    assert.equal(view.fetches().length, 1);
+  });
 });
