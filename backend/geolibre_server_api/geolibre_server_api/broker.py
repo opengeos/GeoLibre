@@ -627,11 +627,21 @@ def _read_bounded_upstream_body(
         return bytes(buf)
     if encoding in ("gzip", "x-gzip", "deflate"):
         decompressor = zlib.decompressobj(zlib.MAX_WBITS | 32)
+        raw_bytes = 0
         try:
             for chunk in upstream_response.iter_raw():
+                if not chunk:
+                    continue
+                raw_bytes += len(chunk)
+                if raw_bytes > max_bytes or decompressor.eof:
+                    return None
                 remaining = max_bytes - len(buf)
                 out = decompressor.decompress(chunk, remaining + 1)
-                if len(buf) + len(out) > max_bytes or decompressor.unconsumed_tail:
+                if (
+                    len(buf) + len(out) > max_bytes
+                    or decompressor.unconsumed_tail
+                    or decompressor.unused_data
+                ):
                     return None
                 buf.extend(out)
             tail = decompressor.flush()

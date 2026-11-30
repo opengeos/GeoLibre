@@ -79,6 +79,8 @@ def _is_private_host(hostname: str) -> bool:
 def _validate_path(pathname: str) -> str:
     if not pathname.startswith("/"):
         _fail("upstreamBaseUrl path must start with '/'.")
+    if not re.fullmatch(r"/[A-Za-z0-9._~!$&'()*+,=:@%/-]*", pathname):
+        _fail("upstreamBaseUrl path contains unsupported characters.")
     lower = pathname.lower()
     if (
         "\\" in pathname
@@ -359,11 +361,18 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
         "",
     ]
 
+    cors_expose = (
+        "X-GeoLibre-Broker-Status, X-GeoLibre-Broker-Remaining, Retry-After, "
+        "Content-Range, Content-Length, ETag"
+    )
     server_lines = [
         "# Credential broker server-context proxy locations (generated at boot).",
         "location @geolibre_broker_rate_limited {",
         "    types {}",
         "    default_type application/json;",
+        '    add_header Vary "Origin" always;',
+        "    add_header Access-Control-Allow-Origin $geolibre_broker_cors_origin always;",
+        f'    add_header Access-Control-Expose-Headers "{cors_expose}" always;',
         '    add_header X-GeoLibre-Broker-Status "rate-limited" always;',
         '    add_header Retry-After "60" always;',
         '    add_header Cache-Control "no-store" always;',
@@ -374,6 +383,9 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
         "location @geolibre_broker_redirect_blocked {",
         "    types {}",
         "    default_type application/json;",
+        '    add_header Vary "Origin" always;',
+        "    add_header Access-Control-Allow-Origin $geolibre_broker_cors_origin always;",
+        f'    add_header Access-Control-Expose-Headers "{cors_expose}" always;',
         '    add_header X-GeoLibre-Broker-Status "redirect-blocked" always;',
         '    add_header Cache-Control "no-store" always;',
         '    add_header X-Content-Type-Options "nosniff" always;',
@@ -403,6 +415,12 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
         if "HEAD" not in route["allowedMethods"]:
             head_guard_lines = [
                 "    if ($request_method = HEAD) {",
+                '        add_header Vary "Origin" always;',
+                (
+                    "        add_header Access-Control-Allow-Origin "
+                    "$geolibre_broker_cors_origin always;"
+                ),
+                f'        add_header Access-Control-Expose-Headers "{cors_expose}" always;',
                 '        add_header X-GeoLibre-Broker-Status "method-denied" always;',
                 '        return 405 \'{"error":"method not allowed by broker policy"}\';',
                 "    }",
@@ -427,6 +445,12 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
             query_auth_lines.extend(
                 [
                     f'    if ($args ~* "{query_guard_re}") {{',
+                    '        add_header Vary "Origin" always;',
+                    (
+                        "        add_header Access-Control-Allow-Origin "
+                        "$geolibre_broker_cors_origin always;"
+                    ),
+                    f'        add_header Access-Control-Expose-Headers "{cors_expose}" always;',
                     '        add_header X-GeoLibre-Broker-Status "bad-request" always;',
                     (
                         "        return 400 "
@@ -439,13 +463,15 @@ def generate_nginx_snippets(routes: list[dict[str, Any]]) -> tuple[str, str]:
             )
 
         origin_guard_lines = [
+            '    set $geolibre_broker_cors_origin "";',
             f"    if ({origin_var} = 0) {{",
             '        add_header X-GeoLibre-Broker-Status "origin-denied" always;',
             '        return 403 \'{"error":"origin not allowed by broker policy"}\';',
             "    }",
+            "    set $geolibre_broker_cors_origin $geolibre_broker_caller_origin;",
             "    if ($request_method = OPTIONS) {",
             '        add_header Vary "Origin" always;',
-            "        add_header Access-Control-Allow-Origin $geolibre_broker_caller_origin always;",
+            "        add_header Access-Control-Allow-Origin $geolibre_broker_cors_origin always;",
             f'        add_header Access-Control-Allow-Methods "{cors_methods}" always;',
             (
                 '        add_header Access-Control-Allow-Headers '

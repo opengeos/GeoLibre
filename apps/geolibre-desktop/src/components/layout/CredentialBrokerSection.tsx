@@ -38,6 +38,9 @@ export function CredentialBrokerSection({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const loadRequestIdRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
+  const authContextKey = `${String(shareUsable)}:${oauthIssuer ?? ""}:${shareToken}`;
+  const authContextRef = useRef(authContextKey);
+  authContextRef.current = authContextKey;
 
   const [name, setName] = useState("");
   const [upstreamBaseUrl, setUpstreamBaseUrl] = useState("");
@@ -120,10 +123,12 @@ export function CredentialBrokerSection({
   };
 
   const handleCreate = async () => {
+    const startedAuth = authContextRef.current;
     setSubmitting(true);
     setError(null);
     try {
       const token = await resolveShareRequestToken(shareToken);
+      if (authContextRef.current !== startedAuth) return;
       if (!token) throw new Error(t("settings.env.broker.signInRequired"));
       const created = await createBrokerCredential({
         token,
@@ -142,6 +147,7 @@ export function CredentialBrokerSection({
           monthlyCap: Number(monthlyCap) || 50000,
         },
       });
+      if (authContextRef.current !== startedAuth) return;
       loadRequestIdRef.current += 1;
       setCredentials((prev) => [created, ...prev]);
       setName("");
@@ -150,24 +156,31 @@ export function CredentialBrokerSection({
       setShowForm(false);
       void loadCredentials();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("settings.env.broker.createError"));
+      if (authContextRef.current === startedAuth) {
+        setError(err instanceof Error ? err.message : t("settings.env.broker.createError"));
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleRevoke = async (id: string) => {
+    const startedAuth = authContextRef.current;
     setRevokingId(id);
     setError(null);
     try {
       const token = await resolveShareRequestToken(shareToken);
+      if (authContextRef.current !== startedAuth) return;
       if (!token) throw new Error(t("settings.env.broker.signInRequired"));
       const updated = await revokeBrokerCredential({ token, id });
+      if (authContextRef.current !== startedAuth) return;
       loadRequestIdRef.current += 1;
       setLoading(false);
       setCredentials((prev) => prev.map((item) => (item.id === id ? updated : item)));
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("settings.env.broker.revokeError"));
+      if (authContextRef.current === startedAuth) {
+        setError(err instanceof Error ? err.message : t("settings.env.broker.revokeError"));
+      }
     } finally {
       setRevokingId(null);
     }
