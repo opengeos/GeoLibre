@@ -12,6 +12,11 @@ import type { Cartesian2 } from "@cesium/core";
 import type { CesiumWidget } from "@cesium/engine";
 import type { CesiumEngine } from "./cesium-engine";
 import { createHoverTooltipElement, createIdentifyPopupElement } from "./feature-popup";
+import {
+  isPixelIdentifyLayer,
+  pixelIdentifyProperties,
+  timeSliderBridge,
+} from "./identify-sources";
 
 /** Globe input uses the same popup field, expression and sanitization path as 2D. */
 export function installCesiumInteractions(
@@ -29,6 +34,7 @@ export function installCesiumInteractions(
   let hover: HTMLElement | null = null;
   // Layer the hover tooltip shows, so hiding it clears the tooltip too.
   let hoverLayerId: string | null = null;
+  let pixelAbort: AbortController | null = null;
   let pending: Cartesian2 | null = null;
   // Where the cursor last rested over the canvas. Outlives `pending`, which a
   // camera move clears, so the readout can be restored once the move settles.
@@ -56,6 +62,8 @@ export function installCesiumInteractions(
     hoverLayerId = null;
   };
   const clearPopup = () => {
+    pixelAbort?.abort();
+    pixelAbort = null;
     popupResizeObserver?.disconnect();
     popupResizeObserver = null;
     popup?.remove();
@@ -225,8 +233,86 @@ export function installCesiumInteractions(
       }
       if (target !== IDENTIFY_ALL_LAYERS_ID) break;
     }
-    if (content.childElementCount) popup = place(content, event.position, false, widest);
-    else state.selectFeature(null);
+    const pos = { x: event.position.x, y: event.position.y } as Cartesian2;
+    if (content.childElementCount) {
+      popup = place(content, pos, false, widest);
+    } else {
+      state.selectFeature(null);
+    }
+    const shouldQueryPixels = target === IDENTIFY_ALL_LAYERS_ID || content.childElementCount === 0;
+    if (!shouldQueryPixels) return;
+    const pointer = engine.readPointerAtScreen(event.position);
+    const identifyPixelAt = timeSliderBridge()?.identifyPixelAt;
+    if (!pointer || !identifyPixelAt) return;
+    const candidates =
+      target === IDENTIFY_ALL_LAYERS_ID
+        ? [...state.layers]
+            .reverse()
+            .filter(
+              (l) =>
+                effectiveLayerRenderState(l, state.layerGroups).visible &&
+                isPopupClickEnabled(l.popup) &&
+                identifyAllIncludes(l.id, state.identifyLayerIds) &&
+                isPixelIdentifyLayer(l),
+            )
+        : state.layers.filter(
+            (l) => l.id === target && isPopupClickEnabled(l.popup) && isPixelIdentifyLayer(l),
+          );
+    if (!candidates.length) return;
+    const controller = new AbortController();
+    pixelAbort = controller;
+    void Promise.all(
+      candidates.map((pixelLayer) =>
+        identifyPixelAt(pixelLayer.id, pointer.coordinates, { signal: controller.signal })
+          .then((result) => (result ? { layer: pixelLayer, result } : null))
+          .catch((error) => {
+            if (!controller.signal.aborted) {
+              console.warn("[GeoLibre] Cesium pixel identify failed:", error);
+            }
+            return null;
+          }),
+      ),
+    ).then((settled) => {
+      if (controller.signal.aborted) return;
+      if (pixelAbort === controller) pixelAbort = null;
+      const latest = useAppStore.getState();
+      const pixelHits = settled.filter(
+        (
+          item,
+        ): item is {
+          layer: (typeof candidates)[number];
+          result: NonNullable<Awaited<ReturnType<typeof identifyPixelAt>>>;
+        } => {
+          if (item === null) return false;
+          const liveLayer = latest.layers.find((l) => l.id === item.layer.id);
+          return (
+            liveLayer !== undefined &&
+            !layerHidden(latest, liveLayer.id) &&
+            isPopupClickEnabled(liveLayer.popup) &&
+            (target !== IDENTIFY_ALL_LAYERS_ID ||
+              identifyAllIncludes(liveLayer.id, latest.identifyLayerIds))
+          );
+        },
+      );
+      if (!pixelHits.length) return;
+      for (const { layer: pixelLayer, result } of pixelHits) {
+        const liveLayer = latest.layers.find((l) => l.id === pixelLayer.id) ?? pixelLayer;
+        const configured = resolvePopupMaxWidth(liveLayer.popup);
+        if (configured !== undefined) widest = Math.max(widest ?? configured, configured);
+        popupLayerIds.push(liveLayer.id);
+        content.append(
+          createIdentifyPopupElement(liveLayer.name, pixelIdentifyProperties(result), undefined, {
+            popup: liveLayer.popup,
+            fieldVisibility: liveLayer.fieldVisibility,
+            zoom: engine.readView().zoom,
+          }),
+        );
+      }
+      popupResizeObserver?.disconnect();
+      popupResizeObserver = null;
+      popup?.remove();
+      popup = place(content, pos, false, widest);
+    });
   }, C.ScreenSpaceEventType.LEFT_CLICK);
   // Highlight only: CesiumCanvas owns the zoom-to-selection fit, including
   // suppressing it when an Identify restore reselects a feature.

@@ -76,6 +76,8 @@ import {
   timeSliderBridge,
 } from "./identify-sources";
 import type { MapCanvasRasterIdentify } from "./raster-identify";
+import "maplibre-gl-layer-control/style.css";
+import "./layer-control-overrides.css";
 
 export interface MapboxCanvasProps {
   accessToken: string;
@@ -550,7 +552,11 @@ export function MapboxCanvas({
                   popup: layer.popup,
                   fieldVisibility: layer.fieldVisibility,
                   feature: hit.geometry
-                    ? { type: "Feature", properties: hit.properties, geometry: hit.geometry }
+                    ? {
+                        type: "Feature",
+                        properties: hit.properties,
+                        geometry: hit.geometry,
+                      }
                     : null,
                   zoom: map.getZoom(),
                   compare: compareFor(layer.id),
@@ -796,7 +802,9 @@ export function MapboxCanvas({
           const zoom = map.getZoom();
           identifyAsync(
             lngLat,
-            createIdentifyPopupElement(labels.loadingTitle, { status: labels.loading }),
+            createIdentifyPopupElement(labels.loadingTitle, {
+              status: labels.loading,
+            }),
             identifyPopupShellMaxWidth(undefined),
             async (signal) => {
               const asyncHits = await Promise.all(
@@ -843,7 +851,9 @@ export function MapboxCanvas({
                           }
                         : null;
                     }
-                    const result = await identifyRaster?.(candidate, lngLat, { signal });
+                    const result = await identifyRaster?.(candidate, lngLat, {
+                      signal,
+                    });
                     return result
                       ? {
                           layer: candidate,
@@ -898,7 +908,9 @@ export function MapboxCanvas({
             store.selectFeature(null);
             identifyAsync(lngLat, message(labels.loading), maxWidth, async (signal) => {
               try {
-                const result = await identifyPixelAt(layer.id, lngLat, { signal });
+                const result = await identifyPixelAt(layer.id, lngLat, {
+                  signal,
+                });
                 // A null result is a click off the image grid: a miss, not a failure.
                 const content = result
                   ? createIdentifyPopupElement(layer.name, pixelIdentifyProperties(result))

@@ -20,6 +20,7 @@ import {
   sliceRouteAtDistance,
 } from "./route-animation-geometry";
 import { LocalizedError } from "../localized-error";
+import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 
 /**
  * How the selected route layer is being drawn, so the animated marker/trail can
@@ -304,6 +305,18 @@ class RouteAnimationEngine {
     return this.map;
   }
 
+  getHost(): unknown {
+    return this.map;
+  }
+
+  getCanvas(): HTMLCanvasElement {
+    return this.map.getCanvas();
+  }
+
+  triggerRepaint(): void {
+    this.map.triggerRepaint();
+  }
+
   /** Replace the route the marker follows and re-render at the current progress. */
   setRoute(coords: LngLat[], elevations: number[] = []): void {
     this.coords = coords;
@@ -516,7 +529,10 @@ class RouteAnimationEngine {
     // placeholder feature (e.g. the initial [0, 0] point) never lingers on the
     // map before a layer is picked or after the selected layer is removed.
     if (this.totalMeters <= 0) {
-      updateGeoJsonSourceData(markerSource, { type: "FeatureCollection", features: [] });
+      updateGeoJsonSourceData(markerSource, {
+        type: "FeatureCollection",
+        features: [],
+      });
       updateGeoJsonSourceData(trailSource, emptyLine());
       this.clearDeck();
       return;
@@ -531,7 +547,10 @@ class RouteAnimationEngine {
     // they ride the visualized 3D line rather than its flat ground projection
     // (#1210). The 2D MapLibre marker/trail are cleared so nothing double-draws.
     if (this.render3d(distance, point)) {
-      updateGeoJsonSourceData(markerSource, { type: "FeatureCollection", features: [] });
+      updateGeoJsonSourceData(markerSource, {
+        type: "FeatureCollection",
+        features: [],
+      });
       updateGeoJsonSourceData(trailSource, emptyLine());
     } else {
       this.clearDeck();
@@ -714,7 +733,21 @@ function emptyLine(): Feature<LineString> {
 // Module store: single source of truth shared by the engine and the React panel.
 // ---------------------------------------------------------------------------
 
-let engine: RouteAnimationEngine | null = null;
+interface RouteAnimationEngineLike {
+  getHost(): unknown;
+  getCanvas(): HTMLCanvasElement;
+  triggerRepaint(): void;
+  setRoute(coords: LngLat[], elevations?: number[]): void;
+  applyElevation(elevation: RouteElevationConfig): void;
+  applySettings(settings: RouteAnimationSettings): void;
+  applyProgress(progress: number): void;
+  render(): void;
+  play(): void;
+  pause(): void;
+  destroy(): void;
+}
+
+let engine: RouteAnimationEngineLike | null = null;
 let panelVisible = false;
 let settings: RouteAnimationSettings = { ...DEFAULT_ROUTE_ANIMATION_SETTINGS };
 // The resolved route geometry lives here (not in settings): it is large and
@@ -763,19 +796,34 @@ function ensureDeck(app: GeoLibreAppAPI): void {
 
 function attachEngine(app: GeoLibreAppAPI): boolean {
   const map = getStyleMap(app);
-  if (!map) return false;
-  if (engine && engine.getMapInstance() !== map) detachEngine();
+  if (map) {
+    if (engine && engine.getHost() !== map) detachEngine();
+    if (!engine) {
+      engine = new RouteAnimationEngine(
+        map,
+        settings,
+        routeCoords,
+        routeElevations,
+        routeElevation,
+        () => deckGLBundle,
+      );
+    }
+    ensureDeck(app);
+    return true;
+  }
+  const globe = app.getCesiumScene?.();
+  if (!globe) return false;
+  if (engine && engine.getHost() !== globe.viewer) detachEngine();
   if (!engine) {
-    engine = new RouteAnimationEngine(
-      map,
+    engine = new CesiumRouteAnimationEngine(
+      globe,
       settings,
       routeCoords,
       routeElevations,
       routeElevation,
-      () => deckGLBundle,
+      advanceRouteProgress,
     );
   }
-  ensureDeck(app);
   return true;
 }
 
@@ -1154,8 +1202,7 @@ export async function recordRouteAnimation({
   const mimeType = pickRouteVideoMimeType();
   if (!mimeType) throw new RouteVideoUnsupportedError();
 
-  const map = engine.getMapInstance();
-  const canvas = map.getCanvas();
+  const canvas = engine.getCanvas();
   if (typeof canvas.captureStream !== "function") {
     throw new RouteVideoUnsupportedError();
   }
@@ -1251,9 +1298,10 @@ export async function recordRouteAnimation({
 
   // Keep the captured stream fed with fresh frames even on slow segments where
   // the marker barely moves between the engine's own per-frame renders.
+  const activeEngine = engine;
   let rafId = 0;
   const pump = () => {
-    map.triggerRepaint();
+    activeEngine.triggerRepaint();
     rafId = window.requestAnimationFrame(pump);
   };
 

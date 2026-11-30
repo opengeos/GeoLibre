@@ -392,7 +392,11 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     // the script runner) take the engine from `mapEngine`. The module pulls the
     // Earth Engine client in at import time, which needs a browser window, so
     // read its capabilities from the implementation-free catalog.
-    assert.deepEqual(builtInPluginMetadata("maplibre-gl-geoagent").engines, ["maplibre", "mapbox"]);
+    assert.deepEqual(builtInPluginMetadata("maplibre-gl-geoagent").engines, [
+      "maplibre",
+      "mapbox",
+      "cesium",
+    ]);
   });
 
   it("resolves the shared map to the Mapbox map when MapLibre is absent", () => {
@@ -631,10 +635,18 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
           id: "overture-maps-buildings-building",
           name: "Overture Building",
           type: "vector-tiles",
-          source: { type: "vector", sourceId: "overture-buildings", sourceLayer: "building" },
+          source: {
+            type: "vector",
+            sourceId: "overture-buildings",
+            sourceLayer: "building",
+          },
           visible: true,
           opacity: 0.8,
-          style: { ...DEFAULT_LAYER_STYLE, fillColor: "#abcdef", strokeWidth: 3 },
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            fillColor: "#abcdef",
+            strokeWidth: 3,
+          },
           metadata: {
             customLayerType: "overture-maps",
             externalNativeLayer: true,
@@ -648,7 +660,9 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     });
     const map = fakeMapboxMap(document);
     const { app } = mapboxOnlyHost(map, document);
-    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({ Popup: class {} });
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
+      Popup: class {},
+    });
     assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
     const deadline = Date.now() + 5000;
     while (!map.getSource("overture-buildings") && Date.now() < deadline) {
@@ -667,7 +681,9 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
   it("keeps a project's row paint when the project loads into an active Overture", async () => {
     const map = fakeMapboxMap(document);
     const { app, containers } = mapboxOnlyHost(map, document);
-    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({ Popup: class {} });
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
+      Popup: class {},
+    });
     assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
     const deadline = Date.now() + 5000;
     while (!map.getSource("overture-buildings") && Date.now() < deadline) {
@@ -678,13 +694,18 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     // The project load: the store's rows are replaced with the project's (a
     // custom paint), then its saved control settings (another colour and
     // size) are applied to the live control.
-    const saved = { ...row(), style: { ...row().style, fillColor: "#abcdef", strokeWidth: 3 } };
+    const saved = {
+      ...row(),
+      style: { ...row().style, fillColor: "#abcdef", strokeWidth: 3 },
+    };
     useAppStore.setState({
       layers: useAppStore.getState().layers.map((layer) => (layer.id === id ? saved : layer)),
     });
     assert.equal(
       maplibreOvertureMapsPlugin.applyProjectState?.(app, {
-        themes: { buildings: { layers: { building: { color: "#00aa00", size: 5 } } } },
+        themes: {
+          buildings: { layers: { building: { color: "#00aa00", size: 5 } } },
+        },
       }),
       true,
     );
@@ -705,7 +726,9 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
   it("fills a legacy row a project loads into an active Overture with the saved paint", async () => {
     const map = fakeMapboxMap(document);
     const { app } = mapboxOnlyHost(map, document);
-    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({ Popup: class {} });
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
+      Popup: class {},
+    });
     assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
     const deadline = Date.now() + 5000;
     while (!map.getSource("overture-buildings") && Date.now() < deadline) {
@@ -717,13 +740,19 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     // legacy row (no drape flag, default style) and other control settings.
     const legacyMetadata = { ...row().metadata };
     delete legacyMetadata[DRAPE_AS_VECTOR_TILES];
-    const legacy = { ...row(), style: { ...DEFAULT_LAYER_STYLE }, metadata: legacyMetadata };
+    const legacy = {
+      ...row(),
+      style: { ...DEFAULT_LAYER_STYLE },
+      metadata: legacyMetadata,
+    };
     useAppStore.setState({
       layers: useAppStore.getState().layers.map((layer) => (layer.id === id ? legacy : layer)),
     });
     assert.equal(
       maplibreOvertureMapsPlugin.applyProjectState?.(app, {
-        themes: { buildings: { layers: { building: { color: "#00aa00", size: 5 } } } },
+        themes: {
+          buildings: { layers: { building: { color: "#00aa00", size: 5 } } },
+        },
       }),
       true,
     );
@@ -761,7 +790,9 @@ describe("Web Services and service browsers on the Mapbox renderer", () => {
     });
     const map = fakeMapboxMap(document);
     const { app } = mapboxOnlyHost(map, document);
-    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({ Popup: class {} });
+    (app as { getMapboxGl?: () => unknown }).getMapboxGl = () => ({
+      Popup: class {},
+    });
     assert.notEqual(maplibreOvertureMapsPlugin.activate(app), false);
     const deadline = Date.now() + 5000;
     while (!map.getSource("overture-buildings") && Date.now() < deadline) {

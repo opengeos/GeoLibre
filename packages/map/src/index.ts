@@ -81,7 +81,18 @@ export { getPrimaryCesiumControlHost } from "./cesium-control-host";
 // a value export here would drag the widget chrome onto the 2D boot path that
 // `CesiumCanvas`'s dynamic import exists to keep it off.
 export type { CesiumWidgetControlLabels } from "./cesium-widget-controls";
-export { isCesiumSupportedLayerType } from "./cesium-layer-sync";
+export {
+  isCesiumSupportedLayerType,
+  type CesiumPointCloudBridge,
+  type CesiumPointCloudSnapshot,
+  type CesiumPointCloudSummary,
+} from "./cesium-layer-sync";
+export type {
+  PointCloudClassStyle,
+  PointCloudClassStyleMap,
+  PointCloudColorScheme,
+} from "./cesium-point-cloud";
+export type { PointCloudNodeRange } from "./cesium-point-cloud-stream";
 export {
   classifyLayer,
   type LayerKind,

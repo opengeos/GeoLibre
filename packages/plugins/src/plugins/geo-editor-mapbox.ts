@@ -83,7 +83,7 @@ export function adaptGeomanToMapbox(geoman: Geoman, gl: MapboxGlLike, map: Mapbo
     // Geoman keeps the wrapper this returns (`features.sources[name]`) and
     // routes every later `setData` / `updateData` through it.
     const wrapper = addSource(sourceId, geoJson);
-    mirrorGeomanSource(wrapper, geoJson, () => map.getSource(sourceId) as MapboxGeoJSONSource);
+    mirrorGeomanSource(wrapper, geoJson, () => map.getSource(sourceId) as GeomanSetDataSource);
     return wrapper;
   };
   adapter.createDomMarker = (options, lngLat) =>
@@ -118,28 +118,28 @@ export function mapboxGeoEditorPopupFactory(
   return (options) => new gl.Popup(options);
 }
 
-/** The one member of mapbox-gl's `GeoJSONSource` the mirror pushes through. */
-type MapboxGeoJSONSource = Pick<mapboxgl.GeoJSONSource, "setData"> | undefined;
+/** The one member of a GeoJSON source (`mapboxgl.GeoJSONSource` or `ShadowSource`) the mirror pushes through. */
+export type GeomanSetDataSource = { setData(data: GeoJSON): unknown } | undefined;
 
 /** The two members of Geoman's source wrapper the mirror takes over. */
-interface GeomanSourceWrapper {
+export interface GeomanSourceWrapper {
   setData(data: GeoJSON): Promise<void>;
   updateData(diff: GeomanSourceDiff): Promise<void>;
 }
 
 /**
  * Keep a source wrapper's features here and replace the whole source on every
- * change, since mapbox-gl cannot take MapLibre's diffs. Geoman creates each
- * source empty and only ever changes it through the wrapper, so the mirror is
- * complete from the first call.
+ * change, since mapbox-gl and shadow sources cannot take MapLibre's diffs.
+ * Geoman creates each source empty and only ever changes it through the
+ * wrapper, so the mirror is complete from the first call.
  *
- * Exported for the unit test; the plugin reaches it through
- * {@link adaptGeomanToMapbox}.
+ * Exported for the Cesium adapter and unit tests; the Mapbox plugin path
+ * reaches it through {@link adaptGeomanToMapbox}.
  */
 export function mirrorGeomanSource(
   wrapper: GeomanSourceWrapper,
   initial: GeoJSON,
-  source: () => MapboxGeoJSONSource,
+  source: () => GeomanSetDataSource,
 ): void {
   const features = new Map<string | number, Feature>();
   replaceFeatures(features, initial);
@@ -149,7 +149,10 @@ export function mirrorGeomanSource(
   };
   wrapper.updateData = async (diff) => {
     applyGeomanDiff(features, diff);
-    source()?.setData({ type: "FeatureCollection", features: [...features.values()] });
+    source()?.setData({
+      type: "FeatureCollection",
+      features: [...features.values()],
+    });
   };
 }
 

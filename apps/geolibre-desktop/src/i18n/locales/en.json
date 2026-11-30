@@ -12881,6 +12881,19 @@
       "startedAll": "Started {{count}} downloads. If your browser asks to allow multiple downloads, allow it.",
       "atl03NeedsToken": "Add an Earthdata Login token to read ATL03 photons.",
       "openAtl03Title": "Read this granule's photons for the map view"
+    },
+    "maplibre-gl-swipe": {
+      "dividerLabel": "Layer swipe divider",
+      "active": "Active",
+      "resetPosition": "Reset 50%",
+      "cesiumNote": "Cesium supports vertical (left/right) split for imagery and 3D Tiles layers. Vector GeoJSON layers stay full-globe.",
+      "layerColumn": "Layer",
+      "leftColumn": "Left",
+      "rightColumn": "Right",
+      "emptyState": "No imagery or 3D Tiles layers to swipe. Add a raster, COG, WMS/WMTS, Zarr, PMTiles, image, or 3D Tiles layer to compare.",
+      "hiddenLayer": "{{name}} (hidden)",
+      "showOnLeft": "Show {{name}} on left",
+      "showOnRight": "Show {{name}} on right"
     }
   },
   "arcgisService": {

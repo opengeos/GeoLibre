@@ -13,7 +13,7 @@ import { assignableClasses, classDefinition } from "./classes";
 import { localFrame } from "./cuboid";
 import { resolveExportCrs, safeFileStem } from "./las-writer";
 import { getOverlayViewport, getRenderElevationRange, getRenderZOffset } from "./lidar-access";
-import { createOffsetProjector } from "./selection";
+import { createOffsetProjector, type OffsetProjector } from "./selection";
 import { withSelectChevron } from "../../panel-dom";
 
 /** The kinds of vector annotation. */
@@ -35,14 +35,23 @@ export interface VectorObject {
 /** Saved vectors for one source (URL is a value, so redaction can scrub it). */
 export interface EncodedVectors {
   url: string;
-  items: { id: number; kind: VectorKind; classCode: number; points: number[][] }[];
+  items: {
+    id: number;
+    kind: VectorKind;
+    classCode: number;
+    points: number[][];
+  }[];
 }
 
 /** Most vertices one vector may have, so a project file stays bounded. */
 export const MAX_VECTOR_VERTICES = 10_000;
 
 /** Fewest vertices a finished vector of each kind needs. */
-const MIN_VERTICES: Record<VectorKind, number> = { polyline: 2, polygon: 3, keypoint: 1 };
+const MIN_VERTICES: Record<VectorKind, number> = {
+  polyline: 2,
+  polygon: 3,
+  keypoint: 1,
+};
 
 /** Pixels within which a click snaps to a point. */
 const SNAP_PIXELS = 12;
@@ -155,7 +164,10 @@ export function vectorsToGeoJson(
           ? { type: "Point", coordinates: coordinates[0] }
           : kind === "polyline"
             ? { type: "LineString", coordinates }
-            : { type: "Polygon", coordinates: [[...coordinates, coordinates[0]]] };
+            : {
+                type: "Polygon",
+                coordinates: [[...coordinates, coordinates[0]]],
+              };
       return {
         type: "Feature",
         id,
@@ -181,8 +193,12 @@ export function vectorsToGeoJson(
  * @param wkt - The source CRS WKT (WGS 84 when missing).
  * @returns The label as a JSON-serialisable object.
  */
-export function vectorsToSegments(objects: readonly VectorObject[], wkt: string | undefined) {
-  const crs = resolveExportCrs(wkt);
+export function vectorsToSegments(
+  objects: readonly VectorObject[],
+  wkt: string | undefined,
+  verticalScale?: number,
+) {
+  const crs = resolveExportCrs(wkt, verticalScale);
   return {
     format_version: "0.2",
     annotations: objects.map(({ id, kind, classCode, points }) => ({
@@ -221,7 +237,11 @@ export function snapToPoint(
   project: (dx: number, dy: number, z: number, out: Float64Array) => boolean,
   x: number,
   y: number,
-  options: { zOffset: number; skip?: (index: number) => boolean; radius?: number },
+  options: {
+    zOffset: number;
+    skip?: (index: number) => boolean;
+    radius?: number;
+  },
 ): Vertex | null {
   const radius = options.radius ?? SNAP_PIXELS;
   const out = new Float64Array(2);
@@ -249,7 +269,13 @@ export interface VectorHost {
   app: GeoLibreAppAPI;
   tr: (key: string, fallback: string, params?: Record<string, string | number>) => string;
   control: () => LidarControl | null;
-  session: () => { cloudId: string; cloudName: string; source: string | null; wkt?: string } | null;
+  session: () => {
+    cloudId: string;
+    cloudName: string;
+    source: string | null;
+    wkt?: string;
+    verticalScale?: number;
+  } | null;
   data: () => PointCloudData | null;
   classifications: () => Uint8Array | undefined;
   targetClass: () => number;
@@ -265,6 +291,20 @@ export interface VectorHost {
   exportText: (name: string, text: string) => void;
   /** Flags the project as changed, so closing it asks to save. */
   changed: () => void;
+  /** Optional screen-space projector override (used by the Cesium globe backend). */
+  createProjector?: (origin: readonly [number, number, number]) => OffsetProjector | null;
+  /** Optional vertical display offset override in metres (used by the Cesium globe backend). */
+  zOffset?: () => number;
+  /** Optional elevation clip range override (used by the Cesium globe backend). */
+  elevationRange?: () => [number, number] | null;
+  /** Optional 3D vector renderer override (used by the Cesium globe backend). */
+  renderVectors?: (
+    objects: readonly VectorObject[],
+    draft: { kind: VectorKind; points: Vertex[] } | null,
+    zOffset: number,
+  ) => void;
+  /** Optional cleanup for {@link renderVectors}. */
+  clearVectors?: () => void;
 }
 
 const LINE_LAYER_ID = "pointcloud-annotation-vectors-lines";
@@ -466,16 +506,29 @@ export class VectorSection {
   }
 
   private pick(x: number, y: number): Vertex | null {
-    const ctl = this.host.control();
     const data = this.host.data();
-    const viewport = ctl ? getOverlayViewport(ctl) : null;
-    if (!ctl || !data || !viewport) return null;
+    if (!data) return null;
+    let project: OffsetProjector | null = null;
+    let zOffset = 0;
+    let range: [number, number] | null = null;
+    if (this.host.createProjector) {
+      project = this.host.createProjector(data.coordinateOrigin);
+      zOffset = this.host.zOffset?.() ?? 0;
+      range = this.host.elevationRange?.() ?? null;
+    } else {
+      const ctl = this.host.control();
+      const viewport = ctl ? getOverlayViewport(ctl) : null;
+      if (!ctl || !viewport) return null;
+      project = createOffsetProjector(viewport, data.coordinateOrigin);
+      zOffset = getRenderZOffset(ctl);
+      range = getRenderElevationRange(ctl);
+    }
+    if (!project) return null;
     const classes = this.host.classifications();
     const protectedClasses = this.host.protectedClasses();
-    const range = getRenderElevationRange(ctl);
     const p = data.positions;
-    return snapToPoint(data, createOffsetProjector(viewport, data.coordinateOrigin), x, y, {
-      zOffset: getRenderZOffset(ctl),
+    return snapToPoint(data, project, x, y, {
+      zOffset,
       // Only points the renderer draws can be snapped to.
       skip: (i) =>
         (classes !== undefined && protectedClasses.has(classes[i])) ||
@@ -541,6 +594,7 @@ export class VectorSection {
     this.draft = null;
     this.active = false;
     this.host.unlockCamera();
+    this.host.clearVectors?.();
     const overlay = this.host.control()?.getDeckOverlay();
     overlay?.removeLayer(LINE_LAYER_ID);
     overlay?.removeLayer(POINT_LAYER_ID);
@@ -565,7 +619,9 @@ export class VectorSection {
       label.textContent =
         object.kind === "keypoint"
           ? `#${object.id} · ${this.kindLabel(object.kind)} · ${object.points[0][2].toFixed(2)} m`
-          : `#${object.id} · ${this.kindLabel(object.kind)} · ${object.points.length} · ${vectorLength(object).toFixed(1)} m`;
+          : `#${object.id} · ${this.kindLabel(object.kind)} · ${
+              object.points.length
+            } · ${vectorLength(object).toFixed(1)} m`;
       const classSelect = withSelectChevron(document.createElement("select"));
       classSelect.style.cssText =
         "padding:2px;border:1px solid hsl(var(--border));border-radius:4px;background:hsl(var(--background));min-width:0;max-width:9em;";
@@ -594,10 +650,18 @@ export class VectorSection {
   }
 
   private renderMap(): void {
+    const objects = this.host.session() ? this.objects() : [];
+    if (this.host.renderVectors) {
+      this.host.renderVectors(
+        objects,
+        this.draft ? { kind: this.kind, points: this.draft } : null,
+        this.host.zOffset?.() ?? 0,
+      );
+      return;
+    }
     const ctl = this.host.control();
     const overlay = ctl?.getDeckOverlay();
     if (!ctl || !overlay) return;
-    const objects = this.host.session() ? this.objects() : [];
     const zOffset = getRenderZOffset(ctl);
     const lift = ([lng, lat, z]: Vertex): Vertex => [lng, lat, z + zOffset];
     const segments: { source: Vertex; target: Vertex; color: number[] }[] = [];
@@ -605,14 +669,22 @@ export class VectorSection {
     const addPath = (points: Vertex[], closed: boolean, color: number[]) => {
       const ring = closed && points.length >= 3 ? [...points, points[0]] : points;
       for (let i = 1; i < ring.length; i++) {
-        segments.push({ source: lift(ring[i - 1]), target: lift(ring[i]), color });
+        segments.push({
+          source: lift(ring[i - 1]),
+          target: lift(ring[i]),
+          color,
+        });
       }
     };
     for (const object of objects) {
       const color = [...classDefinition(object.classCode).color, 255];
       if (object.kind !== "keypoint") addPath(object.points, object.kind === "polygon", color);
       for (const point of object.points) {
-        vertices.push({ position: lift(point), color, radius: object.kind === "keypoint" ? 6 : 3 });
+        vertices.push({
+          position: lift(point),
+          color,
+          radius: object.kind === "keypoint" ? 6 : 3,
+        });
       }
     }
     if (this.draft) {
@@ -672,11 +744,13 @@ export class VectorSection {
     } else {
       this.host.exportText(
         `${stem}-vectors-segments.json`,
-        JSON.stringify(vectorsToSegments(objects, session.wkt)),
+        JSON.stringify(vectorsToSegments(objects, session.wkt, session.verticalScale)),
       );
     }
     this.host.setStatus(
-      this.host.tr("exportedVectors", "Exported {{count}} vectors.", { count: objects.length }),
+      this.host.tr("exportedVectors", "Exported {{count}} vectors.", {
+        count: objects.length,
+      }),
     );
   }
 }

@@ -8,7 +8,12 @@ import {
   isCzmlLayer,
   type GeoLibreLayer,
 } from "@geolibre/core";
-import type { PointCloudStreamer } from "./cesium-point-cloud-stream";
+import type {
+  DecodedPointCloud,
+  PointCloudClassStyleMap,
+  PointCloudColorScheme,
+} from "./cesium-point-cloud";
+import type { PointCloudAnnotationSnapshot, PointCloudStreamer } from "./cesium-point-cloud-stream";
 import type { FeatureStyleResolver } from "./feature-style";
 import { configureClustering, planPointRendering, type PointRenderPlan } from "./cesium-points";
 import type {
@@ -127,6 +132,14 @@ export interface LayerEntry {
    * its streamer instead.
    */
   pointCloudBase?: number;
+  /** Decoded plain LAS/LAZ point cloud retained for annotation and recolouring. */
+  pointCloudData?: DecodedPointCloud;
+  /** Active colour scheme for a plain LAS/LAZ point cloud. */
+  pointCloudScheme?: PointCloudColorScheme;
+  /** Custom classification style overrides for a plain LAS/LAZ point cloud. */
+  pointCloudCustomStyles?: PointCloudClassStyleMap;
+  /** Cached annotation snapshot for a plain LAS/LAZ point cloud. */
+  pointCloudSnapshot?: PointCloudAnnotationSnapshot;
   /** Last opacity key applied in place to a geojson entry (skips redundant restyles). */
   appliedAlpha?: string;
   /** Last filter expression key applied in place (skips redundant filter evaluations). */

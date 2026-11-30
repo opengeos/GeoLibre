@@ -148,12 +148,26 @@ export function oauthClientIdValue(envValue: unknown): string {
 }
 
 export function projectValue(envValue: unknown, storagePrefix: string): string {
-  const params = new URLSearchParams(window.location.search);
+  const search = typeof window !== "undefined" ? (window.location?.search ?? "") : "";
+  const params = new URLSearchParams(search);
+  const readStorage = (getStorage: () => Storage | undefined, key: string): string => {
+    try {
+      return getStorage()?.getItem(key) ?? "";
+    } catch {
+      return "";
+    }
+  };
   return (
     params.get("ee_project_id") ||
     envString(envValue) ||
-    sessionStorage.getItem(`${storagePrefix}.earthEngine.projectId`) ||
-    localStorage.getItem(`${storagePrefix}.ee_project_id`) ||
+    readStorage(
+      () => (typeof sessionStorage !== "undefined" ? sessionStorage : undefined),
+      `${storagePrefix}.earthEngine.projectId`,
+    ) ||
+    readStorage(
+      () => (typeof localStorage !== "undefined" ? localStorage : undefined),
+      `${storagePrefix}.ee_project_id`,
+    ) ||
     ""
   );
 }

@@ -7,7 +7,7 @@ import type { Feature, FeatureCollection, Position } from "geojson";
 import * as maplibregl from "maplibre-gl";
 import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
 import { DIMENSIONS_PLUGIN_ID } from "../plugin-ids";
-import { getStyleMap } from "./style-map";
+import { getControlMap } from "./style-map";
 import {
   haversineMeters,
   type LngLat as LngLatTuple,
@@ -66,6 +66,21 @@ const SNAP_TOLERANCE_PX = 12;
 // mousemove during drawing scan tens of thousands of points. Snapping simply
 // stops offering candidates past this many vertices rather than failing.
 const MAX_SNAP_CANDIDATES = 4000;
+/** Sentinel threshold below which a projected point is treated as off-screen (e.g. Cesium horizon occlusion). */
+const OFF_SCREEN_THRESHOLD_PX = -1e5;
+
+function isValidProjectedPoint(point: { x: number; y: number }): boolean {
+  return (
+    Number.isFinite(point.x) &&
+    Number.isFinite(point.y) &&
+    point.x > OFF_SCREEN_THRESHOLD_PX &&
+    point.y > OFF_SCREEN_THRESHOLD_PX
+  );
+}
+
+function isValidPosition(pos: Position): boolean {
+  return Number.isFinite(pos[0]) && Number.isFinite(pos[1]);
+}
 
 type DimensionTool = "linear" | "angular";
 
@@ -196,7 +211,11 @@ export function parseAssociativeDimension(
     return null;
   }
 
-  return { kind, points: points as Position[], ties: ties as (DimensionTie | null)[] };
+  return {
+    kind,
+    points: points as Position[],
+    ties: ties as (DimensionTie | null)[],
+  };
 }
 
 /** A vector layer with at least one feature is a valid snap source; raster/tile layers and Dimension layers are not. */
@@ -265,6 +284,7 @@ function resolveSnap(map: maplibregl.Map, point: maplibregl.Point): SnapResult |
   let best: { distance: number; candidate: SnapCandidate } | null = null;
   for (const candidate of snapCache) {
     const projected = map.project(candidate.lngLat as [number, number]);
+    if (!isValidProjectedPoint(projected)) continue;
     const distance = Math.hypot(projected.x - point.x, projected.y - point.y);
     if (distance <= SNAP_TOLERANCE_PX && (!best || distance < best.distance)) {
       best = { distance, candidate };
@@ -281,9 +301,19 @@ function resolveSnap(map: maplibregl.Map, point: maplibregl.Point): SnapResult |
 // Geometry construction
 // ---------------------------------------------------------------------------
 
-function toLngLat(map: maplibregl.Map, x: number, y: number): Position {
+type GlobePickableMap = maplibregl.Map & {
+  pickLngLat?: (point: { x: number; y: number }) => [number, number] | null;
+};
+
+function toLngLat(map: maplibregl.Map, x: number, y: number): Position | null {
+  const pickLngLat = (map as GlobePickableMap).pickLngLat;
+  if (typeof pickLngLat === "function") {
+    const picked = pickLngLat.call(map, { x, y });
+    return picked && Number.isFinite(picked[0]) && Number.isFinite(picked[1]) ? picked : null;
+  }
   const lngLat = map.unproject([x, y]);
-  return [lngLat.lng, lngLat.lat];
+  const pos: Position = [lngLat.lng, lngLat.lat];
+  return isValidPosition(pos) ? pos : null;
 }
 
 /**
@@ -307,12 +337,14 @@ function arrowheadFeature(
   from: Position,
   to: Position,
   color: string,
-): Feature {
+): Feature | null {
   const fromPx = map.project(from as [number, number]);
   const toPx = map.project(to as [number, number]);
+  if (!isValidProjectedPoint(fromPx) || !isValidProjectedPoint(toPx)) return null;
   const dx = toPx.x - fromPx.x;
   const dy = toPx.y - fromPx.y;
-  const length = Math.hypot(dx, dy) || 1;
+  const length = Math.hypot(dx, dy);
+  if (!Number.isFinite(length) || length < 1e-6) return null;
   const ux = dx / length;
   const uy = dy / length;
   const perpX = -uy;
@@ -332,6 +364,7 @@ function arrowheadFeature(
     baseX - perpX * ARROW_HALF_WIDTH_PX,
     baseY - perpY * ARROW_HALF_WIDTH_PX,
   );
+  if (!isValidPosition(tip) || !left || !right) return null;
   return {
     type: "Feature",
     geometry: {
@@ -356,7 +389,7 @@ function lineStringFeature(coordinates: Position[], properties: Record<string, u
 }
 
 /** Build a linear dimension's six features (2 extensions, the dimension line, 2 arrowheads, 1 label). */
-function buildLinearDimensionFeatures(
+export function buildLinearDimensionFeatures(
   map: maplibregl.Map,
   p1: Position,
   p2: Position,
@@ -370,10 +403,13 @@ function buildLinearDimensionFeatures(
 ): Feature[] {
   const p1px = map.project(p1 as [number, number]);
   const p2px = map.project(p2 as [number, number]);
+  if (!isValidProjectedPoint(p1px) || !isValidProjectedPoint(p2px) || !Number.isFinite(offsetPx)) {
+    return [];
+  }
   const dx = p2px.x - p1px.x;
   const dy = p2px.y - p1px.y;
   const length = Math.hypot(dx, dy);
-  if (length < 1) return [];
+  if (!Number.isFinite(length) || length < 1) return [];
   const ux = dx / length;
   const uy = dy / length;
   const perpX = -uy;
@@ -386,6 +422,7 @@ function buildLinearDimensionFeatures(
     (p1px.x + p2px.x) / 2 + perpX * offsetPx,
     (p1px.y + p2px.y) / 2 + perpY * offsetPx,
   );
+  if (!o1 || !o2 || !labelPos) return [];
 
   const lineProps = {
     stroke: color,
@@ -418,9 +455,10 @@ function buildLinearDimensionFeatures(
     __dimensionPart: "line",
     ...lineProps,
   });
-  const head1 = arrowheadFeature(map, o2, o1, color);
-  const head2 = arrowheadFeature(map, o1, o2, color);
-  for (const head of [head1, head2]) {
+  const heads = [arrowheadFeature(map, o2, o1, color), arrowheadFeature(map, o1, o2, color)].filter(
+    (head): head is Feature => head !== null,
+  );
+  for (const head of heads) {
     Object.assign(head.properties as Record<string, unknown>, {
       dimensionId,
       __dimension: "linear",
@@ -447,11 +485,11 @@ function buildLinearDimensionFeatures(
     },
   };
 
-  return [ext1, ext2, dimLine, head1, head2, label];
+  return [ext1, ext2, dimLine, ...heads, label];
 }
 
 /** Build an angular dimension's six features (2 rays, an arc, 2 arrowheads, 1 label). */
-function buildAngularDimensionFeatures(
+export function buildAngularDimensionFeatures(
   map: maplibregl.Map,
   p1: Position,
   vertex: Position,
@@ -467,20 +505,28 @@ function buildAngularDimensionFeatures(
   const vpx = map.project(vertex as [number, number]);
   const p1px = map.project(p1 as [number, number]);
   const p3px = map.project(p3 as [number, number]);
+  if (
+    !isValidProjectedPoint(vpx) ||
+    !isValidProjectedPoint(p1px) ||
+    !isValidProjectedPoint(p3px) ||
+    !Number.isFinite(arcRadiusPx)
+  ) {
+    return [];
+  }
   const a1 = Math.atan2(p1px.y - vpx.y, p1px.x - vpx.x);
   const a3 = Math.atan2(p3px.y - vpx.y, p3px.x - vpx.x);
   let delta = a3 - a1;
   while (delta <= -Math.PI) delta += 2 * Math.PI;
   while (delta > Math.PI) delta -= 2 * Math.PI;
   const angleDeg = Math.abs(delta) * (180 / Math.PI);
-  if (angleDeg < 0.01) return [];
+  if (!Number.isFinite(angleDeg) || angleDeg < 0.01) return [];
 
   const arcCoords: Position[] = [];
   for (let i = 0; i <= ARC_SEGMENTS; i += 1) {
     const t = a1 + delta * (i / ARC_SEGMENTS);
-    arcCoords.push(
-      toLngLat(map, vpx.x + Math.cos(t) * arcRadiusPx, vpx.y + Math.sin(t) * arcRadiusPx),
-    );
+    const pt = toLngLat(map, vpx.x + Math.cos(t) * arcRadiusPx, vpx.y + Math.sin(t) * arcRadiusPx);
+    if (!pt) return [];
+    arcCoords.push(pt);
   }
 
   const lineProps = {
@@ -513,14 +559,16 @@ function buildAngularDimensionFeatures(
     __dimensionPart: "arc",
     ...lineProps,
   });
-  const head1 = arrowheadFeature(map, arcCoords[1] ?? arcCoords[0], arcCoords[0], color);
-  const head2 = arrowheadFeature(
-    map,
-    arcCoords[arcCoords.length - 2] ?? arcCoords[arcCoords.length - 1],
-    arcCoords[arcCoords.length - 1],
-    color,
-  );
-  for (const head of [head1, head2]) {
+  const heads = [
+    arrowheadFeature(map, arcCoords[1] ?? arcCoords[0], arcCoords[0], color),
+    arrowheadFeature(
+      map,
+      arcCoords[arcCoords.length - 2] ?? arcCoords[arcCoords.length - 1],
+      arcCoords[arcCoords.length - 1],
+      color,
+    ),
+  ].filter((head): head is Feature => head !== null);
+  for (const head of heads) {
     Object.assign(head.properties as Record<string, unknown>, {
       dimensionId,
       __dimension: "angular",
@@ -534,6 +582,7 @@ function buildAngularDimensionFeatures(
     vpx.x + Math.cos(midT) * (arcRadiusPx + LABEL_RADIUS_PADDING_PX),
     vpx.y + Math.sin(midT) * (arcRadiusPx + LABEL_RADIUS_PADDING_PX),
   );
+  if (!labelPos) return [];
   const label: Feature = {
     type: "Feature",
     geometry: { type: "Point", coordinates: labelPos },
@@ -554,7 +603,7 @@ function buildAngularDimensionFeatures(
     },
   };
 
-  return [ray1, ray2, arc, head1, head2, label];
+  return [ray1, ray2, arc, ...heads, label];
 }
 
 // ---------------------------------------------------------------------------
@@ -590,10 +639,10 @@ function nextDimensionId(): string {
 export const maplibreDimensionsPlugin: GeoLibrePlugin = {
   ...builtInPluginProperties("maplibre-gl-dimensions"),
 
-  // Draws its dimension lines and labels through the style API both 2D
-  // engines share (`addSource`/`addLayer`, `project`/`unproject`, pointer
-  // events) and keeps the measurements in a store GeoJSON layer, so it binds
-  // to the Mapbox map through getStyleMap as well.
+  // Draws its dimension lines and labels through the control map facade
+  // (`addSource`/`addLayer`, `project`/`unproject`, pointer events) and keeps
+  // the measurements in a store GeoJSON layer, so it binds through
+  // `getControlMap` across MapLibre, Mapbox, ArcGIS, and Cesium.
 
   activate: (app: GeoLibreAppAPI) => {
     appApi = app;
@@ -608,7 +657,7 @@ export const maplibreDimensionsPlugin: GeoLibrePlugin = {
       return false;
     }
 
-    const map = getStyleMap(app);
+    const map = getControlMap(app);
     if (map) bindMap(map);
     rediscoverDimensionLayer();
   },
@@ -1044,7 +1093,10 @@ function handleAngularClick(map: maplibregl.Map, point: Position, tie: Dimension
   const [p1, vertex] = pendingPoints;
   const vpx = map.project(vertex as [number, number]);
   const ppx = map.project(point as [number, number]);
-  const arcRadiusPx = Math.max(20, Math.hypot(ppx.x - vpx.x, ppx.y - vpx.y) * 0.6);
+  const arcRadiusPx =
+    isValidProjectedPoint(vpx) && isValidProjectedPoint(ppx)
+      ? Math.max(20, Math.hypot(ppx.x - vpx.x, ppx.y - vpx.y) * 0.6)
+      : 20;
   const features = buildAngularDimensionFeatures(
     map,
     p1,
@@ -1073,6 +1125,13 @@ function signedPerpendicularOffsetPx(
   const p1px = map.project(p1 as [number, number]);
   const p2px = map.project(p2 as [number, number]);
   const pointPx = map.project(point as [number, number]);
+  if (
+    !isValidProjectedPoint(p1px) ||
+    !isValidProjectedPoint(p2px) ||
+    !isValidProjectedPoint(pointPx)
+  ) {
+    return 0;
+  }
   const dx = p2px.x - p1px.x;
   const dy = p2px.y - p1px.y;
   const length = Math.hypot(dx, dy) || 1;
@@ -1110,7 +1169,10 @@ function handleMouseMove(event: maplibregl.MapMouseEvent): void {
     const [p1, vertex] = pendingPoints;
     const vpx = map.project(vertex as [number, number]);
     const ppx = map.project(cursor as [number, number]);
-    const arcRadiusPx = Math.max(20, Math.hypot(ppx.x - vpx.x, ppx.y - vpx.y) * 0.6);
+    const arcRadiusPx =
+      isValidProjectedPoint(vpx) && isValidProjectedPoint(ppx)
+        ? Math.max(20, Math.hypot(ppx.x - vpx.x, ppx.y - vpx.y) * 0.6)
+        : 20;
     const features = buildAngularDimensionFeatures(
       map,
       p1,

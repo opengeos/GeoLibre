@@ -1,5 +1,6 @@
 import { interpolateRampColors, type GeoLibreLayer } from "@geolibre/core";
 import type { ImageryProvider } from "@cesium/engine";
+import { resolveEpsgProjection } from "./epsg-proj4";
 import { assertSecureRequestHeaders } from "./kerchunk-reference-store";
 import { resolveZarrStore, zarrRequestHeaders } from "./zarr-source";
 
@@ -36,7 +37,10 @@ export function isZarrImageryProvider(provider: unknown): provider is ZarrLayerP
   return typeof provider === "object" && provider !== null && zarrProviders.has(provider);
 }
 
-function spatialDimensions(layer: GeoLibreLayer): { lat?: string; lon?: string } {
+function spatialDimensions(layer: GeoLibreLayer): {
+  lat?: string;
+  lon?: string;
+} {
   const spatial = layer.source.spatialDimensions as { lat?: unknown; lon?: unknown } | undefined;
   return {
     ...(typeof spatial?.lat === "string" && spatial.lat ? { lat: spatial.lat } : {}),
@@ -92,30 +96,89 @@ function storeSelector(layer: GeoLibreLayer): Record<string, unknown> {
     : {};
 }
 
+/** Resolved CRS identifier and optional proj4 definition forwarded to zarr-cesium. */
+export interface ZarrGlobeProjection {
+  crs: string | null;
+  proj4?: string;
+}
+
 /**
- * The CRS zarr-cesium should place the grid in, or null to let it detect one.
+ * Resolve the CRS and proj4 definition zarr-cesium should open the grid with.
  *
- * zarr-cesium places geographic (EPSG:4326) and Web Mercator (EPSG:3857) grids
- * only. A store the 2D map reprojects through proj4 cannot be drawn on the
- * globe yet, so it is refused here with a message the layer panel shows,
- * rather than being drawn in the wrong place.
+ * - EPSG:4326 and EPSG:3857 (including 900913/102100 and CRS84 aliases) are
+ *   built into proj4 and forwarded directly.
+ * - An explicit `source.proj4` string is forwarded alongside the normalized
+ *   `source.crs` (or `null`, letting zarr-maps-tiling register a custom code).
+ * - A non-4326/3857 EPSG code without `source.proj4` is looked up offline via
+ *   {@link resolveEpsgProjection} and forwarded with its proj4 definition.
+ * - When neither `source.crs` nor `source.proj4` is set, returns `{ crs: null }`
+ *   so zarr-maps-tiling auto-detects the CRS from store metadata.
  *
  * @param layer - The Zarr layer.
- * @returns The CRS code, or null when the layer names none.
- * @throws When the layer names a CRS the globe cannot place.
+ * @returns The CRS identifier (or null) and optional proj4 string.
+ * @throws When the layer names a CRS that cannot be resolved to a proj4 definition.
  */
-export function zarrGlobeCrs(layer: GeoLibreLayer): "EPSG:4326" | "EPSG:3857" | null {
+export async function resolveZarrGlobeProjection(
+  layer: GeoLibreLayer,
+): Promise<ZarrGlobeProjection> {
   const proj4 = typeof layer.source.proj4 === "string" ? layer.source.proj4.trim() : "";
-  const crs = typeof layer.source.crs === "string" ? layer.source.crs.trim() : "";
-  const code = /^(?:EPSG:)?(\d+)$/i.exec(crs)?.[1];
-  if (code === "4326") return "EPSG:4326";
-  if (code === "3857" || code === "900913" || code === "102100") return "EPSG:3857";
-  if (crs || proj4) {
-    throw new Error(
-      `The 3D globe draws Zarr grids in EPSG:4326 or EPSG:3857 only, not ${crs || "a custom proj4 CRS"}`,
-    );
+  const rawCrs = typeof layer.source.crs === "string" ? layer.source.crs.trim() : "";
+  const epsgMatch = /^(?:(?:EPSG:|urn:ogc:def:crs:EPSG::))?(\d+)$/i.exec(rawCrs);
+  const epsgCode = epsgMatch ? Number(epsgMatch[1]) : null;
+  let normalizedCrs: string | null = null;
+  if (
+    epsgCode === 4326 ||
+    rawCrs.toUpperCase() === "OGC:CRS84" ||
+    rawCrs.toUpperCase() === "CRS:84"
+  ) {
+    normalizedCrs = "EPSG:4326";
+  } else if (epsgCode === 3857 || epsgCode === 900913 || epsgCode === 102100) {
+    normalizedCrs = "EPSG:3857";
+  } else if (epsgCode !== null && Number.isSafeInteger(epsgCode) && epsgCode > 0) {
+    normalizedCrs = `EPSG:${epsgCode}`;
+  } else if (rawCrs) {
+    normalizedCrs = rawCrs;
   }
-  return null;
+
+  if (proj4) {
+    return { crs: normalizedCrs, proj4 };
+  }
+  if (!normalizedCrs) {
+    return { crs: null };
+  }
+  if (normalizedCrs === "EPSG:4326" || normalizedCrs === "EPSG:3857") {
+    return { crs: normalizedCrs };
+  }
+  if (epsgCode !== null && Number.isSafeInteger(epsgCode) && epsgCode > 0) {
+    const resolved = await resolveEpsgProjection(epsgCode);
+    if (resolved) {
+      return { crs: normalizedCrs, proj4: resolved.definition };
+    }
+  }
+  throw new Error(
+    `The 3D globe could not resolve CRS "${rawCrs}" for this Zarr layer; supply a proj4 definition`,
+  );
+}
+
+/**
+ * Minimum Cesium terrain level-of-detail at which a regional Zarr layer should
+ * request tiles, derived from `source.minZoom`.
+ *
+ * Returning `undefined` lets Cesium draw the layer at all terrain levels (the
+ * right behaviour for global datasets). Regional layers carrying a positive
+ * `minZoom` gate Cesium's `ImageryLayer` via `minimumTerrainLevel` so zoomed-out
+ * views do not fetch chunks across the entire globe.
+ *
+ * @param layer - The Zarr layer.
+ * @returns An integer terrain level >= 1 when `source.minZoom` is a finite
+ *   positive number, else `undefined`.
+ */
+export function zarrGlobeMinimumTerrainLevel(layer: GeoLibreLayer): number | undefined {
+  const minZoom = layer.source.minZoom;
+  if (typeof minZoom === "number" && Number.isFinite(minZoom) && minZoom > 0) {
+    return Math.max(1, Math.ceil(minZoom));
+  }
+  return undefined;
 }
 
 /**
@@ -232,6 +295,7 @@ export function zarrOpenSignature(layer: GeoLibreLayer): string {
     source.variable ?? null,
     source.crs ?? null,
     source.proj4 ?? null,
+    source.minZoom ?? null,
     spatialDimensions(layer),
     extraDimensions(layer),
     // Only whether a manifest is present: re-reading one swaps the object
@@ -351,7 +415,7 @@ export async function createZarrImageryProvider(
   const url = typeof source.url === "string" ? source.url.trim() : "";
   const variable = typeof source.variable === "string" ? source.variable.trim() : "";
   if (!variable) throw new Error("A Zarr variable is required");
-  const crs = zarrGlobeCrs(layer);
+  const projection = await resolveZarrGlobeProjection(layer);
   const headers = zarrRequestHeaders(layer);
   const store = await resolveZarrStore(layer);
   if (!store) {
@@ -363,7 +427,8 @@ export async function createZarrImageryProvider(
   const provider = new zarrCesium.ZarrLayerProvider({
     ...(store ? { store } : { url }),
     variable,
-    crs,
+    crs: projection.crs,
+    ...(projection.proj4 ? { proj4: projection.proj4 } : {}),
     scale: zarrGlobeScale(layer),
     selectors: zarrGlobeSelectors(storeSelector(layer)),
     dimensionNames: { ...spatial, ...(others.length ? { others } : {}) },

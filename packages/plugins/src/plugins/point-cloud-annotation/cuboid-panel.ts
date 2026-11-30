@@ -20,7 +20,7 @@ import {
 import { resolveExportCrs, safeFileStem } from "./las-writer";
 import { getOverlayViewport, getRenderZOffset } from "./lidar-access";
 import { ObjectViews, boxFramePoints } from "./object-views";
-import { createOffsetProjector } from "./selection";
+import { createOffsetProjector, type OffsetProjector } from "./selection";
 import { withSelectChevron } from "../../panel-dom";
 
 /** Review status of a labelled object. */
@@ -224,8 +224,12 @@ export function cuboidsToGeoJson(
  * @param wkt - The source CRS WKT (WGS 84 when missing).
  * @returns The label as a JSON-serialisable object.
  */
-export function cuboidsToSegments(objects: readonly CuboidObject[], wkt: string | undefined) {
-  const crs = resolveExportCrs(wkt);
+export function cuboidsToSegments(
+  objects: readonly CuboidObject[],
+  wkt: string | undefined,
+  verticalScale?: number,
+) {
+  const crs = resolveExportCrs(wkt, verticalScale);
   return {
     format_version: "0.2",
     annotations: objects.map(({ id, classCode, box, status, attributes }) => {
@@ -262,7 +266,13 @@ export interface CuboidHost {
   tr: (key: string, fallback: string, params?: Record<string, string | number>) => string;
   control: () => LidarControl | null;
   /** The running session, or null. */
-  session: () => { cloudId: string; cloudName: string; source: string | null; wkt?: string } | null;
+  session: () => {
+    cloudId: string;
+    cloudName: string;
+    source: string | null;
+    wkt?: string;
+    verticalScale?: number;
+  } | null;
   data: () => PointCloudData | null;
   classifications: () => Uint8Array | undefined;
   selection: () => Uint32Array;
@@ -276,6 +286,18 @@ export interface CuboidHost {
   exportText: (name: string, text: string) => void;
   /** Flags the project as changed, so closing it asks to save. */
   changed: () => void;
+  /** Optional screen-space projector override (used by the Cesium globe backend). */
+  createProjector?: (origin: readonly [number, number, number]) => OffsetProjector | null;
+  /** Optional vertical display offset override in metres (used by the Cesium globe backend). */
+  zOffset?: () => number;
+  /** Optional 3D wireframe renderer override (used by the Cesium globe backend). */
+  renderCuboids?: (
+    objects: readonly CuboidObject[],
+    selectedId: number | null,
+    zOffset: number,
+  ) => void;
+  /** Optional cleanup for {@link renderCuboids}. */
+  clearCuboids?: () => void;
 }
 
 const LAYER_ID = "pointcloud-annotation-cuboids";
@@ -365,6 +387,7 @@ export class CuboidSection {
 
   /** Removes the wireframes and closes the views (session end). */
   clear(): void {
+    this.host.clearCuboids?.();
     this.host.control()?.getDeckOverlay()?.removeLayer(LAYER_ID);
     this.selectedId = null;
     this.host.app.closeFloatingPanel?.(VIEWS_PANEL_ID);
@@ -424,14 +447,23 @@ export class CuboidSection {
    * @param y - Pointer y in map-container pixels.
    */
   autoBoxAt(x: number, y: number): void {
-    const ctl = this.host.control();
     const data = this.host.data();
-    const viewport = ctl ? getOverlayViewport(ctl) : null;
-    if (!ctl || !data || !viewport) return;
+    if (!data) return;
+    let project: OffsetProjector | null = null;
+    let zOffset = 0;
+    if (this.host.createProjector) {
+      project = this.host.createProjector(data.coordinateOrigin);
+      zOffset = this.host.zOffset?.() ?? 0;
+    } else {
+      const ctl = this.host.control();
+      const viewport = ctl ? getOverlayViewport(ctl) : null;
+      if (!ctl || !viewport) return;
+      project = createOffsetProjector(viewport, data.coordinateOrigin);
+      zOffset = getRenderZOffset(ctl);
+    }
+    if (!project) return;
     const classes = this.host.classifications();
     const protectedClasses = this.host.protectedClasses();
-    const project = createOffsetProjector(viewport, data.coordinateOrigin);
-    const zOffset = getRenderZOffset(ctl);
     const out = new Float64Array(2);
     let seed = -1;
     let best = 8 * 8;
@@ -520,7 +552,9 @@ export class CuboidSection {
       const swatch = document.createElement("span");
       swatch.style.cssText = `width:10px;height:10px;border-radius:2px;background:rgb(${r},${g},${b});flex:none;`;
       const label = document.createElement("span");
-      label.textContent = `#${object.id} · ${object.box.size.map((v) => v.toFixed(1)).join(" × ")} m`;
+      label.textContent = `#${object.id} · ${object.box.size
+        .map((v) => v.toFixed(1))
+        .join(" × ")} m`;
       title.append(swatch, label);
       title.title = tr("editBox", "Edit in the side views");
       title.addEventListener("click", () => this.select(object.id));
@@ -599,7 +633,9 @@ export class CuboidSection {
     const summary = document.createElement("summary");
     summary.style.cssText = "cursor:pointer;font-size:11px;";
     const entries = Object.entries(object.attributes);
-    summary.textContent = tr("boxAttributes", "Attributes ({{count}})", { count: entries.length });
+    summary.textContent = tr("boxAttributes", "Attributes ({{count}})", {
+      count: entries.length,
+    });
     details.append(summary);
     const inputStyle =
       "padding:3px;border:1px solid hsl(var(--border));border-radius:4px;background:transparent;color:inherit;min-width:0;flex:1;font-size:11px;";
@@ -690,10 +726,14 @@ export class CuboidSection {
   }
 
   private renderMap(): void {
+    const objects = this.host.session() ? this.objects() : [];
+    if (this.host.renderCuboids) {
+      this.host.renderCuboids(objects, this.selectedId, this.host.zOffset?.() ?? 0);
+      return;
+    }
     const ctl = this.host.control();
     const overlay = ctl?.getDeckOverlay();
     if (!ctl || !overlay) return;
-    const objects = this.host.session() ? this.objects() : [];
     if (objects.length === 0) {
       overlay.removeLayer(LAYER_ID);
       return;
@@ -883,11 +923,13 @@ export class CuboidSection {
     } else {
       this.host.exportText(
         `${stem}-cuboids-segments-label.json`,
-        JSON.stringify(cuboidsToSegments(objects, session.wkt)),
+        JSON.stringify(cuboidsToSegments(objects, session.wkt, session.verticalScale)),
       );
     }
     this.host.setStatus(
-      this.host.tr("exportedBoxes", "Exported {{count}} boxes.", { count: objects.length }),
+      this.host.tr("exportedBoxes", "Exported {{count}} boxes.", {
+        count: objects.length,
+      }),
     );
   }
 }

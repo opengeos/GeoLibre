@@ -16,8 +16,9 @@ import {
 import { bindDocumentOpacity } from "./cesium-document-opacity";
 import { DECK_VIZ_GLOBE_METADATA_KEY } from "./cesium-deck-viz";
 import { PointCloudStreamer } from "./cesium-point-cloud-stream";
-import { createCesiumLabeler, pickLabelPart } from "./cesium-labels";
+import { createCesiumLabeler, labelBaseColors, pickLabelPart } from "./cesium-labels";
 import { horizonDepthDistance } from "./cesium-horizon";
+import { GEOMAN_TEXT_PROPERTY, isTextMarkerFeature } from "./label-style";
 import {
   buildPointCloudCollection,
   openCopcSource,
@@ -248,7 +249,9 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     }
 
     const CustomDataSourceCtor = (
-      Cesium as unknown as { CustomDataSource?: new (name?: string) => DataSource }
+      Cesium as unknown as {
+        CustomDataSource?: new (name?: string) => DataSource;
+      }
     ).CustomDataSource;
     if (!CustomDataSourceCtor) {
       entry.loadError = "Cesium CustomDataSource is unavailable for video overlays.";
@@ -268,7 +271,9 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       Cesium.Cartesian2 ? new Cesium.Cartesian2(0, 0) : ({ x: 0, y: 0 } as Cartesian2),
     ];
     const PolygonHierarchyCtor = (
-      Cesium as unknown as { PolygonHierarchy?: new (positions: unknown[]) => unknown }
+      Cesium as unknown as {
+        PolygonHierarchy?: new (positions: unknown[]) => unknown;
+      }
     ).PolygonHierarchy;
     const textureCoordinates = PolygonHierarchyCtor
       ? new PolygonHierarchyCtor(uvCoords)
@@ -288,7 +293,9 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       : video;
 
     const entity = (
-      dataSource.entities as unknown as { add: (spec: Record<string, unknown>) => Entity }
+      dataSource.entities as unknown as {
+        add: (spec: Record<string, unknown>) => Entity;
+      }
     ).add({
       id: `video:${entry.layer.id}`,
       name: entry.layer.name,
@@ -354,7 +361,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     }
     entry.added = true;
     this.applyAppearance(entry);
-    if (entry.layer.visible) {
+    if (this.isLayerVisibleOnGlobe(entry.layer)) {
       void Promise.resolve(video.play?.()).catch((error: unknown) => {
         if (entry.cancelled) return;
         const name = error instanceof Error ? error.name : "";
@@ -398,18 +405,29 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         // of the whole cloud: stream it by view.
         const source =
           kind === "ept"
-            ? await openEptSource(url, { ...this.deps.eptOptions, signal: abort.signal })
-            : await openCopcSource(url, { ...this.deps.copcOptions, signal: abort.signal });
+            ? await openEptSource(url, {
+                ...this.deps.eptOptions,
+                signal: abort.signal,
+              })
+            : await openCopcSource(url, {
+                ...this.deps.copcOptions,
+                signal: abort.signal,
+              });
         if (entry.cancelled) return;
         const streamer = new PointCloudStreamer(Cesium, viewer, source, {
           opacity: () => this.effectiveOpacity(entry),
           altitudeOffset: Number(entry.layer.source.altitudeOffset),
+          id: entry.layer.id,
+          name: entry.layer.name,
+          source: url,
+          wkt: str(entry.layer.metadata?.wkt),
           onError: (message) => {
             entry.loadError ??= message;
           },
           // The first nodes can land after start() (outside the first view),
           // and the root can replace a fallback node's ground height.
           onNodeShown: () => this.applyPointCloudGround(entry),
+          onChange: () => this.notifyPointCloudChange(),
         });
         entry.streamer = streamer;
         viewer.scene.primitives.add(streamer.collection);
@@ -418,6 +436,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         entry.handle = streamer.collection;
         entry.appliedAlpha = String(this.effectiveOpacity(entry));
         this.applyAppearance(entry);
+        this.notifyPointCloudChange();
         return;
       }
       // A plain LAS/LAZ file has no octree to stream: one bounded sample.
@@ -437,9 +456,12 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       );
       viewer.scene.primitives.add(collection);
       entry.handle = collection;
+      entry.pointCloudData = cloud;
+      entry.pointCloudScheme = "default";
       if (cloud.count > 0) entry.pointCloudBase = cloud.zMin;
       entry.appliedAlpha = String(this.effectiveOpacity(entry));
       this.applyAppearance(entry);
+      this.notifyPointCloudChange();
       if (cloud.truncated)
         console.info(
           `[GeoLibre] "${
@@ -477,7 +499,11 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         resolver,
         this.effectiveOpacity(entry),
         zoom,
-        { scene: viewer.scene, clampToGround, horizon: horizonDepthDistance(Cesium, viewer) },
+        {
+          scene: viewer.scene,
+          clampToGround,
+          horizon: horizonDepthDistance(Cesium, viewer),
+        },
       );
       viewer.scene.primitives.add(collection);
       entry.handle = collection;
@@ -634,11 +660,54 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     // when the layer has no labels, so an unlabelled boundary set pays nothing.
     const labelsEnabled = Boolean({ ...DEFAULT_LAYER_STYLE.labels, ...style.labels }.enabled);
     const labelEntity = labelsEnabled ? createCesiumLabeler(Cesium, viewer, layer) : null;
+    const features = layer.geojson?.features;
     const parts = new Map<number, Entity[]>();
+    let horizon: ReturnType<typeof horizonDepthDistance> | null = null;
     for (const entity of dataSource.entities.values) {
       const index = entityFeatureIndex(viewer, entity);
       if (Number.isInteger(index)) {
         this.featureRefs.set(entity, { layerId: layer.id, index });
+        const feature = features?.[index];
+        if (feature && isTextMarkerFeature(feature)) {
+          const props = feature.properties ?? {};
+          const rawText = props[GEOMAN_TEXT_PROPERTY] ?? props.text ?? "";
+          const text = typeof rawText === "string" ? rawText : String(rawText ?? "");
+          if (text.length > 0 && Cesium.LabelGraphics) {
+            const fillCss =
+              typeof props["text-color"] === "string" && props["text-color"].trim()
+                ? props["text-color"]
+                : (style.textColor ?? DEFAULT_LAYER_STYLE.textColor);
+            const haloCss = style.textHaloColor ?? DEFAULT_LAYER_STYLE.textHaloColor;
+            const textSize =
+              typeof style.textSize === "number" && Number.isFinite(style.textSize)
+                ? style.textSize
+                : DEFAULT_LAYER_STYLE.textSize;
+            const haloWidth =
+              typeof style.textHaloWidth === "number" && Number.isFinite(style.textHaloWidth)
+                ? style.textHaloWidth
+                : DEFAULT_LAYER_STYLE.textHaloWidth;
+            const fill = Cesium.Color.fromCssColorString(fillCss);
+            const outline = Cesium.Color.fromCssColorString(haloCss);
+            horizon ??= horizonDepthDistance(Cesium, viewer);
+            entity.label = new Cesium.LabelGraphics({
+              text,
+              font: `bold ${textSize}px sans-serif`,
+              fillColor: fill,
+              outlineColor: outline,
+              outlineWidth: haloWidth,
+              style:
+                haloWidth > 0
+                  ? (Cesium.LabelStyle?.FILL_AND_OUTLINE ?? 2)
+                  : (Cesium.LabelStyle?.FILL ?? 0),
+              horizontalOrigin: Cesium.HorizontalOrigin?.CENTER ?? 0,
+              verticalOrigin: Cesium.VerticalOrigin?.CENTER ?? 0,
+              heightReference: Cesium.HeightReference?.CLAMP_TO_GROUND ?? 1,
+              disableDepthTestDistance: horizon.property,
+            } as never);
+            labelBaseColors.set(entity, { fill, outline });
+          }
+          continue;
+        }
         if (!labelEntity) continue;
         const group = parts.get(index);
         if (group) group.push(entity);
@@ -656,10 +725,17 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     const source = cesiumKmlSource(entry.layer);
     if (!source) return;
     const container = document.createElement("div");
-    Object.assign(container.style, { position: "absolute", inset: "0", pointerEvents: "none" });
+    Object.assign(container.style, {
+      position: "absolute",
+      inset: "0",
+      pointerEvents: "none",
+    });
     viewer.canvas.parentElement?.appendChild(container);
     entry.overlayContainer = container;
-    const ds = new C.KmlDataSource({ camera: viewer.camera, canvas: viewer.canvas });
+    const ds = new C.KmlDataSource({
+      camera: viewer.camera,
+      canvas: viewer.canvas,
+    });
     try {
       const target = source.startsWith("<")
         ? new DOMParser().parseFromString(source, "application/xml")
@@ -734,7 +810,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       if (entry.cancelled) return;
 
       entry.handle = dataSource;
-      dataSource.show = entry.layer.visible;
+      dataSource.show = this.isLayerVisibleOnGlobe(entry.layer);
       // A deck.gl model layer fades with the layer opacity like the 2D overlay.
       if (entry.layer.metadata?.[DECK_VIZ_GLOBE_METADATA_KEY]) {
         entry.documentCleanup = bindDocumentOpacity(Cesium, dataSource, () =>

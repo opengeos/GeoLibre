@@ -15,6 +15,7 @@ export { setTerrainMeasureBodyNames, setTerrainMeasureLabels } from "./terrain-m
 import type { ControlGrid, ControlGridOptions, DefaultControlName } from "maplibre-gl-components";
 import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
 import { INTERNAL_HELPER_LAYER_PATTERNS } from "./internal-layers";
+import { isCesiumHost } from "./style-map";
 import {
   colorbarControl,
   colorbarPanelVisible,
@@ -80,6 +81,26 @@ const COMPONENT_CONTROL_NAMES = [
   "htmlGui",
   "lidar",
   "usgsLidar",
+] satisfies DefaultControlName[];
+
+/**
+ * The ControlGrid subset that runs on the Cesium globe through CesiumMapFacade,
+ * its shadow GeoJSON overlay, and `preserveDrawingBuffer: true`. Custom WebGL,
+ * deck.gl, swipe, geo-editor, terrain, and PMTiles controls are omitted because
+ * they require a MapLibre/Mapbox style renderer.
+ */
+export const CESIUM_COMPONENT_CONTROL_NAMES = [
+  "spinGlobe",
+  "fullscreen",
+  "north",
+  "search",
+  "viewState",
+  "measure",
+  "bookmark",
+  "print",
+  "colorbarGui",
+  "legendGui",
+  "htmlGui",
 ] satisfies DefaultControlName[];
 
 const COMPONENTS_OPTIONS = {
@@ -238,8 +259,16 @@ function applyComponentsProjectState(app: GeoLibreAppAPI, state: unknown): void 
 }
 
 function getComponentsOptions(app: GeoLibreAppAPI): ControlGridOptions {
+  const isCesium = isCesiumHost(app);
   return {
     ...COMPONENTS_OPTIONS,
+    ...(isCesium
+      ? {
+          defaultControls: CESIUM_COMPONENT_CONTROL_NAMES,
+          rows: 3,
+          columns: 4,
+        }
+      : {}),
     basemapStyleUrl: app.getActiveBasemap(),
     position: componentsControlPosition,
   };

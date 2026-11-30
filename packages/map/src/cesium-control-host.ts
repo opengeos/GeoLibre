@@ -6,7 +6,12 @@ import {
   type LayerEventDispatch,
   type PointerSource,
 } from "./control-layer-events";
-import { pickOverlayGraphics, shadowOverlayGraphics, type OverlayGraphic } from "./shadow-overlay";
+import {
+  pickOverlayGraphics,
+  pickOverlayGraphicsInScreenBox,
+  shadowOverlayGraphics,
+  type OverlayGraphic,
+} from "./shadow-overlay";
 import { groundHeightAt, pickGlobeHit } from "./cesium-camera";
 import {
   applyHorizonVisibility,
@@ -47,15 +52,63 @@ export function mirrorSignature(
       metadata.nativeLayerIds ?? null,
       metadata.sourceId ?? null,
       metadata.sourceIds ?? null,
+      metadata.renderViaControlOverlay ?? null,
     ]),
   );
 }
 
 /** The pointer events layer-scoped listeners are fed from. */
-const LAYER_POINTER = { click: true, mousemove: true, mousedown: true, mouseup: true };
+const LAYER_POINTER = {
+  click: true,
+  mousemove: true,
+  mousedown: true,
+  mouseup: true,
+};
 
 /** Pixels of slack a click on an overlay point or line is given, as on ArcGIS. */
 const HIT_TOLERANCE_PX = 4;
+
+const GEOJSON_COORDINATE_GEOMETRIES = new Set([
+  "Point",
+  "MultiPoint",
+  "LineString",
+  "MultiLineString",
+  "Polygon",
+  "MultiPolygon",
+]);
+
+function isValidGeoJsonGeometry(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as { type?: unknown; coordinates?: unknown; geometries?: unknown };
+  if (typeof record.type !== "string") return false;
+  if (record.type === "GeometryCollection") {
+    return (
+      Array.isArray(record.geometries) &&
+      record.geometries.every((geom) => isValidGeoJsonGeometry(geom))
+    );
+  }
+  return GEOJSON_COORDINATE_GEOMETRIES.has(record.type) && Array.isArray(record.coordinates);
+}
+
+function isValidGeoJsonFeature(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as { type?: unknown; geometry?: unknown };
+  if (record.type !== "Feature") return false;
+  return record.geometry === null || isValidGeoJsonGeometry(record.geometry);
+}
+
+/** Validate that a fetched JSON payload has valid GeoJSON structure before caching it. */
+function isValidGeoJson(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as { type?: unknown; features?: unknown };
+  if (record.type === "FeatureCollection") {
+    return (
+      Array.isArray(record.features) && record.features.every((item) => isValidGeoJsonFeature(item))
+    );
+  }
+  if (record.type === "Feature") return isValidGeoJsonFeature(value);
+  return isValidGeoJsonGeometry(value);
+}
 
 /**
  * How far the pointer may move between press and release and still count as a
@@ -91,6 +144,8 @@ class CesiumMapFacade extends maplibregl.Evented {
     const { peek, ...shadow } = createShadowStyle({
       fire: (type, data) => this.fire(type, data),
       self: () => this,
+      onSourceDataChange: (sourceId) => host.handleSourceDataChange(sourceId),
+      resolveSourceData: (sourceId, spec) => host.resolveCachedGeoJson(sourceId, spec),
     });
     this.peekStyle = peek;
     const images = new Set<string>();
@@ -140,21 +195,56 @@ class CesiumMapFacade extends maplibregl.Evented {
       manualPointer: true,
       facade: this as unknown as maplibregl.Evented & Record<string, unknown>,
       pick: (lngLat, layerId, sourceId) => host.pickControlLayer(lngLat, layerId, sourceId),
+      pickBox: (box, layerId, sourceId) => host.pickControlLayerBox(box, layerId, sourceId),
       layerSource: (layerId) => {
         const layer = getLayer(layerId);
         return layer && "source" in layer && typeof layer.source === "string"
           ? layer.source
           : undefined;
       },
-      layerIds: () => shadow.getLayersOrder(),
+      // Top-to-bottom order matches MapLibre's queryRenderedFeatures contract.
+      layerIds: () => [...shadow.getLayersOrder()].reverse(),
       unproject: (point) => this.pickLngLat(point),
     });
+    let lastZoom = this.getZoom();
+    let lastBearing = this.getBearing();
+    let lastPitch = this.getPitch();
+    let lastHeading = viewer.camera?.heading;
+    let lastCameraPitch = viewer.camera?.pitch;
+    const emitCameraChannels = () => {
+      const zoom = this.getZoom();
+      const bearing = this.getBearing();
+      const pitch = this.getPitch();
+      const heading = viewer.camera?.heading;
+      const cameraPitch = viewer.camera?.pitch;
+      if (zoom !== lastZoom) {
+        lastZoom = zoom;
+        if (this.listens("zoom")) this.fire("zoom");
+      }
+      if (bearing !== lastBearing || heading !== lastHeading) {
+        lastBearing = bearing;
+        lastHeading = heading;
+        if (this.listens("rotate")) this.fire("rotate");
+      }
+      if (pitch !== lastPitch || cameraPitch !== lastCameraPitch) {
+        lastPitch = pitch;
+        lastCameraPitch = cameraPitch;
+        if (this.listens("pitch")) this.fire("pitch");
+      }
+    };
     for (const [event, name] of [
       [viewer.camera.moveStart, "movestart"],
       [viewer.camera.changed, "move"],
       [viewer.camera.moveEnd, "moveend"],
     ] as const) {
-      if (event) this.cleanups.push(event.addEventListener(() => this.fire(name)));
+      if (event) {
+        this.cleanups.push(
+          event.addEventListener(() => {
+            this.fire(name);
+            if (name === "move" || name === "moveend") emitCameraChannels();
+          }),
+        );
+      }
     }
     // MapLibre fires `render` every frame; the camera's `changed` above only
     // fires past a movement threshold, so an element pinned to the map (a
@@ -280,11 +370,73 @@ class CesiumMapFacade extends maplibregl.Evented {
   getProjection() {
     const C = this.Cesium;
     const mode = this.scene()?.mode;
-    return { type: C && mode !== undefined && mode !== C.SceneMode.SCENE3D ? "mercator" : "globe" };
+    return {
+      type: C && mode !== undefined && mode !== C.SceneMode.SCENE3D ? "mercator" : "globe",
+    };
   }
 
   triggerRepaint() {
     if (!this.viewer.isDestroyed?.()) this.viewer.scene?.requestRender?.();
+  }
+
+  resize() {
+    if (!this.viewer.isDestroyed?.()) {
+      this.viewer.resize?.();
+      this.viewer.scene?.requestRender?.();
+    }
+    return this;
+  }
+
+  resetNorth() {
+    return this.jumpTo({ bearing: 0 });
+  }
+
+  setCenter(center: maplibregl.LngLatLike) {
+    return this.jumpTo({ center });
+  }
+
+  setZoom(zoom: number) {
+    return this.jumpTo({ zoom });
+  }
+
+  setBearing(bearing: number) {
+    return this.jumpTo({ bearing });
+  }
+
+  setPitch(pitch: number) {
+    return this.jumpTo({ pitch });
+  }
+
+  setProjection(projection: string | { type?: string; name?: string }) {
+    const scene = this.scene();
+    if (!scene) return this;
+    const raw =
+      typeof projection === "string" ? projection : (projection?.type ?? projection?.name ?? "");
+    const normalized = raw.toLowerCase();
+    if (normalized === "mercator") {
+      scene.morphTo2D?.(0);
+    } else if (normalized === "globe") {
+      scene.morphTo3D?.(0);
+    }
+    scene.requestRender?.();
+    return this;
+  }
+
+  setTerrain(terrain: { exaggeration?: number } | null | undefined) {
+    const enabled = Boolean(terrain);
+    const exaggeration =
+      enabled &&
+      terrain &&
+      typeof terrain.exaggeration === "number" &&
+      Number.isFinite(terrain.exaggeration)
+        ? terrain.exaggeration
+        : undefined;
+    this.host.setTerrain(enabled, exaggeration);
+    return this;
+  }
+
+  async loadImage(_url: string): Promise<{ data: null }> {
+    return { data: null };
   }
 
   fitBounds(bounds: maplibregl.LngLatBoundsLike) {
@@ -368,6 +520,19 @@ class CesiumMapFacade extends maplibregl.Evented {
     if (!C || !scene) return new maplibregl.Point(OFF_SCREEN_PX, OFF_SCREEN_PX);
     const height = groundHeightAt(C, this.viewer, lng, lat);
     const world = C.Cartesian3.fromDegrees(lng, lat, height);
+    // Past the horizon in 3D, worldToWindowCoordinates still lands on the disc.
+    if (
+      C.SceneMode &&
+      scene.mode === C.SceneMode.SCENE3D &&
+      this.viewer.camera?.positionWC &&
+      typeof C.Cartesian3?.subtract === "function" &&
+      typeof C.Cartesian3?.dot === "function"
+    ) {
+      const toEye = C.Cartesian3.subtract(this.viewer.camera.positionWC, world, new C.Cartesian3());
+      if (C.Cartesian3.dot(world, toEye) < 0) {
+        return new maplibregl.Point(OFF_SCREEN_PX, OFF_SCREEN_PX);
+      }
+    }
     const point = C.SceneTransforms.worldToWindowCoordinates(scene, world);
     return point && Number.isFinite(point.x) && Number.isFinite(point.y)
       ? new maplibregl.Point(point.x, point.y)
@@ -480,24 +645,44 @@ export function restoreCompatibilityMouseEvents(canvas: HTMLCanvasElement): () =
   let pressed: number | null = null;
   const mirror = (type: string, event: PointerEvent) => {
     const target = event.target instanceof view.Node ? event.target : canvas;
-    target.dispatchEvent(
-      new view.MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-        view,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        screenX: event.screenX,
-        screenY: event.screenY,
-        button: event.button,
-        buttons: event.buttons,
-        ctrlKey: event.ctrlKey,
-        shiftKey: event.shiftKey,
-        altKey: event.altKey,
-        metaKey: event.metaKey,
-      }),
-    );
+    const button = type === "mousemove" && (event.buttons & 1) !== 0 ? 0 : event.button;
+    const which =
+      (event.buttons & 1) !== 0
+        ? 1
+        : (event.buttons & 4) !== 0
+          ? 2
+          : (event.buttons & 2) !== 0
+            ? 3
+            : event.button >= 0
+              ? event.button + 1
+              : 0;
+    const synthetic = new view.MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      screenX: event.screenX,
+      screenY: event.screenY,
+      button,
+      buttons: event.buttons,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey,
+    });
+    if (which > 0 && synthetic.which !== which) {
+      try {
+        Object.defineProperty(synthetic, "which", {
+          value: which,
+          configurable: true,
+        });
+      } catch {
+        // Non-configurable in some exotic DOM shims.
+      }
+    }
+    target.dispatchEvent(synthetic);
   };
   const onDown = (event: PointerEvent) => {
     if (event.pointerType !== "mouse" || event.target !== canvas || !event.defaultPrevented) return;
@@ -571,15 +756,25 @@ function cameraInputHandler(viewer: CesiumWidget, inputs: CameraInput[]) {
   };
 }
 
-/** What the engine lends the control host: picking and framing on the globe. */
+/** What the engine lends the control host: picking, framing, and terrain on the globe. */
 export interface CesiumControlHostHooks {
   /** Store features under a point for one store layer (`CesiumEngine.identifyFeatures`). */
   identify: (lngLat: [number, number], layerId: string) => IdentifiedFeature[];
+  /** Store features inside a screen-space box for one store layer (`CesiumEngine.identifyInScreenBox`). */
+  identifyBox?: (
+    box: { minX: number; minY: number; maxX: number; maxY: number },
+    layerId: string,
+  ) => IdentifiedFeature[];
   /** Frame a west/south/east/north extent (`CesiumEngine.fitBounds`). */
   fitBounds: (bounds: [number, number, number, number]) => void;
+  /** Toggle globe terrain and optional exaggeration (`CesiumEngine.setTerrainEnabled` / `setTerrainExaggeration`). */
+  setTerrain?: (enabled: boolean, exaggeration?: number) => void;
 }
 
-const NO_HOOKS: CesiumControlHostHooks = { identify: () => [], fitBounds: () => {} };
+const NO_HOOKS: CesiumControlHostHooks = {
+  identify: () => [],
+  fitBounds: () => {},
+};
 
 export class CesiumControlHost {
   private container: HTMLDivElement;
@@ -593,6 +788,15 @@ export class CesiumControlHost {
   private anchored: AnchoredEntity[] = [];
   private destroyed = false;
   private cleanups: Array<() => void> = [];
+  private urlGeoJsonCache = new Map<
+    string,
+    {
+      url: string;
+      status: "loading" | "loaded" | "error";
+      data?: unknown;
+      abort: AbortController;
+    }
+  >();
 
   /**
    * @param viewer The globe this host mounts controls over.
@@ -611,6 +815,10 @@ export class CesiumControlHost {
   ) {
     this.container = document.createElement("div");
     this.container.className = "maplibregl-control-container";
+    this.container.style.position = "absolute";
+    this.container.style.inset = "0";
+    this.container.style.pointerEvents = "none";
+    this.container.style.overflow = "hidden";
 
     this.corners = {
       "top-left": document.createElement("div"),
@@ -677,6 +885,40 @@ export class CesiumControlHost {
     this.hooks.fitBounds(bounds);
   }
 
+  /** Toggle globe terrain and optional vertical exaggeration through the engine. */
+  setTerrain(enabled: boolean, exaggeration?: number): void {
+    if (this.hooks.setTerrain) {
+      this.hooks.setTerrain(enabled, exaggeration);
+      if (!this.viewer.isDestroyed?.()) this.viewer.scene?.requestRender?.();
+      return;
+    }
+    const scene = this.viewer.isDestroyed?.() ? null : this.viewer.scene;
+    if (scene && exaggeration !== undefined && "verticalExaggeration" in scene) {
+      (scene as { verticalExaggeration: number }).verticalExaggeration = exaggeration;
+      scene.requestRender?.();
+    }
+  }
+
+  /** Clear any cached URL GeoJSON entry after an explicit source mutation so reloads refetch. */
+  handleSourceDataChange(sourceId: string): void {
+    const cached = this.urlGeoJsonCache.get(sourceId);
+    if (!cached) return;
+    cached.abort.abort();
+    this.urlGeoJsonCache.delete(sourceId);
+  }
+
+  /** Return loaded remote GeoJSON data for `querySourceFeatures` on a URL-backed source. */
+  resolveCachedGeoJson(sourceId: string, spec: Record<string, unknown>): unknown {
+    if (spec.type !== "geojson" || typeof spec.data !== "string") return spec.data;
+    const url = spec.data.trim();
+    if (!url) return undefined;
+    const cached = this.urlGeoJsonCache.get(sourceId);
+    if (cached && cached.url === url && cached.status === "loaded") {
+      return cached.data;
+    }
+    return undefined;
+  }
+
   /**
    * Features a control's style layer has under `lngLat`: the hits on the store
    * layers that mirror it, which `CesiumLayerSync` draws, or else the hits on
@@ -692,7 +934,49 @@ export class CesiumControlHost {
       return mirrors.flatMap((layer) =>
         this.hooks.identify(lngLat, layer.id).map((hit) => ({ ...hit, layerId: layer.id })),
       );
-    return pickOverlayGraphics(this.overlayGraphics, lngLat, layerId, this.tolerance(lngLat));
+    const dpp = this.degreesPerPixel(lngLat);
+    return pickOverlayGraphics(this.overlayGraphics, lngLat, layerId, HIT_TOLERANCE_PX * dpp, dpp);
+  }
+
+  /**
+   * Features a control's style layer has inside a screen-space box, for
+   * `queryRenderedFeatures([[x1, y1], [x2, y2]])`.
+   */
+  pickControlLayerBox(
+    box: [{ x: number; y: number }, { x: number; y: number }],
+    layerId: string,
+    sourceId: string | undefined,
+  ): IdentifiedFeature[] {
+    const minX = Math.min(box[0].x, box[1].x);
+    const maxX = Math.max(box[0].x, box[1].x);
+    const minY = Math.min(box[0].y, box[1].y);
+    const maxY = Math.max(box[0].y, box[1].y);
+    const centerLngLat = this.facade.pickLngLat({
+      x: (minX + maxX) / 2,
+      y: (minY + maxY) / 2,
+    });
+    const mirrors = this.mirrorsOf(layerId, sourceId);
+    if (mirrors.length) {
+      if (this.hooks.identifyBox) {
+        return mirrors.flatMap((layer) =>
+          this.hooks.identifyBox!({ minX, minY, maxX, maxY }, layer.id).map((hit) => ({
+            ...hit,
+            layerId: layer.id,
+          })),
+        );
+      }
+      if (!centerLngLat) return [];
+      return mirrors.flatMap((layer) =>
+        this.hooks.identify(centerLngLat, layer.id).map((hit) => ({ ...hit, layerId: layer.id })),
+      );
+    }
+    return pickOverlayGraphicsInScreenBox(
+      this.overlayGraphics,
+      (ll) => this.facade.project(ll),
+      { minX, minY, maxX, maxY },
+      centerLngLat,
+      layerId,
+    );
   }
 
   private mirrorsOf(layerId: string, sourceId: string | undefined) {
@@ -701,6 +985,11 @@ export class CesiumControlHost {
 
   /** {@link HIT_TOLERANCE_PX} in degrees of longitude at `lngLat`. */
   private tolerance(lngLat: [number, number]): number {
+    return HIT_TOLERANCE_PX * this.degreesPerPixel(lngLat);
+  }
+
+  /** Degrees of longitude per CSS pixel at `lngLat`. */
+  private degreesPerPixel(lngLat: [number, number]): number {
     const at = this.facade.project(lngLat);
     // Probe both sides: next to the limb one of them is off the globe, and a
     // zero tolerance would leave points and lines there unclickable.
@@ -709,7 +998,7 @@ export class CesiumControlHost {
       if (!beside) continue;
       const span = Math.abs(beside[0] - lngLat[0]);
       // Across the antimeridian the short way round is 360 minus the gap.
-      if (Number.isFinite(span)) return Math.min(span, 360 - span);
+      if (Number.isFinite(span)) return Math.min(span, 360 - span) / Math.abs(dx);
     }
     return 0;
   }
@@ -729,16 +1018,94 @@ export class CesiumControlHost {
     });
   }
 
+  /**
+   * Resolve URL-backed GeoJSON sources needed by unmirrored drawn overlay layers
+   * so shadow-overlay evaluation and picking work for remote GeoJSON as well as
+   * inline data, while leaving the shadow style's serialized URL untouched.
+   */
+  private resolveOverlayStyle(): ReturnType<CesiumMapFacade["peekStyle"]> {
+    const style = this.facade.peekStyle();
+    let resolvedSources: Record<string, Record<string, unknown>> | null = null;
+    for (const layer of style.layers) {
+      if (
+        layer.type !== "fill" &&
+        layer.type !== "line" &&
+        layer.type !== "circle" &&
+        layer.type !== "symbol"
+      )
+        continue;
+      if (!("source" in layer) || typeof layer.source !== "string") continue;
+      const sourceId = layer.source;
+      if (this.mirrorsOf(layer.id, sourceId).length > 0) continue;
+      if ((layer.layout as { visibility?: string } | undefined)?.visibility === "none") continue;
+      const source = style.sources[sourceId];
+      if (!source || source.type !== "geojson" || typeof source.data !== "string") continue;
+      const url = source.data.trim();
+      if (!url) continue;
+      const cached = this.urlGeoJsonCache.get(sourceId);
+      if (cached && cached.url === url) {
+        if (cached.status === "loaded" && cached.data !== undefined) {
+          resolvedSources ??= { ...style.sources };
+          resolvedSources[sourceId] = { ...source, data: cached.data };
+        }
+        continue;
+      }
+      cached?.abort.abort();
+      if (typeof fetch !== "function") continue;
+      const abort = new AbortController();
+      const entry = {
+        url,
+        status: "loading" as "loading" | "loaded" | "error",
+        data: undefined as unknown,
+        abort,
+      };
+      this.urlGeoJsonCache.set(sourceId, entry);
+      void fetch(url, { signal: abort.signal })
+        .then((response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json();
+        })
+        .then((json: unknown) => {
+          if (this.destroyed || this.urlGeoJsonCache.get(sourceId) !== entry) return;
+          if (!isValidGeoJson(json)) {
+            entry.status = "error";
+            return;
+          }
+          entry.data = json;
+          entry.status = "loaded";
+          this.refreshOverlay();
+        })
+        .catch(() => {
+          if (this.urlGeoJsonCache.get(sourceId) === entry) {
+            entry.status = "error";
+          }
+        });
+    }
+    for (const [sourceId, cached] of this.urlGeoJsonCache) {
+      const source = style.sources[sourceId];
+      const currentUrl =
+        source?.type === "geojson" && typeof source.data === "string" ? source.data.trim() : "";
+      if (!currentUrl || currentUrl !== cached.url) {
+        cached.abort.abort();
+        this.urlGeoJsonCache.delete(sourceId);
+      }
+    }
+    return resolvedSources ? { ...style, sources: resolvedSources } : style;
+  }
+
   private drawOverlay(): void {
     const C = this.Cesium;
     if (!C || this.viewer.isDestroyed?.()) return;
     const graphics = shadowOverlayGraphics(
-      this.facade.peekStyle(),
+      this.resolveOverlayStyle(),
       this.facade.getZoom(),
       (layerId, sourceId) => this.mirrorsOf(layerId, sourceId).length > 0,
     );
     this.overlayGraphics = graphics;
-    if (!graphics.length && !this.overlay) return;
+    if (!graphics.length && !this.overlay) {
+      if (this.facade.listens("idle")) this.facade.fire("idle");
+      return;
+    }
     if (!this.overlay) {
       this.overlay = new C.CustomDataSource("geolibre-plugin-overlays");
       void this.viewer.dataSources.add(this.overlay);
@@ -746,6 +1113,7 @@ export class CesiumControlHost {
     this.anchored = drawCesiumOverlayGraphics(C, this.overlay, graphics);
     this.updateHorizon();
     this.viewer.scene?.requestRender?.();
+    if (this.facade.listens("idle")) this.facade.fire("idle");
   }
 
   /** Re-run the overlay's horizon pass (see `applyHorizonVisibility`). */
@@ -758,6 +1126,8 @@ export class CesiumControlHost {
 
   destroy() {
     this.destroyed = true;
+    for (const entry of this.urlGeoJsonCache.values()) entry.abort.abort();
+    this.urlGeoJsonCache.clear();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.facade.fire("remove");
     this.facade.dispose();

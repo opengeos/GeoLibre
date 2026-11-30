@@ -13,6 +13,7 @@ import {
   applyZarrRender,
   createZarrImageryProvider,
   isZarrImageryProvider,
+  zarrGlobeMinimumTerrainLevel,
   type ZarrCesiumModule,
 } from "./cesium-zarr-imagery";
 import { ProtocolImageryProvider, webMercatorRectangle } from "./cesium-protocol-imagery";
@@ -121,7 +122,19 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
   }
 
   protected reorderImagery(): void {
+    // Raster basemap layers added by the Basemaps plugin stack just above the
+    // base imagery and below all regular user data layers, matching MapLibre's
+    // beforeId placement.
+    const basemapLayers: GeoLibreLayer[] = [];
+    const dataLayers: GeoLibreLayer[] = [];
     for (const layer of this.currentLayers) {
+      if (layer.metadata?.sourceKind === "maplibre-basemap-control") {
+        basemapLayers.push(layer);
+      } else {
+        dataLayers.push(layer);
+      }
+    }
+    for (const layer of [...basemapLayers, ...dataLayers]) {
       const entry = this.entries.get(layer.id);
       if (entry?.kind === "imagery" && entry.handle) {
         this.viewer.imageryLayers.raiseToTop(entry.handle as ImageryLayer);
@@ -217,7 +230,10 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
         pending: arcgisMapServerImageryProvider(Cesium, layer, makeResource, requireSecure),
       };
     } else if (layer.type === "image" && str(layer.source.url)) {
-      return { isAsync: true, pending: singleImageImageryProvider(Cesium, layer, makeResource) };
+      return {
+        isAsync: true,
+        pending: singleImageImageryProvider(Cesium, layer, makeResource),
+      };
     } else if (
       layer.type === "wms" &&
       str(layer.source.url) &&
@@ -236,7 +252,10 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
       // pointed at the url would request GetMap from a REST endpoint.
       !ARCGIS_REST_EXPORT.test(firstTile(layer) ?? "")
     ) {
-      return { isAsync: false, provider: wmsImageryProvider(Cesium, layer, makeResource) };
+      return {
+        isAsync: false,
+        provider: wmsImageryProvider(Cesium, layer, makeResource),
+      };
     } else if (wmtsCaps) {
       return {
         isAsync: false,
@@ -304,7 +323,11 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
     if (!isZarrImageryProvider(provider)) return;
     if (!applyZarrRender(this.Cesium, provider, previous, next)) return;
     const layers = this.viewer.imageryLayers;
-    const fresh = new this.Cesium.ImageryLayer(provider as unknown as ImageryProvider);
+    const minimumTerrainLevel = zarrGlobeMinimumTerrainLevel(next);
+    const fresh = new this.Cesium.ImageryLayer(
+      provider as unknown as ImageryProvider,
+      minimumTerrainLevel !== undefined ? { minimumTerrainLevel } : undefined,
+    );
     layers.add(fresh, layers.indexOf(imagery));
     // Destroys the layer, not the provider, which the fresh layer now draws.
     layers.remove(imagery, true);
@@ -375,8 +398,26 @@ export class CesiumLayerSyncImagery extends CesiumLayerSyncAppearance {
     // a Time Slider step or restyle in the meantime was recorded on the entry.
     if (isZarrImageryProvider(provider)) applyZarrRender(this.Cesium, provider, undefined, layer);
     // addImageryProvider appends above the base imagery (and earlier store
-    // layers), so store order maps to Cesium's bottom-to-top stacking.
-    const imageryLayer = viewer.imageryLayers.addImageryProvider(provider);
+    // layers), so store order maps to Cesium's bottom-to-top stacking. Regional
+    // Zarr layers carry a minimumTerrainLevel gate so zoomed-out views do not
+    // fetch chunks across the globe; construct ImageryLayer directly when one
+    // applies, falling back cleanly when a test mock omits the constructor.
+    const minimumTerrainLevel = isZarrLayer(layer)
+      ? zarrGlobeMinimumTerrainLevel(layer)
+      : undefined;
+    let imageryLayer: ImageryLayer;
+    if (
+      minimumTerrainLevel !== undefined &&
+      typeof this.Cesium.ImageryLayer === "function" &&
+      typeof viewer.imageryLayers.add === "function"
+    ) {
+      imageryLayer = new this.Cesium.ImageryLayer(provider, {
+        minimumTerrainLevel,
+      });
+      viewer.imageryLayers.add(imageryLayer);
+    } else {
+      imageryLayer = viewer.imageryLayers.addImageryProvider(provider);
+    }
     if (entry.cancelled) {
       // Unreachable today: nothing awaits between the check above and here,
       // so `cancelled` cannot flip. Kept as the guard it was written to be,

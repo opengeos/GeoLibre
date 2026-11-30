@@ -150,6 +150,37 @@ export class CesiumLayerSyncBase {
     { originalOpacity: number; currentOpacity: number }
   >();
 
+  /** Per-layer Cesium split directions for Layer Swipe (`left` / `right` / `none`). */
+  protected readonly splitDirections = new Map<string, "left" | "right" | "none">();
+
+  /** Layers transiently hidden without mutating store visibility (e.g. GeoEditor active sketch). */
+  protected readonly suppressedLayers = new Set<string>();
+
+  /** Listeners notified when decoded/streamed Cesium point clouds load, change, or unload. */
+  protected readonly pointCloudListeners = new Set<() => void>();
+
+  protected notifyPointCloudChange(): void {
+    for (const listener of Array.from(this.pointCloudListeners)) {
+      try {
+        listener();
+      } catch (error) {
+        console.warn("[GeoLibre] point cloud change listener failed", error);
+      }
+    }
+  }
+
+  protected cesiumSplitDirection(layerId: string): number {
+    const side = this.splitDirections.get(layerId);
+    const SD = this.Cesium.SplitDirection;
+    if (side === "left") return SD?.LEFT ?? -1;
+    if (side === "right") return SD?.RIGHT ?? 1;
+    return SD?.NONE ?? 0;
+  }
+
+  protected isLayerVisibleOnGlobe(layer: GeoLibreLayer): boolean {
+    return layer.visible && !this.suppressedLayers.has(layer.id);
+  }
+
   protected effectiveOpacity(entry: LayerEntry): number {
     const override = this.storyOpacities.get(entry.layer.id);
     return override !== undefined ? override.currentOpacity : entry.layer.opacity;

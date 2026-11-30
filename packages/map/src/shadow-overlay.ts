@@ -293,6 +293,34 @@ export function shadowOverlayGraphics(
   return graphics;
 }
 
+/** Parse a pixel CSS dimension like `"24px"` or a bare number, else 0. */
+function parsePx(value: unknown): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (typeof value === "string") {
+    const n = Number.parseFloat(value);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
+/** Per-graphic hit tolerance in degrees when `degreesPerPixel` is known. */
+function graphicTolerance(
+  symbol: Record<string, unknown>,
+  baseTolerance: number,
+  degreesPerPixel?: number,
+): number {
+  if (!(degreesPerPixel && degreesPerPixel > 0)) return baseTolerance;
+  if (symbol.type === "simple-marker") {
+    const radiusPx = parsePx(symbol.size) / 2;
+    return Math.max(baseTolerance, radiusPx * degreesPerPixel);
+  }
+  if (symbol.type === "simple-line") {
+    const halfWidthPx = parsePx(symbol.width) / 2;
+    return Math.max(baseTolerance, halfWidthPx * degreesPerPixel);
+  }
+  return baseTolerance;
+}
+
 /**
  * The overlay graphics a click at `lngLat` lands on for one style layer,
  * topmost first, in the engine's identify shape.
@@ -302,13 +330,249 @@ export function pickOverlayGraphics(
   lngLat: [number, number],
   layerId: string,
   tolerance: number,
+  degreesPerPixel?: number,
 ): IdentifiedFeature[] {
   const hits: IdentifiedFeature[] = [];
   const seen = new Set<string>();
   for (let index = graphics.length - 1; index >= 0; index--) {
     const graphic = graphics[index];
     if (graphic.layerId !== layerId || seen.has(graphic.featureId)) continue;
-    if (!geometryContainsPoint(graphic.geometry, lngLat, tolerance)) continue;
+    const hitTolerance = graphicTolerance(graphic.symbol, tolerance, degreesPerPixel);
+    if (!geometryContainsPoint(graphic.geometry, lngLat, hitTolerance)) continue;
+    seen.add(graphic.featureId);
+    hits.push({
+      layerId,
+      featureId: graphic.featureId,
+      properties: graphic.properties,
+      geometry: graphic.featureGeometry,
+    });
+  }
+  return hits;
+}
+
+interface ScreenPoint {
+  x: number;
+  y: number;
+}
+
+function isValidScreenPoint(p: ScreenPoint): boolean {
+  return Number.isFinite(p.x) && Number.isFinite(p.y) && p.x > -1e5 && p.y > -1e5;
+}
+
+function pointInScreenBox(
+  p: ScreenPoint,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
+}
+
+/** Liang-Barsky intersection test between segment `a`..`b` and axis-aligned box. */
+function segmentIntersectsBox(
+  a: ScreenPoint,
+  b: ScreenPoint,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const checks: readonly [number, number][] = [
+    [-dx, a.x - minX],
+    [dx, maxX - a.x],
+    [-dy, a.y - minY],
+    [dy, maxY - a.y],
+  ];
+  for (const [p, q] of checks) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+function pointInScreenRing(px: number, py: number, ring: readonly ScreenPoint[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i].x;
+    const yi = ring[i].y;
+    const xj = ring[j].x;
+    const yj = ring[j].y;
+    const intersects = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+function polylineIntersectsBox(
+  positions: readonly Position[],
+  project: (lngLat: [number, number]) => ScreenPoint,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  let prev: ScreenPoint | null = null;
+  for (const pos of positions) {
+    const curr = project([pos[0], pos[1]]);
+    if (!isValidScreenPoint(curr)) {
+      prev = null;
+      continue;
+    }
+    if (pointInScreenBox(curr, minX, minY, maxX, maxY)) return true;
+    if (prev && segmentIntersectsBox(prev, curr, minX, minY, maxX, maxY)) return true;
+    prev = curr;
+  }
+  return false;
+}
+
+function polygonRingsIntersectBox(
+  rings: readonly Position[][],
+  project: (lngLat: [number, number]) => ScreenPoint,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  if (!rings.length || !rings[0].length) return false;
+  const projectedRings: ScreenPoint[][] = [];
+  let allValid = true;
+  for (const ring of rings) {
+    let n = ring.length;
+    if (n > 1 && ring[0][0] === ring[n - 1][0] && ring[0][1] === ring[n - 1][1]) {
+      n -= 1;
+    }
+    if (n === 0) continue;
+    const projected: Array<ScreenPoint | null> = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const curr = project([ring[i][0], ring[i][1]]);
+      if (!isValidScreenPoint(curr)) {
+        allValid = false;
+        projected[i] = null;
+        continue;
+      }
+      if (pointInScreenBox(curr, minX, minY, maxX, maxY)) return true;
+      projected[i] = curr;
+    }
+    if (n >= 2) {
+      for (let i = 0; i < n; i++) {
+        const a = projected[i];
+        const b = projected[(i + 1) % n];
+        if (a && b && segmentIntersectsBox(a, b, minX, minY, maxX, maxY)) {
+          return true;
+        }
+      }
+    }
+    if (allValid) projectedRings.push(projected as ScreenPoint[]);
+  }
+  if (!allValid || !projectedRings.length || projectedRings[0].length < 3) return false;
+  // When no vertex or edge intersects the box, the polygon intersects iff the
+  // box lies completely inside the outer ring and outside every hole.
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  if (!pointInScreenRing(cx, cy, projectedRings[0])) return false;
+  for (let i = 1; i < projectedRings.length; i++) {
+    if (projectedRings[i].length >= 3 && pointInScreenRing(cx, cy, projectedRings[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function geometryIntersectsScreenBox(
+  geometry: Geometry,
+  project: (lngLat: [number, number]) => ScreenPoint,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  centerLngLat: [number, number] | null,
+): boolean {
+  switch (geometry.type) {
+    case "Point": {
+      const p = project([geometry.coordinates[0], geometry.coordinates[1]]);
+      return isValidScreenPoint(p) && pointInScreenBox(p, minX, minY, maxX, maxY);
+    }
+    case "MultiPoint":
+      return geometry.coordinates.some((pos) => {
+        const p = project([pos[0], pos[1]]);
+        return isValidScreenPoint(p) && pointInScreenBox(p, minX, minY, maxX, maxY);
+      });
+    case "LineString":
+      return polylineIntersectsBox(geometry.coordinates, project, minX, minY, maxX, maxY);
+    case "MultiLineString":
+      return geometry.coordinates.some((line) =>
+        polylineIntersectsBox(line, project, minX, minY, maxX, maxY),
+      );
+    case "Polygon":
+      return (
+        polygonRingsIntersectBox(geometry.coordinates, project, minX, minY, maxX, maxY) ||
+        (centerLngLat !== null && geometryContainsPoint(geometry, centerLngLat, 0))
+      );
+    case "MultiPolygon":
+      return (
+        geometry.coordinates.some((poly) =>
+          polygonRingsIntersectBox(poly, project, minX, minY, maxX, maxY),
+        ) ||
+        (centerLngLat !== null && geometryContainsPoint(geometry, centerLngLat, 0))
+      );
+    case "GeometryCollection":
+      return geometry.geometries.some((child) =>
+        geometryIntersectsScreenBox(child, project, minX, minY, maxX, maxY, centerLngLat),
+      );
+    default:
+      return false;
+  }
+}
+
+/**
+ * Overlay graphics whose projected geometry intersects a screen-space box
+ * `[minX, maxX] x [minY, maxY]` (or whose polygon contains the box center),
+ * topmost first.
+ */
+export function pickOverlayGraphicsInScreenBox(
+  graphics: readonly OverlayGraphic[],
+  project: (lngLat: [number, number]) => { x: number; y: number },
+  box: { minX: number; minY: number; maxX: number; maxY: number },
+  centerLngLat: [number, number] | null,
+  layerId: string,
+): IdentifiedFeature[] {
+  const hits: IdentifiedFeature[] = [];
+  const seen = new Set<string>();
+  const { minX, minY, maxX, maxY } = box;
+  for (let index = graphics.length - 1; index >= 0; index--) {
+    const graphic = graphics[index];
+    if (graphic.layerId !== layerId || seen.has(graphic.featureId)) continue;
+    const pad =
+      graphic.symbol.type === "simple-marker"
+        ? parsePx(graphic.symbol.size) / 2
+        : graphic.symbol.type === "simple-line"
+          ? parsePx(graphic.symbol.width) / 2
+          : 0;
+    const matched = geometryIntersectsScreenBox(
+      graphic.geometry,
+      project,
+      minX - pad,
+      minY - pad,
+      maxX + pad,
+      maxY + pad,
+      centerLngLat,
+    );
+    if (!matched) continue;
     seen.add(graphic.featureId);
     hits.push({
       layerId,

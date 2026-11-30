@@ -53,7 +53,13 @@ function layer(
 
 const point: GeoLibreLayer["geojson"] = {
   type: "FeatureCollection",
-  features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [0, 0] } }],
+  features: [
+    {
+      type: "Feature",
+      properties: {},
+      geometry: { type: "Point", coordinates: [0, 0] },
+    },
+  ],
 };
 
 /**
@@ -66,22 +72,38 @@ function deckVizConfig(layerKind: string) {
   return {
     layerKind,
     format: "json-array",
-    fieldMapping: { lng: 0, lat: 1, sourceLng: 0, sourceLat: 1, targetLng: 2, targetLat: 3 },
+    fieldMapping: {
+      lng: 0,
+      lat: 1,
+      sourceLng: 0,
+      sourceLat: 1,
+      targetLng: 2,
+      targetLat: 3,
+    },
     style: {},
   };
 }
 
 const FIXTURES: Record<string, GeoLibreLayer> = {
   geojson: layer("geojson", { type: "geojson" }, { geojson: point }),
-  raster: layer("raster", { type: "raster", tiles: ["https://t.example/{z}/{x}/{y}.png"] }),
+  raster: layer("raster", {
+    type: "raster",
+    tiles: ["https://t.example/{z}/{x}/{y}.png"],
+  }),
   wms: layer("wms", {
     type: "raster",
     tiles: [
       "https://w.example/wms?service=WMS&request=GetMap&layers=a&bbox={bbox-epsg-3857}&width=256&height=256&srs=EPSG:3857&format=image/png",
     ],
   }),
-  wmts: layer("wmts", { type: "raster", tiles: ["https://w.example/wmts/{z}/{y}/{x}.png"] }),
-  xyz: layer("xyz", { type: "raster", tiles: ["https://x.example/{z}/{x}/{y}.png"] }),
+  wmts: layer("wmts", {
+    type: "raster",
+    tiles: ["https://w.example/wmts/{z}/{y}/{x}.png"],
+  }),
+  xyz: layer("xyz", {
+    type: "raster",
+    tiles: ["https://x.example/{z}/{x}/{y}.png"],
+  }),
   "vector-tiles": layer(
     "vector-tiles",
     { type: "vector", tiles: ["https://v.example/{z}/{x}/{y}.pbf"] },
@@ -101,7 +123,12 @@ const FIXTURES: Record<string, GeoLibreLayer> = {
         },
       },
       arcgisLayers: [
-        { id: "parcels-fill", type: "fill", source: "parcels", "source-layer": "parcels" },
+        {
+          id: "parcels-fill",
+          type: "fill",
+          source: "parcels",
+          "source-layer": "parcels",
+        },
       ],
     },
     { metadata: { nativeLayerIds: ["parcels-fill"] } },
@@ -138,8 +165,12 @@ const FIXTURES: Record<string, GeoLibreLayer> = {
     { url: "https://l.example/a.laz" },
     { metadata: { externalNativeLayer: true, sourceKind: "lidar-url" } },
   ),
-  "gaussian-splat (.ply)": layer("gaussian-splat", { url: "https://s.example/a.ply" }),
-  "gaussian-splat (tileset)": layer("gaussian-splat", { url: "https://s.example/tileset.json" }),
+  "gaussian-splat (.ply)": layer("gaussian-splat", {
+    url: "https://s.example/a.ply",
+  }),
+  "gaussian-splat (tileset)": layer("gaussian-splat", {
+    url: "https://s.example/tileset.json",
+  }),
   "3d-tiles": layer("3d-tiles", { url: "https://t.example/tileset.json" }),
   "3d-tiles (3D Tiles control)": layer(
     "3d-tiles",
@@ -150,7 +181,9 @@ const FIXTURES: Record<string, GeoLibreLayer> = {
   "cog (raster control)": layer(
     "cog",
     { url: "https://c.example/a.tif" },
-    { metadata: { externalNativeLayer: true, sourceKind: "maplibre-gl-raster" } },
+    {
+      metadata: { externalNativeLayer: true, sourceKind: "maplibre-gl-raster" },
+    },
   ),
   flatgeobuf: layer("flatgeobuf", { url: "https://f.example/a.fgb" }),
   geoparquet: layer("geoparquet", { url: "https://f.example/a.parquet" }),
@@ -166,10 +199,43 @@ const FIXTURES: Record<string, GeoLibreLayer> = {
   "deckgl-viz (heatmap)": layer(
     "deckgl-viz",
     { data: [[0, 0]] },
-    { metadata: { sourceKind: "deckgl-viz", vizConfig: deckVizConfig("heatmap") } },
+    {
+      metadata: {
+        sourceKind: "deckgl-viz",
+        vizConfig: deckVizConfig("heatmap"),
+      },
+    },
   ),
-  video: layer("video", { type: "video", urls: ["https://m.example/a.mp4"], coordinates: corners }),
-  image: layer("image", { type: "image", url: "https://m.example/a.png", coordinates: corners }),
+  "deckgl-viz (contour)": layer(
+    "deckgl-viz",
+    { data: [[0, 0]] },
+    {
+      metadata: {
+        sourceKind: "deckgl-viz",
+        vizConfig: deckVizConfig("contour"),
+      },
+    },
+  ),
+  "deckgl-viz (screen-grid)": layer(
+    "deckgl-viz",
+    { data: [[0, 0]] },
+    {
+      metadata: {
+        sourceKind: "deckgl-viz",
+        vizConfig: deckVizConfig("screen-grid"),
+      },
+    },
+  ),
+  video: layer("video", {
+    type: "video",
+    urls: ["https://m.example/a.mp4"],
+    coordinates: corners,
+  }),
+  image: layer("image", {
+    type: "image",
+    url: "https://m.example/a.png",
+    coordinates: corners,
+  }),
 };
 
 /**
@@ -217,7 +283,9 @@ const MATRIX: Record<string, Row> = {
   "deckgl-viz":                   { maplibre: "plugin", mapbox: true,  arcgis: true,  cesium: false },
   "deckgl-viz (no plugin)":       { maplibre: "plugin", mapbox: false, arcgis: false, cesium: false },
   "deckgl-viz (arc)":             { maplibre: "plugin", mapbox: true,  arcgis: true,  cesium: true },
-  "deckgl-viz (heatmap)":         { maplibre: "plugin", mapbox: true,  arcgis: true,  cesium: false },
+  "deckgl-viz (heatmap)":         { maplibre: "plugin", mapbox: true,  arcgis: true,  cesium: true },
+  "deckgl-viz (contour)":         { maplibre: "plugin", mapbox: true,  arcgis: true,  cesium: true },
+  "deckgl-viz (screen-grid)":     { maplibre: "plugin", mapbox: true,  arcgis: true,  cesium: true },
   video:                          { maplibre: "sync",   mapbox: true,  arcgis: false, cesium: true  },
   image:                          { maplibre: "sync",   mapbox: true,  arcgis: true,  cesium: true },
 };

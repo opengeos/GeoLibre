@@ -9,6 +9,7 @@ import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
 import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
 import {
   removeGeoAgentStoreLayers,
+  syncGeoAgentCommandLayerState,
   syncGeoAgentOverlaysToStore,
   unwireGeoAgentStoreSync,
   wireGeoAgentStoreSync,
@@ -28,7 +29,7 @@ import {
   projectValue as earthEngineProjectValue,
   shouldUseTauriEarthEngineOAuth,
 } from "./earth-engine-auth";
-import { geoAgentMapEngine } from "./geoagent-map-engine";
+import { geoAgentMapEngine, isCesiumGeoAgentHost } from "./geoagent-map-engine";
 import { GEOAGENT_PLUGIN_ID } from "../plugin-ids";
 import { getControlMap } from "./style-map";
 
@@ -232,14 +233,18 @@ function loadGeoAgentModule(): Promise<GeoAgentModule> {
   return geoAgentModulePromise;
 }
 
-function getGeoAgentOptions(app: GeoLibreAppAPI | null): GeoAgentControlOptions {
+const CESIUM_SYSTEM_PROMPT =
+  "The active map is a 3D Cesium globe. MapLibre-only setSky and custom WebGL layers are unavailable; standard GeoJSON, raster, GEE tile, image, cluster, choropleth, marker, popup, terrain, and camera tools work.";
+
+export function getGeoAgentOptions(app: GeoLibreAppAPI | null): GeoAgentControlOptions {
   return {
     ...GEOAGENT_OPTIONS,
     mapEngine: geoAgentMapEngine(app),
+    ...(isCesiumGeoAgentHost(app) ? { customSystemPrompt: CESIUM_SYSTEM_PROMPT } : {}),
   };
 }
 
-function patchGeoAgentToolRunner(control: GeoAgentControl): void {
+export function patchGeoAgentToolRunner(control: GeoAgentControl): void {
   const tools = (control as unknown as GeoAgentControlInternals).tools;
   if (!tools?.runCommand || tools.__geolibreToolRunnerPatched === true) {
     return;
@@ -260,12 +265,16 @@ function patchGeoAgentToolRunner(control: GeoAgentControl): void {
           geoAgentEarthEngineFunctionInfo = captureEarthEngineFunctionInfo();
         }
       }
-      return await runCommand(command, args);
+      const result = await runCommand(command, args);
+      if (command === "set_layer_visibility" || command === "set_layer_opacity") {
+        syncGeoAgentCommandLayerState(command, recordArg(args));
+      }
+      return result;
     } finally {
       // Any command may add or remove overlays (including scripts run through
       // run_maplibre_script); mirror the registry into the store so the layer
       // panel stays in sync.
-      syncGeoAgentOverlaysToStore(tools.overlays);
+      syncGeoAgentOverlaysToStore(tools.overlays, tools.map);
     }
   };
   tools.__geolibreToolRunnerPatched = true;
@@ -273,7 +282,7 @@ function patchGeoAgentToolRunner(control: GeoAgentControl): void {
   wireGeoAgentStoreSync(tools);
   // The control recreates tools (with an empty overlay registry) on every
   // onAdd, so prune store entries left over from a previous tools instance.
-  syncGeoAgentOverlaysToStore(tools.overlays);
+  syncGeoAgentOverlaysToStore(tools.overlays, tools.map);
 }
 
 async function loadGeoAgentDatasetWithGeoLibreEarthEngine(

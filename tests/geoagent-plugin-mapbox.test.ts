@@ -14,8 +14,12 @@ const SOURCE = readFileSync(
 );
 
 describe("maplibreGeoAgentPlugin", () => {
-  it("declares both 2D engines", () => {
-    assert.deepEqual(builtInPluginMetadata("maplibre-gl-geoagent").engines, ["maplibre", "mapbox"]);
+  it("declares both 2D engines and Cesium", () => {
+    assert.deepEqual(builtInPluginMetadata("maplibre-gl-geoagent").engines, [
+      "maplibre",
+      "mapbox",
+      "cesium",
+    ]);
   });
 
   it("hands the control the engine, so its tools follow the host", () => {
@@ -40,7 +44,7 @@ describe("maplibreGeoAgentPlugin", () => {
     // and open a panel on top of the current one.
     assert.match(
       SOURCE,
-      /if \(!geoAgentActive \|\| activationGeneration !== geoAgentActivationGeneration\) \{\s*\n\s*return false;\s*\n\s*\}\s*\n[\s\S]*?registerRightPanel\(/,
+      /if \(\s*!geoAgentActive \|\|\s*activationGeneration !== geoAgentActivationGeneration\s*\) \{\s*\n\s*return false;\s*\n\s*\}\s*\n[\s\S]*?registerRightPanel\(/,
     );
   });
 
@@ -115,7 +119,11 @@ describe("geoAgentMapEngine", () => {
   });
 
   it("names Mapbox and hands over the whole namespace", () => {
-    const namespace = { Marker: class {}, Popup: class {}, LngLatBounds: class {} };
+    const namespace = {
+      Marker: class {},
+      Popup: class {},
+      LngLatBounds: class {},
+    };
     const engine = geoAgentMapEngine({
       getMapboxGl: () => namespace,
     } as unknown as GeoLibreAppAPI);

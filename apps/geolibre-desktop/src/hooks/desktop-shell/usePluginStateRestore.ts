@@ -82,7 +82,13 @@ export function usePluginStateRestore({
   // `?url=` project, not the one for the empty project before it, since that
   // project's plugins are what a URL load's file handlers may come from.
   useEffect(() => {
-    if (startupActivationSettled({ projectUrlSettled, restoredGeneration, projectGeneration })) {
+    if (
+      startupActivationSettled({
+        projectUrlSettled,
+        restoredGeneration,
+        projectGeneration,
+      })
+    ) {
       markPluginActivationSettled();
     }
   }, [projectUrlSettled, restoredGeneration, projectGeneration]);
@@ -258,6 +264,10 @@ export function usePluginStateRestore({
     // itself and has no other reader for the Building sublayer tree and base
     // elevation it uses (#3374).
     probeArcgisI3sLayers();
+    // Rebind the directions tool to the (possibly new) map or Cesium control
+    // facade after a re-init/swap, since restoreProjectState skips an
+    // already-active plugin.
+    restoreDirections(appAPI, pluginManager.isActive(DIRECTIONS_PLUGIN_ID));
     if (!engine.capabilities.nativeMapInstance) {
       // eslint-disable-next-line local/no-renderer-kind-checks -- the globe draws COGs from the record; the 2D engines restore through the raster plugin's own per-engine path
       if (engine.kind === "mapbox" || engine.kind === "arcgis") restoreRasterLayers(appAPI);
@@ -313,9 +323,6 @@ export function usePluginStateRestore({
       if (applyStacSearchLayerOrder(layerId, beforeId)) return;
       applyRasterLayerOrder(layerId, beforeId);
     });
-    // Rebind the directions tool to the (possibly new) map instance after a
-    // map re-init, since restoreProjectState skips an already-active plugin.
-    restoreDirections(appAPI, pluginManager.isActive(DIRECTIONS_PLUGIN_ID));
     // Consent was checked before the renderer-specific branches above; rebind
     // only a provider that has already loaded and survived that guard.
     reverseGeocodeRuntime.restore(appAPI, pluginManager.isActive(REVERSE_GEOCODE_PLUGIN_ID));

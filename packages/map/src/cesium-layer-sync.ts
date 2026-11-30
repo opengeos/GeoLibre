@@ -22,7 +22,16 @@ import {
   hasGeoJsonCollection,
   isCesiumSupportedLayerType,
   isSupported,
+  pointCloudUrl,
+  str,
 } from "./cesium-layer-records";
+import {
+  pointCloudGroundOffset,
+  recolorPointCloudCollection,
+  type PointCloudClassStyleMap,
+  type PointCloudColorScheme,
+} from "./cesium-point-cloud";
+import type { PointCloudAnnotationSnapshot } from "./cesium-point-cloud-stream";
 import {
   BOUNDING_SPHERE_STATE_PENDING,
   type LayerEntry,
@@ -69,8 +78,269 @@ export { imageryColorAdjustments };
 // public sync, fit, status and teardown API). A formerly private member another
 // layer reads is `protected`; the rest keep their visibility.
 
+/** Summary of a decoded or streamed point cloud currently rendered on the globe. */
+export interface CesiumPointCloudSummary {
+  id: string;
+  name: string;
+  pointCount: number;
+  isStreaming: boolean;
+  source?: string;
+  wkt?: string;
+}
+
+/** Snapshot of a decoded or streamed Cesium point cloud for annotation and export. */
+export type CesiumPointCloudSnapshot = PointCloudAnnotationSnapshot;
+
+/**
+ * Bridge exposed on {@link CesiumSceneHandle.pointClouds} so the Point Cloud
+ * Annotation plugin can discover, snapshot, pause, edit, and recolour point
+ * clouds rendered on the Cesium globe.
+ */
+export interface CesiumPointCloudBridge {
+  listClouds(): CesiumPointCloudSummary[];
+  getCloudData(layerId: string): CesiumPointCloudSnapshot | null;
+  getRenderZOffset(layerId: string): number;
+  getRenderElevationRange(layerId: string): [number, number] | null;
+  pauseStreaming(layerId: string): () => void;
+  isStreamingLoading(layerId: string): boolean;
+  refreshPointColors(layerId: string, customStyles?: PointCloudClassStyleMap): void;
+  setColorScheme(
+    layerId: string,
+    scheme: PointCloudColorScheme,
+    customStyles?: PointCloudClassStyleMap,
+  ): void;
+  subscribe(listener: () => void): () => void;
+}
+
 export class CesiumLayerSync extends CesiumLayerSyncEntries {
   private scratchBoundingSphere?: BoundingSphere;
+  private pointCloudBridge?: CesiumPointCloudBridge;
+
+  /** Annotation bridge over the globe's decoded and streamed point clouds. */
+  get pointClouds(): CesiumPointCloudBridge {
+    return (this.pointCloudBridge ??= {
+      listClouds: () => this.listPointClouds(),
+      getCloudData: (layerId) => this.getPointCloudData(layerId),
+      getRenderZOffset: (layerId) => this.getPointCloudRenderZOffset(layerId),
+      getRenderElevationRange: (layerId) => this.getPointCloudElevationRange(layerId),
+      pauseStreaming: (layerId) => this.pausePointCloudStreaming(layerId),
+      isStreamingLoading: (layerId) => this.isPointCloudStreamingLoading(layerId),
+      refreshPointColors: (layerId, customStyles) =>
+        this.refreshPointCloudColors(layerId, customStyles),
+      setColorScheme: (layerId, scheme, customStyles) =>
+        this.setPointCloudColorScheme(layerId, scheme, customStyles),
+      subscribe: (listener) => {
+        this.pointCloudListeners.add(listener);
+        return () => {
+          this.pointCloudListeners.delete(listener);
+        };
+      },
+    });
+  }
+
+  private listPointClouds(): CesiumPointCloudSummary[] {
+    const out: CesiumPointCloudSummary[] = [];
+    for (const layer of this.currentLayers) {
+      const entry = this.entries.get(layer.id);
+      if (!entry || entry.kind !== "pointcloud" || entry.cancelled || !entry.handle) continue;
+      const isStreaming = Boolean(entry.streamer);
+      const pointCount = entry.streamer
+        ? entry.streamer.pointCount
+        : (entry.pointCloudData?.count ?? 0);
+      const source = pointCloudUrl(entry.layer);
+      const wkt = entry.streamer
+        ? (entry.streamer.wkt ?? str(entry.layer.metadata?.wkt))
+        : (entry.pointCloudData?.wkt ?? str(entry.layer.metadata?.wkt));
+      out.push({
+        id: entry.layer.id,
+        name: entry.layer.name,
+        pointCount,
+        isStreaming,
+        ...(source ? { source } : {}),
+        ...(wkt ? { wkt } : {}),
+      });
+    }
+    return out;
+  }
+
+  private getPointCloudData(layerId: string): CesiumPointCloudSnapshot | null {
+    const entry = this.entries.get(layerId);
+    if (!entry || entry.kind !== "pointcloud" || entry.cancelled || !entry.handle) return null;
+    const source = pointCloudUrl(entry.layer);
+    const fallbackWkt = str(entry.layer.metadata?.wkt);
+    if (entry.streamer) {
+      return entry.streamer.getSnapshot({
+        id: entry.layer.id,
+        name: entry.layer.name,
+        source,
+        fallbackWkt,
+      });
+    }
+    const cloud = entry.pointCloudData;
+    if (!cloud) return null;
+    if (entry.pointCloudSnapshot) {
+      entry.pointCloudSnapshot.name = entry.layer.name;
+      return entry.pointCloudSnapshot;
+    }
+    const collection = entry.handle as PointPrimitiveCollection;
+    const total = cloud.count;
+    const originLng = total > 0 ? cloud.positions[0] : 0;
+    const originLat = total > 0 ? cloud.positions[1] : 0;
+    const positions = new Float32Array(total * 3);
+    const ecefPositions = new Float64Array(total * 3);
+    if (!cloud.classifications || cloud.classifications.length < total) {
+      const grown = new Uint8Array(total).fill(1);
+      if (cloud.classifications) grown.set(cloud.classifications);
+      cloud.classifications = grown;
+    }
+    const colors = cloud.colors ? new Uint8Array(total * 4) : undefined;
+    for (let i = 0; i < total; i++) {
+      const lng = cloud.positions[i * 3];
+      const lat = cloud.positions[i * 3 + 1];
+      const z = cloud.positions[i * 3 + 2];
+      positions[i * 3] = lng - originLng;
+      positions[i * 3 + 1] = lat - originLat;
+      positions[i * 3 + 2] = z;
+      const pos = (i < collection.length ? collection.get(i)?.position : undefined) as
+        | { x?: number; y?: number; z?: number }
+        | undefined;
+      if (
+        pos &&
+        typeof pos.x === "number" &&
+        typeof pos.y === "number" &&
+        typeof pos.z === "number"
+      ) {
+        ecefPositions[i * 3] = pos.x;
+        ecefPositions[i * 3 + 1] = pos.y;
+        ecefPositions[i * 3 + 2] = pos.z;
+      } else {
+        ecefPositions[i * 3] = lng;
+        ecefPositions[i * 3 + 1] = lat;
+        ecefPositions[i * 3 + 2] = z;
+      }
+      if (colors && cloud.colors) {
+        colors[i * 4] = cloud.colors[i * 3];
+        colors[i * 4 + 1] = cloud.colors[i * 3 + 1];
+        colors[i * 4 + 2] = cloud.colors[i * 3 + 2];
+        colors[i * 4 + 3] = 255;
+      }
+    }
+    const wkt = cloud.wkt ?? fallbackWkt;
+    const sourceOffsets =
+      cloud.sourceOffsets && cloud.sourceOffsets.length >= total
+        ? cloud.sourceOffsets.subarray(0, total)
+        : undefined;
+    const snapshot: CesiumPointCloudSnapshot = {
+      id: entry.layer.id,
+      name: entry.layer.name,
+      ...(source ? { source } : {}),
+      pointCount: total,
+      coordinateOrigin: [originLng, originLat, 0],
+      positions,
+      classifications: cloud.classifications,
+      ...(colors ? { colors, hasRGB: true } : { hasRGB: false }),
+      nodeRanges: total > 0 ? [{ key: "file", offset: 0, start: 0, count: total }] : [],
+      ...(sourceOffsets ? { sourceOffsets } : {}),
+      zMin: cloud.zMin,
+      zMax: cloud.zMax,
+      ...(wkt ? { wkt } : {}),
+      ...(cloud.verticalScale !== undefined ? { verticalScale: cloud.verticalScale } : {}),
+      ecefPositions,
+      applyClassifications: (customStyles) => {
+        if (snapshot.classifications !== cloud.classifications) {
+          cloud.classifications = snapshot.classifications;
+        }
+        this.recolorPlainPointCloud(entry, customStyles);
+      },
+    };
+    entry.pointCloudSnapshot = snapshot;
+    return snapshot;
+  }
+
+  private getPointCloudRenderZOffset(layerId: string): number {
+    const entry = this.entries.get(layerId);
+    if (!entry || entry.kind !== "pointcloud" || entry.cancelled) return 0;
+    const rawAlt = Number(entry.layer.source.altitudeOffset);
+    const altOffset = Number.isFinite(rawAlt) ? rawAlt : 0;
+    const base = entry.streamer ? entry.streamer.baseHeight : entry.pointCloudBase;
+    return pointCloudGroundOffset(base, this.globeHasTerrain()) + altOffset;
+  }
+
+  private getPointCloudElevationRange(_layerId: string): [number, number] | null {
+    return null;
+  }
+
+  private pausePointCloudStreaming(layerId: string): () => void {
+    const entry = this.entries.get(layerId);
+    const streamer = entry?.streamer;
+    if (!streamer) return () => {};
+    streamer.pause();
+    let resumed = false;
+    return () => {
+      if (resumed) return;
+      resumed = true;
+      streamer.resume();
+    };
+  }
+
+  private isPointCloudStreamingLoading(layerId: string): boolean {
+    return Boolean(this.entries.get(layerId)?.streamer?.isLoading);
+  }
+
+  private refreshPointCloudColors(layerId: string, customStyles?: PointCloudClassStyleMap): void {
+    const entry = this.entries.get(layerId);
+    if (!entry || entry.kind !== "pointcloud" || entry.cancelled || !entry.handle) return;
+    if (entry.streamer) {
+      entry.streamer.refreshColors(customStyles);
+      return;
+    }
+    if (entry.pointCloudData) {
+      if (
+        entry.pointCloudSnapshot &&
+        entry.pointCloudSnapshot.classifications !== entry.pointCloudData.classifications
+      ) {
+        entry.pointCloudData.classifications = entry.pointCloudSnapshot.classifications;
+      }
+      this.recolorPlainPointCloud(entry, customStyles);
+    }
+  }
+
+  private setPointCloudColorScheme(
+    layerId: string,
+    scheme: PointCloudColorScheme,
+    customStyles?: PointCloudClassStyleMap,
+  ): void {
+    const entry = this.entries.get(layerId);
+    if (!entry || entry.kind !== "pointcloud" || entry.cancelled || !entry.handle) return;
+    if (entry.streamer) {
+      entry.streamer.setColorScheme(scheme, customStyles);
+      return;
+    }
+    if (entry.pointCloudData) {
+      entry.pointCloudScheme = scheme;
+      if (
+        entry.pointCloudSnapshot &&
+        entry.pointCloudSnapshot.classifications !== entry.pointCloudData.classifications
+      ) {
+        entry.pointCloudData.classifications = entry.pointCloudSnapshot.classifications;
+      }
+      this.recolorPlainPointCloud(entry, customStyles);
+    }
+  }
+
+  private recolorPlainPointCloud(entry: LayerEntry, customStyles?: PointCloudClassStyleMap): void {
+    if (!entry.pointCloudData || !entry.handle) return;
+    if (customStyles !== undefined) entry.pointCloudCustomStyles = customStyles;
+    recolorPointCloudCollection(
+      entry.handle as PointPrimitiveCollection,
+      entry.pointCloudData,
+      entry.pointCloudScheme ?? "default",
+      this.effectiveOpacity(entry),
+      entry.pointCloudCustomStyles,
+      this.Cesium,
+    );
+    this.viewer.scene?.requestRender?.();
+  }
 
   /**
    * Fly the camera to a layer's own extent, for the layers that have no bounds
@@ -215,7 +485,9 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
   private watchTerrain(): void {
     if (this.unwatchTerrain) return;
     const scene = this.viewer.scene as {
-      terrainProviderChanged?: { addEventListener(listener: () => void): unknown };
+      terrainProviderChanged?: {
+        addEventListener(listener: () => void): unknown;
+      };
     };
     const remove = scene.terrainProviderChanged?.addEventListener(() => {
       for (const entry of this.entries.values()) {
@@ -254,7 +526,9 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       (typeof window !== "undefined"
         ? (
             window as unknown as {
-              __GEOLIBRE_DUCKDB__?: { getLayerGeoJson?: (id: string) => FeatureCollection | null };
+              __GEOLIBRE_DUCKDB__?: {
+                getLayerGeoJson?: (id: string) => FeatureCollection | null;
+              };
             }
           ).__GEOLIBRE_DUCKDB__?.getLayerGeoJson
         : undefined);
@@ -409,6 +683,7 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
     this.restoreHighlight();
     this.selection = null;
     this.movingPointLayers.clear();
+    this.pointCloudListeners.clear();
     // Nothing to hand the clock to while everything is torn down.
     this.czmlClockOwner = undefined;
     for (const entry of this.entries.values()) this.destroyEntry(entry);
@@ -530,6 +805,58 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
   }
 
   /**
+   * Assign per-layer Cesium split directions for Layer Swipe (`left` / `right` / `none`).
+   * Passing `null` clears all split assignments and resets every layer to `SplitDirection.NONE`.
+   */
+  setLayerSplitDirections(sides: ReadonlyMap<string, "left" | "right" | "none"> | null): void {
+    this.splitDirections.clear();
+    if (sides) {
+      for (const [id, side] of sides) {
+        if (side !== "none") this.splitDirections.set(id, side);
+      }
+    }
+    const none = this.Cesium.SplitDirection?.NONE ?? 0;
+    for (const entry of this.entries.values()) {
+      if (!entry.handle) continue;
+      if (entry.kind === "imagery") {
+        (entry.handle as ImageryLayer).splitDirection = this.cesiumSplitDirection(
+          entry.layer.id,
+        ) as never;
+      } else if (entry.kind === "3dtiles") {
+        const dir = this.cesiumSplitDirection(entry.layer.id);
+        const provider = entry.handle as Partial<I3SDataProvider>;
+        const tilesets = Array.isArray(provider.layers)
+          ? (provider.layers
+              .map((l) => (l as { tileset?: Cesium3DTileset }).tileset)
+              .filter(Boolean) as Cesium3DTileset[])
+          : [entry.handle as Cesium3DTileset];
+        for (const tileset of tilesets) {
+          (tileset as { splitDirection?: number }).splitDirection = dir;
+        }
+      }
+    }
+    if (this.drapeLayer) {
+      const dir = this.drapeTopId ? this.cesiumSplitDirection(this.drapeTopId) : none;
+      this.drapeLayer.splitDirection = dir as never;
+    }
+    this.viewer.scene?.requestRender?.();
+  }
+
+  /**
+   * Transiently suppress (hide) a store layer on the globe without modifying
+   * `layer.visible` in the project store (used by GeoEditor while editing).
+   */
+  setLayerSuppressed(layerId: string, suppressed: boolean): void {
+    if (suppressed) this.suppressedLayers.add(layerId);
+    else this.suppressedLayers.delete(layerId);
+    const entry = this.entries.get(layerId);
+    if (entry?.handle) {
+      this.applyAppearance(entry);
+      this.viewer.scene?.requestRender?.();
+    }
+  }
+
+  /**
    * Revert all temporary story opacities applied by {@link setStoryLayerOpacity}
    * back to the stored layer opacity.
    */
@@ -617,6 +944,11 @@ export class CesiumLayerSync extends CesiumLayerSyncEntries {
       this.viewer.scene.primitives.remove(
         handle as Cesium3DTileset | I3SDataProvider | PointPrimitiveCollection,
       );
+      if (entry.kind === "pointcloud") {
+        entry.pointCloudData = undefined;
+        entry.pointCloudSnapshot = undefined;
+        this.notifyPointCloudChange();
+      }
     }
   }
 }

@@ -2,6 +2,7 @@ import { BASEMAP_CONTROL_PLUGIN_ID } from "../plugin-ids";
 export { BASEMAP_CONTROL_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import {
+  basemapToCesiumImagery,
   getGoogleMapsApiKey,
   getMapboxAccessToken,
   getProtomapsApiKey,
@@ -20,7 +21,7 @@ import { pluginDisplayTitle } from "../plugin-i18n";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
 import { installBasemapThumbnails } from "./basemap-thumbnails";
 import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
-import { getControlMap } from "./style-map";
+import { getControlMap, isCesiumHost } from "./style-map";
 
 const basemapEnv = (
   import.meta as ImportMeta & {
@@ -67,7 +68,10 @@ function getTrafficOverlayCredentials(): {
  * must not clobber a key typed there; and the region is omitted when unset so
  * the control keeps its own default region rather than GeoLibre hardcoding one.
  */
-function getAmazonCredentials(): { amazonApiKey: string; awsRegion?: string } | null {
+function getAmazonCredentials(): {
+  amazonApiKey: string;
+  awsRegion?: string;
+} | null {
   const env = getRuntimeEnvironment();
   const amazonApiKey = env.VITE_AMAZON_LOCATION_API_KEY?.trim() || "";
   if (!amazonApiKey) return null;
@@ -121,17 +125,57 @@ function getStyleProviderCredentials(): {
  * The names are stored in users' keychains: renaming one orphans saved keys.
  */
 export const PANEL_CREDENTIAL_FIELDS = [
-  { className: "basemap-control-carto-key", name: "carto", option: "cartoApiKey" },
-  { className: "basemap-control-maptiler-key", name: "maptiler", option: "mapTilerApiKey" },
-  { className: "basemap-control-mapbox-token", name: "mapbox", option: "mapboxAccessToken" },
-  { className: "basemap-control-protomaps-key", name: "protomaps", option: "protomapsApiKey" },
-  { className: "basemap-control-stadia-key", name: "stadia", option: "stadiaApiKey" },
-  { className: "basemap-control-tianditu-key", name: "tianditu", option: "tiandituApiKey" },
-  { className: "basemap-control-tomtom-key", name: "tomtom", option: "tomtomApiKey" },
+  {
+    className: "basemap-control-carto-key",
+    name: "carto",
+    option: "cartoApiKey",
+  },
+  {
+    className: "basemap-control-maptiler-key",
+    name: "maptiler",
+    option: "mapTilerApiKey",
+  },
+  {
+    className: "basemap-control-mapbox-token",
+    name: "mapbox",
+    option: "mapboxAccessToken",
+  },
+  {
+    className: "basemap-control-protomaps-key",
+    name: "protomaps",
+    option: "protomapsApiKey",
+  },
+  {
+    className: "basemap-control-stadia-key",
+    name: "stadia",
+    option: "stadiaApiKey",
+  },
+  {
+    className: "basemap-control-tianditu-key",
+    name: "tianditu",
+    option: "tiandituApiKey",
+  },
+  {
+    className: "basemap-control-tomtom-key",
+    name: "tomtom",
+    option: "tomtomApiKey",
+  },
   { className: "basemap-control-here-key", name: "here", option: "hereApiKey" },
-  { className: "basemap-control-google-key", name: "google", option: "googleMapsApiKey" },
-  { className: "basemap-control-amazon-key", name: "amazon", option: "amazonApiKey" },
-  { className: "basemap-control-aws-region", name: "aws-region", option: "awsRegion" },
+  {
+    className: "basemap-control-google-key",
+    name: "google",
+    option: "googleMapsApiKey",
+  },
+  {
+    className: "basemap-control-amazon-key",
+    name: "amazon",
+    option: "amazonApiKey",
+  },
+  {
+    className: "basemap-control-aws-region",
+    name: "aws-region",
+    option: "awsRegion",
+  },
 ] as const satisfies readonly {
   className: string;
   name: string;
@@ -343,8 +387,25 @@ export function withoutMainlandChinaBasemaps(
 }
 
 /**
- * The basemap catalog options: the control's defaults, plus Mapbox Standard on
- * the Mapbox renderer, minus the mainland-China providers when the deployment
+ * Whether the Cesium globe can render a catalog basemap. Every raster tile
+ * source renders directly as an imagery layer, and style entries render when
+ * {@link basemapToCesiumImagery} translates their URL to a concrete imagery
+ * analogue (OpenFreeMap and supported Protomaps flavors) rather than falling
+ * back to `"default"`. Unsupported vector-only styles and `vector-overlay`
+ * entries (such as `mapbox-traffic`) are excluded.
+ */
+export function isCesiumSupportedBasemap(basemap: BasemapDefinition): boolean {
+  if (basemap.source.type === "raster") return true;
+  if (basemap.source.type === "style" || basemap.source.type === "vector-style") {
+    return basemapToCesiumImagery(basemap.source.url).kind !== "default";
+  }
+  return false;
+}
+
+/**
+ * The basemap catalog options: the control's defaults (filtered to globe-safe
+ * raster and translated style basemaps on Cesium), plus Mapbox Standard on the
+ * Mapbox renderer, minus the mainland-China providers when the deployment
  * disabled regional basemaps.
  *
  * @param app - The host app API.
@@ -353,6 +414,15 @@ export function withoutMainlandChinaBasemaps(
 function getBasemapCatalogOptions(
   app: GeoLibreAppAPI,
 ): Pick<BasemapControlOptions, "basemaps" | "includeDefaultBasemaps"> {
+  const blockRegional = useAppStore.getState().regionalBasemapPolicy === "block";
+  const isCesium = isCesiumHost(app);
+  if (isCesium) {
+    const base = blockRegional ? withoutMainlandChinaBasemaps(DEFAULT_BASEMAPS) : DEFAULT_BASEMAPS;
+    return {
+      includeDefaultBasemaps: false,
+      basemaps: base.filter(isCesiumSupportedBasemap),
+    };
+  }
   const extra: BasemapDefinition[] = app.getMapboxMap?.()
     ? [
         {
@@ -367,7 +437,7 @@ function getBasemapCatalogOptions(
         },
       ]
     : [];
-  if (useAppStore.getState().regionalBasemapPolicy === "block") {
+  if (blockRegional) {
     return {
       includeDefaultBasemaps: false,
       basemaps: [...withoutMainlandChinaBasemaps(DEFAULT_BASEMAPS), ...extra],
@@ -549,9 +619,9 @@ function registerRasterBasemap(
     return;
   }
 
-  // Keep the provider-resolved source so Mapbox can restore the adopted layer
-  // after a style reload without requesting literal credential placeholders.
-  const nativeSource = app.getMapboxMap?.()?.getStyle()?.sources[managedRaster.sourceId];
+  // Keep the provider-resolved source so Mapbox, MapLibre and Cesium can
+  // restore the adopted layer without requesting literal credential placeholders.
+  const nativeSource = getControlMap(app)?.getStyle()?.sources[managedRaster.sourceId];
   app.registerExternalNativeLayer({
     id: layerId,
     name: basemap.name,
@@ -563,7 +633,10 @@ function registerRasterBasemap(
       scheme: basemap.source.scheme,
       sourceId: managedRaster.sourceId,
       tileSize: basemap.source.tileSize ?? 256,
-      tiles: nativeSource?.type === "raster" ? nativeSource.tiles : basemap.source.tiles,
+      tiles:
+        nativeSource?.type === "raster" && nativeSource.tiles
+          ? nativeSource.tiles
+          : basemap.source.tiles,
       type: "raster",
     },
     nativeLayerIds: [managedRaster.layerId],
