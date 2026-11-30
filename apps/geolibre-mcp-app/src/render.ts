@@ -351,7 +351,13 @@ export function renderProject(
   });
 
   map.on("click", (event) => {
-    const items = collectClickedFeatures(map, event.point, layers, visibilityById, discoveredLayers);
+    const items = collectClickedFeatures(
+      map,
+      event.point,
+      layers,
+      visibilityById,
+      discoveredLayers,
+    );
     if (items.length === 0) {
       activeIdentify = null;
       popup.remove();
@@ -416,7 +422,10 @@ export function renderProject(
   const zoomToLayer = (layerId: string): boolean => {
     const baseLayer = layers.find((candidate) => candidate.id === layerId);
     if (!baseLayer) return false;
-    const bounds = getPreviewLayerBounds(discoveredLayers.get(layerId) ?? baseLayer, discoveredBounds);
+    const bounds = getPreviewLayerBounds(
+      discoveredLayers.get(layerId) ?? baseLayer,
+      discoveredBounds,
+    );
     if (!bounds) return false;
     fitMapToBounds(map, bounds);
     return true;

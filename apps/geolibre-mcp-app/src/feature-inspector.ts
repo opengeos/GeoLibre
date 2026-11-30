@@ -99,7 +99,15 @@ export function collectClickedFeatures(
   return items;
 }
 
-export type FormattedCellKind = "empty" | "boolean" | "number" | "link" | "code" | "inline-image" | "inline-images" | "text";
+export type FormattedCellKind =
+  | "empty"
+  | "boolean"
+  | "number"
+  | "link"
+  | "code"
+  | "inline-image"
+  | "inline-images"
+  | "text";
 
 export interface FormattedCell {
   kind: FormattedCellKind;
@@ -209,8 +217,7 @@ function appendFormattedCell(cell: HTMLElement, formatted: FormattedCell, label:
       (formatted.images ?? []).forEach((src, index) => {
         const img = document.createElement("img");
         img.src = src;
-        img.alt =
-          (formatted.images?.length ?? 0) > 1 ? `${label} ${index + 1}` : label;
+        img.alt = (formatted.images?.length ?? 0) > 1 ? `${label} ${index + 1}` : label;
         img.loading = "lazy";
         img.className = "feature-val-thumb";
         gallery.append(img);
@@ -312,9 +319,7 @@ export function createFeatureInspectorElement(
       nextBtn.dataset.featureNav = "next";
       nextBtn.setAttribute("aria-label", t("next"));
       nextBtn.title = t("next");
-      nextBtn.append(
-        createElement(ChevronRight, { width: 14, height: 14, "aria-hidden": "true" }),
-      );
+      nextBtn.append(createElement(ChevronRight, { width: 14, height: 14, "aria-hidden": "true" }));
       nextBtn.addEventListener("click", () => {
         activeIndex = (activeIndex + 1) % items.length;
         renderActive(true);

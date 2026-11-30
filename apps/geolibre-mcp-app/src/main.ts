@@ -112,7 +112,9 @@ function renderUi(): void {
     activeProject && controller
       ? buildPreviewLegendModel(activeProject, controller.getVisibilityMap(), getPreviewLocale())
       : null;
-  const hasLegend = Boolean(legendModel && (legendModel.hasContent || legendModel.hasExplicitContent));
+  const hasLegend = Boolean(
+    legendModel && (legendModel.hasContent || legendModel.hasExplicitContent),
+  );
 
   renderPreviewToolbar(
     toolbarEl,
@@ -123,8 +125,7 @@ function renderUi(): void {
       hasLegend,
       legendOpen,
       blockedOriginCount: consent?.getBlockedOrigins().length ?? 0,
-      dismissedNoticeCount:
-        noticesDismissed && failures.size === 0 ? notices.length : 0,
+      dismissedNoticeCount: noticesDismissed && failures.size === 0 ? notices.length : 0,
       compact: compactViewport,
     },
     {

@@ -265,7 +265,9 @@ export function unsupportedContent(project: GeoLibreProject): string[] {
     if (!layer.visible) continue;
     const info = classifyPreviewLayer(layer);
     if (info.unsupportedReason) {
-      notices.push(t("layer", { name: layer.name, kind: info.kindName, reason: info.unsupportedReason }));
+      notices.push(
+        t("layer", { name: layer.name, kind: info.kindName, reason: info.unsupportedReason }),
+      );
     }
     if (info.kind === "cog") {
       notices.push(t("cogPreview", { name: layer.name, kind: info.kindName }));

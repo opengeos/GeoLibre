@@ -337,7 +337,9 @@ function readComponentsState(project: GeoLibreProject): Record<string, unknown> 
   return raw as Record<string, unknown>;
 }
 
-function extractComponentLegends(components: Record<string, unknown> | null): PreviewLegendSection[] {
+function extractComponentLegends(
+  components: Record<string, unknown> | null,
+): PreviewLegendSection[] {
   if (!components) return [];
   const legendState = components.legend;
   if (!legendState || typeof legendState !== "object" || Array.isArray(legendState)) return [];
@@ -502,9 +504,9 @@ export function buildPreviewLegendModel(
 
   const hasExplicitContent = Boolean(
     legendConfig?.panelVisible ||
-      Object.keys(customEntries).length > 0 ||
-      componentLegends.length > 0 ||
-      colorbars.length > 0,
+    Object.keys(customEntries).length > 0 ||
+    componentLegends.length > 0 ||
+    colorbars.length > 0,
   );
 
   return {
@@ -522,7 +524,11 @@ export interface LegendPanelHandlers {
   onClose(): void;
 }
 
-function createSwatchElement(color: string, shape: LegendCustomShape, opacity: number): HTMLElement {
+function createSwatchElement(
+  color: string,
+  shape: LegendCustomShape,
+  opacity: number,
+): HTMLElement {
   const swatch = document.createElement("span");
   swatch.className = `legend-swatch legend-swatch-${shape}`;
   swatch.setAttribute("aria-hidden", "true");

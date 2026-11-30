@@ -125,9 +125,7 @@ export function renderPreviewToolbar(
   layersBtn.append(
     createElement(Layers, { width: 14, height: 14, "aria-hidden": "true" }),
     document.createTextNode(
-      state.compact
-        ? tToolbar("layers")
-        : tToolbar("layersCount", { count: state.layerCount }),
+      state.compact ? tToolbar("layers") : tToolbar("layersCount", { count: state.layerCount }),
     ),
   );
   layersBtn.addEventListener("click", () => handlers.onToggleLayers());

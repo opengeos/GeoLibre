@@ -71,10 +71,7 @@ function makeLayer(
   };
 }
 
-function makeProject(
-  layers: GeoLibreLayer[],
-  extra: Record<string, unknown> = {},
-) {
+function makeProject(layers: GeoLibreLayer[], extra: Record<string, unknown> = {}) {
   return parseProject(
     JSON.stringify({
       version: "0.2.0",
@@ -236,7 +233,9 @@ describe("MCP preview layer inspector", () => {
     )!;
     assert.equal(lidarZoom.disabled, true);
 
-    container.querySelector<HTMLButtonElement>('button[data-inspector-action="reset-view"]')?.click();
+    container
+      .querySelector<HTMLButtonElement>('button[data-inspector-action="reset-view"]')
+      ?.click();
     container.querySelector<HTMLButtonElement>('button[data-inspector-action="close"]')?.click();
     assert.equal(resetCount, 1);
     assert.equal(closeCount, 1);
@@ -370,11 +369,7 @@ describe("MCP preview legends and colorbars", () => {
     assert.equal(model.sections[2].gradient?.maxLabel, "3,000");
 
     // Hiding a layer removes its derived section from the live legend.
-    const hiddenModel = buildPreviewLegendModel(
-      project,
-      new Map([["pop", false]]),
-      "en",
-    );
+    const hiddenModel = buildPreviewLegendModel(project, new Map([["pop", false]]), "en");
     assert.equal(
       hiddenModel.sections.some((section) => section.id === "pop"),
       false,
@@ -509,13 +504,7 @@ describe("MCP preview feature inspector", () => {
       },
     };
 
-    const hits = collectClickedFeatures(
-      mockMap,
-      [10, 10],
-      [parks, trails],
-      new Map(),
-      new Map(),
-    );
+    const hits = collectClickedFeatures(mockMap, [10, 10], [parks, trails], new Map(), new Map());
     assert.equal(hits.length, 2);
     assert.equal(hits[0].layer.id, "trails");
     assert.equal(hits[1].layer.id, "parks");
@@ -682,18 +671,24 @@ describe("MCP preview toolbar and render helpers", () => {
     assert.equal(isCompactViewport(800, 300), true);
     assert.equal(isCompactViewport(800, 500), false);
     assert.equal(resolveHostHeight({ containerDimensions: { height: 420, width: 640 } }), 420);
-    assert.equal(resolveHostHeight({ containerDimensions: { maxHeight: 360, maxWidth: 640 } }), 360);
+    assert.equal(
+      resolveHostHeight({ containerDimensions: { maxHeight: 360, maxWidth: 640 } }),
+      360,
+    );
     assert.equal(resolveHostHeight({}), undefined);
     assert.equal(escapeSelectorValue('a"b'), CSS.escape('a"b'));
 
-    assert.deepEqual(
-      parseToolResultPath({ structuredContent: { path: "city.geolibre.json" } }),
-      { ok: true, path: "city.geolibre.json" },
-    );
-    assert.deepEqual(parseToolResultPath({ isError: true, content: [{ type: "text", text: "boom" }] }), {
-      ok: false,
-      error: "boom",
+    assert.deepEqual(parseToolResultPath({ structuredContent: { path: "city.geolibre.json" } }), {
+      ok: true,
+      path: "city.geolibre.json",
     });
+    assert.deepEqual(
+      parseToolResultPath({ isError: true, content: [{ type: "text", text: "boom" }] }),
+      {
+        ok: false,
+        error: "boom",
+      },
+    );
     assert.equal(parseToolResultPath({ structuredContent: {} }).ok, false);
 
     const shell = document.createElement("main");
@@ -733,10 +728,7 @@ describe("MCP preview toolbar and render helpers", () => {
     assert.deepEqual(clicks, ["layers", "legend", "reset", "connections", "notices"]);
 
     focusToolbarButton(toolbar, "legend");
-    assert.equal(
-      (document.activeElement as HTMLElement | null)?.dataset.toolbarAction,
-      "legend",
-    );
+    assert.equal((document.activeElement as HTMLElement | null)?.dataset.toolbarAction, "legend");
 
     const announce = createScreenReaderAnnouncer(live);
     announce("Layer shown");

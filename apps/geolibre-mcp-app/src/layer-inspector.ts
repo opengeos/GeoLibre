@@ -5,14 +5,7 @@ import {
   type GeoLibreProject,
 } from "@geolibre/core";
 import { getLayerBounds } from "@geolibre/map/headless";
-import {
-  createElement,
-  Eye,
-  EyeOff,
-  LocateFixed,
-  RotateCcw,
-  X,
-} from "lucide";
+import { createElement, Eye, EyeOff, LocateFixed, RotateCcw, X } from "lucide";
 import { previewI18n } from "./preview-i18n";
 import { classifyPreviewLayer, type PreviewRenderKind } from "./unsupported-content";
 

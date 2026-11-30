@@ -39,9 +39,9 @@ export interface StatusBannerHandlers {
 export function hasVisibleStatus(state: StatusBannerState): boolean {
   return Boolean(
     state.loading ||
-      state.blockedOrigins.length > 0 ||
-      state.failures.length > 0 ||
-      (!state.noticesDismissed && state.notices.length > 0),
+    state.blockedOrigins.length > 0 ||
+    state.failures.length > 0 ||
+    (!state.noticesDismissed && state.notices.length > 0),
   );
 }
 
