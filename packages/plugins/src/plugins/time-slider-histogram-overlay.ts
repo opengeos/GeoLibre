@@ -364,7 +364,8 @@ export function createTimeSliderHistogramOverlay(
       count === 1 ? "{{count}} feature" : "{{count}} features",
       { count },
     );
-    rangeTextEl.textContent = `${rangeLabel} (${countLabel})`;
+    const formattedCount = histogram.sampled ? `~${countLabel}` : countLabel;
+    rangeTextEl.textContent = `${rangeLabel} (${formattedCount})`;
     applyStaticLabels();
   };
 
@@ -572,7 +573,7 @@ export function createTimeSliderHistogramOverlay(
   resetBtn.addEventListener("click", onResetClick);
 
   win?.addEventListener("mousemove", onDragMove);
-  win?.addEventListener("touchmove", onDragMove, { passive: false });
+  win?.addEventListener("touchmove", onDragMove, { passive: true });
   win?.addEventListener("mouseup", onDragEnd);
   win?.addEventListener("touchend", onDragEnd);
   win?.addEventListener("touchcancel", onDragEnd);

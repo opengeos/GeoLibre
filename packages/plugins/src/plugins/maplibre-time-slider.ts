@@ -826,6 +826,7 @@ function buildControlHistogram(control: TimeSliderControl): TimeHistogram {
     timestampGroups,
     timeSpans,
   });
+  if (hasTileBound) histogram.sampled = true;
   cachedHistogram = { key: cacheKey, histogram };
   return histogram;
 }
@@ -904,20 +905,31 @@ function mountHistogramOverlay(control: TimeSliderControl): void {
 
     const map = control.getMap?.() ?? getControlMap(activeHost);
     if (map && typeof map.on === "function" && typeof map.off === "function") {
+      // Only re-sample tile-vector layers when new vector source data has
+      // loaded since the previous refresh, rather than on every pan/zoom idle.
+      let tileSourceDataDirty = true;
+      const onSourceData = (event: { dataType?: string; isSourceLoaded?: boolean }) => {
+        if (event?.dataType === "source" && event?.isSourceLoaded) {
+          tileSourceDataDirty = true;
+        }
+      };
       const onMapIdle = () => {
+        if (!tileSourceDataDirty) return;
         const hasTileBound = useAppStore.getState().layers.some((layer) => {
           const binding = layer.metadata?.timeBinding as TimeBinding | undefined;
           return Boolean(
             binding && typeof binding.property === "string" && isTileVectorLayer(layer),
           );
         });
-        if (hasTileBound) {
-          tileHistogramRevision += 1;
-          refreshHistogramOverlay(control);
-        }
+        if (!hasTileBound) return;
+        tileSourceDataDirty = false;
+        tileHistogramRevision += 1;
+        refreshHistogramOverlay(control);
       };
+      map.on("sourcedata", onSourceData);
       map.on("idle", onMapIdle);
       detachHistogramMapIdle = () => {
+        map.off("sourcedata", onSourceData);
         map.off("idle", onMapIdle);
       };
     }

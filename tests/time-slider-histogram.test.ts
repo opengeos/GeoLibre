@@ -241,6 +241,25 @@ describe("collectTemporalHistogram", () => {
     assert.equal(kmlHistogram.totalCount, 3);
     assert.equal(countFeaturesInWindow(kmlHistogram, { startMs: 0, endMs: 400 }), 3);
     assert.equal(countFeaturesInWindow(kmlHistogram, { startMs: 100, endMs: 250 }), 3);
+
+    // Open-ended frame beginning before histogram bounds is still retained for exact counts
+    const preRangeOpenEnded = collectTemporalHistogram({
+      minMs: 100,
+      maxMs: 400,
+      binCount: 3,
+      timeSpans: [{ begin: 0, end: null, weight: 3 }],
+    });
+    assert.equal(countFeaturesInWindow(preRangeOpenEnded, { startMs: 200, endMs: 300 }), 3);
+
+    // Bounded frame starting at the inclusive upper endpoint is retained for exact counts
+    const upperEdgeFrame = collectTemporalHistogram({
+      minMs: 0,
+      maxMs: 400,
+      binCount: 4,
+      timeSpans: [{ begin: 400, end: 500, weight: 2 }],
+    });
+    assert.equal(countFeaturesInWindow(upperEdgeFrame, { startMs: 300, endMs: 400 }), 2);
+    assert.equal(countFeaturesInWindow(upperEdgeFrame, { startMs: 300, endMs: 399 }), 0);
   });
 });
 
@@ -389,14 +408,27 @@ describe("buildTimeRangeFilter", () => {
     );
   });
 
-  it("builds inclusive isoDate (10-char) and isoDateTime (19-char) filters", () => {
+  it("builds inclusive isoDate (10-char) and isoDateTime (19-char) filters aligned to stored precision", () => {
+    // Exact UTC midnight bounds stay unchanged for isoDate
+    assert.deepEqual(
+      buildTimeRangeFilter(
+        { ...baseBinding, valueKind: "isoDate" },
+        { startMs: Date.UTC(2021, 2, 10), endMs: Date.UTC(2022, 5, 20) },
+      ),
+      [
+        "all",
+        [">=", ["slice", ["to-string", ["get", "ts"]], 0, 10], "2021-03-10"],
+        ["<=", ["slice", ["to-string", ["get", "ts"]], 0, 10], "2022-06-20"],
+      ],
+    );
+    // Mid-day start (08:30Z) excludes 2021-03-10 midnight so filter matches exact timestamp containment
     const startMs = Date.UTC(2021, 2, 10, 8, 30, 0);
     const endMs = Date.UTC(2022, 5, 20, 18, 45, 0);
     assert.deepEqual(
       buildTimeRangeFilter({ ...baseBinding, valueKind: "isoDate" }, { startMs, endMs }),
       [
         "all",
-        [">=", ["slice", ["to-string", ["get", "ts"]], 0, 10], "2021-03-10"],
+        [">=", ["slice", ["to-string", ["get", "ts"]], 0, 10], "2021-03-11"],
         ["<=", ["slice", ["to-string", ["get", "ts"]], 0, 10], "2022-06-20"],
       ],
     );
@@ -405,6 +437,18 @@ describe("buildTimeRangeFilter", () => {
       [
         "all",
         [">=", ["slice", ["to-string", ["get", "ts"]], 0, 19], "2021-03-10T08:30:00"],
+        ["<=", ["slice", ["to-string", ["get", "ts"]], 0, 19], "2022-06-20T18:45:00"],
+      ],
+    );
+    // Sub-second start rounds up to the next second; sub-second end rounds down
+    assert.deepEqual(
+      buildTimeRangeFilter(
+        { ...baseBinding, valueKind: "isoDateTime" },
+        { startMs: startMs + 500, endMs: endMs + 500 },
+      ),
+      [
+        "all",
+        [">=", ["slice", ["to-string", ["get", "ts"]], 0, 19], "2021-03-10T08:30:01"],
         ["<=", ["slice", ["to-string", ["get", "ts"]], 0, 19], "2022-06-20T18:45:00"],
       ],
     );
@@ -811,6 +855,18 @@ describe("TimeSliderHistogramOverlay DOM behavior", () => {
     // Clicking reset exits window mode cleanly even while histogram data is empty
     resetBtn.click();
     assert.equal(currentWindow, null);
+
+    // 6. Sampled tile histograms prefix the badge count with ~ to indicate approximation
+    overlay.update({
+      histogram: { ...histogram, sampled: true },
+      window: { startMs: 0, endMs: 1000 },
+      currentDateMs: 200,
+      granularity: "day",
+      locale: "en",
+    });
+    assert.ok(
+      dock.querySelector<HTMLElement>(".geolibre-ts-window-range")?.textContent?.includes("(~5"),
+    );
 
     overlay.destroy();
   });

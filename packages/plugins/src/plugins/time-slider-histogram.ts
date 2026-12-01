@@ -53,6 +53,8 @@ export interface TimeHistogram {
   instantTimestamps?: readonly number[];
   /** Matching KML time-span entries retained so multi-bin spans count once in window badges. */
   spanEntries?: readonly HistogramSpanEntry[];
+  /** True when counts include viewport-sampled vector tiles rather than a full dataset scan. */
+  sampled?: boolean;
 }
 
 /** A bound vector layer's time configuration paired with its property records. */
@@ -243,6 +245,7 @@ export function collectTemporalHistogram(options: CollectTemporalHistogramOption
   }
 
   if (timeSpans) {
+    const fullRange: TimeWindowRange = { startMs: lo, endMs: hi };
     for (let i = 0; i < timeSpans.length; i += 1) {
       const frame = timeSpans[i];
       if (!Number.isFinite(frame.begin)) continue;
@@ -251,10 +254,15 @@ export function collectTemporalHistogram(options: CollectTemporalHistogramOption
           ? frame.weight
           : 1;
       const normalizedEnd = frame.end === null || !Number.isFinite(frame.end) ? null : frame.end;
+      const visibleInRange = isTimeSpanVisibleInWindow(
+        { begin: frame.begin, end: normalizedEnd },
+        fullRange,
+      );
+      if (visibleInRange) {
+        spanEntries.push({ begin: frame.begin, end: normalizedEnd, weight });
+      }
       if (normalizedEnd === null || normalizedEnd <= frame.begin) {
-        if (addInstant(frame.begin, weight, false)) {
-          spanEntries.push({ begin: frame.begin, end: normalizedEnd, weight });
-        }
+        addInstant(frame.begin, weight, false);
         continue;
       }
       let matched = false;
@@ -271,7 +279,6 @@ export function collectTemporalHistogram(options: CollectTemporalHistogramOption
       }
       if (matched) {
         totalCount += weight;
-        spanEntries.push({ begin: frame.begin, end: normalizedEnd, weight });
       }
     }
   }
@@ -663,10 +670,18 @@ export function buildTimeRangeFilter(binding: TimeBinding, window: TimeWindowRan
     return ["all", ["==", value, ["floor", value]], [">=", value, minYear], ["<=", value, maxYear]];
   }
 
+  // Align string bounds to the stored timestamp resolution so the MapLibre
+  // filter agrees with exact timestamp containment (`[startMs, endMs]`):
+  // date-only strings are anchored at UTC midnight (round start up to the next
+  // day, end down to the current day), and 19-char ISO datetimes compare at
+  // whole-second resolution (round start up to the next second, end down).
+  const unitMs = valueKind === "isoDate" ? DAY_MS : 1000;
   const boundLength = valueKind === "isoDate" ? 10 : 19;
+  const lowerAligned = Math.ceil(startMs / unitMs) * unitMs;
+  const upperAligned = Math.floor(endMs / unitMs) * unitMs;
   const toBound = (ms: number): string => new Date(ms).toISOString().slice(0, boundLength);
   const value = ["slice", ["to-string", ["get", property]], 0, boundLength];
-  return ["all", [">=", value, toBound(startMs)], ["<=", value, toBound(endMs)]];
+  return ["all", [">=", value, toBound(lowerAligned)], ["<=", value, toBound(upperAligned)]];
 }
 
 /**
