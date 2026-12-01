@@ -270,7 +270,7 @@
     "partialData": "部分取樣點無地形資料",
     "heading": "方位角",
     "finalHeading": "終點方位角",
-    "bodyNote": "測量天體：{{body}}（球體近似）"
+    "bodyNote": "測量天體：{{body}}"
   },
   "statusBar": {
     "coords": "座標",

@@ -23,7 +23,6 @@
 
 import {
   getActiveEllipsoid,
-  getActiveMeanRadiusMeters,
   sampleMapTerrain,
   sampleRemoteElevations,
   type FetchLike,
@@ -123,7 +122,7 @@ const terrainMeasureLabels = {
    * language (Georgian needs "მარსზე" not "მარსი-ზე"; German "auf dem Mars",
    * French "sur la Lune", Russian "на Марсе" all inflect or take an article).
    */
-  bodyNote: "Measured on: {{body}} (spherical approximation)",
+  bodyNote: "Measured on: {{body}}",
 };
 
 /**
@@ -195,12 +194,12 @@ export async function computeTerrainReadout(
   map: TerrainMapLike | null,
   fetchImpl?: FetchLike,
 ): Promise<TerrainReadout | null> {
-  const radius = getActiveMeanRadiusMeters();
+  const ellipsoid = getActiveEllipsoid();
   const coords: LngLat[] = measurement.points.map((p) => [p.lng, p.lat]);
 
   if (measurement.mode === "distance") {
     if (coords.length < 2) return null;
-    const line = densifyLine(coords, LINE_SAMPLE_SPACING_METERS, LINE_MAX_SAMPLES, radius);
+    const line = densifyLine(coords, LINE_SAMPLE_SPACING_METERS, LINE_MAX_SAMPLES, ellipsoid);
     const elevations = await sampleElevations(line.coords, map, fetchImpl);
     if (!elevations) return null;
     const result = surfaceDistance(line.distances, elevations);
@@ -211,7 +210,7 @@ export async function computeTerrainReadout(
   if (coords.length < 3 || !measurement.area) return null;
   // Close the ring for the point-in-polygon test; drawn points are unclosed.
   const ring: LngLat[] = [...coords, coords[0]];
-  const grid = buildAreaGrid(ring, AREA_MAX_SAMPLES, radius);
+  const grid = buildAreaGrid(ring, AREA_MAX_SAMPLES, ellipsoid);
   if (!grid) return null;
   const elevations = await sampleElevations(grid.coords, map, fetchImpl);
   if (!elevations) return null;
@@ -541,25 +540,39 @@ export function attachTerrainMeasure(
   };
 
   // The control recomputes its own distances/areas when the project's celestial
-  // body changes (GeoLibre#1128), but the terrain readout is a cached result of
-  // our own maths against that body's radius — a unit re-render would keep
-  // showing the previous body's surface distance/area. Recompute it instead.
-  const onRadiusChange = (): void => {
+  // body or geometry calculator changes (GeoLibre#1128, GeoLibre#3267), but the
+  // terrain readout is a cached result of our own maths against that body's
+  // ellipsoid. Coalesce back-to-back radiuschange and calculatorchange events
+  // into a single recomputation so elevation lookups are not duplicated.
+  let modelRefreshQueued = false;
+  const onModelChange = (): void => {
     renderBodyNote();
-    const measurementId = current?.measurementId ?? pendingMeasurementId;
-    if (!measurementId) return;
-    const measurement = control
-      .getMeasurements()
-      .find((candidate) => candidate.id === measurementId);
-    if (!measurement) return;
-    computeFor(measurement);
+    if (bearingMeasurementId) {
+      const bearingMeasurement = control
+        .getMeasurements()
+        .find((candidate) => candidate.id === bearingMeasurementId);
+      if (bearingMeasurement) renderBearing(bearingMeasurement);
+    }
+    if (modelRefreshQueued) return;
+    modelRefreshQueued = true;
+    queueMicrotask(() => {
+      modelRefreshQueued = false;
+      const measurementId = current?.measurementId ?? pendingMeasurementId;
+      if (!measurementId) return;
+      const measurement = control
+        .getMeasurements()
+        .find((candidate) => candidate.id === measurementId);
+      if (!measurement) return;
+      computeFor(measurement);
+    });
   };
 
   control.on("drawend", onDrawEnd);
   control.on("clear", onClear);
   control.on("measurementremove", onMeasurementRemove);
   control.on("unitchange", onUnitChange);
-  control.on("radiuschange", onRadiusChange);
+  control.on("radiuschange", onModelChange);
+  control.on("calculatorchange", onModelChange);
 
   return () => {
     requestToken += 1;
@@ -567,7 +580,8 @@ export function attachTerrainMeasure(
     control.off("clear", onClear);
     control.off("measurementremove", onMeasurementRemove);
     control.off("unitchange", onUnitChange);
-    control.off("radiuschange", onRadiusChange);
+    control.off("radiuschange", onModelChange);
+    control.off("calculatorchange", onModelChange);
     bodyNote.remove();
     bearingSection.remove();
     section.remove();

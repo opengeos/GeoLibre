@@ -3,42 +3,24 @@ import "./style.css";
 import type { GeoLibreProject } from "@geolibre/core";
 import { App, applyDocumentTheme, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import { addProtocol, removeProtocol } from "maplibre-gl";
+import {
+  createPreviewAuthoringSession,
+  type PreviewAuthoringSession,
+  type PreviewModelContextHost,
+} from "./authoring-bridge";
 import { buildPreviewLegendModel } from "./legend-panel";
 import { closeMapPreview, createNetworkConsent, type NetworkConsent } from "./network-consent";
-import {
-  extractPreviewBookmarks,
-  planPreviewControls,
-  type PreviewBookmarkItem,
-} from "./preview-controls";
+import { extractPreviewBookmarks, type PreviewBookmarkItem } from "./preview-controls";
 import {
   getPreviewLocale,
   onPreviewLocaleChange,
   previewI18n,
   setPreviewLocale,
 } from "./preview-i18n";
-import {
-  createScreenReaderAnnouncer,
-  extractPreviewSessionId,
-  focusToolbarButton,
-  handlePreviewEscapeKey,
-  isCompactViewport,
-  nextPreviewDrawerState,
-  parsePreviewResponse,
-  parseToolResultPath,
-  preserveContainerFocus,
-  preserveContainersFocus,
-  renderPreviewDrawers,
-  renderPreviewToolbar,
-  resolveHostHeight,
-  updatePreviewLandmarks,
-  type PreviewDrawerState,
-} from "./preview-toolbar";
+import * as ui from "./preview-toolbar";
 import { renderProject, type PreviewMapController } from "./render";
-import {
-  formatStatusAnnouncement,
-  renderStatusBanner,
-  type StatusFailureEntry,
-} from "./status-banner";
+import { formatStatusAnnouncement, renderStatusBanner } from "./status-banner";
+import { applyLiveStyleInput } from "./style-editor";
 import { previewOrigins, unsupportedContent } from "./unsupported-content";
 
 const tLayers = previewI18n.getFixedT(null, "translation", "mcpPreview.layers");
@@ -46,19 +28,12 @@ const tStatus = previewI18n.getFixedT(null, "translation", "mcpPreview.status");
 const tErrors = previewI18n.getFixedT(null, "translation", "mcpPreview.errors");
 
 const app = new App({ name: "GeoLibre map preview", version: "1.0.0" });
-const byId = (id: string): HTMLElement => document.getElementById(id)!;
-const shellEl = byId("preview-shell");
-const mapEl = byId("map");
-const toolbarEl = byId("toolbar");
-const inspectorEl = byId("inspector-panel");
-const bookmarksEl = byId("bookmarks-panel");
-const legendEl = byId("legend-panel");
-const statusEl = byId("status");
-const announcerEl = byId("sr-announcer");
-const consentEl = byId("network-consent");
+const els = ui.getPreviewShellElements();
+const { shellEl, mapEl, toolbarEl, inspectorEl, bookmarksEl, legendEl, statusEl, consentEl } = els;
 
 let controller: PreviewMapController | undefined;
 let consent: NetworkConsent | undefined;
+let authoringSession: PreviewAuthoringSession | undefined;
 let activeProject: GeoLibreProject | undefined;
 let activeBookmarks: PreviewBookmarkItem[] = [];
 let lastProjectPath: string | undefined;
@@ -66,49 +41,46 @@ let generation = 0;
 let loading = "";
 let notices: string[] = [];
 const failures = new globalThis.Map<string, { count: number; message: string }>();
-
-let drawers: PreviewDrawerState = {
-  layersOpen: false,
-  bookmarksOpen: false,
-  legendOpen: false,
-  legendCollapsed: false,
-};
+let drawers: ui.PreviewDrawerState = ui.closedPreviewDrawers();
 let statusDetailsExpanded = false;
 let noticesDismissed = false;
 let compactViewport = false;
 let statusFrame: number | undefined;
 let lastStatusAnnouncement = "";
+const announce = ui.createScreenReaderAnnouncer(els.announcerEl);
+const callServerTool: typeof app.callServerTool = (params, options) =>
+  app.callServerTool(params, options);
+const contextHost: PreviewModelContextHost = {
+  getHostCapabilities: () => app.getHostCapabilities(),
+  updateModelContext: (params, options) => app.updateModelContext(params, options),
+  sendMessage: (params, options) => app.sendMessage(params, options),
+};
 
-const announce = createScreenReaderAnnouncer(announcerEl);
-
-function updateViewportCompactness(): void {
-  const rect = shellEl.getBoundingClientRect();
-  compactViewport = isCompactViewport(
-    rect.width || window.innerWidth,
-    rect.height || window.innerHeight,
-  );
-  shellEl.dataset.compact = compactViewport ? "true" : "false";
-}
+const updateViewportCompactness = (): void => {
+  compactViewport = ui.syncViewportCompactness(shellEl);
+};
 
 function renderStatus(): void {
-  const failureEntries: StatusFailureEntry[] = [...failures].map(([source, failure]) => ({
-    source,
-    message: failure.message,
-    count: failure.count,
-  }));
+  const authoring = authoringSession?.getSnapshot(controller?.getVisibilityMap());
   const bannerState = {
     loading,
     blockedOrigins: consent?.getBlockedOrigins() ?? [],
-    failures: failureEntries,
+    failures: ui.formatPreviewFailureEntries(failures),
     notices,
     detailsExpanded: statusDetailsExpanded,
     noticesDismissed,
     canRetry: Boolean(controller || lastProjectPath),
+    staleConflict: authoring?.staleConflict,
+    authoringNotice: authoring?.authoringNotice,
   };
-  preserveContainerFocus(statusEl, () =>
+  ui.preserveContainerFocus(statusEl, () =>
     renderStatusBanner(statusEl, bannerState, {
       onReviewConnections: () => void handleReviewConnections(),
       onRetry: () => void handleRetry(),
+      onReloadProject: () => {
+        if (lastProjectPath) void loadProjectPath(lastProjectPath);
+      },
+      onDismissAuthoringNotice: () => authoringSession?.dismissNotice(),
       onToggleDetails: () => {
         statusDetailsExpanded = !statusDetailsExpanded;
         renderStatus();
@@ -117,50 +89,53 @@ function renderStatus(): void {
         noticesDismissed = true;
         statusDetailsExpanded = false;
         renderStatusAndToolbar();
-        focusToolbarButton(toolbarEl, "notices");
+        ui.focusToolbarButton(toolbarEl, "notices");
       },
     }),
   );
-  const summary = formatStatusAnnouncement(bannerState);
-  if (summary && summary !== lastStatusAnnouncement) {
-    lastStatusAnnouncement = summary;
-    announce(summary);
-  } else if (!summary) {
-    lastStatusAnnouncement = "";
-  }
+  lastStatusAnnouncement = ui.syncStatusAnnouncement(
+    formatStatusAnnouncement(bannerState),
+    lastStatusAnnouncement,
+    announce,
+  );
   mapEl.setAttribute("aria-busy", String(Boolean(loading)));
 }
 
-function toggleDrawer(kind: "layers" | "bookmarks" | "legend"): void {
-  drawers = nextPreviewDrawerState(drawers, kind, compactViewport);
+const toggleDrawer = (kind: "layers" | "bookmarks" | "legend"): void => {
+  drawers = ui.nextPreviewDrawerState(drawers, kind, compactViewport);
   renderUi();
-  const focusTarget =
-    kind === "layers" && drawers.layersOpen
-      ? inspectorEl
-      : kind === "bookmarks" && drawers.bookmarksOpen
-        ? bookmarksEl
-        : kind === "legend" && drawers.legendOpen
-          ? legendEl
-          : null;
-  focusTarget?.querySelector<HTMLButtonElement>("button")?.focus();
+  ui.focusOpenedDrawer(kind, drawers, els);
+};
+
+function savePreviewState(includeCamera: boolean): void {
+  if (!authoringSession || !controller) return;
+  const target = controller;
+  const currentGen = generation;
+  void authoringSession.saveState({
+    includeCamera,
+    currentVisibility: target.getVisibilityMap(),
+    onSavedCamera: (camera) => {
+      if (currentGen === generation && controller === target) target.setSavedMapView(camera);
+    },
+  });
 }
 
 function renderToolbar(hasLegend: boolean): void {
-  preserveContainerFocus(toolbarEl, () =>
-    renderPreviewToolbar(
+  const authoring = authoringSession?.getSnapshot(controller?.getVisibilityMap());
+  ui.preserveContainerFocus(toolbarEl, () =>
+    ui.renderPreviewToolbar(
       toolbarEl,
-      {
+      ui.buildPreviewToolbarState({
         visible: Boolean(activeProject && controller),
         layerCount: activeProject?.layers.length ?? 0,
-        layersOpen: drawers.layersOpen,
+        drawers,
         hasLegend,
-        legendOpen: drawers.legendOpen,
         bookmarkCount: activeBookmarks.length,
-        bookmarksOpen: drawers.bookmarksOpen,
         blockedOriginCount: consent?.getBlockedOrigins().length ?? 0,
         dismissedNoticeCount: noticesDismissed ? notices.length : 0,
         compact: compactViewport,
-      },
+        authoring,
+      }),
       {
         onToggleLayers: () => toggleDrawer("layers"),
         onToggleBookmarks: () => toggleDrawer("bookmarks"),
@@ -169,29 +144,26 @@ function renderToolbar(hasLegend: boolean): void {
           controller?.resetView();
           announce(tLayers("announcedResetView"));
         },
+        onSaveState: () => savePreviewState(true),
         onReviewConnections: () => void handleReviewConnections(),
         onShowNotices: () => {
           noticesDismissed = false;
           statusDetailsExpanded = true;
           renderStatusAndToolbar();
-          statusEl
-            .querySelector<HTMLButtonElement>('button[data-status-action="toggle-details"]')
-            ?.focus();
+          ui.focusStatusDetailsToggle(statusEl);
         },
       },
     ),
   );
 }
 
-function currentLegendModel() {
-  return activeProject && controller
+const currentLegendModel = () =>
+  activeProject && controller
     ? buildPreviewLegendModel(activeProject, controller.getVisibilityMap(), getPreviewLocale())
     : null;
-}
 
 function renderStatusAndToolbar(): void {
-  const legendModel = currentLegendModel();
-  renderToolbar(Boolean(legendModel && (legendModel.hasContent || legendModel.hasExplicitContent)));
+  renderToolbar(ui.hasRenderableLegend(currentLegendModel()));
   renderStatus();
 }
 
@@ -203,9 +175,33 @@ function scheduleStatusRender(): void {
   });
 }
 
-function patchDrawers(patch: Partial<PreviewDrawerState>): void {
+function patchDrawers(patch: Partial<ui.PreviewDrawerState>): void {
   drawers = { ...drawers, ...patch };
   renderUi();
+}
+
+function handlePreviewStyleInput(
+  layerId: string,
+  draft: Parameters<typeof applyLiveStyleInput>[0]["draft"],
+): void {
+  applyLiveStyleInput({
+    layerId,
+    draft,
+    inspectorEl,
+    updateDraft: (id, next) =>
+      authoringSession?.updateStyleDraft(id, next, { silent: true }) ?? null,
+    previewOnMap: (id, next, mode, baseline) =>
+      void controller?.previewLayerStyle(id, next, mode, baseline),
+    getSaveFlags: () => authoringSession?.getSnapshot(controller?.getVisibilityMap()),
+  });
+}
+
+function handleStyleApply(layerId: string): void {
+  const target = controller;
+  const currentGen = generation;
+  void authoringSession?.applyStyle(layerId, (id, saved) => {
+    if (currentGen === generation && controller === target) target?.commitLayerStyle(id, saved);
+  });
 }
 
 function renderUi(): void {
@@ -213,25 +209,32 @@ function renderUi(): void {
     window.cancelAnimationFrame(statusFrame);
     statusFrame = undefined;
   }
-  updatePreviewLandmarks(shellEl, mapEl, toolbarEl);
+  ui.updatePreviewLandmarks(shellEl, mapEl, toolbarEl);
   const legendModel = currentLegendModel();
-  renderToolbar(Boolean(legendModel && (legendModel.hasContent || legendModel.hasExplicitContent)));
-  preserveContainersFocus([inspectorEl, bookmarksEl, legendEl], () =>
-    renderPreviewDrawers({
-      inspectorEl,
-      bookmarksEl,
-      legendEl,
-      toolbarEl,
+  renderToolbar(ui.hasRenderableLegend(legendModel));
+  const authoring = authoringSession?.getSnapshot(controller?.getVisibilityMap());
+  ui.preserveContainersFocus([inspectorEl, bookmarksEl, legendEl], () =>
+    ui.renderPreviewDrawers({
+      ...els,
       project: activeProject,
       visibilityById: controller?.getVisibilityMap(),
       discoveredBounds: controller?.getDiscoveredBounds(),
       legendModel,
       bookmarks: activeBookmarks,
       ...drawers,
+      ...authoring,
       onToggleVisibility: (id, visible) => controller?.setLayerVisible(id, visible) ?? false,
       onZoomToLayer: (id) => controller?.zoomToLayer(id) ?? false,
       onResetView: () => controller?.resetView(),
       onCloseLayers: () => patchDrawers({ layersOpen: false }),
+      onSaveVisibility: () => savePreviewState(false),
+      onToggleStyleEditor: (id) => authoringSession?.toggleStyleEditor(id),
+      onPreviewStyle: handlePreviewStyleInput,
+      onApplyStyle: handleStyleApply,
+      onResetStyle: (id) => {
+        const reset = authoringSession?.resetStyleDraft(id);
+        if (reset) controller?.previewLayerStyle(id, reset.baseline, reset.mode, reset.baseline);
+      },
       onSelectBookmark: (bookmark) => {
         controller?.jumpToBookmark(bookmark);
         patchDrawers({ bookmarksOpen: false });
@@ -268,28 +271,24 @@ async function handleReviewConnections(): Promise<void> {
     announce(tStatus("announcedKeptBlocked"));
     renderStatusAndToolbar();
   }
-  const hasConnectionsBtn = Boolean(
-    toolbarEl.querySelector('button[data-toolbar-action="connections"]'),
-  );
-  focusToolbarButton(toolbarEl, hasConnectionsBtn ? "connections" : "layers");
+  ui.focusToolbarAfterReview(toolbarEl);
 }
 
-async function handleRetry(): Promise<void> {
-  if (controller) {
-    retryActiveController();
-    return;
-  }
-  if (lastProjectPath) await loadProjectPath(lastProjectPath);
-}
+const handleRetry = async (): Promise<void> => {
+  if (controller) retryActiveController();
+  else if (lastProjectPath) await loadProjectPath(lastProjectPath);
+};
 
 async function disposePreview(): Promise<void> {
   const previousConsent = consent;
   const previousController = controller;
+  authoringSession?.dispose();
   consent = undefined;
   controller = undefined;
+  authoringSession = undefined;
   activeProject = undefined;
   activeBookmarks = [];
-  drawers = { layersOpen: false, bookmarksOpen: false, legendOpen: false, legendCollapsed: false };
+  drawers = ui.closedPreviewDrawers();
   statusDetailsExpanded = false;
   noticesDismissed = false;
   previousController?.map.remove();
@@ -299,10 +298,8 @@ async function disposePreview(): Promise<void> {
 }
 
 function closeLatePreview(data: { structuredContent?: unknown }): void {
-  const previewId = extractPreviewSessionId(data.structuredContent);
-  if (previewId) {
-    void closeMapPreview(previewId, (params, options) => app.callServerTool(params, options));
-  }
+  const previewId = ui.extractPreviewSessionId(data.structuredContent);
+  if (previewId) void closeMapPreview(previewId, callServerTool);
 }
 
 app.onteardown = async () => {
@@ -319,16 +316,12 @@ function showFailure(message: string): void {
 }
 
 function applyContext(context: McpUiHostContext): void {
-  if (context.theme) {
-    applyDocumentTheme(context.theme);
-    document.documentElement.classList.toggle("dark", context.theme === "dark");
-  }
-  if (context.locale) setPreviewLocale(context.locale);
-  const height = resolveHostHeight(context);
-  if (height !== undefined) {
-    shellEl.style.height = `${height}px`;
-    controller?.map.resize();
-  }
+  ui.applyPreviewHostContext(context, {
+    shellEl,
+    applyTheme: applyDocumentTheme,
+    setLocale: setPreviewLocale,
+    onResize: () => controller?.map.resize(),
+  });
   updateViewportCompactness();
   renderUi();
 }
@@ -344,25 +337,23 @@ async function loadProjectPath(path: string): Promise<void> {
   statusDetailsExpanded = false;
   noticesDismissed = false;
   renderUi();
-
   if (!app.getHostCapabilities()?.serverTools) {
     showFailure(tErrors("noServerTools"));
     return;
   }
-
   try {
     const data = await app.callServerTool({ name: "get_map_preview", arguments: { path } });
     if (current !== generation) {
       closeLatePreview(data);
       return;
     }
-    const parsed = parsePreviewResponse(data);
+    const parsed = ui.parsePreviewResponse(data);
     if (!parsed.ok) {
       if (parsed.shouldCloseSession) closeLatePreview(data);
       showFailure(parsed.error);
       return;
     }
-    const { project, previewId } = parsed;
+    const { project, previewId, projectVersion } = parsed;
     activeProject = project;
     activeBookmarks = extractPreviewBookmarks(project);
     const pushNotice = (notice: string): void => {
@@ -370,10 +361,11 @@ async function loadProjectPath(path: string): Promise<void> {
       if (!notices.includes(notice)) notices.push(notice);
       scheduleStatusRender();
     };
+    const hostCaps = app.getHostCapabilities();
     consent = createNetworkConsent(
       consentEl,
       previewId,
-      (params, options) => app.callServerTool(params, options),
+      callServerTool,
       pushNotice,
       previewOrigins(project),
       () => current === generation && renderStatusAndToolbar(),
@@ -386,6 +378,15 @@ async function loadProjectPath(path: string): Promise<void> {
       fetchRange: consent.fetchRange,
       fetchJson: consent.fetchJson,
       fullscreenContainer: shellEl,
+      canShareContext: Boolean(hostCaps?.updateModelContext),
+      canSendMessage: Boolean(hostCaps?.message),
+      onShareFeature: (item, title, mode, lngLat, camera) =>
+        authoringSession?.shareFeature(item, title, mode, lngLat, camera) ?? false,
+      onCameraChange: (camera) => {
+        if (current !== generation) return;
+        authoringSession?.setCurrentCamera(camera);
+        scheduleStatusRender();
+      },
       onNotice: pushNotice,
       onReady() {
         if (current !== generation) return;
@@ -394,30 +395,30 @@ async function loadProjectPath(path: string): Promise<void> {
       },
       onError(source, message) {
         if (current !== generation) return;
-        const previous = failures.get(source);
-        failures.set(source, { count: (previous?.count ?? 0) + 1, message });
+        ui.recordPreviewFailure(failures, source, message);
         scheduleStatusRender();
       },
       onStateChange: () => current === generation && renderUi(),
       onAnnounce: announce,
     });
-
+    authoringSession = createPreviewAuthoringSession({
+      project,
+      projectPath: path,
+      previewId,
+      projectVersion,
+      initialVisibility: controller.getVisibilityMap(),
+      callTool: callServerTool,
+      host: contextHost,
+      onChange: () => current === generation && renderUi(),
+      onAnnounce: announce,
+    });
     updateViewportCompactness();
-    if (
-      planPreviewControls(project).bookmarkOpenOnStart &&
-      activeBookmarks.length > 0 &&
-      !compactViewport
-    ) {
-      drawers = { ...drawers, bookmarksOpen: true };
-    }
-    const legendModel = currentLegendModel();
-    if (legendModel && legendModel.hasExplicitContent && legendModel.hasContent) {
-      drawers = {
-        ...drawers,
-        legendOpen: !compactViewport,
-        legendCollapsed: legendModel.defaultCollapsed,
-      };
-    }
+    drawers = ui.initialPreviewDrawers(
+      project,
+      activeBookmarks.length,
+      currentLegendModel(),
+      compactViewport,
+    );
     renderUi();
   } catch (error) {
     if (current !== generation) return;
@@ -432,7 +433,7 @@ async function loadProjectPath(path: string): Promise<void> {
 }
 
 document.addEventListener("keydown", (event) => {
-  handlePreviewEscapeKey(event, {
+  ui.handlePreviewEscapeKey(event, {
     consentHidden: Boolean(consentEl.hidden),
     closePopup: () => controller?.closePopup() ?? false,
     ...drawers,
@@ -455,16 +456,14 @@ if (typeof ResizeObserver !== "undefined") {
     const wasCompact = compactViewport;
     updateViewportCompactness();
     controller?.map.resize();
-    if (compactViewport && (drawers.layersOpen || drawers.bookmarksOpen) && drawers.legendOpen) {
-      drawers = { ...drawers, legendOpen: false };
-    }
+    drawers = ui.reconcileCompactDrawers(drawers, compactViewport);
     if (wasCompact !== compactViewport) renderUi();
   }).observe(shellEl);
 }
 
 app.addEventListener("hostcontextchanged", applyContext);
 app.addEventListener("toolresult", async (result) => {
-  const parsed = parseToolResultPath(result);
+  const parsed = ui.parseToolResultPath(result);
   if (!parsed.ok) {
     generation++;
     await disposePreview();
@@ -476,8 +475,7 @@ app.addEventListener("toolresult", async (result) => {
 
 setPreviewLocale();
 updateViewportCompactness();
-updatePreviewLandmarks(shellEl, mapEl, toolbarEl);
-
+ui.updatePreviewLandmarks(shellEl, mapEl, toolbarEl);
 try {
   await app.connect();
   applyContext(app.getHostContext() ?? {});

@@ -401,13 +401,19 @@ Positions are `top-left`, `top-right`, `bottom-left`, `bottom-right`.
 ```text
 show_map(path)
 get_map_preview(path)
+save_map_preview_state(preview_id, expected_version, map_view=None, layer_visibility=None)
+apply_map_preview_style(preview_id, expected_version, layer_id, style)
 approve_map_origin(preview_id, origin)
 fetch_map_resource(preview_id, grant, url, offset=None, length=None)
 close_map_preview(preview_id)
 ```
 
 `show_map` renders the project inline in MCP Apps clients. The other preview
-tools are app-only plumbing; never call them directly. The preview asks for
+tools are app-only plumbing; never call them directly. Opening a preview does
+not write the project; `save_map_preview_state` and `apply_map_preview_style`
+persist explicit user-triggered camera, layer visibility, or bounded layer
+style updates strictly to the preview session's bound file after checking the
+on-disk SHA-256 `expected_version`. The preview asks for
 consent in one panel listing the project's known origins, with Allow all and
 Block all actions. Newly discovered hosts are batched into that panel and still
 require approval before the Python MCP server requests public HTTP/S resources.

@@ -277,7 +277,7 @@
     "partialData": "Alcuni campioni non avevano dati del terreno",
     "heading": "Direzione",
     "finalHeading": "Direzione finale",
-    "bodyNote": "Misurato su: {{body}} (approssimazione sferica)"
+    "bodyNote": "Misurato su: {{body}}"
   },
   "statusBar": {
     "coords": "Coord.",
