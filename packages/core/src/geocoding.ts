@@ -134,6 +134,12 @@ export interface ForwardRequestOptions {
   magicKey?: string;
   /** Ask for each candidate's own attributes (see {@link GeocodeMatch.attributes}). */
   attributes?: boolean;
+  /**
+   * Published input field values (`{ Address, City, Postal, ... }`) for a
+   * multi-field ArcGIS GeocodeServer locator. When non-empty entries match
+   * published `addressFields`, they are sent instead of the single search string.
+   */
+  structuredFields?: Record<string, string>;
 }
 
 /** Per-request options passed to a provider's reverse URL builder. */
@@ -296,10 +302,12 @@ export interface NominatimReverseResult {
 export interface GeocodeRequest {
   /** Zero-based index among the parsed data rows. */
   index: number;
-  /** The composed address string sent to the geocoder. */
+  /** The composed address string sent to the geocoder (or logged for structured requests). */
   address: string;
   /** The original CSV row, copied onto the output feature's properties. */
   row: Record<string, string>;
+  /** Non-empty `{ locatorField: value }` pairs for structured multi-field geocoding. */
+  structuredFields?: Record<string, string>;
 }
 
 /** A reverse-geocode result resolved to a display string plus address parts. */
@@ -926,6 +934,82 @@ export function parseArcGISLocatorInfo(data: unknown): ArcGISLocatorCapabilities
 }
 
 /**
+ * ArcGIS REST `findAddressCandidates` protocol parameter names that a
+ * structured input map must never overwrite.
+ */
+const RESERVED_ARCGIS_QUERY_PARAMS = new Set([
+  "f",
+  "outsr",
+  "outfields",
+  "magickey",
+  "maxlocations",
+  "token",
+]);
+
+/**
+ * Published multi-field input names of a locator, deduplicated in published
+ * order. Returns an empty array when the locator publishes zero or one
+ * structured field (a single-field locator already works directly in one box).
+ *
+ * @param locator - The locator, if one is selected.
+ * @returns The published structured input field names, or `[]`.
+ */
+export function arcgisLocatorStructuredFields(locator: GeocodingLocator | undefined): string[] {
+  const fields = locator?.addressFields;
+  if (!fields || fields.length <= 1) return [];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const raw of fields) {
+    const field = raw.trim();
+    if (!field || seen.has(field)) continue;
+    if (RESERVED_ARCGIS_QUERY_PARAMS.has(field.toLowerCase())) continue;
+    seen.add(field);
+    unique.push(field);
+  }
+  return unique.length > 1 ? unique : [];
+}
+
+/**
+ * Whether `locator` needs a field-by-field structured form for forward search:
+ * it publishes multiple `addressFields`, has no `singleLineField`, and the user
+ * has not chosen a specific published `searchField` for single-box search.
+ *
+ * @param locator - The locator, if one is selected.
+ * @returns True when single-line search has no published field to target.
+ */
+export function arcgisLocatorRequiresStructuredInput(
+  locator: GeocodingLocator | undefined,
+): boolean {
+  if (!locator) return false;
+  if (locator.singleLineField) return false;
+  const fields = arcgisLocatorStructuredFields(locator);
+  if (fields.length <= 1) return false;
+  if (locator.searchField && fields.includes(locator.searchField)) return false;
+  return true;
+}
+
+/**
+ * Keep only trimmed, non-empty values whose keys are published `addressFields`
+ * of `locator` and not reserved ArcGIS query parameters.
+ */
+export function sanitizeArcGISStructuredFields(
+  locator: GeocodingLocator,
+  values: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  if (!values || !locator.addressFields?.length) return {};
+  const allowed = new Set(locator.addressFields.map((field) => field.trim()).filter(Boolean));
+  const kept: Record<string, string> = {};
+  for (const [rawKey, rawValue] of Object.entries(values)) {
+    const key = rawKey.trim();
+    if (!key || !allowed.has(key) || RESERVED_ARCGIS_QUERY_PARAMS.has(key.toLowerCase())) continue;
+    const value = typeof rawValue === "string" ? rawValue.trim() : "";
+    if (!value) continue;
+    kept[key] = value;
+  }
+  return kept;
+}
+
+/**
  * The input field a single search string is sent in: the published field the
  * user chose for it, else the locator's single-line field, else its only
  * structured field (an asset ID locator often publishes just one), else
@@ -966,7 +1050,15 @@ const arcgisLocatorProvider: GeocodingProvider = {
   buildForwardUrl: (config, query, options) => {
     const locator = requireLocator(config);
     const url = new URL(config.forwardEndpoint || `${locator.url}/findAddressCandidates`);
-    url.searchParams.set(arcgisLocatorInputField(locator), query);
+    const structured = sanitizeArcGISStructuredFields(locator, options.structuredFields);
+    const structuredEntries = Object.entries(structured);
+    if (structuredEntries.length > 0) {
+      for (const [field, value] of structuredEntries) {
+        url.searchParams.set(field, value);
+      }
+    } else {
+      url.searchParams.set(arcgisLocatorInputField(locator), query);
+    }
     url.searchParams.set("f", "json");
     // Locators often work in a projected system; ask for WGS 84 and check the
     // spatial reference the response reports (see arcgisCandidatePosition).
@@ -974,7 +1066,9 @@ const arcgisLocatorProvider: GeocodingProvider = {
     // The candidate's own fields (parcel or asset IDs, address type, ...),
     // only when wanted: a locator can return dozens of them.
     if (options.attributes) url.searchParams.set("outFields", "*");
-    if (options.magicKey) url.searchParams.set("magicKey", options.magicKey);
+    if (options.magicKey && structuredEntries.length === 0) {
+      url.searchParams.set("magicKey", options.magicKey);
+    }
     if (options.limit) url.searchParams.set("maxLocations", String(options.limit));
     return url.toString();
   },
@@ -1553,6 +1647,70 @@ export function csvRowsToGeocodeRequests(
   return requests;
 }
 
+/** Normalize a column or locator field name for automatic matching. */
+function normalizeFieldMatchKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+/**
+ * Auto-map CSV columns to published ArcGIS locator `addressFields` by exact
+ * case- and punctuation-insensitive name match. Unmatched fields are omitted.
+ *
+ * @param locatorFields - Published `addressFields` of the locator.
+ * @param csvColumns - Column headers from the loaded CSV.
+ * @returns A mapping of `{ [locatorField]: csvColumn }`.
+ */
+export function matchCsvColumnsToLocatorFields(
+  locatorFields: readonly string[],
+  csvColumns: readonly string[],
+): Record<string, string> {
+  const byNormalized = new Map<string, string>();
+  for (const column of csvColumns) {
+    const key = normalizeFieldMatchKey(column);
+    if (key && !byNormalized.has(key)) byNormalized.set(key, column);
+  }
+  const mapping: Record<string, string> = {};
+  for (const field of locatorFields) {
+    const matched = byNormalized.get(normalizeFieldMatchKey(field));
+    if (matched) mapping[field] = matched;
+  }
+  return mapping;
+}
+
+/**
+ * Build structured geocoding requests from parsed CSV rows using a
+ * `{ locatorField: csvColumn }` mapping. Rows where every mapped column is
+ * blank are skipped.
+ *
+ * @param rows - Parsed CSV rows.
+ * @param locatorFields - Ordered published `addressFields` of the locator.
+ * @param columnByField - Which CSV column feeds each locator field.
+ * @returns One request per non-empty row, carrying `structuredFields` and a
+ *   human-readable `address` summary for progress logging.
+ */
+export function csvRowsToStructuredGeocodeRequests(
+  rows: Record<string, string>[],
+  locatorFields: readonly string[],
+  columnByField: Readonly<Record<string, string>>,
+): GeocodeRequest[] {
+  const requests: GeocodeRequest[] = [];
+  rows.forEach((row, index) => {
+    const structuredFields: Record<string, string> = {};
+    const parts: string[] = [];
+    for (const field of locatorFields) {
+      const column = columnByField[field];
+      if (!column) continue;
+      const value = (row[column] ?? "").trim();
+      if (!value) continue;
+      structuredFields[field] = value;
+      parts.push(value);
+    }
+    if (parts.length === 0) return;
+    requests.push({ index, address: parts.join(", "), row, structuredFields });
+  });
+  return requests;
+}
+
 /**
  * The fetch implementation used by {@link geocodeForward}/{@link geocodeReverse}.
  * Null means "use the global browser `fetch`" (the default for the web and
@@ -1800,6 +1958,8 @@ export async function geocodeForward(
     magicKey?: string;
     /** Ask for each candidate's own attributes, where the provider supports it. */
     attributes?: boolean;
+    /** Structured field values for an ArcGIS GeocodeServer locator. */
+    structuredFields?: Record<string, string>;
   } = {},
 ): Promise<GeocodeMatch[]> {
   const config = options.config ?? getGeocoderConfig();
@@ -1810,6 +1970,7 @@ export async function geocodeForward(
       limit: options.limit,
       magicKey: options.magicKey,
       attributes: options.attributes,
+      structuredFields: options.structuredFields,
     }),
     config,
   );

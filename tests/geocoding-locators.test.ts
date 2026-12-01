@@ -3,12 +3,16 @@ import { afterEach, describe, it } from "node:test";
 import {
   createEmptyProject,
   arcgisLocatorInputField,
+  arcgisLocatorRequiresStructuredInput,
+  arcgisLocatorStructuredFields,
+  csvRowsToStructuredGeocodeRequests,
   fetchArcGISLocatorInfo,
   GEOCODE_ATTRIBUTE_PREFIX,
   geocodeMatchToFeature,
   geocodeSuggest,
   geocoderSupportsSuggest,
   getGeocoderConfig,
+  matchCsvColumnsToLocatorFields,
   normalizeGeocodingLocator,
   geocodeForward,
   geocodeReverse,
@@ -20,6 +24,7 @@ import {
   parseArcGISLocatorInfo,
   parseProject,
   resolveGeocoderConfig,
+  sanitizeArcGISStructuredFields,
   serializeProject,
   setGeocodingFetch,
   setGeocodingTokenProvider,
@@ -733,5 +738,162 @@ describe("revoking locator approvals (#3123)", () => {
     // Approving it again (checking and saving) restores it.
     approveLocatorPortalToken(federated.url, federated.portalUrl);
     assert.equal(listLocatorPortalApprovals().length, 1);
+  });
+});
+
+describe("structured multi-field locators (#3123)", () => {
+  const MULTI_ONLY: GeocodingLocator = {
+    id: "multi",
+    name: "Multi-field Address Locator",
+    url: BASE,
+    addressFields: ["Address", "City", "Region", "Postal"],
+    reverse: true,
+    suggest: false,
+  };
+
+  it("identifies multi-field locators and when structured input is required", () => {
+    assert.deepEqual(arcgisLocatorStructuredFields(MULTI_ONLY), [
+      "Address",
+      "City",
+      "Region",
+      "Postal",
+    ]);
+    assert.deepEqual(arcgisLocatorStructuredFields(ASSETS), []);
+    assert.deepEqual(arcgisLocatorStructuredFields(PARCELS), []);
+    assert.deepEqual(arcgisLocatorStructuredFields(undefined), []);
+    // Deduplicates and skips reserved ArcGIS protocol parameter names.
+    assert.deepEqual(
+      arcgisLocatorStructuredFields({
+        ...MULTI_ONLY,
+        addressFields: ["Address", "Address", "token", "outSR", "City"],
+      }),
+      ["Address", "City"],
+    );
+
+    assert.equal(arcgisLocatorRequiresStructuredInput(MULTI_ONLY), true);
+    // Picking one published searchField satisfies single-box search.
+    assert.equal(
+      arcgisLocatorRequiresStructuredInput({ ...MULTI_ONLY, searchField: "Postal" }),
+      false,
+    );
+    // A stale searchField not published by the service still requires structured input.
+    assert.equal(
+      arcgisLocatorRequiresStructuredInput({ ...MULTI_ONLY, searchField: "Removed" }),
+      true,
+    );
+    // Locators with a singleLineField or a single addressField do not require a form.
+    assert.equal(
+      arcgisLocatorRequiresStructuredInput({ ...MULTI_ONLY, singleLineField: "SingleLine" }),
+      false,
+    );
+    assert.equal(arcgisLocatorRequiresStructuredInput(ASSETS), false);
+    assert.equal(arcgisLocatorRequiresStructuredInput(undefined), false);
+  });
+
+  it("sanitizes structured field maps to published non-reserved fields", () => {
+    assert.deepEqual(
+      sanitizeArcGISStructuredFields(MULTI_ONLY, {
+        Address: "  222 W Hargett St ",
+        City: "Raleigh",
+        Region: "   ",
+        Unknown: "ignored",
+        token: "spoofed",
+        outSR: "2264",
+      }),
+      { Address: "222 W Hargett St", City: "Raleigh" },
+    );
+    assert.deepEqual(sanitizeArcGISStructuredFields(PARCELS, { Address: "123 Main" }), {});
+  });
+
+  it("sends structured fields on findAddressCandidates instead of SingleLine", async () => {
+    const urls = stubFetch({
+      spatialReference: { wkid: 4326 },
+      candidates: [
+        { address: "222 W Hargett St, Raleigh, NC, 27601", location: { x: -78.64, y: 35.78 }, score: 100 },
+      ],
+    });
+    const matches = await geocodeForward("", {
+      config: locatorConfig(MULTI_ONLY),
+      structuredFields: {
+        Address: "222 W Hargett St",
+        City: "Raleigh",
+        Postal: "27601",
+        token: "never-injected",
+        NotPublished: "ignored",
+      },
+      magicKey: "ignored-for-structured",
+      attributes: true,
+      limit: 3,
+    });
+    const url = new URL(urls[0]);
+    assert.equal(`${url.origin}${url.pathname}`, `${BASE}/findAddressCandidates`);
+    assert.equal(url.searchParams.get("Address"), "222 W Hargett St");
+    assert.equal(url.searchParams.get("City"), "Raleigh");
+    assert.equal(url.searchParams.get("Postal"), "27601");
+    assert.equal(url.searchParams.get("SingleLine"), null);
+    assert.equal(url.searchParams.get("NotPublished"), null);
+    assert.equal(url.searchParams.get("token"), null);
+    assert.equal(url.searchParams.get("magicKey"), null);
+    assert.equal(url.searchParams.get("outSR"), "4326");
+    assert.equal(url.searchParams.get("outFields"), "*");
+    assert.equal(url.searchParams.get("maxLocations"), "3");
+    assert.equal(matches.length, 1);
+  });
+
+  it("keeps portal token auth working for structured requests", async () => {
+    setGeocodingTokenProvider(async () => "enterprise-token");
+    const urls = stubFetch({ candidates: [] });
+    await geocodeForward("", {
+      config: locatorConfig({ ...MULTI_ONLY, portalUrl: "https://gis.example.org/portal" }),
+      structuredFields: { Address: "100 Main St", City: "Raleigh" },
+    });
+    const url = new URL(urls[0]);
+    assert.equal(url.searchParams.get("Address"), "100 Main St");
+    assert.equal(url.searchParams.get("City"), "Raleigh");
+    assert.equal(url.searchParams.get("token"), "enterprise-token");
+  });
+
+  it("auto-maps CSV columns and builds structured batch requests", () => {
+    const mapping = matchCsvColumnsToLocatorFields(
+      ["StreetAddress", "City", "Postal", "Unmatched"],
+      ["id", "street_address", "CITY", "postal", "notes"],
+    );
+    assert.deepEqual(mapping, {
+      StreetAddress: "street_address",
+      City: "CITY",
+      Postal: "postal",
+    });
+
+    const rows = [
+      { id: "1", street_address: "222 W Hargett St", CITY: "Raleigh", postal: "27601" },
+      { id: "2", street_address: "  ", CITY: "", postal: "" },
+      { id: "3", street_address: "11 S Salisbury St", CITY: "Raleigh", postal: " " },
+    ];
+    const requests = csvRowsToStructuredGeocodeRequests(
+      rows,
+      ["StreetAddress", "City", "Postal"],
+      mapping,
+    );
+    assert.deepEqual(requests, [
+      {
+        index: 0,
+        address: "222 W Hargett St, Raleigh, 27601",
+        row: rows[0],
+        structuredFields: {
+          StreetAddress: "222 W Hargett St",
+          City: "Raleigh",
+          Postal: "27601",
+        },
+      },
+      {
+        index: 2,
+        address: "11 S Salisbury St, Raleigh",
+        row: rows[2],
+        structuredFields: {
+          StreetAddress: "11 S Salisbury St",
+          City: "Raleigh",
+        },
+      },
+    ]);
   });
 });
