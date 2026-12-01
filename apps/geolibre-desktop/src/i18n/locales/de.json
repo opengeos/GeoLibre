@@ -1,9 +1,84 @@
 {
+  "fileDialogs": {
+    "dataImportError": "Die ausgewählten Dateien konnten nicht importiert werden.",
+    "importedDataCopies_one": "{{count}} Datei in GeoLibre importiert.",
+    "importedDataCopies_other": "{{count}} Dateien in GeoLibre importiert.",
+    "importedDataCopiesDescription": "Dies sind lokale Kopien. Exportieren Sie bearbeitete Daten in eine neue Datei. Das Originaldokument bleibt unverändert.",
+    "shareClosed": "Freigabeblatt für {{fileName}} geschlossen.",
+    "shareClosedDescription": "Falls keine Freigabeziele angezeigt wurden, können Sie die Datei stattdessen direkt herunterladen.",
+    "downloadInstead": "Stattdessen herunterladen"
+  },
   "mcpPreview": {
+    "content": {
+      "pmtilesUnreadable": "keine Archivebene, die diese Vorschau lesen kann",
+      "layer": "Ebene „{{name}}“ ({{kind}}): {{reason}}.",
+      "cogPreview": "Ebene „{{name}}“ ({{kind}}): wird als herunterskaliertes Vorschaubild angezeigt; Identifizieren ist dafür nicht verfügbar.",
+      "arcgisAuthRequired": "erfordert eine ArcGIS-Authentifizierung, die in dieser Vorschau nicht unterstützt wird",
+      "arcgisPortalUnsupported": "ArcGIS-Portalelemente werden in dieser Vorschau nicht unterstützt",
+      "arcgisRawTilesUnsupported": "rohe gekachelte ArcGIS-Bildcaches erfordern den ArcGIS-Renderer",
+      "arcgisFeatureLayerIdRequired": "Die ArcGIS-FeatureServer-URL muss auf eine bestimmte Ebene verweisen (zum Beispiel /FeatureServer/0)",
+      "arcgisUnsupportedService": "dieser ArcGIS-Diensttyp wird in dieser Vorschau nicht unterstützt",
+      "arcgisInvalidStyle": "Der ArcGIS-Vektorkachelstil enthält nicht unterstützte oder nicht öffentliche Quellen",
+      "remoteGeoJsonCredentials": "Remote-GeoJSON-URLs mit eingebetteten Anmeldedaten oder Tokens werden in dieser Vorschau nicht unterstützt",
+      "desktopLocalSource": "erfordert eine lokale Desktop-Quelle",
+      "missingTileSourceUrl": "es fehlt eine Kachelquellen-URL",
+      "graticuleFallback": "Das aktive Gradnetz ({{gridType}}) wird in dieser Vorschau als geografisches Breiten-/Längengradraster angezeigt.",
+      "graticuleLabelsUnavailable": "Gradnetzbeschriftungen sind ausgeblendet, weil der aktive Kartenstil keine Textglyphen bereitstellt.",
+      "graticuleSpacingCoarsened": "Der Gradnetzabstand wurde von {{requested}}° auf {{effective}}° vergrößert, um das Linienlimit der Vorschau einzuhalten.",
+      "unrenderedPlugins": "Einige aktive Plugins sind in dieser Vorschau nicht geladen: {{plugins}}.",
+      "unrenderedControls": "Einige konfigurierte Kartensteuerelemente werden in dieser Vorschau nicht angezeigt: {{controls}}."
+    },
+    "remoteGeoJson": {
+      "noPublicUrl": "Die GeoJSON-Ebene hat keine öffentliche HTTP(S)-URL.",
+      "invalidJson": "Die Remote-GeoJSON-Antwort ist keine gültige GeoJSON-FeatureCollection, kein gültiges Feature und keine gültige Geometry.",
+      "tooManyFeatures": "Die Remote-GeoJSON-Ebene hat mehr als {{limit}} Objekte; öffnen Sie das Projekt in GeoLibre, um sie anzuzeigen.",
+      "elevationUnsupported": "Die Remote-GeoJSON-Ebene verwendet 3D-Höhenkoordinaten, die den deck.gl-Renderer erfordern."
+    },
+    "arcgis": {
+      "noPublicUrl": "Die ArcGIS-Ebene hat keine öffentliche HTTP(S)-Dienst-URL.",
+      "serviceError": "Der ArcGIS-Dienst hat einen Fehler zurückgegeben: {{message}}.",
+      "authError": "Der ArcGIS-Dienst erfordert eine Authentifizierung, die in dieser Vorschau nicht unterstützt wird.",
+      "invalidMetadata": "Die Metadaten des ArcGIS-Dienstes sind ungültig oder nicht lesbar.",
+      "invalidStyle": "Der ArcGIS-Vektorkachelstil konnte in dieser Vorschau nicht dargestellt werden.",
+      "truncatedFeatures": "Ebene „{{name}}“: Es werden die ersten {{count}} Objekte vom ArcGIS-FeatureServer angezeigt."
+    },
+    "cog": {
+      "byteRangesOnly": "Die COG-Vorschau liest nur Byte-Bereiche.",
+      "byteBudget": "Die COG-Vorschau wurde nach Anforderung von {{limit}} MiB angehalten; öffnen Sie das Projekt in GeoLibre, um sie anzuzeigen.",
+      "noPublicUrl": "Die COG-Ebene hat keine öffentliche URL.",
+      "affineUnsupported": "Diese Vorschau kann kein gedrehtes, geschertes oder gespiegeltes COG platzieren; öffnen Sie es in GeoLibre.",
+      "noCrs": "Das COG deklariert kein Koordinatenreferenzsystem, daher kann die Vorschau es nicht platzieren.",
+      "unsupportedCrs": "Das COG verwendet EPSG:{{crs}}; diese Vorschau platziert nur Raster in EPSG:4326 und EPSG:3857.",
+      "overviewTooLarge": "Das COG hat keine Übersicht, die klein genug für eine Vorschau ist; fügen Sie Übersichten hinzu oder öffnen Sie es in GeoLibre.",
+      "noMatchingMask": "Das COG hat keine passende Transparenzmaske für diese Vorschaustufe.",
+      "maskTooLarge": "Die Transparenzmaske des COG ist zu groß, um sie in dieser Vorschau zu dekodieren; fügen Sie Maskenübersichten hinzu oder öffnen Sie es in GeoLibre."
+    },
+    "pmtiles": {
+      "unsupportedTiles": "Dieses PMTiles-Kachelformat wird von der Vorschau nicht unterstützt.",
+      "metadataTooLarge": "Die PMTiles-Metadaten sind für diese Vorschau zu groß; öffnen Sie das Projekt in GeoLibre.",
+      "missingLayers": "Das PMTiles-Archiv deklariert keine Vektor-Quellebenennamen; geben Sie sie im Projekt an oder öffnen Sie es in GeoLibre.",
+      "tooManyLayers": "Das PMTiles-Archiv deklariert zu viele Quellebenen für diese Vorschau; öffnen Sie es in GeoLibre.",
+      "invalidLayer": "Das PMTiles-Archiv deklariert einen ungültigen Quellebenennamen.",
+      "conflictingLayers": "Die PMTiles-Quellebenennamen stehen in dieser Vorschau im Konflikt; öffnen Sie es in GeoLibre.",
+      "blockTooLarge": "Ein PMTiles-Datenblock ist für diese Vorschau zu groß; öffnen Sie das Projekt in GeoLibre.",
+      "invalidDirectory": "Das PMTiles-Archiv hat ein ungültiges Verzeichnis.",
+      "directoryTooLarge": "Ein PMTiles-Verzeichnis ist für diese Vorschau zu groß; öffnen Sie das Projekt in GeoLibre.",
+      "unsupportedCompression": "Diese PMTiles-Komprimierung wird von der Vorschau nicht unterstützt.",
+      "archiveUnavailable": "Das per Einwilligung freigegebene PMTiles-Archiv ist nicht mehr verfügbar."
+    },
+    "render": {
+      "canvasFailed": "Die Vorschau konnte keine Zeichenfläche für das COG-Bild erstellen.",
+      "encodeFailed": "Die Vorschau konnte das COG-Bild nicht kodieren.",
+      "imageUnavailable": "Das COG-Vorschaubild ist nicht mehr verfügbar.",
+      "unknownColormap": "Ebene „{{name}}“: Die Farbtabelle „{{colormap}}“ ist in dieser Vorschau nicht verfügbar, daher wird die Ebene in Graustufen angezeigt.",
+      "registrationFailed": "Ebene „{{name}}“ konnte nicht registriert werden; andere Ebenen werden weiterhin angezeigt."
+    },
     "networkConsent": {
       "previewLabel": "GeoLibre-Kartenvorschau",
       "title": "Kartenverbindungen zulassen?",
       "description": "Prüfen Sie vor dem Verbinden die externen Server, die diese Karte benötigt.",
+      "reviewTitle": "Blockierte Verbindungen prüfen?",
+      "reviewDescription": "Diese externen Server wurden zuvor in dieser Vorschau blockiert. Lassen Sie sie zu, um fehlende Kartendaten neu zu laden.",
       "servers_one": "{{count}} Server",
       "servers_other": "{{count}} Server",
       "privacy": "Anfragen kommen von Ihrem GeoLibre-Python-Server. Diese Server sehen die IP-Adresse dieses Rechners, die sich von der Ihres Browsers unterscheiden kann.",
@@ -11,7 +86,176 @@
       "allowed": "Zugelassen",
       "blocked": "Blockiert",
       "allowAll": "Alle zulassen",
-      "blockAll": "Alle blockieren"
+      "allowBlocked": "Blockierte zulassen",
+      "blockAll": "Alle blockieren",
+      "keepBlocked": "Blockiert lassen",
+      "invalidByteRange": "Der Byte-Bereich der Vorschau ist ungültig.",
+      "unexpectedByteRange": "Der Server hat einen anderen Byte-Bereich zurückgegeben. Aktualisieren Sie den GeoLibre-MCP-Server, um PMTiles- oder COG-Ebenen in der Vorschau anzuzeigen.",
+      "excessRangeBytes": "Der Server hat mehr Bytes zurückgegeben, als die Vorschau angefordert hat.",
+      "invalidJsonResource": "Die Serverressource ist kein gültiges JSON. Prüfen Sie die URL der öffentlichen Ressource."
+    },
+    "toolbar": {
+      "landmark": "Werkzeuge zur Kartenprüfung",
+      "mapLandmark": "Interaktive Karte",
+      "previewLandmark": "GeoLibre-Kartenvorschau",
+      "layers": "Ebenen",
+      "layersCount": "Ebenen ({{count}})",
+      "legend": "Legende",
+      "bookmarks": "Lesezeichen",
+      "bookmarksCount": "Lesezeichen ({{count}})",
+      "resetView": "Ansicht zurücksetzen",
+      "saveView": "Ansicht speichern",
+      "saveLayers": "Ebenen speichern",
+      "saveChanges": "Änderungen speichern",
+      "saving": "Wird gespeichert…",
+      "notices": "Hinweise",
+      "connections": "Verbindungen"
+    },
+    "bookmarks": {
+      "title": "Lesezeichen",
+      "close": "Lesezeichen schließen",
+      "empty": "Dieses Projekt hat keine gespeicherten Lesezeichen.",
+      "jumpTo": "Zu Lesezeichen {{name}} springen",
+      "untitled": "Unbenanntes Lesezeichen",
+      "zoomLabel": "z{{zoom}}",
+      "announcedJumped": "Kartenansicht auf Lesezeichen „{{name}}“ verschoben."
+    },
+    "controls": {
+      "coordinatesRegion": "Zeigerkoordinaten",
+      "coordinatesFormat": "{{lng}}, {{lat}}"
+    },
+    "layers": {
+      "title": "Ebenen",
+      "readOnlyHint": "Schreibgeschützte Vorschau",
+      "explicitSaveHint": "Nur Vorschau, bis gespeichert wird",
+      "close": "Ebenen-Panel schließen",
+      "empty": "Dieses Projekt hat keine Ebenen.",
+      "toggleVisibility": "Sichtbarkeit für {{name}} umschalten",
+      "zoomToLayer": "Auf {{name}} zoomen",
+      "noBounds": "Ausdehnung für {{name}} nicht verfügbar",
+      "unsupported": "Nicht dargestellt",
+      "unsupportedReason": "Nicht dargestellt: {{reason}}",
+      "saveVisibility": "Sichtbarkeit speichern",
+      "editStyle": "Stil für {{name}} bearbeiten",
+      "unsavedStyleBadge": "Bearbeitet",
+      "styleTitle": "Stil",
+      "opacity": "Deckkraft",
+      "fillColor": "Füllfarbe",
+      "fillOpacity": "Fülldeckkraft",
+      "strokeColor": "Linienfarbe",
+      "strokeWidth": "Linienbreite",
+      "strokeOpacity": "Liniendeckkraft",
+      "circleRadius": "Punktradius",
+      "applyStyle": "Stil anwenden",
+      "applyingStyle": "Wird angewendet…",
+      "resetStyle": "Zurücksetzen",
+      "announcedShown": "Ebene „{{name}}“ eingeblendet.",
+      "announcedHidden": "Ebene „{{name}}“ ausgeblendet.",
+      "announcedZoomed": "Auf Ebene „{{name}}“ gezoomt.",
+      "announcedResetView": "Kartenansicht auf die gespeicherte Kamera zurückgesetzt.",
+      "announcedStyleApplied": "Stiländerungen für Ebene „{{name}}“ gespeichert.",
+      "announcedStyleReset": "Lokale Stiländerungen für Ebene „{{name}}“ zurückgesetzt.",
+      "types": {
+        "geojson": "GeoJSON",
+        "raster": "Raster",
+        "xyz": "XYZ-Kacheln",
+        "wms": "WMS",
+        "wmts": "WMTS",
+        "vector-tiles": "Vektorkacheln",
+        "image": "Bild",
+        "pmtiles": "PMTiles",
+        "cog": "COG",
+        "mbtiles": "MBTiles",
+        "video": "Video",
+        "lidar": "LiDAR",
+        "3d-tiles": "3D Tiles",
+        "zarr": "Zarr",
+        "arcgis": "ArcGIS",
+        "gaussian-splat": "Gaussian Splat",
+        "vector-file": "Vektordatei",
+        "duckdb-query": "DuckDB",
+        "deckgl-viz": "deck.gl",
+        "other": "Ebene"
+      }
+    },
+    "legend": {
+      "title": "Legende",
+      "close": "Legenden-Panel schließen",
+      "collapse": "Legende einklappen",
+      "expand": "Legende ausklappen",
+      "empty": "Keine Legendeneinträge für sichtbare Ebenen.",
+      "low": "Niedrig",
+      "high": "Hoch",
+      "other": "Sonstige",
+      "colorbarAria": "Farbleiste {{label}}, von {{min}} bis {{max}}",
+      "colorbarDefaultLabel": "Kontinuierliche Skala"
+    },
+    "feature": {
+      "regionLabel": "Objekteigenschaften",
+      "close": "Objekt-Popup schließen",
+      "pager": "{{current}} von {{total}}",
+      "previous": "Vorheriges Objekt",
+      "next": "Nächstes Objekt",
+      "noAttributes": "Keine Attribute",
+      "emptyValue": "null",
+      "emptyString": "(leer)",
+      "trueValue": "true",
+      "falseValue": "false",
+      "coordinates": "Koordinaten",
+      "fieldColumn": "Feld",
+      "valueColumn": "Wert",
+      "idLabel": "ID",
+      "shareWithAi": "Mit KI teilen",
+      "sharedWithAi": "Geteilt",
+      "askAi": "KI fragen",
+      "askAiPrompt": "Erzähl mir etwas über das ausgewählte Objekt „{{title}}“ in der Ebene „{{layer}}“.",
+      "shareUnsupported": "Dieser Host akzeptiert keine Kontextaktualisierungen aus Kartenvorschauen.",
+      "hostRejectedMessage": "Der Host hat die Nachricht abgelehnt.",
+      "shareFailed": "Objektkontext konnte nicht geteilt werden: {{message}}",
+      "announcedShared": "Objekt „{{title}}“ aus {{layer}} mit der KI geteilt.",
+      "announcedAsked": "Objekt „{{title}}“ aus {{layer}} an die KI gesendet.",
+      "announced": "Objekt {{current}} von {{total}} aus {{layer}} wird angezeigt: {{title}}."
+    },
+    "status": {
+      "regionLabel": "Vorschaustatus und Hinweise",
+      "loadingProject": "Projekt wird geladen…",
+      "loadingResources": "Kartenressourcen werden geladen…",
+      "blockedSummary_one": "Externe Verbindungen blockiert ({{count}} Server).",
+      "blockedSummary_other": "Externe Verbindungen blockiert ({{count}} Server).",
+      "reviewConnections": "Verbindungen prüfen",
+      "retry": "Erneut versuchen",
+      "retrying": "Fehlgeschlagene Kartenressourcen werden erneut geladen…",
+      "failuresSummary_one": "{{count}} Ladefehler",
+      "failuresSummary_other": "{{count}} Ladefehler",
+      "failureCount_one": "{{count}} Fehler",
+      "failureCount_other": "{{count}} Fehler",
+      "notesSummary_one": "{{count}} Vorschauhinweis",
+      "notesSummary_other": "{{count}} Vorschauhinweise",
+      "showDetails": "Details anzeigen",
+      "hideDetails": "Details ausblenden",
+      "dismiss": "Hinweise schließen",
+      "dismissNotice": "Schließen",
+      "reloadProject": "Projekt neu laden",
+      "staleProjectSummary": "Das Projekt wurde auf dem Datenträger geändert. Vor dem Speichern neu laden.",
+      "savedCamera": "Kartenansicht im Projekt gespeichert.",
+      "savedVisibility": "Ebenensichtbarkeit im Projekt gespeichert.",
+      "savedCameraAndVisibility": "Kartenansicht und Ebenensichtbarkeit im Projekt gespeichert.",
+      "savedStyle": "Stiländerungen für „{{name}}“ gespeichert.",
+      "saveFailed": "Änderungen konnten nicht gespeichert werden: {{message}}",
+      "writeRequestFailed": "Schreibanfrage fehlgeschlagen.",
+      "unexpectedSaveResponse": "Der Server hat eine unerwartete Speicherantwort zurückgegeben.",
+      "announcedAllowed": "Blockierte Verbindungen zugelassen. Kartenressourcen werden neu geladen.",
+      "announcedKeptBlocked": "Externe Verbindungen bleiben blockiert."
+    },
+    "errors": {
+      "getMapPreviewFailed": "get_map_preview fehlgeschlagen",
+      "invalidPreviewSession": "Der Server hat eine ungültige Vorschausitzung zurückgegeben. Öffnen Sie die Vorschau erneut oder aktualisieren Sie den GeoLibre-MCP-Server.",
+      "loadPreviewFailed": "Die Vorschau konnte nicht geladen werden: {{message}}",
+      "showMapFailed": "show_map fehlgeschlagen",
+      "invalidProjectSummary": "Das Werkzeug hat eine ungültige Projektzusammenfassung zurückgegeben.",
+      "missingProjectPath": "Das Werkzeugergebnis enthielt keinen Projektpfad.",
+      "noServerTools": "Dieser Host erlaubt Vorschauen nicht, Serverwerkzeuge aufzurufen, daher können die Kartendaten nicht geladen werden. Öffnen Sie diese Ansicht erneut in einem Host mit Unterstützung für Serverwerkzeuge.",
+      "hostConnectFailed": "Verbindung zum Vorschau-Host fehlgeschlagen: {{message}}"
     }
   },
   "projectHistory": {
@@ -150,6 +394,12 @@
     "noChangelog": "Versionshinweise sind nicht verfügbar. Details finden Sie auf der Downloads-Seite.",
     "stepsTitle": "So aktualisieren Sie",
     "download": "Update herunterladen",
+    "installSigned": "Update herunterladen und installieren",
+    "installingSigned": "Update wird installiert…",
+    "installSignedError": "Das signierte Update konnte nicht automatisch installiert werden.",
+    "noSignedUpdateAvailable": "Derzeit ist kein signiertes Update verfügbar.",
+    "confirmInstall": "GeoLibre lädt das signierte Update herunter und startet nach Abschluss automatisch neu. Fortfahren?",
+    "confirmInstallDirty": "Es gibt ungespeicherte Projektänderungen, die verloren gehen, wenn GeoLibre zur Installation des Updates neu startet. Trotzdem fortfahren?",
     "steps": {
       "download": "Laden Sie das Installationsprogramm für Ihre Plattform von der Downloads-Seite herunter.",
       "install": "Führen Sie das Installationsprogramm aus. Ihre lokalen Projekte, Einstellungen und API-Schlüssel bleiben erhalten.",
@@ -261,7 +511,13 @@
     "policySideloadDisabled": "Das manuelle Installieren von Plugins (Sideloading) ist durch die Bereitstellungsrichtlinie deaktiviert.",
     "policyBlocked": "Das Plugin „{{pluginId}}“ ist durch die Bereitstellungsrichtlinie blockiert.",
     "policyBlocklisted": "Das Plugin „{{pluginId}}“ wurde von der Plugin-Registry blockiert: {{reason}}",
-    "policyNotAllowed": "Das Plugin „{{pluginId}}“ ist durch die Bereitstellungsrichtlinie nicht zugelassen."
+    "policyNotAllowed": "Das Plugin „{{pluginId}}“ ist durch die Bereitstellungsrichtlinie nicht zugelassen.",
+    "reloadArchiveAria": "{{name}} neu laden",
+    "capabilitiesAdvisory": "Vom Plugin selbst angegeben; wird nicht erzwungen.",
+    "reloadedArchive": "Plugin „{{id}}“ neu geladen.",
+    "reloadNotFound": "Das Plugin „{{pluginId}}“ konnte nicht aus seinem Archiv neu geladen werden.",
+    "reloadConflict": "Das Plugin „{{pluginId}}“ konnte nicht neu geladen werden, weil bereits eine andere Quelle diese ID bereitstellt.",
+    "reloadReactivateFailed": "Das Plugin „{{pluginId}}“ wurde neu geladen, konnte aber nicht reaktiviert werden."
   },
   "viewState": {
     "panelTitle": "Info"
@@ -302,6 +558,83 @@
     "autosavePaused": "Automatisches Speichern pausiert",
     "autosaveUnavailable": "Automatisches Speichern aus",
     "autosaveUnavailableDetail": "Automatisches Speichern ist aus: Dieser Browser blockiert den lokalen Speicher (IndexedDB), wie es manche private Fenster tun, daher werden weder Projektverlauf noch Absturzwiederherstellung gespeichert. Speichern Sie das Projekt auf der Festplatte, um Ihre Arbeit zu sichern."
+  },
+  "editOutbox": {
+    "status_one": "{{count}} Änderung zu synchronisieren",
+    "status_other": "{{count}} Änderungen zu synchronisieren",
+    "statusReview_one": "{{count}} Änderung muss geprüft werden",
+    "statusReview_other": "{{count}} Änderungen müssen geprüft werden",
+    "statusOffline": "Offline",
+    "statusUnreadable": "Warteschlange der Änderungen nicht lesbar",
+    "title": "Ausstehende Änderungen",
+    "description": "In Remote-Quellen gespeicherte Änderungen warten hier, bis sie die Quelle erreichen. Sie bleiben nach Neuladen und Neustart erhalten und werden automatisch synchronisiert, sobald die Verbindung wieder besteht.",
+    "notDurable": "Dieser Browser behält keine Daten zwischen Sitzungen, daher gehen eingereihte Änderungen verloren, wenn Sie die Seite schließen oder neu laden.",
+    "storageUnreadable": "In einer früheren Sitzung eingereihte Änderungen konnten nicht aus dem Speicher dieses Geräts gelesen werden ({{error}}). Sie sind weiterhin gespeichert, können aber erst synchronisiert werden, wenn der Speicher wieder lesbar ist; neue Änderungen werden nur für diese Sitzung gehalten.",
+    "errors": {
+      "postgisNoConnection": "Für diese Tabelle ist keine PostgreSQL-Verbindung verfügbar. Verbinden Sie sich unter Daten hinzufügen > PostgreSQL erneut und synchronisieren Sie dann noch einmal.",
+      "arcgisLayerClosed": "Öffnen Sie das Projekt, das diese ArcGIS-Ebene enthält, um die eingereihten Änderungen zu synchronisieren. Sie werden automatisch synchronisiert, sobald es geöffnet ist.",
+      "arcgisTargetMismatch": "Diese Ebene verweist jetzt auf einen anderen ArcGIS-Dienst als die eingereihten Änderungen, daher wurden sie nicht gesendet. Verwerfen Sie sie oder lassen Sie die Ebene wieder auf den ursprünglichen Dienst verweisen.",
+      "geolensNotConnected": "Verbinden Sie sich im GeoLens-Panel mit einem API-Schlüssel mit diesem GeoLens-Server, um die eingereihten Änderungen zu synchronisieren.",
+      "geopackageUnreachable": "Das GeoPackage ist nicht erreichbar (ist das Laufwerk oder die Netzwerkfreigabe verbunden?). Die Änderungen werden synchronisiert, sobald es wieder verfügbar ist.",
+      "geopackageNoRowIds": "Die Zeilen-IDs des GeoPackage konnten nicht gelesen werden, daher können seine Änderungen nicht sicher Zeilen zugeordnet werden.",
+      "geopackageEmpty": "Beim Speichern bliebe die GeoPackage-Ebene ohne Objekte, was nicht zulässig ist."
+    },
+    "offlineNotice": "Sie sind offline. Eingereihte Änderungen werden automatisch synchronisiert, sobald die Verbindung wieder besteht.",
+    "empty": "Keine Änderungen warten auf die Synchronisierung.",
+    "counts": "{{inserted}} neu, {{updated}} geändert, {{deleted}} gelöscht",
+    "backend": {
+      "postgis": "PostGIS",
+      "arcgis": "ArcGIS",
+      "geolens": "GeoLens",
+      "geopackage": "GeoPackage"
+    },
+    "entryStatus": {
+      "pending": "Wartet auf Synchronisierung",
+      "syncing": "Wird synchronisiert…",
+      "conflict": "Muss geprüft werden",
+      "error": "Fehlgeschlagen"
+    },
+    "nextRetry": "nächster Versuch um {{time}}",
+    "lastError": "Letzter Fehler: {{error}}",
+    "syncNow": "Jetzt synchronisieren",
+    "review_one": "{{count}} Konflikt prüfen",
+    "review_other": "{{count}} Konflikte prüfen",
+    "discard": "Verwerfen",
+    "discardConfirm": "Diese eingereihten Änderungen verwerfen? Die Quelle behält ihre aktuellen Daten.",
+    "conflictsTitle": "Konflikte prüfen: {{target}}",
+    "conflictsDescription": "Diese Objekte wurden auch in der Quelle geändert, nachdem Sie sie geladen haben. Wählen Sie für jedes aus, welche Version behalten werden soll. Objekte, über die Sie später entscheiden, bleiben in der Warteschlange.",
+    "conflictReason": {
+      "remoteChanged": "In der Quelle geändert",
+      "remoteDeleted": "In der Quelle gelöscht"
+    },
+    "feature": "Objekt {{key}}",
+    "mineDeleted": "Sie haben dieses Objekt gelöscht.",
+    "theirsDeleted": "Die Quelle enthält dieses Objekt nicht mehr. Wenn Sie Ihre Version behalten, wird es erneut hinzugefügt.",
+    "attribute": "Attribut",
+    "mine": "Meine",
+    "theirs": "Quelle",
+    "geometryDiffers": "Form oder Position unterscheiden sich.",
+    "keepMine": "Meine behalten",
+    "keepMineDelete": "Trotzdem löschen",
+    "keepTheirs": "Quelle behalten",
+    "skip": "Später entscheiden",
+    "allMine": "Alle meine behalten",
+    "allTheirs": "Alle aus der Quelle behalten",
+    "apply_one": "{{count}} Auswahl anwenden und synchronisieren",
+    "apply_other": "{{count}} Auswahlen anwenden und synchronisieren",
+    "back": "Zurück",
+    "save": {
+      "synced": "Mit {{target}} synchronisiert: {{inserted}} eingefügt, {{updated}} aktualisiert, {{deleted}} gelöscht.",
+      "conflicts_one": "{{count}} Objekt wurde auch in der Quelle geändert; prüfen Sie es unter Ausstehende Änderungen in der Statusleiste.",
+      "conflicts_other": "{{count}} Objekte wurden auch in der Quelle geändert; prüfen Sie sie unter Ausstehende Änderungen in der Statusleiste.",
+      "queued_one": "{{target}} ist nicht erreichbar, daher ist {{count}} Änderung eingereiht und wird automatisch synchronisiert, sobald die Quelle wieder verfügbar ist. {{error}}",
+      "queued_other": "{{target}} ist nicht erreichbar, daher sind {{count}} Änderungen eingereiht und werden automatisch synchronisiert, sobald die Quelle wieder verfügbar ist. {{error}}",
+      "failed": "Synchronisierung mit {{target}} fehlgeschlagen. Die Änderungen bleiben unter Ausstehende Änderungen in der Statusleiste eingereiht. {{error}}",
+      "busy": "Eine Synchronisierung mit {{target}} läuft bereits. Versuchen Sie es erneut, wenn sie abgeschlossen ist.",
+      "noChanges": "Keine Änderungen zum Speichern in {{target}}.",
+      "layerGone": "Die Ebene ist nicht mehr im Projekt, daher wurde nichts gespeichert.",
+      "reloaded": "Die Ebene wurde aus der Tabelle neu geladen, weil die letzte Synchronisierung sie nicht aktualisieren konnte. Prüfen Sie sie und speichern Sie erneut."
+    }
   },
   "fileNamePrompt": {
     "title": "Datei speichern unter",
@@ -464,6 +797,10 @@
         "label": "GPX-Ebene hinzufügen",
         "description": "Fügt GPX-Wegpunkte, Routen und Tracks als eine oder mehrere Vektorebenen hinzu."
       },
+      "geopdf": {
+        "label": "GeoPDF-Ebene hinzufügen",
+        "description": "Fügt den Kartenrahmen eines georeferenzierten PDF (GeoPDF) als Bildebene hinzu, wobei Sie auswählen können, welche PDF-Ebenen enthalten sein sollen."
+      },
       "landxml": {
         "label": "LandXML-Ebene hinzufügen",
         "description": "Importiert LandXML-TIN-Oberflächen, Trassenachsen, Metadaten von Höhenprofilen und Vermessungspunkte mit Umprojektion aus dem Quell-KBS."
@@ -543,6 +880,10 @@
       "wcs": {
         "description": "Numerischen GeoTIFF-Ausschnitt von einem WCS-1.0.0-Dienst laden.",
         "label": "WCS-Ebene"
+      },
+      "ogcCoverages": {
+        "label": "OGC API - Coverages hinzufügen",
+        "description": "Coverage-Sammlungen ermitteln und eine numerische Teilmenge als GeoTIFF oder CoverageJSON importieren."
       }
     },
     "shared": {
@@ -846,6 +1187,22 @@
       "file": "GPX-Datei",
       "urlPlaceholder": "https://example.com/route.gpx",
       "layerTypes": "Ebenentypen"
+    },
+    "geopdf": {
+      "defaultName": "GeoPDF",
+      "file": "PDF-Datei",
+      "chooseFile": "PDF auswählen…",
+      "noFile": "Keine Datei ausgewählt",
+      "reading": "PDF wird gelesen…",
+      "skipped": "Es wird jeweils nur ein PDF geöffnet. Nicht geöffnet: {{names}}",
+      "hint": "Eine georeferenzierte PDF-Karte von Avenza Maps, USGS, QGIS, ArcGIS oder einem GeoLibre-Drucklayout. Es wird nur der Kartenrahmen hinzugefügt, nicht die Ränder oder die Legende.",
+      "page": "Seite",
+      "pageOption": "Seite {{page}} von {{total}}",
+      "layers": "Einzubeziehende PDF-Ebenen",
+      "errorNoFile": "Wählen Sie zuerst eine PDF-Datei aus.",
+      "errorNotGeoreferenced": "Dieses PDF enthält keine Georeferenz, die GeoLibre lesen kann. Es benötigt Koordinaten eines Geospatial-PDF (ISO 32000) in einem unterstützten Koordinatensystem.",
+      "errorRender": "Der Kartenrahmen des PDF konnte nicht auf der Karte dargestellt werden.",
+      "errorRead": "Das PDF konnte nicht gelesen werden: {{message}}"
     },
     "landxml": {
       "defaultName": "LandXML",
@@ -1152,7 +1509,14 @@
       "geometryColumn": "Geometriespalte",
       "tableReadOnly": "{{table}} (schreibgeschützt: kein Primärschlüssel)",
       "errorSelectTable": "Wählen Sie eine zu ladende Tabelle aus.",
-      "errorRuntimeMissing": "Der Verarbeitungsserver hat die PostGIS-Laufzeitumgebung (psycopg) nicht installiert. Installieren Sie das Extra „postgis“ von geolibre-server, um bearbeitbare Ebenen zu laden."
+      "errorRuntimeMissing": "Der Verarbeitungsserver hat die PostGIS-Laufzeitumgebung (psycopg) nicht installiert. Installieren Sie das Extra „postgis“ von geolibre-server, um bearbeitbare Ebenen zu laden.",
+      "savedView": "Gespeicherte Sicht (vom Server erzwungen)",
+      "savedViewNone": "Keine (vollständige Tabelle)",
+      "savedViewRequiredUnavailable": "Diese Tabelle erfordert eine auf dem Server konfigurierte gespeicherte Sicht, für die aber keine konfiguriert ist.",
+      "savedViewEnforcedHint": "Dieser Filter wird auf dem Server gespeichert und für Lese- und Schreibzugriffe über diese Sicht erzwungen.",
+      "savedViewDiscoveryPending": "Auf dem Server konfigurierte gespeicherte Sichten für die ausgewählte Tabelle werden geprüft…",
+      "savedViewDiscoveryError": "Die auf dem Server konfigurierten gespeicherten Sichten für diese Tabelle konnten nicht geladen werden.",
+      "savedViewRetry": "Suche nach gespeicherten Sichten wiederholen"
     },
     "iceberg": {
       "defaultName": "Iceberg-Ebene",
@@ -1528,6 +1892,19 @@
         "grid": "Diese Abdeckung benötigt ein unterstütztes zweidimensionales regelmäßiges Gitter und WCS-Skalierung.",
         "crs": "Dieses Anfrage-KBS ist nicht verfügbar. Ohne WCS-CRS-Erweiterung wird nur ein natives EPSG:4326 oder EPSG:3857 unterstützt."
       }
+    },
+    "ogcCoverages": {
+      "subset": "Zusätzliche Achsen-Teilmengen (optional)",
+      "parameter": "CoverageJSON-Felder (optional)",
+      "hint": "Geben Sie eine Bounding Box in CRS84 ein. Lassen Sie die Felder leer, um jeden numerischen CoverageJSON-Bereich zu importieren, oder geben Sie kommagetrennte Namen ein. Zusätzliche Achsen müssen auf einen Wert beschränkt werden. Downloads sind auf 128 MiB und 8 Millionen Stichproben begrenzt. Ebenen sind Momentaufnahmen; exportieren Sie ihr GeoTIFF, um die Bytes zu behalten.",
+      "errors": {
+        "response": "Der Dienst hat kein unterstütztes Coverage-Dokument und kein GeoTIFF zurückgegeben.",
+        "grid": "Wählen Sie ein numerisches, reguläres zweidimensionales Raster in CRS84, EPSG:4326 oder EPSG:3857. Beschränken Sie andere Achsen auf einen Wert.",
+        "empty": "Es wurden keine GeoTIFF- oder CoverageJSON-Coverage-Sammlungen angeboten.",
+        "size": "Die Coverage überschreitet das Download-Limit von 128 MiB oder 8 Millionen dekodierte Stichproben.",
+        "metadata": "Der Dienstkatalog ist zu groß, um ihn sicher abzurufen.",
+        "bbox": "Geben Sie gültige West-, Süd-, Ost- und Nordkoordinaten in CRS84 ein. Teilen Sie Bereiche, die den Antimeridian überqueren, in separate Anfragen auf."
+      }
     }
   },
   "offline": {
@@ -1786,6 +2163,7 @@
     "trackExported": "Track exportiert.",
     "exportCancelled": "Export abgebrochen.",
     "exportFailed": "Der Track konnte nicht exportiert werden. Bitte versuchen Sie es erneut.",
+    "checkpointQuotaWarning": "Der GPS-Track-Kontrollpunkt konnte nicht im Browserspeicher gespeichert werden. Exportieren Sie Ihren Track, um keine Fixes zu verlieren.",
     "capture": "Digitalisieren",
     "capturePoint": "Punkt erfassen",
     "captureLayerName": "GPS-Punkte",
@@ -2094,6 +2472,8 @@
     "readinessPluginLabel": "Plugin",
     "readinessReasonCredentialStripped": "Verwendet Anmeldedaten, die beim Teilen entfernt werden.",
     "readinessReasonAuthRequired": "Der Dienst hat eine Anfrage ohne Anmeldedaten abgelehnt.",
+    "readinessReasonBrokerCapReached": "Diese vermittelten Anmeldedaten haben ihr monatliches Anfragelimit erreicht.",
+    "readinessReasonBrokerUnavailable": "Diese vermittelten Anmeldedaten sind abgelaufen, widerrufen oder von diesem Origin aus nicht zulässig.",
     "readinessReasonCors": "Ein Browser kann diesen Host nicht abrufen: Er sendet keine Cross-Origin-Header oder ist nicht erreichbar.",
     "readinessReasonNotFound": "Der Dienst hat „nicht gefunden“ geantwortet, der Link ist also möglicherweise abgelaufen oder wurde verschoben.",
     "readinessReasonLocalFile": "Verweist auf eine Datei auf Ihrem Gerät.",
@@ -2101,6 +2481,9 @@
     "readinessReasonNoSource": "Hat keine Quelle, die ein Empfänger öffnen könnte.",
     "readinessReasonUnchecked": "Konnte nicht geprüft werden.",
     "readinessAdviceCredential": "Machen Sie den Dienst öffentlich oder weisen Sie Empfänger an, eigene Anmeldedaten anzugeben.",
+    "readinessAdviceBrokerCapReached": "Registrieren Sie unter Einstellungen > Umgebung Anmeldedaten mit einem höheren Monatslimit, aktualisieren Sie das Limit auf dem Freigabeserver oder warten Sie auf das Zurücksetzen im nächsten Monat.",
+    "readinessAdviceBrokerUnavailable": "Registrieren Sie unter Einstellungen > Umgebung ersatzweise neue Broker-Anmeldedaten oder aktualisieren Sie die zulässigen Origins auf dem Freigabeserver.",
+    "readinessManageBroker": "Credential-Broker konfigurieren",
     "readinessAdviceCors": "In der Desktop-App wird es weiterhin geladen, im Browser-Viewer jedoch nicht.",
     "readinessAdviceNotFound": "Aktualisieren oder ersetzen Sie die Quelle dieser Ebene vor dem Teilen.",
     "readinessAdviceLocal": "Wandeln Sie sie in eine gehostete Quelle um, andernfalls sehen Empfänger eine leere Ebene."
@@ -2213,6 +2596,12 @@
     "exportPng": "PNG exportieren",
     "exportSvg": "SVG exportieren",
     "exportPdf": "PDF exportieren",
+    "geoPdf": {
+      "georeferenced": "Das PDF ist georeferenziert (GeoPDF): GIS- und mobile Karten-Apps lesen seine Kartenkoordinaten.",
+      "notGeoreferenced": "Diese Ansicht kann nicht georeferenziert werden, daher enthält das PDF keine Kartenkoordinaten. Entfernen Sie die Neigung und zoomen Sie hinein oder wechseln Sie zur Mercator-Projektion, wenn die Karte ein Globus ist. Ein benutzerdefiniertes KBS benötigt einen EPSG-Code.",
+      "atlas": "Jede Seite wird georeferenziert (GeoPDF), sofern ihre Ansicht dies zulässt: nicht geneigt und auf einem Globus flach genug.",
+      "otherBody": "Karten des Mondes, des Mars und anderer Himmelskörper werden als normale PDFs exportiert: GeoPDF-Leseprogramme interpretieren Koordinaten als die der Erde."
+    },
     "titleLabel": "Titel",
     "titlePlaceholder": "Kartentitel",
     "subtitleLabel": "Untertitel",
@@ -2256,7 +2645,9 @@
       "colorbar": "Farbskala",
       "customLegend": "Benutzerdefinierte Legende",
       "dataTable": "Attributtabelle",
-      "dataChart": "Diagramm"
+      "dataChart": "Diagramm",
+      "inset": "Übersichtskarte (Nebenkarte)",
+      "grid": "Koordinatengitter"
     },
     "dataBlocks": {
       "layer": "Ebene",
@@ -2325,6 +2716,9 @@
     "footerTextLabel": "Fußzeilentext",
     "footerPlaceholder": "Benutzerdefinierter Fußzeilentext",
     "margin": "Rand",
+    "exportDpi": "Exportauflösung",
+    "exportDpiOption": "{{dpi}} DPI",
+    "exportDpiPixelPage": "Bildschirmgrößen werden in ihrer exakten Pixelgröße exportiert.",
     "marginOption": {
       "normal": "Normal",
       "narrow": "Schmal",
@@ -2430,6 +2824,60 @@
       "exporting": "Seite {{current}} von {{total}} wird exportiert...",
       "tokensHint": "Die Platzhalter {atlas.name}, {atlas.pagenumber}, {atlas.total} und {atlas.attr:FIELD} werden pro Seite in Titel, Untertitel, Fußzeile und Seiten-Dateinamen ersetzt.",
       "alongLineHint": "Die Seiten folgen jeder Linie der Reihe nach; km_start, km_end, segment und segments stehen als {atlas.attr:FIELD}-Platzhalter zur Verfügung."
+    },
+    "inset": {
+      "heading": "Übersichtskarte",
+      "basemap": "Basiskarte",
+      "basemapOption": {
+        "positron": "Positron",
+        "liberty": "Liberty",
+        "bright": "Bright",
+        "dark": "Dunkel",
+        "fiord": "Fiord",
+        "osm": "OpenStreetMap"
+      },
+      "zoomOffset": "Herauszoomen (Stufen)",
+      "extentColor": "Ausdehnungsfarbe",
+      "needsGeoref": "Die Übersichtskarte benötigt eine flache 2D-Erfassung. Erfassen Sie sie in 2D neu oder deaktivieren Sie die Übersichtskarte, um zu exportieren.",
+      "needsLocation": "Diese Erfassung hat keinen Kartenstandort. Erfassen Sie die Karte neu oder deaktivieren Sie die Übersichtskarte, um zu exportieren.",
+      "loading": "Übersichtskarte wird geladen…",
+      "failed": "Die Übersichtskarte konnte nicht geladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+      "retry": "Übersichtskarte erneut laden",
+      "waitForMap": "Warten Sie, bis die Übersichtskarte geladen ist, oder deaktivieren Sie sie vor dem Exportieren."
+    },
+    "grid": {
+      "heading": "Koordinatengitter",
+      "type": "Koordinaten",
+      "typeOption": {
+        "dms": "Breite/Länge (GMS)",
+        "decimal": "Breite/Länge (dezimal)",
+        "utm": "UTM",
+        "mgrs": "MGRS"
+      },
+      "intervalDegrees": "Intervall (Grad, 0 = automatisch)",
+      "intervalMeters": "Intervall (Meter, 0 = automatisch)",
+      "mgrsSingleSquare": "Das MGRS-Gitter erfordert ein einzelnes 100-km-Quadrat.",
+      "mgrsPrecision": "MGRS-Beschriftungen verwenden Kilometergenauigkeit. Positive feste Intervalle werden auf ganze Kilometer aufgerundet.",
+      "denseInterval": "Das angeforderte Intervall ist für dieses Gitter zu klein. Es wird ein Intervall von {{interval}} verwendet.",
+      "fontSize": "Beschriftungsgröße (pt)",
+      "lines": "Gitterlinien über die Karte zeichnen",
+      "needsGeoref": "Das Gitter benötigt eine flache 2D-Erfassung; für einen Globus oder eine geneigte Ansicht wird es nicht gezeichnet."
+    },
+    "arrange": {
+      "toggle": "Anordnen",
+      "done": "Fertig",
+      "reset": "Layout zurücksetzen",
+      "hint": "Ziehen Sie ein Element, um es zu verschieben; ziehen Sie seinen Eckgriff, um die Größe zu ändern. Mit den Pfeiltasten wird das fokussierte Element verschoben; halten Sie Alt mit einer Pfeiltaste gedrückt, um die Größe zu ändern.",
+      "resizeHandle": "Größe von {{name}} ändern",
+      "element": {
+        "map": "Kartenrahmen",
+        "inset": "Übersichtskarte",
+        "title": "Titel",
+        "legend": "Legende",
+        "scaleBar": "Maßstabsleiste",
+        "northArrow": "Nordpfeil",
+        "footer": "Fußzeile"
+      }
     }
   },
   "kml": {
@@ -2439,8 +2887,40 @@
     "dataUrlNoImporter": "{{name}} konnte nicht zur Karte hinzugefügt werden: Es ist kein KML-Importer verfügbar."
   },
   "map": {
+    "dataUrl3dTilesStyleUnsupported": "Auf ein 3D-Tiles-Tileset kann kein Stil angewendet werden.",
     "boundsRestricted": "Grenzen gesperrt",
     "boundsRestrictedTooltip": "Die Kartengrenzen sind eingeschränkt. Sie können dies in den Einstellungen ändern.",
+    "offscreenArrows": {
+      "regionLabel": "Pfeile zu Objekten außerhalb des Bildschirms",
+      "countBadge": "{{count}}",
+      "selectedAria_one": "Zu {{count}} ausgewähltem Objekt außerhalb des Bildschirms in Richtung {{direction}} springen",
+      "selectedAria_other": "Zu {{count}} ausgewählten Objekten außerhalb des Bildschirms in Richtung {{direction}} springen",
+      "relatedAria_one": "Zu {{count}} zugehörigem Objekt außerhalb des Bildschirms in Richtung {{direction}} springen",
+      "relatedAria_other": "Zu {{count}} zugehörigen Objekten außerhalb des Bildschirms in Richtung {{direction}} springen",
+      "mixedAria_one": "Zu {{count}} Objekt außerhalb des Bildschirms ({{selected, number}} ausgewählt, {{related, number}} zugehörig) in Richtung {{direction}} springen",
+      "mixedAria_other": "Zu {{count}} Objekten außerhalb des Bildschirms ({{selected, number}} ausgewählt, {{related, number}} zugehörig) in Richtung {{direction}} springen",
+      "direction": {
+        "n": "Norden",
+        "ne": "Nordosten",
+        "e": "Osten",
+        "se": "Südosten",
+        "s": "Süden",
+        "sw": "Südwesten",
+        "w": "Westen",
+        "nw": "Nordwesten"
+      }
+    },
+    "compare": {
+      "comparedWith": "Verglichen mit {{title}}",
+      "comparedWithPinned": "Verglichen mit dem angehefteten Objekt",
+      "pinnedValue": "angeheftet: {{value}}",
+      "noValue": "(keiner)",
+      "identical": "In jedem Feld identisch mit dem angehefteten Objekt",
+      "moreDifferences_one": "{{count}} weiterer Unterschied",
+      "moreDifferences_other": "{{count}} weitere Unterschiede",
+      "sameFields_one": "{{count}} Feld identisch",
+      "sameFields_other": "{{count}} Felder identisch"
+    },
     "directionsMode": {
       "title": "Routenmodus aktiv",
       "hint": "Klicken Sie auf die Karte, um Wegpunkte hinzuzufügen. Ziehen Sie einen Wegpunkt, um ihn zu verschieben, oder klicken Sie darauf, um ihn zu entfernen. Routen werden automatisch aktualisiert.",
@@ -2577,6 +3057,16 @@
   },
   "basemapExtract": {
     "title": "Offline-Basiskarte extrahieren",
+    "source": "Quelle",
+    "remotePmtiles": "Remote-PMTiles-Archiv",
+    "localMbtiles": "Lokale MBTiles-Datei",
+    "chooseMbtiles": "MBTiles-Datei auswählen…",
+    "mbtilesHint": "Wählen Sie ein lokales Archiv und anschließend einen Bereich und einen Zoombereich aus. Die Originaldatei bleibt unverändert.",
+    "mbtilesRenderingHint": "Rasterpakete werden zu Basiskartenbildern. Andere Vektorschemata werden als Ebenen hinzugefügt.",
+    "mbtilesProgress": "Kopierte Kacheln: {{count}} · {{size}}",
+    "inspectingMbtiles": "MBTiles-Metadaten werden gelesen…",
+    "successMbtiles": "{{count}} Kacheln in einem Paket auf diesem Gerät gespeichert.",
+    "addPackageToMap": "Paket zur Karte hinzufügen",
     "url": "Basiskarten-URL",
     "urlPlaceholder": "https://data.source.coop/…/planet.pmtiles",
     "useView": "Kartenansicht verwenden",
@@ -2593,6 +3083,10 @@
     "maxZoom": "Max. Zoom",
     "zoomHint": "Zoomstufen müssen ganze Zahlen mit Min. ≤ Max. sein (0–30). Stufen über dem Maximum des Archivs werden ignoriert.",
     "errorNoSourceLayers": "Dieses Vektorarchiv enthält keine Ebenen-Metadaten und kann daher nicht dargestellt werden. Versuchen Sie ein anderes Archiv.",
+    "errorPackageZoom": "Dieses Paket benötigt Zoomstufe {{zoom}}. Erhöhen Sie in den Karteneinstellungen die maximale Zoomstufe des Projekts oder wählen Sie ein Archiv mit Kacheln auf niedrigeren Zoomstufen. Die Karte unterstützt Zoomstufen bis 24.",
+    "errorSavedPackageZoom": "„{{name}}“ wurde auf diesem Gerät gespeichert, benötigt zur Anzeige aber Zoomstufe {{zoom}}. Erhöhen Sie in den Karteneinstellungen die maximale Zoomstufe des Projekts und wenden Sie es dann über Gespeicherte Basiskarten an. Extrahieren Sie es nicht erneut. Die Karte unterstützt Zoomstufen bis 24.",
+    "errorPackageZoomUnsupported": "Dieses Paket benötigt Zoomstufe {{zoom}}, über dem von der Karte unterstützten Maximum von 24. Wählen Sie ein Archiv mit Kacheln auf Zoomstufe 24 oder darunter.",
+    "errorSavedPackageZoomUnsupported": "„{{name}}“ wurde auf diesem Gerät gespeichert, aber diese Karte kann keine Kacheln ab Zoomstufe {{zoom}} anzeigen. Das unterstützte Maximum ist 24. Wählen Sie ein Archiv mit Kacheln auf Zoomstufe 24 oder darunter. Wiederholen Sie diese Extraktion nicht.",
     "savedTitle": "Gespeicherte Basiskarten",
     "openFile": "Datei öffnen…",
     "savedEmpty": "Noch keine gespeicherten Basiskarten. Extrahieren Sie oben eine, oder öffnen Sie eine .pmtiles-Datei.",
@@ -2626,7 +3120,17 @@
     "successAddedSaveFailed": "Zur Karte hinzugefügt, aber das Speichern auf der Festplatte ist fehlgeschlagen: {{error}}",
     "successBasemapSaved": "In {{path}} gespeichert und als Basiskarte festgelegt.",
     "successBasemapApplied": "Als Basiskarte festgelegt (die Datei wurde nicht gespeichert).",
-    "successBasemapSaveFailed": "Als Basiskarte festgelegt, aber das Speichern auf der Festplatte ist fehlgeschlagen: {{error}}"
+    "successBasemapSaveFailed": "Als Basiskarte festgelegt, aber das Speichern auf der Festplatte ist fehlgeschlagen: {{error}}",
+    "errorNativePackages": "Die gespeicherten Offline-Pakete konnten nicht geladen werden. Öffnen Sie Offline-Basiskarte, um es erneut zu versuchen.",
+    "errorPackageInUse": "Entfernen Sie Ebenen, die dieses Paket verwenden, bevor Sie es löschen.",
+    "successCached": "Für die Offline-Nutzung auf diesem Gerät gespeichert und zur Karte hinzugefügt.",
+    "successCachedApplied": "Das auf diesem Gerät gespeicherte Paket wird verwendet.",
+    "confirmDeletePackage": "Das Paket von diesem Gerät löschen? Gespeicherte Projekte, die es verwenden, verlieren ihre Offline-Karte.",
+    "exportPackage": "Paket exportieren…",
+    "unavailablePackage": "Nicht verfügbares Offline-Paket",
+    "errorUnavailablePackage": "Das Archiv oder seine Metadaten sind beschädigt oder fehlen.",
+    "unavailablePackages_one": "Ein Offline-Paket ist nicht verfügbar. Öffnen Sie Offline-Basiskarte, um es zu prüfen.",
+    "unavailablePackages_other": "{{count}} Offline-Pakete sind nicht verfügbar. Öffnen Sie Offline-Basiskarte, um sie zu prüfen."
   },
   "rasterSubset": {
     "title": "Teilausschnitt extrahieren",
@@ -2742,7 +3246,64 @@
     "viewshedLayerName": "Sichtfeld ({{radius}})",
     "viewshedToolName": "Sichtfeld",
     "viewshedNoResult": "Hier konnte kein Sichtbereich berechnet werden.",
-    "lineOfSightHere": "Sichtlinie von hier"
+    "viewshedCurvature": "Sichtbarkeitsanalyse: Erdkrümmung und Refraktion",
+    "viewshedCurvatureOn": "Ein. Tippen zum Ausschalten.",
+    "viewshedCurvatureOff": "Aus. Tippen zum Einschalten.",
+    "lineOfSightHere": "Sichtlinie von hier",
+    "cogoHere": "Hier einen COGO-Polygonzug beginnen"
+  },
+  "cogo": {
+    "title": "COGO und Trace",
+    "close": "COGO und Trace schließen",
+    "tolerance": "Fangtoleranz: {{pixels}} px.",
+    "geometry": "Geometrie",
+    "polygon": "Polygon",
+    "line": "Linie",
+    "pickStart": "Start wählen",
+    "pickPoint": "Punkte hinzufügen",
+    "trace": "Trace",
+    "longWay": "Den langen Weg um einen Ring nachzeichnen",
+    "bearing": "Richtung",
+    "bearingPlaceholder": "N45°30'E oder 135.5",
+    "bearingHelp": "Geben Sie einen Azimut in Grad (135.5, 135°30') oder eine Quadrantenrichtung (S44°30'E) ein. Jeder Abschnitt beginnt am letzten Stützpunkt.",
+    "distance": "Entfernung",
+    "unit": "Entfernungseinheit",
+    "units": {
+      "meters": "m",
+      "kilometers": "km",
+      "feet": "ft",
+      "usSurveyFeet": "US survey ft",
+      "miles": "mi"
+    },
+    "addLeg": "Abschnitt hinzufügen",
+    "vertices": "Stützpunkte",
+    "length": "Länge",
+    "lastLeg": "Letzter Abschnitt",
+    "closing": "Schlusskante",
+    "meters": "{{value}} m",
+    "addToEditor": "Zum Editor hinzufügen",
+    "saveLayer": "Als Ebene speichern",
+    "undo": "Letzten Schritt rückgängig machen",
+    "clear": "Löschen",
+    "layerName": "COGO-Objekt",
+    "hint": {
+      "start": "Klicken Sie auf die Karte, um den ersten Stützpunkt zu setzen.",
+      "point": "Klicken Sie auf die Karte, um Stützpunkte hinzuzufügen.",
+      "traceFrom": "Klicken Sie auf die Kante eines Objekts, an der der Trace beginnt.",
+      "traceTo": "Klicken Sie auf dieselbe Kante, an der der Trace endet.",
+      "idle": "Fügen Sie Abschnitte per Richtung und Entfernung hinzu, setzen Sie Punkte oder zeichnen Sie ein Objekt nach."
+    },
+    "status": {
+      "needStart": "Setzen Sie zuerst einen Startpunkt.",
+      "badBearing": "Geben Sie eine Richtung wie 135.5 oder S44°30'E ein.",
+      "badDistance": "Geben Sie eine Entfernung größer als null ein.",
+      "nothingToTrace": "Keine Linie und keine Polygonkante innerhalb der Fangtoleranz.",
+      "sameBoundary": "Klicken Sie auf dieselbe Objektkante, an der der Trace begonnen hat.",
+      "tooFewVertices": "Fügen Sie zuerst weitere Stützpunkte hinzu: Eine Linie benötigt 2, ein Polygon 3.",
+      "editorUnavailable": "Der Geo-Editor ist nicht verfügbar oder bearbeitet gerade eine Ebene. Speichern Sie stattdessen als Ebene.",
+      "addedToEditor": "Zum Geo-Editor hinzugefügt.",
+      "savedLayer": "Als neue Ebene gespeichert."
+    }
   },
   "lineOfSight": {
     "title": "Sichtlinie",
@@ -2750,6 +3311,9 @@
     "observerHeight": "Beobachterhöhe (m)",
     "targetHeight": "Zielhöhe (m)",
     "curvature": "Erdkrümmung und Refraktion",
+    "refractionCoefficient": "Refraktionskoeffizient",
+    "earthRadius": "Erdradius (km)",
+    "usingValue": "Verwendet wird {{value, number}} (zulässiger Bereich).",
     "pickObserver": "Klicken Sie auf die Karte, um den Beobachter zu setzen.",
     "pickTarget": "Klicken Sie auf die Karte, um das Ziel zu setzen.",
     "pickAgain": "Klicken Sie auf die Karte, um eine neue Linie zu beginnen.",
@@ -2922,7 +3486,8 @@
       "environment": "Umgebung",
       "cloudStorage": "Cloud-Speicher",
       "updates": "Updates",
-      "startup": "Start"
+      "startup": "Start",
+      "geoEditor": "GeoEditor"
     },
     "cloudStorage": {
       "title": "S3-Verbindungen",
@@ -3062,6 +3627,8 @@
       "globeByDefaultHint": "Wird für den unbenannten Arbeitsbereich verwendet, wenn kein Startprojekt und kein Projektlink angegeben ist.",
       "openS3Browser": "S3-Browser beim Start öffnen",
       "openS3BrowserHint": "Zeigt den S3-Browser bei jedem Start von GeoLibre an. Er bleibt geöffnet, wenn Sie ein Projekt öffnen.",
+      "allowLiveMcp": "KI-Agenten die Steuerung der Karte erlauben",
+      "allowLiveMcpHint": "Lässt die Live-Werkzeuge des GeoLibre-MCP-Servers diese Karte steuern. GeoLibre lauscht selbst darauf, daher werden weder ein Jupyter-Notebook noch ein Verarbeitungsserver benötigt. Nur Programme auf diesem Computer, die Ihren Benutzerordner lesen können, können sich verbinden.",
       "defaultView": "Standard-Kartenansicht",
       "defaultViewHint": "Legen Sie Zentrum und Zoom für den unbenannten Arbeitsbereich fest.",
       "longitude": "Längengrad des Zentrums",
@@ -3106,6 +3673,11 @@
       "renderWorldCopies": "Weltkopien rendern",
       "zoomToNewLayers": "Auf neu hinzugefügte Ebenen zoomen",
       "zoomToNewLayersHint": "Passt die Karte nach dem Hinzufügen von Daten oder dem Ausführen eines Werkzeugs an die Ausdehnung der Ebene an. Deaktivieren, um die aktuelle Ansicht beizubehalten.",
+      "offscreenFeatureArrows": "Pfeile zu Objekten außerhalb des Bildschirms anzeigen",
+      "offscreenFeatureArrowsHint": "Zeigt am Kartenrand Richtungspfeile mit Anzahlen, die auf ausgewählte Objekte außerhalb der aktuellen Ansicht zeigen. Klicken Sie auf einen Pfeil, um zu diesen Objekten zu springen.",
+      "offscreenFeatureRelationField": "Feld für zugehörige Objekte (optional)",
+      "offscreenFeatureRelationFieldPlaceholder": "z. B. owner_id",
+      "offscreenFeatureRelationFieldHint": "Zeigt auch Pfeile für nicht ausgewählte Objekte derselben Ebene an, die den Wert dieses Feldes mit der aktuellen Auswahl teilen.",
       "ellipsoid": "Himmelskörper",
       "ellipsoidHint": "Legt den für Entfernungs-, Flächen- und Maßstabsmessungen verwendeten Radius fest. Wählen Sie unter „Daten hinzufügen“ eine passende planetare Basiskarte.",
       "scaleUnit": "Einheiten der Maßstabsleiste",
@@ -3186,6 +3758,13 @@
       "compactLayerList": "Kompaktes Ebenen-Bedienfeld (Ebenensteuerelemente nur bei der ausgewählten Ebene anzeigen)",
       "bottomPanelsUnderMap": "Untere Bedienfelder unter der Karte halten",
       "showAttributePanel": "Attribut-Bedienfeld anzeigen",
+      "touchUi": "Touch-Oberfläche",
+      "touchUiDescription": "Größere Touch-Ziele und das mobile Bottom-Sheet-Layout auf Smartphones und Tablets verwenden.",
+      "touchUiMode": {
+        "auto": "Automatisch",
+        "touch": "Touch",
+        "desktop": "Desktop"
+      },
       "urlParamsNote": "URL-Layout-Parameter gelten weiterhin, wenn sie in gemeinsam genutzten Viewer-Links vorhanden sind."
     },
     "appearance": {
@@ -3290,6 +3869,42 @@
       "tokenStorageNote": "Wird lokal auf diesem Gerät gespeichert und nur an {{shareHost}} gesendet, um Uploads zu authentifizieren. Im Web-Build nutzt es denselben Browser-Speicher wie andere Website-Daten. Widerrufen Sie es daher auf {{shareHost}}, falls Ihr Gerät kompromittiert wurde.",
       "tokenStorageNoteKeychain": "Wird im Schlüsselbund Ihres Systems gespeichert und nur an {{shareHost}} gesendet, um Uploads zu authentifizieren. Widerrufen Sie es auf {{shareHost}}, falls Ihr Gerät kompromittiert wurde.",
       "tokenUnavailable": "In dieser Bereitstellung ist kein Server zum Teilen von Projekten konfiguriert, daher ist kein API-Token erforderlich.",
+      "broker": {
+        "title": "Credential-Broker",
+        "description": "Registrieren Sie einen Upstream-API-Schlüssel auf {{shareHost}}, damit geteilte oder eingebettete Karten auf eine undurchsichtige /broker-URL verweisen können, statt Geheimnisse gegenüber Betrachtern offenzulegen.",
+        "addButton": "Anmeldedaten registrieren",
+        "registerButton": "Anmeldedaten speichern",
+        "loading": "Broker-Anmeldedaten werden geladen…",
+        "empty": "Noch keine vermittelten Anmeldedaten registriert.",
+        "signInRequired": "Melden Sie sich an oder konfigurieren Sie oben ein Freigabe-Token, um vermittelte Anmeldedaten zu verwalten.",
+        "unsupported": "{{shareHost}} stellt keine Credential-Broker-API bereit.",
+        "containerRoutesTitle": "Broker-Routen für selbst gehostete Container",
+        "nameLabel": "Bezeichnung",
+        "namePlaceholder": "Mapbox Satellite",
+        "upstreamLabel": "Upstream-HTTPS-Basis-URL",
+        "authTypeLabel": "Art der Einschleusung der Anmeldedaten",
+        "authTypeHeader": "HTTP-Header",
+        "authTypeQuery": "Abfrageparameter",
+        "authNameLabel": "Header- oder Parametername",
+        "authPrefixLabel": "Wertpräfix",
+        "secretLabel": "Geheimnis der Anmeldedaten",
+        "secretPlaceholder": "Wird verschlüsselt auf dem Server gespeichert; nie wieder angezeigt",
+        "originsLabel": "Zulässige Origins (kommagetrennt)",
+        "rateLimitLabel": "Anfragen pro Minute",
+        "monthlyCapLabel": "Monatliches Anfragelimit",
+        "copyUrl": "URL kopieren",
+        "revoke": "Widerrufen",
+        "loadError": "Broker-Anmeldedaten konnten nicht geladen werden.",
+        "createError": "Broker-Anmeldedaten konnten nicht registriert werden.",
+        "revokeError": "Broker-Anmeldedaten konnten nicht widerrufen werden.",
+        "usageSummary": "{{month}}: {{used}} / {{cap}} Anfragen (Limit {{rate}}/Min.)",
+        "status": {
+          "active": "Aktiv",
+          "cap_reached": "Limit erreicht",
+          "expired": "Abgelaufen",
+          "revoked": "Widerrufen"
+        }
+      },
       "tokenHostInvalid": "Die Adresse des Servers zum Teilen von Projekten in dieser Bereitstellung ist ungültig, daher kann dieses Token nicht verwendet werden.",
       "tokenPlaceholder": "glb_…",
       "cesiumTokenTitle": "Cesium-Ion-Token",
@@ -3377,7 +3992,9 @@
         "errorService": "Der Dienst hat einen Fehler gemeldet: {{detail}}",
         "errorNetwork": "Der Dienst konnte nicht erreicht werden. Er ist möglicherweise offline oder erlaubt keine Anfragen von dieser App (CORS).",
         "searchField": "Suchfeld",
+        "searchFieldStructured": "Alle strukturierten Felder (Formular)",
         "searchFieldHint": "Die veröffentlichte Eingabe, die das Suchfeld, „Adressen geokodieren“ und der Adressimport befüllen. Wählen Sie ein strukturiertes Feld, etwa eine Flurstücks- oder Anlagen-ID, um danach zu suchen. Vorschläge werden nur für das einzeilige Feld angeboten.",
+        "searchFieldStructuredHint": "Dieser Locator hat kein einzeiliges Feld. Verwenden Sie das strukturierte Suchformular im Ebenen-Panel oder ordnen Sie unter Adressen geokodieren Spalten zu, oder wählen Sie hier ein veröffentlichtes Feld für die Suche in einem einzelnen Feld.",
         "approvalsTitle": "Server, die eine Portal-Anmeldung erhalten dürfen",
         "approvalsDescription": "Auf diesem Gerät genehmigt, wenn ein Locator im angemeldeten Zustand geprüft und die Einstellungen gespeichert wurden. Durch Widerrufen wird die Anmeldung nicht mehr gesendet, bis der Locator erneut geprüft und gespeichert wird.",
         "approvalEntry": "{{portalHost}}-Anmeldung an {{locatorHost}}",
@@ -3470,6 +4087,35 @@
         "revokeUnconfirmed": "Hier abgemeldet, aber OpenAI hat das Beenden der Sitzung nicht bestätigt. Trennen Sie GeoLibre zur Sicherheit in Ihren ChatGPT-Einstellungen.",
         "desktopOnly": "Die Anmeldung mit ChatGPT ist in der GeoLibre-Desktop-App verfügbar."
       }
+    },
+    "geoEditor": {
+      "title": "GeoEditor",
+      "description": "Wählen Sie zusätzliche Felder und passen Sie Feldbezeichnungen und -typen an. Vorhandene Ebenenattribute werden automatisch einbezogen. Diese Einstellungen werden mit dem Projekt gespeichert.",
+      "showAfterDraw": "Objekteigenschaften nach dem Zeichnen öffnen",
+      "snapTolerance": "Fangtoleranz (px)",
+      "snapToleranceHelp": "Wie nah der Mauszeiger in Bildschirmpixeln an einem Stützpunkt oder Segment sein muss, um daran einzurasten. Wird von den Zeichenwerkzeugen des Editors sowie von COGO und Trace verwendet.",
+      "field": "Feld {{number}}",
+      "name": "Eigenschaftsname",
+      "label": "Anzeigebezeichnung",
+      "type": "Feldtyp",
+      "geometry": "Geometrie",
+      "remove": "Feld entfernen",
+      "add": "Feld hinzufügen",
+      "namesHelp": "Verwenden Sie eindeutige Eigenschaftsnamen ohne Anführungszeichen, Backslashes oder Steuerzeichen. Ungültige, doppelte und reservierte Namen werden beim Speichern weggelassen.",
+      "types": {
+        "string": "Text",
+        "number": "Zahl",
+        "boolean": "Kontrollkästchen",
+        "color": "Farbe",
+        "date": "Datum",
+        "textarea": "Mehrzeiliger Text"
+      },
+      "geometries": {
+        "all": "Alle Geometrien",
+        "polygon": "Polygone",
+        "line": "Linien",
+        "point": "Punkte"
+      }
     }
   },
   "panel": {
@@ -3522,7 +4168,11 @@
         "cctvPreviews": "Schnappschüsse auf der Karte",
         "cctvPreviewsAuto": "Wenn hineingezoomt",
         "cctvPreviewsAlways": "Immer",
-        "cctvPreviewsOff": "Aus (nur Marker)"
+        "cctvPreviewsOff": "Aus (nur Marker)",
+        "flightModels": "3D-Modelle",
+        "flightModelsOff": "Aus (nur Marker)",
+        "flightModelsProximity": "Nächste",
+        "flightModelsAll": "Alle"
       },
       "loading": "Wird aktualisiert…",
       "updateFailed": "Aktualisierung fehlgeschlagen",
@@ -3770,6 +4420,9 @@
       "projectOpenUrl": "Projekt aus URL öffnen",
       "projectSave": "Projekt speichern",
       "projectSaveAs": "Projekt speichern unter…",
+      "projectSaveLayerEdits": "Ebenenänderungen in Quelldateien speichern…",
+      "projectExportGeojsonZip": "Ebenen als GeoJSON-ZIP exportieren…",
+      "projectExportFeatureImages": "Objektbilder exportieren…",
       "projectShare": "Projekt teilen…",
       "projectCollaborate": "Zusammenarbeiten…",
       "projectPrint": "Drucken…",
@@ -3805,6 +4458,7 @@
       "objectDetection": "Objekterkennung",
       "segmentEverything": "Alles segmentieren",
       "lineOfSight": "Sichtlinie",
+      "cogoTrace": "COGO- und Trace-Digitalisierung",
       "toggleControl": "{{name}}-Steuerelement umschalten",
       "toggleAtmosphereEffects": "Atmosphärische Effekte umschalten",
       "toggleDirections": "Wegbeschreibung umschalten",
@@ -3830,6 +4484,7 @@
       "switchToDark": "Zum dunklen Modus wechseln",
       "colorVisionPreviewMode": "Farbsehvorschau: {{mode}}",
       "colorVisionPreviewOff": "Farbsehvorschau ausschalten",
+      "toggleOffscreenFeatureArrows": "Pfeile zu Objekten außerhalb des Bildschirms umschalten",
       "keyboardShortcuts": "Tastenkombinationen",
       "website": "Website",
       "githubRepository": "GitHub-Repository",
@@ -3839,12 +4494,14 @@
       "about": "Über",
       "togglePlugin": "{{name}} umschalten",
       "managePlugins": "Plugins verwalten",
-      "styleManager": "Stilverwaltung…"
+      "styleManager": "Stilverwaltung…",
+      "ogcProcesses": "OGC API - Processes…"
     },
     "layerType": {
       "delimitedText": "Ebene mit Trennzeichen",
       "photos": "Geotagte Fotos",
       "gpx": "GPX-Ebene",
+      "geopdf": "GeoPDF-Ebene",
       "landxml": "LandXML-Ebene",
       "indoorgml": "IndoorGML-Ebene",
       "polyline": "Kodierte Polyline",
@@ -3867,7 +4524,8 @@
       "postgres": "PostgreSQL-Ebene",
       "mssql": "SQL-Server-Ebene",
       "iceberg": "Apache-Iceberg-Ebene",
-      "wcs": "WCS-Ebene"
+      "wcs": "WCS-Ebene",
+      "ogcCoverages": "OGC API - Coverages"
     },
     "conversion": {
       "vectorToVector": "Vektor zu Vektor",
@@ -3878,6 +4536,7 @@
       "readFeatures": "{{features}} Objekte aus {{name}} gelesen",
       "savedFile": "{{name}} gespeichert",
       "cancelled": "Konvertierung abgebrochen.",
+      "errorCancel": "Die Konvertierung konnte nicht abgebrochen werden.",
       "saveCanceled": "Konvertierung abgeschlossen; Speichern wurde abgebrochen.",
       "vectorToGeoparquet": "Vektor zu GeoParquet",
       "vectorToFlatgeobuf": "Vektor zu FlatGeobuf",
@@ -3983,15 +4642,23 @@
       "detectStops": "Stopps erkennen",
       "spaceTimeProximity": "Raum-Zeit-Nähe",
       "mergeLayers": "Ebenen zusammenführen",
+      "createRoutes": "Routen erstellen",
+      "locateFeaturesAlongRoutes": "Objekte entlang von Routen lokalisieren",
+      "dynamicSegmentation": "Dynamische Segmentierung",
       "checkValidity": "Gültigkeit prüfen",
       "fixGeometries": "Geometrien reparieren",
       "checkTopologyRules": "Topologieregeln prüfen",
-      "fixTopology": "Topologie reparieren"
+      "fixTopology": "Topologie reparieren",
+      "fixPolygonOverlaps": "Polygonüberlappungen beheben",
+      "fillPolygonGaps": "Polygonlücken füllen"
     },
     "networkTool": {
       "isochrone": "Isochrone / Einzugsgebiet",
       "odMatrix": "Quelle-Ziel-Kostenmatrix",
-      "sequentialRoute": "Sequenzielle Route (Wegbeschreibung)"
+      "sequentialRoute": "Sequenzielle Route (Wegbeschreibung)",
+      "localShortestPath": "Kürzester Weg (lokales Netzwerk)",
+      "localClosestFacility": "Nächstgelegene Einrichtung (lokales Netzwerk)",
+      "localServiceArea": "Einzugsgebiet (lokales Netzwerk)"
     },
     "statisticsTool": {
       "globalMoransI": "Globales Moran's I",
@@ -4000,7 +4667,12 @@
       "averageNearestNeighbor": "Durchschnittlicher nächster Nachbar",
       "kernelDensity": "Kerndichte (Heatmap)",
       "emergingHotSpot": "Aufkommende Hotspots (Raum-Zeit-Würfel)",
-      "compositeScore": "Kombinierter Score (Eignungsindex)"
+      "compositeScore": "Kombinierter Score (Eignungsindex)",
+      "olsRegression": "Methode der kleinsten Quadrate (OLS)",
+      "gwr": "Geographisch gewichtete Regression (GWR)",
+      "dbscan": "DBSCAN-Clustering",
+      "hdbscan": "HDBSCAN-Clustering",
+      "krigingDiagnostics": "Kriging-Variogramm und Kreuzvalidierung"
     },
     "rasterTool": {
       "downloadGlobalDem": "Globales DEM herunterladen",
@@ -4021,6 +4693,20 @@
       "reclassify": "Neu klassifizieren",
       "mosaic": "Mosaik / Zusammenführen",
       "focal": "Fokalstatistik",
+      "changeDifference": "Banddifferenz",
+      "ndviChange": "NDVI-Änderung",
+      "transitionMatrix": "Übergangsmatrix",
+      "sarDb": "Linear-/dB-Konvertierung",
+      "speckleFilter": "Speckle-Filter",
+      "sarRgb": "RGB-Komposit mit Dual-Pol",
+      "floodMap": "Überschwemmungskartierung (SAR-Schwellenwert)",
+      "cutFill": "Auf- und Abtragsvolumen",
+      "inputExistingSurface": "Bestehende Oberfläche",
+      "buildingShadows": "Gebäudeschatten und Sonnenstunden",
+      "inputBuildings": "Gebäudegrundrisse (GeoJSON)",
+      "inputBefore": "Raster davor",
+      "inputVv": "VV-Raster",
+      "inputPostEvent": "Raster nach dem Ereignis",
       "inputRaster": "Eingaberaster",
       "inputRasterA": "Eingaberaster A",
       "inputRaster1": "Erstes Raster",
@@ -4028,11 +4714,21 @@
       "engine": "Engine",
       "engineClient": "Client (Browser)",
       "engineSidecar": "Sidecar (rasterio/GDAL)",
+      "processingRestricted": "Die Rasterverarbeitung ist mit den aktuellen Anwendungsberechtigungen nicht verfügbar.",
+      "sidecarRestricted": "Die Sidecar-Ausführung ist mit den aktuellen Anwendungsberechtigungen nicht verfügbar. Wählen Sie die Browser-Engine.",
+      "clientMemoryLimit": "Die dekodierten Eingaben und die Ausgabe überschreiten das Speicherlimit des Browsers. Schneiden Sie die Raster zu oder verringern Sie ihre Auflösung, bevor Sie dieses Werkzeug ausführen.",
+      "vectorMemoryLimit": "GeoJSON-Eingaben sind im Browser auf {{limit}} MiB begrenzt. Verwenden Sie eine kleinere Datei oder die Sidecar-Engine.",
       "clientHint": "Berechnet im Browser und fügt das Ergebnis der Karte hinzu. Bei großen Rastern oder Terrain in geografischem Bezugssystem ist der Sidecar vorzuziehen.",
       "switchToClientHint": "Oder wechseln Sie die Engine zu Client, um dieses Werkzeug im Browser auszuführen.",
       "chooseGeoTiff": "GeoTIFF auswählen",
+      "chooseGeoJson": "GeoJSON-Datei auswählen",
       "downloadGeoTiff": "GeoTIFF herunterladen",
+      "downloadGeoJson": "GeoJSON herunterladen",
       "chooseInputRaster": "Wählen Sie ein Eingaberaster.",
+      "chooseInputPoints": "Wählen Sie eine Eingabe-Punktebene (GeoJSON).",
+      "chooseInputGeoJson": "Wählen Sie eine GeoJSON-Eingabedatei.",
+      "invalidGeoJson": "„{{name}}“ ist kein gültiges GeoJSON.",
+      "clientOnlyHint": "Dieses Werkzeug läuft in Ihrem Browser und fügt das Ergebnis der Karte hinzu.",
       "useAddedLayer": "Eine Ebene auf der Karte verwenden",
       "useAddedLayerPlaceholder": "Ebene wählen…",
       "loadingLayer": "Ebene wird geladen…",
@@ -4040,7 +4736,12 @@
       "runningInBrowser": "„{{tool}}“ wird in Ihrem Browser ausgeführt...",
       "loadedRaster": "Raster geladen: {{width}}×{{height}}, {{bands}} Band/Bänder.",
       "computedInBrowser": "„{{tool}}“ im Browser berechnet.",
+      "readingInputs": "Eingaben werden gelesen…",
+      "computingInBackground": "Die Berechnung läuft im Hintergrund. Die Karte bleibt währenddessen nutzbar.",
+      "progressSunPositions": "Sonnenstand {{done}} von {{total}}",
+      "cancelled": "Abgebrochen.",
       "addedToMap": "„{{name}}“ zur Karte hinzugefügt.",
+      "combinedInputsTooLarge": "Die kombinierten Eingaben des Rechners sind für die Engine im Browser zu groß. Verwenden Sie stattdessen die Sidecar-Engine (rasterio/GDAL).",
       "mapAddFailed": "Hinzufügen zur Karte fehlgeschlagen (das Ergebnis kann weiterhin heruntergeladen werden): {{message}}",
       "mapAddError": "Das Ergebnis konnte nicht zur Karte hinzugefügt werden.",
       "runError": "Rasterwerkzeug konnte nicht ausgeführt werden.",
@@ -4103,6 +4804,12 @@
       "selectByExpressionEllipsis": "Nach Ausdruck auswählen...",
       "selectByLocationEllipsis": "Nach Position auswählen...",
       "zoomToSelection": "Auf Auswahl zoomen",
+      "showEdgeLengths": "Kantenlängen anzeigen",
+      "showEdgeLengthsUnsupported": "Kantenlängen werden nur auf MapLibre- und Mapbox-Karten angezeigt.",
+      "pinToCompare": "Objekt zum Vergleichen anheften",
+      "pinToCompareHint": "Wählen Sie ein Objekt aus, um es anzuheften, und fahren Sie dann über andere Objekte seiner Ebene, um sie zu vergleichen.",
+      "pinToCompareUnsupported": "Der Objektvergleich funktioniert auf MapLibre-, Mapbox- und ArcGIS-Karten.",
+      "stopComparing": "Vergleich beenden",
       "invertSelection": "Auswahl umkehren",
       "clearSelection": "Auswahl aufheben",
       "exportSelection": "Ausgewählte Objekte als Ebene exportieren",
@@ -4122,6 +4829,7 @@
       "splitViewGrid3x3": "3 × 3-Raster",
       "splitViewSync": "Ansichten synchronisieren",
       "colorVisionPreview": "Farbsehvorschau",
+      "offscreenFeatureArrows": "Pfeile zu Objekten außerhalb des Bildschirms",
       "cvdOff": "Aus",
       "cvdProtanopia": "Protanopie (Rotblindheit)",
       "cvdDeuteranopia": "Deuteranopie (Grünblindheit)",
@@ -4185,12 +4893,16 @@
       "subGroupMovement": "Bewegung & Zeit",
       "subGroupDataManagement": "Datenverwaltung",
       "subGroupDataQuality": "Datenqualität",
+      "subGroupLinearReferencing": "Lineare Referenzierung",
       "subGroupTerrain": "Gelände",
       "subGroupReproject": "Umprojizieren",
       "subGroupClip": "Zuschneiden",
       "subGroupRasterToVector": "Raster zu Vektor",
       "subGroupVectorToRaster": "Vektor zu Raster",
       "subGroupAnalysis": "Analyse",
+      "subGroup3dTerrain": "3D-Geländeanalyse",
+      "subGroupChangeDetection": "Änderungserkennung",
+      "subGroupSar": "SAR",
       "mapControls": "Kartensteuerelemente",
       "fieldCollection": "Felderfassung...",
       "gpsTracking": "GPS-Aufzeichnung...",
@@ -4254,9 +4966,45 @@
       "importArcgisProjectEllipsis": "ArcGIS-Pro-Projekt importieren…",
       "importLayerStylesEllipsis": "Ebenenstile importieren…",
       "arcgisImportComplete": "ArcGIS-Pro-Projekt importiert",
+      "arcgisChooseMapTitle": "Karte zum Importieren auswählen",
+      "arcgisChooseMapDescription": "{{fileName}} enthält mehr als eine Karte. Ein GeoLibre-Projekt enthält eine Karte, wählen Sie daher aus, welche importiert werden soll. 3D-Szenen werden nicht aufgeführt.",
+      "arcgisUnnamedMap": "Karte {{number}}",
+      "arcgisImportReadingGdb_one": "{{count}} File-Geodatabase-Ebene wird gelesen…",
+      "arcgisImportReadingGdb_other": "{{count}} File-Geodatabase-Ebenen werden gelesen…",
+      "arcgisImportReadingFiles_one": "{{count}} lokale Datenebene wird gelesen…",
+      "arcgisImportReadingFiles_other": "{{count}} lokale Datenebenen werden gelesen…",
       "arcgisImportWarnings_one": "Das Projekt wurde importiert, aber {{count}} Ebene konnte nicht geladen werden.",
       "arcgisImportWarnings_other": "Das Projekt wurde importiert, aber {{count}} Ebenen konnten nicht geladen werden.",
       "arcgisUnknownLayerType": "unbekannt",
+      "arcgisImportSymbologyOnly": "Das Projekt wurde importiert, aber Teile davon werden nicht exakt wie in ArcGIS Pro dargestellt.",
+      "arcgisSymbologyIssue": {
+        "renderer": "Die Symbolisierung der Ebene wurde nicht importiert, daher verwendet sie ein einzelnes Symbol oder den Standardstil: Ihr Renderer-Typ ({{layerType}}) wird nicht unterstützt.",
+        "multiple-fields": "Die Symbolisierung der Ebene wurde nicht importiert, daher verwendet sie ein einzelnes Symbol oder den Standardstil: Eindeutige Werte werden nur für genau ein Feld unterstützt, nicht für mehrere Felder oder keines.",
+        "expression": "Die Symbolisierung der Ebene wurde nicht importiert, daher verwendet sie ein einzelnes Symbol oder den Standardstil: Eine von einem Arcade-Ausdruck gesteuerte Symbolisierung wird nicht unterstützt.",
+        "normalization": "Die Symbolisierung der Ebene wurde nicht importiert, daher verwendet sie ein einzelnes Symbol oder den Standardstil: Normalisierte Klassengrenzen werden nicht unterstützt.",
+        "graduated-symbols": "Die Symbolisierung der Ebene wurde nicht importiert, daher verwendet sie ein einzelnes Symbol oder den Standardstil: Abgestufte Symbole (nach Größe gezeichnete Klassen) werden nicht unterstützt.",
+        "exclusion": "Die Symbolisierung der Ebene wurde nicht importiert, daher verwendet sie ein einzelnes Symbol oder den Standardstil: Klassengrenzen, die Werte ausschließen, werden nicht unterstützt.",
+        "symbol": "Die Symbolisierung der Ebene wurde nicht importiert, daher verwendet sie ein einzelnes Symbol oder den Standardstil: Eines ihrer Symbole ({{layerType}}) hat keine einfarbige Farbe, die GeoLibre zeichnen kann.",
+        "no-classes": "Die Symbolisierung der Ebene wurde nicht importiert, daher verwendet sie ein einzelnes Symbol oder den Standardstil: Ihr Renderer hat keine verwendbaren Klassen oder kein Feld, nach dem klassifiziert werden kann.",
+        "visual-variables": "Die Symbolisierung der Ebene wurde importiert, aber die Variation durch ihre visuellen Variablen (Größe, Farbe, Drehung oder Transparenz) wird nicht dargestellt.",
+        "symbol-layers": "Die Symbolisierung der Ebene wurde importiert, aber Teile ihrer Symbole ({{layerType}}, etwa Schraffuren oder Marker entlang von Linien) werden nicht gezeichnet.",
+        "color": "Die Symbolisierung der Ebene wurde importiert, aber eine Füll- oder Umrissfarbe ({{layerType}}) konnte nicht gelesen werden, daher wird diese Füllung oder dieser Umriss nicht gezeichnet.",
+        "transparency": "Die Symbolisierung der Ebene wurde importiert, aber die unterschiedlichen Umriss- oder Linientransparenzen ihrer Klassen bleiben nicht erhalten: Alle Umrisse und Linien verwenden die eine gemeinsame Transparenz der Ebene.",
+        "effects": "Die Symbolisierung der Ebene wurde importiert, aber die geometrischen Effekte ihrer Symbole ({{layerType}}, etwa Strichelungen oder Versätze) werden nicht gezeichnet: Linien werden durchgezogen und an Ort und Stelle gezeichnet.",
+        "marker-shape": "Die Symbolisierung der Ebene wurde importiert, aber ihre Punktmarker ({{layerType}}) werden als Kreise gezeichnet, nicht in ihrer eigenen Form.",
+        "alternate-symbols": "Die Symbolisierung der Ebene wurde importiert, aber ihre alternativen Symbole für andere Kartenmaßstäbe nicht: Jede Klasse zeichnet in jedem Maßstab ihr Hauptsymbol."
+      },
+      "arcgisRepairHeading": "Verschobene Daten suchen",
+      "arcgisRepairDescription": "Diese Ebenen konnten nicht aus den Ordnern geladen werden, die das Projekt gespeichert hat. Wählen Sie aus, wo sich jeder Ordner jetzt befindet, um seine Ebenen zu laden. Nur der von Ihnen gewählte Ordner wird gelesen. Ebenen, die nicht gefunden wurden, bevor Sie diesen Bericht schließen, werden aus dem Projekt ausgelassen.",
+      "arcgisRepairLocateFolder": "Ordner suchen…",
+      "arcgisRepairLocateFolderFor": "Ordner {{folder}} suchen…",
+      "arcgisRepairAllRestored": "Alle zur Reparatur aufgeführten Ebenen wurden geladen.",
+      "arcgisRepairRestored_one": "{{count}} Ebene aus dem gewählten Ordner geladen.",
+      "arcgisRepairRestored_other": "{{count}} Ebenen aus dem gewählten Ordner geladen.",
+      "arcgisRepairStillMissing_one": "{{count}} Ebene aus diesem Ordner konnte weiterhin nicht geladen werden.",
+      "arcgisRepairStillMissing_other": "{{count}} Ebenen aus diesem Ordner konnten weiterhin nicht geladen werden.",
+      "arcgisRepairNoneFound": "Keine der erwarteten Dateien konnte aus {{folder}} geladen werden. Es wurde nichts geändert.",
+      "arcgisRepairNetworkFolder": "Wählen Sie einen Ordner auf einem lokalen oder zugeordneten Laufwerk. Ein gespeichertes Projekt kann Ebenen nicht von einer Netzwerkfreigabe erneut öffnen, daher wurde nichts geändert.",
       "importWarningLayerCount_one": "{{count}} Ebene",
       "importWarningLayerCount_other": "{{count}} Ebenen",
       "showLayerNames": "Ebenennamen anzeigen",
@@ -4264,14 +5012,20 @@
       "arcgisImportReason": {
         "layer-type": "Der Ebenentyp {{layerType}} wird nicht unterstützt.",
         "missing-source": "Die Ebene hat keine lesbare lokale Datenquelle.",
+        "data-not-found": "Die Datendatei der Ebene wurde dort, wo das Projekt sie gespeichert hat, nicht gefunden oder konnte nicht gelesen werden.",
         "format": "Das Datenformat der Ebene wird nicht unterstützt.",
         "file-geodatabase": "File-Geodatabase-Quellen (.gdb) werden nicht aus Projekten geladen. Fügen Sie sie in GeoLibre Desktop über Daten hinzufügen → File-Geodatabase (GDB) hinzu.",
         "file-geodatabase-raster": "Rasterdatensätze in einer File-Geodatabase (.gdb) werden nicht unterstützt. Exportieren Sie das Raster nach GeoTIFF und fügen Sie es als Rasterebene hinzu.",
+        "file-geodatabase-read": "Die Feature-Class konnte nicht aus ihrer File Geodatabase (.gdb) gelesen werden. Die Geodatabase wurde möglicherweise verschoben, oder der Verarbeitungsserver von GeoLibre konnte nicht gestartet werden oder war ausgelastet. Prüfen Sie, ob sich die Geodatabase noch am im Projekt genannten Pfad befindet, und importieren Sie das Projekt dann erneut.",
+        "file-geodatabase-crs": "Das Koordinatensystem der Feature-Class konnte nicht erkannt werden. Fügen Sie sie über Daten hinzufügen → File Geodatabase (GDB) hinzu und geben Sie ihr Quell-KBS ein.",
         "network-path": "Netzwerkfreigabepfade werden aus Sicherheitsgründen nicht geladen.",
         "service": "ArcGIS-Dienstebenen in Projekten werden noch nicht unterstützt.",
+        "service-unavailable": "Der ArcGIS-Feature-Dienst konnte nicht geladen werden. Er ist möglicherweise offline oder erfordert eine Anmeldung, über die GeoLibre nicht verfügt.",
         "browser-local-file": "Die lokale Datei wird referenziert, aber Browser können ArcGIS-Pro-Datenpfade nicht erneut öffnen. Verwenden Sie GeoLibre Desktop, um sie zu laden.",
         "map-extent": "Die gespeicherte Kartenausdehnung verwendet ein Koordinatensystem, das GeoLibre nicht umrechnen kann; die Karte wurde daher in einer Standardansicht geöffnet.",
-        "nesting": "Die Gruppe ist zu tief verschachtelt, oder das Projekt verweist zurück auf eine Gruppe, die sie bereits enthält."
+        "nesting": "Die Gruppe ist zu tief verschachtelt, oder das Projekt verweist zurück auf eine Gruppe, die sie bereits enthält.",
+        "symbology": "Die Symbolisierung der Ebene wird nicht unterstützt, daher verwendet sie ein einzelnes Symbol oder den Standardstil.",
+        "symbology-partial": "Die Klassen der Ebene wurden importiert, aber ein Teil ihrer Symbolisierung wird nicht dargestellt."
       },
       "qgisImportComplete": "QGIS-Projekt importiert",
       "qgisImportWarnings_one": "Das Projekt wurde importiert, aber {{count}} Ebene konnte nicht geladen werden.",
@@ -4335,6 +5089,29 @@
       "embedVectorEmbedButton": "Daten einbetten",
       "embedVectorReferenceButton": "Dateiverweise speichern",
       "embedVectorSkipButton": "Ohne Daten speichern",
+      "embedVectorOverwriteSourcesButton": "Änderungen in Quellen speichern",
+      "embedVectorSaveCopiesButton": "Externe Kopien speichern…",
+      "embedVectorExportCopiesZipButton": "Kopien exportieren (ZIP)…",
+      "saveLayerEditsEllipsis": "Ebenenänderungen in Quelldateien speichern…",
+      "exportGeojsonZipEllipsis": "Ebenen als GeoJSON-ZIP exportieren…",
+      "exportFeatureImagesEllipsis": "Objektbilder exportieren…",
+      "exportGeojsonZipAsTitle": "Ebenen als GeoJSON-ZIP exportieren",
+      "exportGeojsonZipAsDesc": "Geben Sie einen Dateinamen ein. Das ZIP-Archiv wird in den Download-Ordner Ihres Browsers heruntergeladen, wenn Sie auf Speichern klicken.",
+      "exportGeojsonZipFileName": "Dateiname",
+      "exportGeojsonZipFileNamePlaceholder": "my-map-geojson.zip",
+      "geojsonZipFile": "GeoJSON-ZIP-Archiv",
+      "geojsonZipExported_one": "{{count}} Ebene als GeoJSON-ZIP exportiert.",
+      "geojsonZipExported_other": "{{count}} Ebenen als GeoJSON-ZIP exportiert.",
+      "geojsonZipSkipped_one": "{{count}} Ebene konnte nicht exportiert werden: {{names}}",
+      "geojsonZipSkipped_other": "{{count}} Ebenen konnten nicht exportiert werden: {{names}}",
+      "geojsonZipBlockedDrafts_one": "{{count}} Ebene wurde übersprungen, weil sie ungespeicherte Attributänderungen hat, die nicht gespeichert werden konnten: {{names}}",
+      "geojsonZipBlockedDrafts_other": "{{count}} Ebenen wurden übersprungen, weil sie ungespeicherte Attributänderungen haben, die nicht gespeichert werden konnten: {{names}}",
+      "saveCopiesWritten_one": "{{count}} GeoJSON-Kopie im ausgewählten Ordner gespeichert.",
+      "saveCopiesWritten_other": "{{count}} GeoJSON-Kopien im ausgewählten Ordner gespeichert.",
+      "saveLayerEditsSuccess_one": "Änderungen für {{count}} Ebene in ihrer Quelle gespeichert.",
+      "saveLayerEditsSuccess_other": "Änderungen für {{count}} Ebenen in ihren Quellen gespeichert.",
+      "saveLayerEditsWarnings_one": "{{count}} Ebene mit Warnungen gespeichert: {{details}}",
+      "saveLayerEditsWarnings_other": "{{count}} Ebenen mit Warnungen gespeichert: {{details}}",
       "saveProjectFileName": "Dateiname",
       "saveProjectFileNamePlaceholder": "mein-projekt.geolibre.json",
       "exportHtmlAsTitle": "Als interaktives HTML exportieren",
@@ -4406,7 +5183,8 @@
       "storymapEllipsis": "Story Map...",
       "pointerElevationNoticeTitle": "Höhe nutzt einen öffentlichen Höhendienst",
       "pointerElevationNoticeDesc": "Die Höhenanzeige wird aus dem 3D-Gelände der Karte berechnet, wenn dieses aktiv ist – dabei werden keine Daten gesendet. Ohne 3D-Gelände wird die öffentliche Open-Meteo-API abgefragt, und die Koordinaten unter dem Zeiger verlassen Ihr Gerät.",
-      "batchTools": "Stapelwerkzeuge"
+      "batchTools": "Stapelwerkzeuge",
+      "ogcProcesses": "OGC API - Processes"
     },
     "plugin": {
       "maplibre-gl-annotations": "Anmerkungen",
@@ -4509,6 +5287,27 @@
       "savePromptTitle": "Änderungen vor dem Schließen speichern?",
       "savePromptDescription": "Das aktuelle Projekt enthält nicht gespeicherte Änderungen. Vor dem Schließen von GeoLibre speichern?"
     },
+    "saveLayerEdits": {
+      "title": "Ebenenänderungen in Quelldateien speichern",
+      "description": "Wählen Sie die Ebenen aus, die in ihre Quelldateien oder Dienste zurückgeschrieben werden sollen. Sie können auch externe Kopien speichern, ohne die Originale zu ändern.",
+      "emptyDesktop": "Keine Ebene in diesem Projekt hat eine beschreibbare Quelle (lokale GeoJSON- oder GeoPackage-Datei, PostGIS- oder SQL-Server-Tabelle oder beschreibbarer ArcGIS-Feature-Dienst).",
+      "emptyWeb": "Das direkte Überschreiben lokaler Quelldateien ist in der Desktop-App verfügbar. Stattdessen können Sie Ihre Vektorebenen als GeoJSON-ZIP-Archiv exportieren.",
+      "selectAll": "Alle auswählen",
+      "selectEditedOnly": "Bearbeitete auswählen ({{count}})",
+      "selectedCount": "{{selected}} von {{total}} ausgewählt",
+      "layerListLabel": "Beschreibbare Ebenen",
+      "editedBadge": "Bearbeitet",
+      "savingLayer": "Ebene wird gespeichert…",
+      "savingButton": "Wird gespeichert…",
+      "saveButton_one": "{{count}} Ebene speichern",
+      "saveButton_other": "{{count}} Ebenen speichern",
+      "saveCopiesToFolder": "Kopien in Ordner speichern…",
+      "exportZip": "ZIP exportieren…",
+      "disabledGeometryEdit": "Beenden Sie die Geometriebearbeitung, bevor Sie in der Quelldatei speichern.",
+      "disabledMssqlRefresh": "Aktualisieren Sie diese SQL-Server-Ebene, bevor Sie Änderungen erneut speichern.",
+      "disabledPostgisRefresh": "Laden Sie diese PostGIS-Ebene neu, bevor Sie Änderungen erneut speichern, um doppelt eingefügte neue Objekte zu vermeiden.",
+      "disabledReadOnly": "Sie haben in der aktuellen Sitzung keine Berechtigung, diese Ebene zu bearbeiten."
+    },
     "remoteSave": {
       "signInTitle": "Anmelden, um das Projekt zu speichern",
       "signInDescriptionOAuth": "Melden Sie sich bei {{shareHost}} an, um Ihr Projekt auf dem Server zu speichern.",
@@ -4540,6 +5339,11 @@
       "couldNotImportLayerStyles": "Die Ebenenstile konnten nicht importiert werden.",
       "noLayerStylesToExport": "Dieses Projekt hat keine Ebenen mit einem exportierbaren Stil.",
       "couldNotExportLayers": "Die Ebenen konnten nicht exportiert werden.",
+      "couldNotExportGeojsonZip": "Die Ebenen konnten nicht als GeoJSON-ZIP exportiert werden.",
+      "noGeojsonLayersToExport": "Dieses Projekt hat keine exportierbaren GeoJSON-Ebenen.",
+      "couldNotSaveLayerCopies": "Externe Kopien der bearbeiteten Ebenen konnten nicht gespeichert werden.",
+      "saveLayerEditsFailed_one": "{{count}} Ebene konnte nicht in ihrer Quelle gespeichert werden: {{details}}",
+      "saveLayerEditsFailed_other": "{{count}} Ebenen konnten nicht in ihren Quellen gespeichert werden: {{details}}",
       "noLayersToExport": "Dieses Projekt hat keine Ebenen zum Exportieren.",
       "noReferencedLayersToExport": "Keine der Ebenen dieses Projekts kann exportiert werden: Eine Ebenendatei enthält nur Ebenen, die ihre Daten von einer URL oder einem Dateipfad laden.",
       "osmPbfNoFeatures": "In dieser OSM-PBF-Datei wurden keine Punkt-, Linien- oder Polygonobjekte gefunden.",
@@ -4585,6 +5389,16 @@
       "run": "Ausführen",
       "runHint": "Ausführen (Strg/Cmd+Enter)",
       "clear": "Leeren",
+      "explain": "Erklären",
+      "explainHint": "Den KI-Assistenten fragen, was diese Abfrage tut",
+      "fix": "Korrigieren",
+      "fixHint": "Den KI-Assistenten um eine korrigierte Abfrage bitten",
+      "explainPrompt": "Erkläre Schritt für Schritt, was diese {{engine}}-Abfrage aus dem SQL-Arbeitsbereich tut. Führe sie nicht aus und ändere die Karte nicht.",
+      "fixPrompt": "Diese {{engine}}-Abfrage ist im SQL-Arbeitsbereich fehlgeschlagen. Sage, was falsch ist, und antworte mit einer korrigierten Abfrage, die ich wieder einfügen kann. Füge der Karte nichts hinzu.",
+      "promptEngineNote": "Sie läuft auf {{engine}}, nicht auf DuckDB, halte dich also an die {{engine}}-Syntax.",
+      "promptQuery": "Abfrage:",
+      "promptError": "Fehler:",
+      "promptTruncated": "(hier gekürzt)",
       "completions": "Vervollständigungen",
       "placeholder": "SQL hier · Strg/Cmd+Enter zum Ausführen · Tab oder Strg+Leertaste zum Autovervollständigen",
       "resultsPlaceholder": "Führen Sie eine Abfrage aus, um hier Ergebnisse zu sehen.",
@@ -4723,6 +5537,12 @@
     "apiKeyRequired": "{{provider}} benötigt einen API-Schlüssel. Fügen Sie einen in den Einstellungen hinzu, um Ergebnisse zu erhalten.",
     "corsNote": "Google erlaubt offiziell keine Browseranfragen an seine Geocoding API; Anfragen können blockiert werden, sofern sie nicht über einen Same-Origin-Proxy geleitet werden.",
     "addressColumn": "Adressspalte",
+    "locator": "Locator",
+    "noLocatorConfigured": "Es ist kein Organisations-Locator konfiguriert. Fügen Sie unter Einstellungen → Geokodierung einen hinzu.",
+    "useStructuredFields": "CSV-Spalten den veröffentlichten Feldern des Locators zuordnen",
+    "structuredFieldsHint": "Dieser Locator verwendet strukturierte Eingabefelder. Ordnen Sie jedes veröffentlichte Feld zu, das Sie senden möchten.",
+    "unmappedField": "Nicht zugeordnet",
+    "mapAtLeastOneField": "Ordnen Sie mindestens ein Locator-Feld einer CSV-Spalte zu.",
     "keepLocatorAttributes": "Ergebnisfelder des Locators (etwa Flurstücks- oder Anlagen-IDs) als geocode_attr_*-Spalten hinzufügen",
     "run": "Geokodierung starten",
     "cancel": "Abbrechen",
@@ -5034,7 +5854,8 @@
     "recording": "Aufnahme läuft",
     "recordingFailed": "Aufnahme fehlgeschlagen.",
     "recordingUnsupported": "Canvas-Aufnahme wird in diesem Browser nicht unterstützt.",
-    "loadingTiles": "Kacheln werden geladen…"
+    "loadingTiles": "Kacheln werden geladen…",
+    "recordingNeedsMap": "Die Aufnahme benötigt die 2D-Karte. Wechseln Sie die Rendering-Engine, um aufzunehmen."
   },
   "mapillary": {
     "title": "Mapillary",
@@ -5752,7 +6573,14 @@
       "pieCaptionCount_one": "Zeilenanzahl · {{count}} Kategorie",
       "pieCaptionCount_other": "Zeilenanzahl · {{count}} Kategorien",
       "pieCaptionSum_one": "Summe · {{count}} Kategorie",
-      "pieCaptionSum_other": "Summe · {{count}} Kategorien"
+      "pieCaptionSum_other": "Summe · {{count}} Kategorien",
+      "underflowLabel": "< {{value}}",
+      "overflowLabel": "> {{value}}",
+      "underflowTitle_one": "Unter {{value}}: {{formattedCount}} Wert",
+      "underflowTitle_other": "Unter {{value}}: {{formattedCount}} Werte",
+      "overflowTitle_one": "Über {{value}}: {{formattedCount}} Wert",
+      "overflowTitle_other": "Über {{value}}: {{formattedCount}} Werte",
+      "outliersCaption": "Die Endbalken enthalten die Werte außerhalb des 1.–99. Perzentils"
     },
     "editor": {
       "addTitle": "Widget hinzufügen",
@@ -6011,9 +6839,14 @@
     "heading": "Netzwerk",
     "run": "Ausführen",
     "outputPlaceholder": "Die Ausgabe wird hier angezeigt.",
-    "endpointNotice": "Punktkoordinaten werden an den Routing-Server ({{endpoint}}) gesendet. Standardmäßig wird ein gemeinsam genutzter öffentlicher Valhalla-Server (FOSSGIS) verwendet, der ratenbegrenzt ist. Geben Sie bei intensiver Nutzung die URL Ihres eigenen Servers im Feld „Routing-Server (Valhalla)“ oben ein."
+    "endpointNotice": "Punktkoordinaten werden an den Routing-Server ({{endpoint}}) gesendet. Standardmäßig wird ein gemeinsam genutzter öffentlicher Valhalla-Server (FOSSGIS) verwendet, der ratenbegrenzt ist. Geben Sie bei intensiver Nutzung die URL Ihres eigenen Servers im Feld „Routing-Server (Valhalla)“ oben ein.",
+    "localNotice": "Dieses Werkzeug läuft in Ihrem Browser über der ausgewählten Linienebene. Es wird nichts an einen Routing-Server gesendet.",
+    "consentRequired": "Dieses Werkzeug sendet Punktkoordinaten an einen Routing-Server. Öffnen Sie es über das Menü Verarbeitung, um zuerst den Routing-Hinweis zu prüfen und zu akzeptieren.",
+    "styleFailed": "„{{name}}“ konnte nicht gestaltet werden: {{reason}}",
+    "cancelled": "Abgebrochen. Der Karte wurde nichts hinzugefügt."
   },
   "statistics": {
+    "cancelled": "Abgebrochen",
     "title": "Räumliche Statistik",
     "description": "Räumliche Autokorrelation, Hotspot-Analyse und Dichtemaße. Jedes Werkzeug läuft clientseitig auf Ihren GeoJSON-Ebenen.",
     "heading": "Räumliche Statistik",
@@ -6087,6 +6920,7 @@
       "outputPlaceholder": "Die Ausgabe erscheint hier."
     },
     "modelBuilder": {
+      "minimapAriaLabel": "Minikarte der Modellarbeitsfläche",
       "title": "Modellbaukasten",
       "description": "Ziehen Sie Werkzeuge auf die Arbeitsfläche und verbinden Sie sie zu einem Verarbeitungsmodell.",
       "modelName": "Modellname",
@@ -6257,7 +7091,13 @@
         "rasterUnsupported": "Die Beispieldaten „{{name}}“ sind ein Raster, das dieser Build nicht zur Karte hinzufügen kann.",
         "dataUnusable": "keine GeoJSON-FeatureCollection",
         "dataTooLarge": "größer als {{size}} MB"
-      }
+      },
+      "undo": "Rückgängig",
+      "redo": "Wiederholen",
+      "duplicateSelected": "Ausgewählte Knoten duplizieren",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "resetZoom": "Zoom auf 100 % zurücksetzen"
     },
     "parameterField": {
       "selectLayer": "Ebene auswählen …",
@@ -6344,6 +7184,7 @@
       "stopServer": "Server stoppen",
       "loadingTools": "Wird geladen…",
       "lockedPrefix": "[Gesperrt] ",
+      "lockedFallback": "Dieses Werkzeug ist gesperrt.",
       "missingRequiredParameter": "Erforderlicher Parameter fehlt: {{label}}",
       "sidecarCannotReadBrowserFiles": "Das Sidecar kann im Browser ausgewählte Dateien für {{label}} nicht lesen. Führen Sie das Werkzeug lokal aus (WASM) oder geben Sie Dateipfade an, auf die das Sidecar zugreifen kann.",
       "selectedLayersMissing": "Eine oder mehrere für {{label}} ausgewählte Ebenen existieren nicht mehr.",
@@ -6351,13 +7192,16 @@
       "layerNotFetchable": "Die Ebene „{{layer}}“ kann für {{label}} nicht abgerufen werden.",
       "layerMissingPath": "Die Ebene „{{layer}}“ hat keinen Dateipfad für {{label}}.",
       "importOutputFailed": "Die Whitebox-Ausgabe konnte nicht importiert werden.",
+      "backgroundImportFailed": "Die Ausgabe von {{tool}} konnte nicht importiert werden: {{message}}",
       "showingSnapshotOnly": "Es wird nur der GitHub-Katalog angezeigt.",
+      "sidecarStopped": "Der GeoLibre-Sidecar ist angehalten.",
       "liveCatalogEmpty": "Der Live-Katalog ist leer. Es wird nur der GitHub-Katalog angezeigt.",
       "jobStatus": {
         "pending": "Ausstehend",
         "running": "Wird ausgeführt",
         "succeeded": "Erfolgreich",
-        "failed": "Fehlgeschlagen"
+        "failed": "Fehlgeschlagen",
+        "cancelled": "Abgebrochen"
       },
       "categoryGeneral": "Allgemein",
       "categoryAll": "Alle ({{total}})",
@@ -6365,6 +7209,7 @@
       "errorLoadLive": "Live-Katalog konnte nicht geladen werden.",
       "errorConnect": "Verbindung zum Sidecar nicht möglich.",
       "errorPoll": "Auftrag konnte nicht abgefragt werden.",
+      "errorCancel": "Der Auftrag konnte nicht abgebrochen werden.",
       "errorStartTool": "Whitebox-Werkzeug konnte nicht gestartet werden.",
       "errorStartSidecar": "GeoLibre-Sidecar konnte nicht gestartet werden.",
       "errorStopSidecar": "GeoLibre-Sidecar konnte nicht gestoppt werden.",
@@ -7300,6 +8145,90 @@
             }
           }
         },
+        "create-routes": {
+          "name": "Routen erstellen",
+          "description": "Linien M-Werte (Messwerte) aus ihrer Länge oder aus Start-/Endmessfeldern hinzufügen, damit sie als Routen für die lineare Referenzierung verwendet werden können",
+          "params": {
+            "layer": {
+              "label": "Linienebene"
+            },
+            "routeIdField": {
+              "label": "Routen-ID-Feld",
+              "description": "Wird nach route_id kopiert. Leer lassen, um die Objekt-ID oder den Index zu verwenden."
+            },
+            "measureSource": {
+              "label": "Messwerte aus",
+              "options": {
+                "length": "Linienlänge",
+                "fields": "Start- und Endfelder"
+              }
+            },
+            "unit": {
+              "label": "Messeinheit",
+              "options": {
+                "meters": "Meter",
+                "kilometers": "Kilometer",
+                "feet": "Fuß",
+                "miles": "Meilen"
+              }
+            },
+            "fromField": {
+              "label": "Feld für Startmesswert"
+            },
+            "toField": {
+              "label": "Feld für Endmesswert"
+            }
+          }
+        },
+        "locate-features-along-routes": {
+          "name": "Objekte entlang von Routen lokalisieren",
+          "description": "Die Route und den Messwert für jeden Punkt finden: die nächstgelegene Route innerhalb eines Suchradius oder jede Route darin",
+          "params": {
+            "layer": {
+              "label": "Punktebene"
+            },
+            "routes": {
+              "label": "Routenebene"
+            },
+            "routeIdField": {
+              "label": "Routen-ID-Feld",
+              "description": "Leer lassen, um die Objekt-ID oder den Index der Route zu verwenden."
+            },
+            "radius": {
+              "label": "Suchradius (m)"
+            },
+            "allRoutes": {
+              "label": "Jede Route innerhalb des Radius melden",
+              "description": "Andernfalls wird nur die nächstgelegene Route gemeldet."
+            }
+          }
+        },
+        "dynamic-segmentation": {
+          "name": "Dynamische Segmentierung",
+          "description": "Eine Ereignistabelle mit Routen-IDs und Messwerten in Objekte umwandeln: Linienereignisse (Von- und Bis-Messwerte) werden zu Routensegmenten, Punktereignisse (ein Messwert) zu Punkten",
+          "params": {
+            "routes": {
+              "label": "Routenebene"
+            },
+            "routeIdField": {
+              "label": "Routen-ID-Feld",
+              "description": "Leer lassen, um die Objekt-ID oder den Index der Route zu verwenden."
+            },
+            "layer": {
+              "label": "Ereignistabelle"
+            },
+            "eventRouteField": {
+              "label": "Routen-ID-Feld der Ereignisse"
+            },
+            "fromField": {
+              "label": "Feld für Von-Messwert (oder Punkt)"
+            },
+            "toField": {
+              "label": "Feld für Bis-Messwert",
+              "description": "Für Punktereignisse leer lassen."
+            }
+          }
+        },
         "check-validity": {
           "name": "Gültigkeit prüfen",
           "description": "Objekte mit ungültiger Geometrie finden (GEOS-Regeln: sich selbst schneidende Ringe, Löcher außerhalb der Hülle, ...) und auf der Karte markieren",
@@ -7372,6 +8301,48 @@
             "dryRun": {
               "label": "Nur Vorschau (Probelauf)",
               "description": "Die Korrekturen melden, die angewendet würden, ohne eine reparierte Ebene zu erstellen."
+            }
+          }
+        },
+        "fix-polygon-overlaps": {
+          "name": "Polygonüberlappungen beheben",
+          "description": "Überlappungen zwischen Polygonen entfernen: Jede überlappende Fläche wird von einem Polygon behalten (größtes, kleinstes, erstes oder nach Attributpriorität) und aus den anderen ausgeschnitten",
+          "params": {
+            "layer": {
+              "label": "Eingabeebene"
+            },
+            "rule": {
+              "label": "Überlappung geht an",
+              "options": {
+                "largest": "Größtes Polygon",
+                "smallest": "Kleinstes Polygon",
+                "attribute": "Attributpriorität",
+                "first": "Erstes Objekt der Ebene"
+              }
+            },
+            "priorityField": {
+              "label": "Prioritätsfeld",
+              "description": "Objekte ohne Wert werden zuletzt eingeordnet."
+            },
+            "priorityOrder": {
+              "label": "Prioritätsreihenfolge",
+              "options": {
+                "high": "Höchster Wert gewinnt",
+                "low": "Niedrigster Wert gewinnt"
+              }
+            }
+          }
+        },
+        "fill-polygon-gaps": {
+          "name": "Polygonlücken füllen",
+          "description": "Von einer Polygonebene umschlossene Lücken füllen: Jede Lücke bis zu einer maximalen Fläche wird mit dem Nachbarpolygon verschmolzen, das die längste gemeinsame Grenze mit ihr hat",
+          "params": {
+            "layer": {
+              "label": "Eingabeebene"
+            },
+            "maxArea": {
+              "label": "Maximale Lückenfläche (m²)",
+              "description": "Größere Lücken bleiben offen. Standard 0 füllt jede umschlossene Lücke ohne Flächenlimit. Löcher innerhalb eines einzelnen Polygons werden nie gefüllt."
             }
           }
         }
@@ -7452,6 +8423,292 @@
             },
             "endpoint": {
               "label": "Routing-Server (Valhalla)"
+            }
+          }
+        },
+        "local-shortest-path": {
+          "name": "Kürzester Weg (lokales Netzwerk)",
+          "description": "Routen der Reihe nach über Haltepunkte auf Ihrer eigenen Linienebene (Straßen, Wege, Leitungen) berechnen, ohne Routing-Server. Kanten kosten ihre Länge, ein Kostenfeld oder die Reisezeit aus einem Geschwindigkeitsfeld; Einbahnlinien werden beachtet.",
+          "params": {
+            "network": {
+              "label": "Netzwerklinien"
+            },
+            "costMode": {
+              "label": "Kantenkosten",
+              "options": {
+                "length": "Länge (Meter)",
+                "field": "Kostenfeld (Summe je Objekt)",
+                "speed": "Geschwindigkeitsfeld (km/h, Kosten in Minuten)"
+              }
+            },
+            "costField": {
+              "label": "Kosten- oder Geschwindigkeitsfeld",
+              "description": "Bei einem Kostenfeld die Kosten für das Durchlaufen des gesamten Objekts (nach Länge darauf verteilt). Bei einem Geschwindigkeitsfeld km/h. Objekte mit fehlendem oder ungültigem Wert werden aus dem Netzwerk ausgelassen."
+            },
+            "directionField": {
+              "label": "Einbahnfeld (optional)",
+              "description": "yes, true, 1 oder FT: nur in Digitalisierrichtung befahrbar. -1, reverse oder TF: nur entgegen dieser Richtung. N oder closed: nicht befahrbar. Alles andere: in beide Richtungen."
+            },
+            "snapTolerance": {
+              "label": "Fangtoleranz (m)",
+              "description": "Linienenden, die näher als dieser Wert an einer anderen Linie liegen, werden mit ihr verbunden. Linien, die einen Stützpunkt teilen, sind immer verbunden; Linien, die sich nur kreuzen, nicht."
+            },
+            "turns": {
+              "label": "Abbiegeregeln",
+              "description": "Abbiegevorgänge per Abbiegetabelle, Kosten je Links- oder Rechtsabbiegung oder Wendebegrenzung verbieten oder bepreisen. Die Kosten haben die Einheit der Kantenkosten.",
+              "options": {
+                "none": "Keine (Abbiegen ist kostenlos)",
+                "rules": "Abbiegebeschränkungen und -kosten"
+              }
+            },
+            "turnTable": {
+              "label": "Abbiegetabelle (optional)",
+              "description": "Eine Zeile je Abbiegevorgang von einer Netzwerklinie auf eine andere, zugeordnet über das Linien-ID-Feld. Die Zeile gilt überall dort, wo die beiden Linien aufeinandertreffen."
+            },
+            "networkIdField": {
+              "label": "Linien-ID-Feld des Netzwerks",
+              "description": "Das Netzwerkattribut, auf das sich die Von- und Nach-Felder der Abbiegetabelle beziehen."
+            },
+            "turnFromField": {
+              "label": "Feld für Von-Linie des Abbiegevorgangs"
+            },
+            "turnToField": {
+              "label": "Feld für Nach-Linie des Abbiegevorgangs"
+            },
+            "turnCostField": {
+              "label": "Abbiegekostenfeld (optional)",
+              "description": "Für das Abbiegen hinzugefügte Kosten. Ohne dieses Feld verbietet jede Zeile ihren Abbiegevorgang; mit diesem Feld verbietet ein leerer, negativer oder nichtnumerischer Wert den Abbiegevorgang."
+            },
+            "leftTurnCost": {
+              "label": "Kosten für Linksabbiegen",
+              "description": "Wird an Kreuzungen von drei oder mehr Linien hinzugefügt, wenn die Route um mehr als 30 Grad nach links abbiegt."
+            },
+            "rightTurnCost": {
+              "label": "Kosten für Rechtsabbiegen",
+              "description": "Wird an Kreuzungen von drei oder mehr Linien hinzugefügt, wenn die Route um mehr als 30 Grad nach rechts abbiegt."
+            },
+            "uturns": {
+              "label": "Wendemanöver",
+              "options": {
+                "allow": "Überall erlaubt",
+                "junctions": "An Kreuzungen und Sackgassen",
+                "dead-ends": "Nur in Sackgassen",
+                "never": "Nie"
+              }
+            },
+            "uturnCost": {
+              "label": "Kosten für Wendemanöver",
+              "description": "Wird für jedes Wendemanöver hinzugefügt, wo eines erlaubt ist."
+            },
+            "stops": {
+              "label": "Haltepunkte"
+            },
+            "order_field": {
+              "label": "Nach Feld ordnen (optional)",
+              "description": "Haltepunkte nach diesem Feld sortiert anfahren (Zahlen oder Zeitstempel). Leer lassen, um die Objektreihenfolge der Ebene zu verwenden."
+            },
+            "algorithm": {
+              "label": "Suchalgorithmus",
+              "options": {
+                "astar": "A* (Haversine-Heuristik)",
+                "dijkstra": "Dijkstra"
+              }
+            }
+          }
+        },
+        "local-closest-facility": {
+          "name": "Nächstgelegene Einrichtung (lokales Netzwerk)",
+          "description": "Für jeden Vorfall die nächstgelegenen Einrichtungen nach Netzwerkkosten über Ihre eigene Linienebene finden und die Routen dorthin zeichnen.",
+          "params": {
+            "network": {
+              "label": "Netzwerklinien"
+            },
+            "costMode": {
+              "label": "Kantenkosten",
+              "options": {
+                "length": "Länge (Meter)",
+                "field": "Kostenfeld (Summe je Objekt)",
+                "speed": "Geschwindigkeitsfeld (km/h, Kosten in Minuten)"
+              }
+            },
+            "costField": {
+              "label": "Kosten- oder Geschwindigkeitsfeld",
+              "description": "Bei einem Kostenfeld die Kosten für das Durchlaufen des gesamten Objekts (nach Länge darauf verteilt). Bei einem Geschwindigkeitsfeld km/h. Objekte mit fehlendem oder ungültigem Wert werden aus dem Netzwerk ausgelassen."
+            },
+            "directionField": {
+              "label": "Einbahnfeld (optional)",
+              "description": "yes, true, 1 oder FT: nur in Digitalisierrichtung befahrbar. -1, reverse oder TF: nur entgegen dieser Richtung. N oder closed: nicht befahrbar. Alles andere: in beide Richtungen."
+            },
+            "snapTolerance": {
+              "label": "Fangtoleranz (m)",
+              "description": "Linienenden, die näher als dieser Wert an einer anderen Linie liegen, werden mit ihr verbunden. Linien, die einen Stützpunkt teilen, sind immer verbunden; Linien, die sich nur kreuzen, nicht."
+            },
+            "turns": {
+              "label": "Abbiegeregeln",
+              "description": "Abbiegevorgänge per Abbiegetabelle, Kosten je Links- oder Rechtsabbiegung oder Wendebegrenzung verbieten oder bepreisen. Die Kosten haben die Einheit der Kantenkosten.",
+              "options": {
+                "none": "Keine (Abbiegen ist kostenlos)",
+                "rules": "Abbiegebeschränkungen und -kosten"
+              }
+            },
+            "turnTable": {
+              "label": "Abbiegetabelle (optional)",
+              "description": "Eine Zeile je Abbiegevorgang von einer Netzwerklinie auf eine andere, zugeordnet über das Linien-ID-Feld. Die Zeile gilt überall dort, wo die beiden Linien aufeinandertreffen."
+            },
+            "networkIdField": {
+              "label": "Linien-ID-Feld des Netzwerks",
+              "description": "Das Netzwerkattribut, auf das sich die Von- und Nach-Felder der Abbiegetabelle beziehen."
+            },
+            "turnFromField": {
+              "label": "Feld für Von-Linie des Abbiegevorgangs"
+            },
+            "turnToField": {
+              "label": "Feld für Nach-Linie des Abbiegevorgangs"
+            },
+            "turnCostField": {
+              "label": "Abbiegekostenfeld (optional)",
+              "description": "Für das Abbiegen hinzugefügte Kosten. Ohne dieses Feld verbietet jede Zeile ihren Abbiegevorgang; mit diesem Feld verbietet ein leerer, negativer oder nichtnumerischer Wert den Abbiegevorgang."
+            },
+            "leftTurnCost": {
+              "label": "Kosten für Linksabbiegen",
+              "description": "Wird an Kreuzungen von drei oder mehr Linien hinzugefügt, wenn die Route um mehr als 30 Grad nach links abbiegt."
+            },
+            "rightTurnCost": {
+              "label": "Kosten für Rechtsabbiegen",
+              "description": "Wird an Kreuzungen von drei oder mehr Linien hinzugefügt, wenn die Route um mehr als 30 Grad nach rechts abbiegt."
+            },
+            "uturns": {
+              "label": "Wendemanöver",
+              "options": {
+                "allow": "Überall erlaubt",
+                "junctions": "An Kreuzungen und Sackgassen",
+                "dead-ends": "Nur in Sackgassen",
+                "never": "Nie"
+              }
+            },
+            "uturnCost": {
+              "label": "Kosten für Wendemanöver",
+              "description": "Wird für jedes Wendemanöver hinzugefügt, wo eines erlaubt ist."
+            },
+            "incidents": {
+              "label": "Vorfälle"
+            },
+            "facilities": {
+              "label": "Einrichtungen"
+            },
+            "count": {
+              "label": "Zu findende Einrichtungen je Vorfall"
+            },
+            "maxCost": {
+              "label": "Maximale Kosten (0 = kein Limit)"
+            },
+            "travelDirection": {
+              "label": "Fahrtrichtung",
+              "options": {
+                "to": "Vom Vorfall zur Einrichtung",
+                "from": "Von der Einrichtung zum Vorfall"
+              }
+            }
+          }
+        },
+        "local-service-area": {
+          "name": "Einzugsgebiet (lokales Netzwerk)",
+          "description": "Von Einrichtungen aus innerhalb von Kostengrenzen erreichbare Teile Ihres eigenen Liniennetzes, als Linien und (optional) gepufferte Polygone.",
+          "params": {
+            "network": {
+              "label": "Netzwerklinien"
+            },
+            "costMode": {
+              "label": "Kantenkosten",
+              "options": {
+                "length": "Länge (Meter)",
+                "field": "Kostenfeld (Summe je Objekt)",
+                "speed": "Geschwindigkeitsfeld (km/h, Kosten in Minuten)"
+              }
+            },
+            "costField": {
+              "label": "Kosten- oder Geschwindigkeitsfeld",
+              "description": "Bei einem Kostenfeld die Kosten für das Durchlaufen des gesamten Objekts (nach Länge darauf verteilt). Bei einem Geschwindigkeitsfeld km/h. Objekte mit fehlendem oder ungültigem Wert werden aus dem Netzwerk ausgelassen."
+            },
+            "directionField": {
+              "label": "Einbahnfeld (optional)",
+              "description": "yes, true, 1 oder FT: nur in Digitalisierrichtung befahrbar. -1, reverse oder TF: nur entgegen dieser Richtung. N oder closed: nicht befahrbar. Alles andere: in beide Richtungen."
+            },
+            "snapTolerance": {
+              "label": "Fangtoleranz (m)",
+              "description": "Linienenden, die näher als dieser Wert an einer anderen Linie liegen, werden mit ihr verbunden. Linien, die einen Stützpunkt teilen, sind immer verbunden; Linien, die sich nur kreuzen, nicht."
+            },
+            "turns": {
+              "label": "Abbiegeregeln",
+              "description": "Abbiegevorgänge per Abbiegetabelle, Kosten je Links- oder Rechtsabbiegung oder Wendebegrenzung verbieten oder bepreisen. Die Kosten haben die Einheit der Kantenkosten.",
+              "options": {
+                "none": "Keine (Abbiegen ist kostenlos)",
+                "rules": "Abbiegebeschränkungen und -kosten"
+              }
+            },
+            "turnTable": {
+              "label": "Abbiegetabelle (optional)",
+              "description": "Eine Zeile je Abbiegevorgang von einer Netzwerklinie auf eine andere, zugeordnet über das Linien-ID-Feld. Die Zeile gilt überall dort, wo die beiden Linien aufeinandertreffen."
+            },
+            "networkIdField": {
+              "label": "Linien-ID-Feld des Netzwerks",
+              "description": "Das Netzwerkattribut, auf das sich die Von- und Nach-Felder der Abbiegetabelle beziehen."
+            },
+            "turnFromField": {
+              "label": "Feld für Von-Linie des Abbiegevorgangs"
+            },
+            "turnToField": {
+              "label": "Feld für Nach-Linie des Abbiegevorgangs"
+            },
+            "turnCostField": {
+              "label": "Abbiegekostenfeld (optional)",
+              "description": "Für das Abbiegen hinzugefügte Kosten. Ohne dieses Feld verbietet jede Zeile ihren Abbiegevorgang; mit diesem Feld verbietet ein leerer, negativer oder nichtnumerischer Wert den Abbiegevorgang."
+            },
+            "leftTurnCost": {
+              "label": "Kosten für Linksabbiegen",
+              "description": "Wird an Kreuzungen von drei oder mehr Linien hinzugefügt, wenn die Route um mehr als 30 Grad nach links abbiegt."
+            },
+            "rightTurnCost": {
+              "label": "Kosten für Rechtsabbiegen",
+              "description": "Wird an Kreuzungen von drei oder mehr Linien hinzugefügt, wenn die Route um mehr als 30 Grad nach rechts abbiegt."
+            },
+            "uturns": {
+              "label": "Wendemanöver",
+              "options": {
+                "allow": "Überall erlaubt",
+                "junctions": "An Kreuzungen und Sackgassen",
+                "dead-ends": "Nur in Sackgassen",
+                "never": "Nie"
+              }
+            },
+            "uturnCost": {
+              "label": "Kosten für Wendemanöver",
+              "description": "Wird für jedes Wendemanöver hinzugefügt, wo eines erlaubt ist."
+            },
+            "facilities": {
+              "label": "Einrichtungen"
+            },
+            "breaks": {
+              "label": "Kostengrenzen",
+              "description": "Kommagetrennte Kosten in der Einheit der Kantenkosten (Meter, Feldeinheiten oder Minuten)."
+            },
+            "overlap": {
+              "label": "Überlappende Gebiete",
+              "options": {
+                "merge": "Zusammenführen (ein Gebiet je Grenze)",
+                "separate": "Getrenntes Gebiet je Einrichtung"
+              }
+            },
+            "travelDirection": {
+              "label": "Fahrtrichtung",
+              "options": {
+                "from": "Von der Einrichtung weg",
+                "to": "Zur Einrichtung hin"
+              }
+            },
+            "polygonWidth": {
+              "label": "Polygonbreite zum Zuschneiden (m, 0 = nur Linien)",
+              "description": "Gibt zusätzlich Polygone aus, indem die erreichbaren Linien um diese Entfernung gepuffert werden."
             }
           }
         }
@@ -7653,6 +8910,117 @@
             "keepComponents": {
               "label": "Normalisierte Komponenten behalten",
               "description": "Den normalisierten Wert jedes Felds als eigene Spalte schreiben, damit der Score nachvollziehbar ist und nicht blind übernommen werden muss."
+            }
+          }
+        },
+        "ols-regression": {
+          "name": "Methode der kleinsten Quadrate (OLS)",
+          "description": "Globale lineare Regression eines Feldes auf ein oder mehrere erklärende Felder: Koeffizienten, Standardfehler, t- und p-Werte, R², AICc sowie angepasste Werte und Residuen je Objekt.",
+          "params": {
+            "layer": {
+              "label": "Ebene"
+            },
+            "dependent": {
+              "label": "Abhängige Variable"
+            },
+            "explanatory": {
+              "label": "Erklärende Felder",
+              "description": "Kommagetrennte numerische Felder, z. B. income, age, density."
+            }
+          }
+        },
+        "gwr": {
+          "name": "Geographisch gewichtete Regression (GWR)",
+          "description": "Lokale Regression, deren Koeffizienten räumlich variieren, mit einem Bisquare- oder Gauß-Kernel und einer festen (Meter) oder adaptiven (nächste Nachbarn) Bandbreite, die bei 0 per AICc gewählt wird. Schreibt lokale Koeffizienten, t-Werte, angepasste Werte, Residuen und lokales R² in jedes Objekt.",
+          "params": {
+            "layer": {
+              "label": "Ebene"
+            },
+            "dependent": {
+              "label": "Abhängige Variable"
+            },
+            "explanatory": {
+              "label": "Erklärende Felder",
+              "description": "Kommagetrennte numerische Felder, z. B. income, age, density."
+            },
+            "kernel": {
+              "label": "Kernel",
+              "options": {
+                "bisquare": "Bisquare",
+                "gaussian": "Gauß"
+              }
+            },
+            "bandwidthType": {
+              "label": "Bandbreitentyp",
+              "options": {
+                "adaptive": "Adaptiv (nächste Nachbarn)",
+                "fixed": "Feste Entfernung (Meter)"
+              }
+            },
+            "bandwidth": {
+              "label": "Bandbreite (0 = per AICc optimieren)",
+              "description": "Anzahl der Nachbarn für einen adaptiven Kernel (das Objekt selbst eingeschlossen) oder eine Entfernung in Metern für einen festen."
+            }
+          }
+        },
+        "dbscan": {
+          "name": "DBSCAN-Clustering",
+          "description": "Dichtebasierte Cluster: Punkte mit mindestens der Mindestanzahl an Nachbarn innerhalb der Suchentfernung bilden den Kern von Clustern; isolierte Punkte werden als Rauschen (-1) gekennzeichnet.",
+          "params": {
+            "layer": {
+              "label": "Ebene"
+            },
+            "eps": {
+              "label": "Suchentfernung (m)"
+            },
+            "minPoints": {
+              "label": "Mindestanzahl Punkte",
+              "description": "Nachbarn innerhalb der Suchentfernung (den Punkt selbst eingeschlossen), die ein Kernpunkt benötigt."
+            }
+          }
+        },
+        "hdbscan": {
+          "name": "HDBSCAN-Clustering",
+          "description": "Hierarchische dichtebasierte Cluster, die sich an wechselnde Dichte anpassen, ohne Suchentfernung zum Einstellen: Legen Sie die kleinste Clustergröße fest. Schreibt das Cluster jedes Objekts (-1 für Rauschen) und die Zugehörigkeitswahrscheinlichkeit.",
+          "params": {
+            "layer": {
+              "label": "Ebene"
+            },
+            "minClusterSize": {
+              "label": "Minimale Clustergröße"
+            },
+            "minSamples": {
+              "label": "Minimale Stichproben (0 = Clustergröße)",
+              "description": "Höhere Werte machen das Clustering konservativer und kennzeichnen mehr Punkte als Rauschen."
+            }
+          }
+        },
+        "kriging-diagnostics": {
+          "name": "Kriging-Variogramm und Kreuzvalidierung",
+          "description": "Ein Semivariogramm an ein Punktfeld anpassen, wie es das Raster-Werkzeug Interpolation (IDW / Kriging) tut, und dann das gewöhnliche Kriging per Leave-One-Out kreuzvalidieren: Vorhersagen, Fehler und standardisierte Fehler je Punkt sowie RMSE und RMSSE. Vergleichen Sie alle Modelle, um eines auszuwählen.",
+          "params": {
+            "layer": {
+              "label": "Punktebene"
+            },
+            "field": {
+              "label": "Wertefeld"
+            },
+            "model": {
+              "label": "Variogrammmodell",
+              "options": {
+                "compare": "Alle vergleichen (niedrigsten RMSE behalten)",
+                "spherical": "Sphärisch",
+                "exponential": "Exponentiell",
+                "gaussian": "Gauß",
+                "linear": "Linear"
+              }
+            },
+            "lags": {
+              "label": "Lag-Klassen"
+            },
+            "maxLag": {
+              "label": "Maximaler Lag (m, 0 = volle Ausdehnung)",
+              "description": "Weiter voneinander entfernte Paare werden aus dem Semivariogramm ausgelassen. Die halbe Ausdehnung ist eine übliche Wahl."
             }
           }
         }
@@ -7998,26 +9366,428 @@
               "description": "Ungerade Nachbarschaftsgröße in Pixeln (3 = 3×3). Begrenzt auf 25."
             }
           }
+        },
+        "change-difference": {
+          "name": "Banddifferenz",
+          "description": "Ein Band zweier Zeitpunkte pixelweise vergleichen: Differenz, prozentuale Änderung, Verhältnis oder logarithmisches Verhältnis (dB), optional per Schwellenwert in die Klassen Abnahme / keine Änderung / Zunahme eingeteilt.",
+          "params": {
+            "after_path": {
+              "label": "Raster danach",
+              "description": "Das spätere Bild auf demselben Pixelraster wie das Raster davor (bei Bedarf zuerst umprojizieren oder neu abtasten)."
+            },
+            "band": {
+              "label": "Band"
+            },
+            "mode": {
+              "label": "Änderungsmaß",
+              "options": {
+                "difference": "Differenz (danach - davor)",
+                "percent": "Prozentuale Änderung",
+                "ratio": "Verhältnis (danach / davor)",
+                "log-ratio": "Logarithmisches Verhältnis (dB)"
+              }
+            },
+            "output": {
+              "label": "Ausgabe",
+              "options": {
+                "continuous": "Kontinuierliche Änderung",
+                "classified": "Klassen (-1 Abnahme, 0 keine, 1 Zunahme)"
+              }
+            },
+            "threshold": {
+              "label": "Änderungsschwellenwert",
+              "description": "Minimale Änderung, die als Zunahme oder Abnahme zählt, in den Einheiten des Maßes (ein Verhältnis wird mit 1 verglichen)."
+            }
+          }
+        },
+        "ndvi-change": {
+          "name": "NDVI-Änderung",
+          "description": "NDVI für zwei Zeitpunkte eines Multiband-Bildes und ihre Differenz (danach - davor) berechnen, optional per Schwellenwert in Vegetationsverlust / stabil / Zunahme klassifiziert.",
+          "params": {
+            "after_path": {
+              "label": "Raster danach",
+              "description": "Das spätere Bild auf demselben Pixelraster wie das Raster davor (bei Bedarf zuerst umprojizieren oder neu abtasten)."
+            },
+            "sensor": {
+              "label": "Sensor / Bandbelegung",
+              "description": "Voreingestellte Bandnummern für Rot/NIR. Wählen Sie Benutzerdefiniert, um sie von Hand festzulegen.",
+              "options": {
+                "sentinel2": "Sentinel-2 (B2, B3, B4, B8, B11, B12)",
+                "landsat89": "Landsat 8/9 (B1–B7)",
+                "naip": "NAIP (R, G, B, NIR)",
+                "custom": "Benutzerdefiniert (Bandnummern unten festlegen)"
+              }
+            },
+            "red": {
+              "label": "Nummer des Rotbands"
+            },
+            "nir": {
+              "label": "Nummer des NIR-Bands"
+            },
+            "output": {
+              "label": "Ausgabe",
+              "options": {
+                "difference": "NDVI-Differenz",
+                "classified": "Klassen (-1 Verlust, 0 stabil, 1 Zunahme)"
+              }
+            },
+            "threshold": {
+              "label": "NDVI-Änderungsschwellenwert",
+              "description": "Minimale NDVI-Differenz, die als Verlust oder Zunahme zählt."
+            }
+          }
+        },
+        "transition-matrix": {
+          "name": "Übergangsmatrix",
+          "description": "Zwei kategoriale Raster (Landbedeckung) kreuztabellieren: die Von-/Nach-Klassen-Übergangsmatrix protokollieren und ein Raster schreiben, das den Übergang jedes Pixels als von x 10^n + nach kodiert.",
+          "params": {
+            "after_path": {
+              "label": "Raster danach",
+              "description": "Das spätere Bild auf demselben Pixelraster wie das Raster davor (bei Bedarf zuerst umprojizieren oder neu abtasten)."
+            },
+            "band": {
+              "label": "Band"
+            }
+          }
+        },
+        "sar-db": {
+          "name": "Linear-/dB-Konvertierung",
+          "description": "SAR-Rückstreuung zwischen linearen Einheiten und Dezibel umrechnen (10 log10 für Leistung, 20 log10 für Amplitude). Bei der Umrechnung von linearen Einheiten in dB haben Werte kleiner oder gleich null keinen dB-Wert und werden zu NoData.",
+          "params": {
+            "direction": {
+              "label": "Richtung",
+              "options": {
+                "to-db": "Linear in dB",
+                "to-linear": "dB in linear"
+              }
+            },
+            "quantity": {
+              "label": "Größe",
+              "options": {
+                "power": "Leistung / Intensität (10 log10)",
+                "amplitude": "Amplitude (20 log10)"
+              }
+            }
+          }
+        },
+        "speckle-filter": {
+          "name": "Speckle-Filter",
+          "description": "SAR-Speckle mit dem Lee-Filter oder dem kantenerhaltenden Refined-Lee-Filter reduzieren. Die Filterung läuft auf der linearen Leistung; dB-Eingaben werden umgerechnet und zurückgerechnet.",
+          "params": {
+            "method": {
+              "label": "Filter",
+              "options": {
+                "refined-lee": "Refined Lee (7x7, kantenausgerichtet)",
+                "lee": "Lee"
+              }
+            },
+            "size": {
+              "label": "Fenstergröße",
+              "description": "Ungerade Fenstergröße in Pixeln."
+            },
+            "enl": {
+              "label": "Äquivalente Anzahl der Looks",
+              "description": "Speckle-Stärke (Rauschvarianz = 1 / ENL). Etwa 4,4 für Sentinel-1 IW GRD in hoher Auflösung."
+            },
+            "units": {
+              "label": "Eingabeeinheiten",
+              "options": {
+                "linear": "Lineare Leistung (sigma0 / gamma0)",
+                "db": "Dezibel (dB)"
+              }
+            }
+          }
+        },
+        "sar-rgb": {
+          "name": "RGB-Komposit mit Dual-Pol",
+          "description": "Ein Sentinel-1-Falschfarbenkomposit erstellen: Rot = VV, Grün = VH, Blau = VV/VH-Verhältnis, jeweils über einen dB-Bereich gestreckt. VH stammt aus einem zweiten Raster oder aus einem anderen Band der Eingabe.",
+          "params": {
+            "vh_path": {
+              "label": "VH-Raster (optional)",
+              "description": "Ein separates VH-Bild auf demselben Raster. Leer lassen, um VH aus einem Band der Eingabe zu lesen."
+            },
+            "units": {
+              "label": "Eingabeeinheiten",
+              "options": {
+                "linear": "Lineare Leistung (sigma0 / gamma0)",
+                "db": "Dezibel (dB)"
+              }
+            },
+            "vv_band": {
+              "label": "VV-Band"
+            },
+            "vh_band": {
+              "label": "VH-Band",
+              "description": "Leer lassen für Band 1 eines separaten VH-Rasters oder Band 2 der gestapelten Eingabe. Geben Sie eine Bandnummer ein, um dies zu überschreiben."
+            },
+            "vv_min": {
+              "label": "VV min (dB)"
+            },
+            "vv_max": {
+              "label": "VV max (dB)"
+            },
+            "vh_min": {
+              "label": "VH min (dB)"
+            },
+            "vh_max": {
+              "label": "VH max (dB)"
+            },
+            "ratio_min": {
+              "label": "VV/VH min (dB)"
+            },
+            "ratio_max": {
+              "label": "VV/VH max (dB)"
+            }
+          }
+        },
+        "flood-map": {
+          "name": "Überschwemmungskartierung (SAR-Schwellenwert)",
+          "description": "Offenes Wasser anhand der VV-Rückstreuung mit einem dB-Schwellenwert kartieren. Mit einem Bild vor dem Ereignis lässt sich neue Überflutung anhand des Rückstreuungsabfalls von dauerhaftem Wasser trennen.",
+          "params": {
+            "pre_path": {
+              "label": "Raster vor dem Ereignis (optional)",
+              "description": "Ein Bild vor der Flut auf demselben Raster. Ausgabe: 0 weder dauerhaftes Wasser noch neue Überflutung, 1 dauerhaftes Wasser, 2 neue Überflutung. Ohne: 0 kein Wasser, 1 Wasser."
+            },
+            "units": {
+              "label": "Eingabeeinheiten",
+              "options": {
+                "linear": "Lineare Leistung (sigma0 / gamma0)",
+                "db": "Dezibel (dB)"
+              }
+            },
+            "band": {
+              "label": "VV-Band"
+            },
+            "threshold_db": {
+              "label": "Wasser-Schwellenwert (dB)",
+              "description": "VV-Rückstreuung unterhalb dieses Wertes gilt als Wasser. Typische Werte sind -15 bis -20 dB."
+            },
+            "change_db": {
+              "label": "Minimaler Abfall (dB)",
+              "description": "Mit einem Bild vor dem Ereignis: wie viel dunkler ein Pixel werden muss, um als neue Überflutung zu zählen."
+            }
+          }
+        },
+        "cut-fill": {
+          "name": "Auf- und Abtragsvolumen",
+          "description": "Eine bestehende Oberfläche mit einer Referenzebene oder einer zweiten Oberfläche auf demselben Raster vergleichen, optional innerhalb eines Begrenzungspolygons. Meldet Abtrags-, Auftrags- und Nettovolumen (m³) samt ihren Flächen und schreibt das Differenzraster (bestehend - Referenz; positiv = Abtrag, negativ = Auftrag).",
+          "params": {
+            "reference": {
+              "label": "Referenz",
+              "options": {
+                "plane": "Ebene in fester Höhe",
+                "surface": "Zweite Oberfläche (Planung oder spätere Vermessung)"
+              }
+            },
+            "plane_elevation": {
+              "label": "Höhe der Ebene",
+              "description": "Höhe der Referenzebene in den Höheneinheiten des Rasters."
+            },
+            "surface_path": {
+              "label": "Referenzoberfläche",
+              "description": "Eine Planungsoberfläche oder spätere Vermessung auf demselben Pixelraster wie die bestehende Oberfläche (bei Bedarf zuerst umprojizieren oder neu abtasten)."
+            },
+            "boundary_path": {
+              "label": "Begrenzungspolygon (optional)",
+              "description": "Nur Zellen, deren Mittelpunkte innerhalb dieser Polygone liegen, werden gezählt, und die Ausgabe wird darauf zugeschnitten."
+            },
+            "band": {
+              "label": "Band"
+            },
+            "z_units": {
+              "label": "Höheneinheiten",
+              "description": "Volumen werden immer in Kubikmetern und Flächen in Quadratmetern gemeldet.",
+              "options": {
+                "m": "Meter",
+                "ft": "Fuß",
+                "us-ft": "US Survey Feet"
+              }
+            }
+          }
+        },
+        "building-shadows": {
+          "name": "Gebäudeschatten und Sonnenstunden",
+          "description": "Schatten extrudierter Gebäudegrundrisse (Attribut für Höhe oder Geschosszahl) für ein Datum und eine Uhrzeit werfen oder einen ganzen Tag simulieren: Stunden direkter Sonne oder direkte Einstrahlung bei klarem Himmel (kWh/m²) am Boden und auf Dächern.",
+          "params": {
+            "mode": {
+              "label": "Ausgabe",
+              "options": {
+                "shadow": "Schatten zu einem Datum und einer Uhrzeit",
+                "sun-hours": "Stunden direkter Sonne über den Tag",
+                "insolation": "Direkte Einstrahlung bei klarem Himmel über den Tag (kWh/m²)"
+              }
+            },
+            "date": {
+              "label": "Datum (JJJJ-MM-TT)"
+            },
+            "time": {
+              "label": "Ortszeit (HH:MM)"
+            },
+            "utc_offset": {
+              "label": "UTC-Versatz (Stunden)",
+              "description": "Ortszeit minus UTC, z. B. -4 für US-Ostküstensommerzeit oder 2 für MESZ."
+            },
+            "step_minutes": {
+              "label": "Zeitschritt (Minuten)",
+              "description": "Wie oft der Sonnenstand über den Tag abgetastet wird."
+            },
+            "height_field": {
+              "label": "Höhenattribut",
+              "description": "Gebäudehöhe in Metern."
+            },
+            "levels_field": {
+              "label": "Geschossattribut",
+              "description": "Wird verwendet, wenn ein Gebäude keine Höhe hat: Geschosszahl mal Geschosshöhe."
+            },
+            "level_height": {
+              "label": "Geschosshöhe (m)"
+            },
+            "default_height": {
+              "label": "Standardhöhe (m)",
+              "description": "Wird verwendet, wenn ein Gebäude keines der beiden Attribute hat."
+            },
+            "cell_size": {
+              "label": "Zellengröße (m)"
+            },
+            "margin": {
+              "label": "Bodenrand (m)",
+              "description": "Freier Boden, der um die Gebäude hinzugefügt wird, damit ihre Schatten Platz zum Fallen haben."
+            }
+          }
         }
       }
     },
     "toolGroup": {
+      "3dTerrain": "3D-Gelände",
       "analysis": "Analyse",
+      "changeDetection": "Änderungserkennung",
       "clip": "Zuschneiden",
       "dataManagement": "Datenverwaltung",
       "dataQuality": "Datenqualität",
+      "densityClustering": "Dichte-Clustering",
       "dggs": "DGGS",
       "geometry": "Geometrie",
+      "geostatistics": "Geostatistik",
       "join": "Verknüpfung",
+      "linearReferencing": "Lineare Referenzierung",
+      "localNetwork": "Lokales Netzwerk",
       "movementTime": "Bewegung & Zeit",
       "network": "Netzwerk",
       "overlay": "Überlagerung",
       "rasterToVector": "Raster zu Vektor",
       "reproject": "Umprojizieren",
+      "sar": "SAR",
       "select": "Auswahl",
+      "spatialRegression": "Räumliche Regression",
       "spatialStatistics": "Räumliche Statistik",
       "terrain": "Gelände",
       "vectorToRaster": "Vektor zu Raster"
+    },
+    "ogcProcesses": {
+      "title": "OGC API - Processes",
+      "loadFailed": "Der Processes-Dialog konnte nicht geladen werden. Prüfen Sie Ihre Verbindung und laden Sie die App neu, um es erneut zu versuchen.",
+      "reloadApp": "App neu laden",
+      "description": "Remote-Prozesse ausführen, Aufträge überwachen und Ergebnisse importieren.",
+      "serviceUrl": "Dienst-URL",
+      "retrieve": "Prozesse abrufen",
+      "process": "Prozess",
+      "inputs": "Eingaben",
+      "sendNotice": "Eingaben und Daten ausgewählter Ebenen werden an den oben angezeigten Ausführungsendpunkt gesendet. Ausführungseingaben sind auf 1 MiB begrenzt.",
+      "executionDestination": "Ausführungsendpunkt: {{url}}",
+      "syncNotice": "Die synchrone Ausführung wartet nach 120 Sekunden nicht mehr. Das Schließen dieses Dialogs oder das Anhalten bricht die Remote-Arbeit nicht ab. Ein erneuter Versuch startet eine neue Ausführung. Verwenden Sie nach Möglichkeit die asynchrone Ausführung, um eine wiederherstellbare Auftrags-URL zu erhalten.",
+      "jsonMode": "Alle Eingaben als JSON bearbeiten",
+      "inputsJson": "Eingaben als JSON",
+      "executionMode": "Ausführungsmodus",
+      "synchronous": "Synchron",
+      "asynchronous": "Asynchron",
+      "job": "Auftrag",
+      "jobUrl": "URL des Auftragsstatus",
+      "jobNotice": "Das Schließen dieses Dialogs oder das Beenden der Überwachung verwirft den Remote-Auftrag nicht. Verwenden Sie Auftrag verwerfen, um ihn anzuhalten oder zu löschen.",
+      "progress": "Auftragsfortschritt",
+      "resume": "Überwachung fortsetzen",
+      "dismiss": "Auftrag verwerfen",
+      "results": "Ergebnisse",
+      "outputBytes_one": "{{count}} Byte",
+      "outputBytes_other": "{{count}} Bytes",
+      "outputWarnings": {
+        "invalidReference": "Der Dienst hat diese Ausführung abgeschlossen, aber einen unbrauchbaren Ausgabelink zurückgegeben. Laden Sie diesen Eintrag als Metadaten herunter; andere Ausgaben bleiben verfügbar.",
+        "invalidDocument": "Der Dienst hat diese Ausführung abgeschlossen, aber ein nicht lesbares Ergebnisdokument zurückgegeben. Laden Sie die ursprüngliche Antwort herunter. Ein erneuter Versuch des Prozesses startet eine neue Ausführung."
+      },
+      "layerName": "OGC: {{id}}",
+      "download": "Herunterladen",
+      "addToMap": "Zur Karte hinzufügen",
+      "stopWaiting": "Nicht mehr warten",
+      "run": "Prozess ausführen",
+      "notSet": "Nicht festgelegt",
+      "true": "Wahr",
+      "false": "Falsch",
+      "layerInput": "Ebeneneingabe für {{name}}",
+      "insertLayer": "Ebenendaten einfügen",
+      "features": "GeoJSON-Features",
+      "geometries": "GeoJSON-Geometrien",
+      "schema": "Eingabeschema",
+      "resultFile": "Prozessergebnis",
+      "phase": {
+        "idle": "Bereit",
+        "discovering": "Prozesse werden abgerufen…",
+        "describing": "Prozessbeschreibung wird geladen…",
+        "executing": "Ausführung wird übermittelt…",
+        "awaiting": "Auf das Ergebnis der Übermittlung wird gewartet…",
+        "monitoring": "Auftrag wird überwacht…",
+        "dismissing": "Auftrag wird verworfen…",
+        "output": "Ergebnis wird geladen…"
+      },
+      "status": {
+        "accepted": "Akzeptiert",
+        "running": "Läuft",
+        "successful": "Erfolgreich",
+        "failed": "Fehlgeschlagen",
+        "dismissed": "Verworfen"
+      },
+      "errors": {
+        "invalidDocument": "Der Dienst hat ein ungültiges OGC-Prozessdokument zurückgegeben.",
+        "invalidUrl": "OGC-Prozesslinks müssen HTTP(S)-URLs ohne Benutzerinformationen sein.",
+        "responseLimit": "Ungültiges Antwortlimit für OGC-Prozesse.",
+        "inputLimit": "Die Eingaben des OGC-Prozesses überschreiten 1 MiB.",
+        "inputOccurrences": "Die Eingabe {{name}} akzeptiert {{minimum}} bis {{maximum}} Vorkommen; diese Auswahl hat {{count}}.",
+        "inputDepth": "Die Eingaben des OGC-Prozesses überschreiten das JSON-Verschachtelungslimit von {{depth}} Ebenen.",
+        "inputUnicode": "Die Eingaben des OGC-Prozesses enthalten ungültige Unicode-Zeichen.",
+        "invalidBase64": "Der Dienst hat eine ungültige Base64-kodierte Ausgabe zurückgegeben.",
+        "responseInterrupted": "Die Antwort des Dienstes wurde unterbrochen, bevor der Download abgeschlossen war. Versuchen Sie, das Ergebnis erneut herunterzuladen.",
+        "inputObject": "Prozesseingaben müssen ein JSON-Objekt sein.",
+        "inputsJsonSyntax": "Die Eingaben müssen gültiges JSON enthalten.",
+        "inputRepresentation": "Bleiben Sie im JSON-Modus für Referenz- oder qualifizierte Eingaben, die die Schemafelder nicht darstellen können.",
+        "executionUncertain": "Die Ausführungsantwort wurde unterbrochen. Der Dienst läuft möglicherweise noch oder hat die Arbeit bereits abgeschlossen. Ein erneuter Versuch übermittelt eine neue Ausführung. Prüfen Sie den Dienst vor einem erneuten Versuch oder verwenden Sie nach Möglichkeit die asynchrone Ausführung, um eine wiederherstellbare Auftrags-URL zu erhalten. {{detail}}",
+        "requestBody": "Nur ein POST zur Ausführung eines OGC-Prozesses darf einen Anfragetext haben.",
+        "requestTimeout": "Die Anfrage an den OGC-Prozess hat nach 120 Sekunden das Zeitlimit überschritten.",
+        "redirectLimit": "Der OGC-Prozessdienst hat zu viele Weiterleitungen zurückgegeben.",
+        "monitoringTimeout": "Die Überwachung wurde nach 30 Minuten angehalten. Setzen Sie die Überwachung mit der gespeicherten Auftrags-URL fort.",
+        "submissionPending": "Die vorherige Übermittlung wartet noch auf ihr Ergebnis. Warten Sie auf die zugehörige Auftrags-URL, bevor Sie eine weitere Ausführung starten.",
+        "responseTooLarge": "Die Antwort des OGC-Prozesses überschreitet ihr Download-Limit.",
+        "rasterUnreadable": "Das Prozessergebnis ist kein lesbares GeoTIFF.",
+        "rasterPrecision": "Die Rasterkonvertierung hat die numerische Genauigkeit nicht erhalten. Laden Sie stattdessen das ursprüngliche Ergebnis herunter.",
+        "geodataOnly": "Nur GeoJSON- und GeoTIFF-Ergebnisse können zur Karte hinzugefügt werden.",
+        "invalidGeometry": "Das Prozessergebnis enthält ungültige GeoJSON-Geometrie oder ungültige Koordinaten.",
+        "missingInput": "Fehlende Prozesseingabe: {{name}}",
+        "inputNumber": "Die Prozesseingabe {{name}} muss eine Zahl sein.",
+        "inputInteger": "Die Prozesseingabe {{name}} muss eine ganze Zahl sein.",
+        "inputBoolean": "Die Prozesseingabe {{name}} muss ein boolescher Wert sein.",
+        "inputJson": "Die Prozesseingabe {{name}} muss gültiges JSON sein.",
+        "unknownInputs": "Bleiben Sie im JSON-Modus für Eingaben, die nicht im angebotenen Schema enthalten sind.",
+        "noIdentifier": "Der Prozess hat keine Kennung.",
+        "catalogCycle": "Der OGC-Prozesskatalog enthält einen Paginierungszyklus.",
+        "noService": "Dieser Dienst bietet OGC API Processes nicht an.",
+        "catalogLimit": "Der OGC-Prozesskatalog überschreitet 5.000 Prozesse.",
+        "noProcesses": "Es wurden keine OGC-Prozesse gefunden.",
+        "pageLimit": "Der OGC-Prozesskatalog überschreitet 50 Seiten.",
+        "unknownJobStatus": "Der Dienst hat einen unbekannten OGC-Auftragsstatus zurückgegeben.",
+        "noStatusUrl": "Der Dienst hat den Auftrag angenommen, aber keine Status-URL zurückgegeben. Er läuft möglicherweise noch. Prüfen Sie den Dienst, bevor Sie eine weitere Ausführung starten.",
+        "resultTooLarge": "Das Ergebnis des OGC-Prozesses überschreitet sein Download-Limit.",
+        "jobFailed": "Der OGC-Prozessauftrag wurde nicht erfolgreich abgeschlossen.",
+        "http": "OGC-Prozess HTTP {{status}}{{detail}}"
+      },
+      "completeResponse": "Vollständige JSON-Antwort",
+      "featureCollection": "GeoJSON-FeatureCollection"
     }
   },
   "segmentation": {
@@ -8539,6 +10309,8 @@
     "refreshTitle": "Objekte erneut aus der Quelle lesen, um anderswo vorgenommene Änderungen zu übernehmen",
     "refreshTitleLocalFile": "Objekte erneut aus der Datei auf dem Datenträger laden",
     "refreshTitlePendingEdits": "Speichern oder verwerfen Sie Ihre Änderungen vor dem Aktualisieren",
+    "discardDraftsConfirm_one": "Die Attributtabelle hat ungespeicherte Änderungen an {{layers}}. Sie werden nicht mit dem Projekt gespeichert und gehen verloren. Fortfahren?",
+    "discardDraftsConfirm_other": "Die Attributtabelle hat ungespeicherte Änderungen an {{count}} Ebenen: {{layers}}. Sie werden nicht mit dem Projekt gespeichert und gehen verloren. Fortfahren?",
     "title": "Attributtabelle",
     "resize": "Größe der Attributtabelle ändern",
     "editValues": "Attributwerte bearbeiten",
@@ -8568,6 +10340,7 @@
     "charts": "Diagramme",
     "dashboardTitle": "Dashboard öffnen, um Diagramm-Widgets zu erstellen",
     "dashboard": "Dashboard",
+    "moreActions": "Weitere Tabellenaktionen",
     "exportSelectedLayer": "Ausgewählte Ebene exportieren",
     "exportTitleDisabled": "Export erfordert eine GeoJSON-basierte Ebene",
     "exportTitleCapabilityDisabled": "Export ist für diese Ebene deaktiviert",
@@ -8688,7 +10461,40 @@
     "calcCouldNotApply": "Die Berechnung konnte nicht auf diese Ebene angewendet werden.",
     "calcAppliedWithErrors": "Angewendet, aber bei {{errors}} von {{evaluated}} Objekt(en) trat ein Fehler auf; sie wurden als null geschrieben.",
     "exportFailed": "Die ausgewählte Ebene konnte nicht exportiert werden.",
-    "saveTitleFormErrors": "Beheben Sie Verstöße im Attributformular vor dem Speichern"
+    "saveTitleFormErrors": "Beheben Sie Verstöße im Attributformular vor dem Speichern",
+    "fieldReserved": "Dieser Feldname ist für GeoEditor reserviert.",
+    "multiSortHint": "Klicken zum Sortieren; Umschalt+Klick für eine zusätzliche Sortierung",
+    "columnFilter": {
+      "toggle": "Filter pro Spalte",
+      "column": "Filterspalte",
+      "mode": "Filtermodus",
+      "contains": "Enthält",
+      "equals": "Ist gleich",
+      "range": "Numerischer Bereich",
+      "isNull": "Ist leer",
+      "notNull": "Ist nicht leer",
+      "valuePlaceholder": "Filterwert…",
+      "min": "Min.",
+      "max": "Max.",
+      "clearAll": "Filter leeren"
+    },
+    "bulkEdit": {
+      "title": "Suchen und Ersetzen / Massenausfüllen",
+      "description": "Mehrere Zeilen einer Spalte über die Entwurfswarteschlange der Attributbearbeitung aktualisieren.",
+      "findReplace": "Suchen und Ersetzen",
+      "bulkFill": "Massenausfüllen",
+      "column": "Spalte",
+      "scope": "Zielzeilen",
+      "scopeSelected": "Ausgewählte Zeilen ({{count}})",
+      "scopeFiltered": "Gefilterte Zeilen ({{count}})",
+      "find": "Suchtext",
+      "replaceWith": "Ersetzen durch",
+      "matchCase": "Groß-/Kleinschreibung beachten",
+      "wholeCell": "Ganze Zelle abgleichen",
+      "fillValue": "Füllwert",
+      "apply": "Auf Entwürfe anwenden",
+      "updatedCount": "{{count}} Zelle(n) in den Entwürfen aktualisiert. Klicken Sie auf Speichern, um sie zu übernehmen."
+    }
   },
   "styleManager": {
     "title": "Stilverwaltung",
@@ -8734,6 +10540,11 @@
     "noLayer": "Wählen Sie eine Vektorebene aus, um Stile zu speichern oder anzuwenden."
   },
   "style": {
+    "graduatedHistogram": {
+      "ariaLabel": "Histogramm der Verteilung der Attributwerte",
+      "sampleCount": "n = {{count}}",
+      "binSummary": "{{min}} bis {{max}}: {{count}}"
+    },
     "i3sBuilding": {
       "heading": "Gebäude",
       "overview": "Übersicht",
@@ -8882,6 +10693,12 @@
       "placement": "Platzierung",
       "placementPoint": "Zentroid / Punkt",
       "placementLine": "Entlang Linie / Polygonkante",
+      "lineGap": "Linie unter jeder Beschriftung unterbrechen",
+      "lineGapHint": "Setzt den Text in eine Lücke seiner Linie, wie Höhenwerte auf einer topografischen Karte, sodass er ohne Halo lesbar ist. Setzen Sie die Halobreite auf 0 für eine saubere Lücke.",
+      "lineGapPadding": "Lückenabstand (px)",
+      "onePerPolygon": "Eine Beschriftung pro Polygon",
+      "onePerPolygonHint": "Setzt eine einzelne Beschriftung in den größten Teil jedes Polygons, wie es QGIS tut. Deaktivieren Sie die Option, um jeden Teil zu beschriften und die Beschriftung über große Polygone zu wiederholen. Ohne Wirkung, solange ein Filter oder Beschriftungsausdruck den Geometrietyp, die Enthaltensein-Beziehung (within) oder die Entfernung prüft.",
+      "lineSpacing": "Beschriftungsabstand (px)",
       "textSize": "Textgröße",
       "haloWidth": "Halobreite",
       "textColor": "Textfarbe",
@@ -9401,6 +11218,16 @@
       "blankName": "Feldnamen dürfen nicht leer sein.",
       "duplicateName": "Jedes Verfolgungsfeld benötigt einen eigenen Namen.",
       "columnTaken": "„{{name}}“ ist bereits eine Attributspalte. Die Verfolgung würde deren Werte überschreiben."
+    },
+    "savedView": {
+      "heading": "Gespeicherte Sicht",
+      "serverEnforcedBadge": "Vom Server erzwungen",
+      "filterLabel": "Serverfilter",
+      "allowedFieldsLabel": "Zulässige Felder",
+      "ownFeaturesActive": "Nur eigene Objekte: Zeilen sind auf Ihr authentifiziertes Konto beschränkt ({{column}}).",
+      "ownFeaturesExempt": "Sicht auf eigene Objekte ({{column}}): Ihre Rolle ist ausgenommen und kann auf alle Zeilen dieser Sicht zugreifen.",
+      "enforcedNotice": "Dieser Filter wird auf dem Server gespeichert und für Anfragen über diese Sicht erzwungen. Serverseitige Regeln für erforderliche Sichten und Aufruferautorisierung (sowie Kontrollen der Datenbank-Anmeldedaten) bestimmen, ob ungefilterter Zugriff blockiert wird.",
+      "unfilteredNotice": "An diese PostGIS-Ebene ist keine vom Server erzwungene gespeicherte Sicht angehängt. Gespeicherte Sichten werden auf dem Server konfiguriert und gelten nur für serverbasierte Ebenen mit Einzelanfragen."
     }
   },
   "quickFilters": {
@@ -9430,6 +11257,7 @@
     },
     "searchValues": "Werte suchen",
     "noValues": "Dieses Feld hat keine Werte zur Auswahl.",
+    "blankValue": "(leer)",
     "loadingValues": "Werte werden gelesen…",
     "noMatchingValues": "Keine Werte entsprechen Ihrer Suche.",
     "selectAll": "Alle auswählen",
@@ -9440,6 +11268,11 @@
     "rangeMin": "Minimum",
     "rangeMax": "Maximum",
     "rangeSeparator": "bis",
+    "belowTypical_one": "{{formattedCount}} Wert unter {{value}}",
+    "belowTypical_other": "{{formattedCount}} Werte unter {{value}}",
+    "aboveTypical_one": "{{formattedCount}} Wert über {{value}}",
+    "aboveTypical_other": "{{formattedCount}} Werte über {{value}}",
+    "outliersHint": "Der Schieberegler umfasst das 1.–99. Perzentil. Solange ein Griff an seinem Ende steht, bleiben die darüber hinausgehenden Werte eingeschlossen.",
     "dateFrom": "Von",
     "dateTo": "Bis",
     "textOperator": "Vergleich",
@@ -9486,6 +11319,7 @@
     "moveDown": "Nach unten verschieben",
     "zoomToLayer": "Auf Ebene zoomen",
     "zoomToLayerUnknownExtent": "Die Ausdehnung von „{{name}}“ ist unbekannt. Verschieben Sie die Karte dorthin, wo sich die Daten befinden, und versuchen Sie dann erneut „Auf Ebene zoomen“.",
+    "zoomToLayerOutsideMapCrs": "„{{name}}“ liegt außerhalb des Bereichs, den das Koordinatenreferenzsystem dieser Karte darstellen kann. Wählen Sie unter Einstellungen → Karte ein anderes aus, um sie zu sehen.",
     "layerActions": "Ebenenaktionen",
     "exportSketchesAsLayer": "Skizzen als neue Ebene exportieren",
     "exportSketchesKeep": "Objekte in Skizzen behalten",
@@ -9509,6 +11343,7 @@
     "selectFeaturesRadius": "Objekte per Radius auswählen",
     "selectFeaturesModifiers": "Shift fügt hinzu, Alt entfernt und Shift+Alt bildet die Schnittmenge. Drücken Sie Esc zum Abbrechen.",
     "exportGeoTiff": "GeoTIFF (COG)",
+    "exportShapefileZipped": "Shapefile (gezippt)",
     "exportLas": "LAS",
     "exportLaz": "LAZ (komprimiert)",
     "exportCopc": "COPC (Cloud-optimiert)",
@@ -9574,6 +11409,9 @@
     "exportLidarSuccess": "Punktwolke exportiert.",
     "exportLidarError": "Diese Punktwolke konnte nicht exportiert werden.",
     "saveEditsToSource": "Änderungen in Quelldatei speichern",
+    "saveEditsToImportedCopy": "Änderungen in importierter Kopie speichern",
+    "importedCopyDestination": "GeoLibre-Kopie: {{name}}",
+    "saveEditsImportedCopySuccess": "{{count}} Objekt(e) in der importierten Kopie in GeoLibre gespeichert. Das Originaldokument wurde nicht geändert.",
     "saveEditsSuccess": "{{count}} Objekt(e) in der Quelldatei gespeichert.",
     "saveEditsNoFeatures": "Diese Ebene enthält keine zu speichernden Objekte.",
     "saveEditsError": "Änderungen konnten nicht in der Quelldatei gespeichert werden.",
@@ -9605,6 +11443,13 @@
     "searchPlacesGoToH3Cell": "Zur H3-Zelle {{cell}} springen (Res. {{resolution}})",
     "searchPlacesGroup": "Orte",
     "searchFeaturesPartial": "(teilweise)",
+    "searchStructuredToggle": "Strukturierte Locator-Felder",
+    "searchStructuredTitle": "Strukturierte Suche ({{name}})",
+    "searchStructuredSubmit": "Suchen",
+    "searchStructuredClear": "Leeren",
+    "searchStructuredClose": "Strukturierte Suche schließen",
+    "searchStructuredNotice": "Dieser Locator verwendet strukturierte Felder.",
+    "searchStructuredOpen": "Feldsuche öffnen",
     "background": "Hintergrund",
     "typeBackground": "Hintergrund",
     "backgroundCannotReorder": "Der Hintergrund kann nicht neu angeordnet werden",
@@ -9663,6 +11508,8 @@
     "showLayer": "Ebene anzeigen",
     "editingGeometry": "Geometrie wird bearbeitet",
     "arcgisEditsUnsent": "Die Änderungen sind noch nicht im ArcGIS-Dienst. Wählen Sie Ebenenaktionen → Änderungen im ArcGIS-Dienst speichern, um sie zu senden.",
+    "savedViewBadge": "Vom Server erzwungene gespeicherte Sicht: {{name}}",
+    "savedViewBadgeWithSummary": "Vom Server erzwungene gespeicherte Sicht: {{name}} ({{summary}})",
     "rename": "Umbenennen",
     "materializeToEditable": "In bearbeitbare Ebene umwandeln",
     "finishEditingGeometry": "Geometriebearbeitung abschließen",
@@ -9759,6 +11606,7 @@
     "export3dModelSkipped_one": "3D-Modell exportiert. {{count}} Objekt ohne Höhe über der Basis oder ohne Fläche wurde ausgelassen.",
     "export3dModelSkipped_other": "3D-Modell exportiert. {{count}} Objekte ohne Höhe über der Basis oder ohne Fläche wurden ausgelassen.",
     "exportPolyline": "Kodierte Polyline (Genauigkeit {{precision}})",
+    "exportFeatureImages": "Objektbilder exportieren…",
     "refreshIntervals": {
       "off": "Aus",
       "s15": "15 Sekunden",
@@ -9959,6 +11807,10 @@
     "cogConvertRemoteConfirm": "\"{{name}}\" ist ein einfaches (gestreiftes) GeoTIFF, das nicht direkt angezeigt werden kann. Es anzuzeigen bedeutet, die vollständige Datei herunterzuladen und im Browser in ein Cloud-Optimized GeoTIFF zu konvertieren, was bei großen Dateien langsam und speicherintensiv sein kann. Fortfahren?",
     "cogConvertLargeConfirm": "\"{{name}}\" ist ein großes {{width}}×{{height}}-GeoTIFF, das kein Cloud-Optimized GeoTIFF ist. Die Konvertierung im Browser kann langsam und speicherintensiv sein. Trotzdem konvertieren und laden?",
     "cogConvertTooLarge": "„{{name}}“ ist zu groß, um sicher im Browser konvertiert zu werden. Konvertieren Sie die Datei mit gdal_translate oder rio cogeo in ein Cloud-Optimized GeoTIFF und laden Sie anschließend das Ergebnis.",
+    "overviewlessNotice": "„{{name}}“ hat keine Übersichten und erscheint daher erst beim Hineinzoomen.",
+    "overviewlessConvertHint": "Konvertieren Sie es in ein Cloud-Optimized GeoTIFF, um es auf jeder Zoomstufe zu sehen.",
+    "overviewlessGdalHint": "Um es auf jeder Zoomstufe zu sehen, fügen Sie mit gdaladdo Übersichten hinzu oder konvertieren Sie es mit gdal_translate -of COG in ein Cloud-Optimized GeoTIFF und laden Sie anschließend das Ergebnis.",
+    "overviewlessConvertAction": "In COG konvertieren",
     "cogConvertFailed": "\"{{name}}\" konnte nicht in ein Cloud-Optimized GeoTIFF konvertiert werden. Versuchen Sie, es mit gdal_translate oder rio cogeo zu konvertieren, und laden Sie dann das Ergebnis.",
     "rasterDownloadFailed": "\"{{name}}\" konnte nicht heruntergeladen werden. Der Server ist möglicherweise langsam, nicht erreichbar oder blockiert Cross-Origin-Anfragen, oder die Datei ist zu groß, um im Speicher gehalten zu werden. Überprüfen Sie die URL und versuchen Sie es erneut.",
     "rasterNotGeotiff": "\"{{name}}\" hat kein GeoTIFF zurückgegeben. Der Server hat möglicherweise stattdessen eine Fehler- oder Anmeldeseite gesendet. Überprüfen Sie die URL und versuchen Sie es erneut.",
@@ -10040,8 +11892,17 @@
   },
   "commandPalette": {
     "title": "Befehlspalette",
+    "searchAllAria": "Befehle, Ebenen, Objekte und Orte durchsuchen",
+    "searchPlaceholderAll": "Befehle, Ebenen, Objekte und Orte durchsuchen…",
     "listAria": "Befehle",
-    "noMatches": "Keine passenden Befehle"
+    "noMatches": "Keine passenden Befehle",
+    "layersGroup": "Ebenen",
+    "featuresGroup": "Objekte in {{layer}}",
+    "featuresGroupPartial": "Objekte in {{layer}} (teilweise)",
+    "placesGroup": "Orte",
+    "searchPlace": "Orte nach „{{query}}“ durchsuchen",
+    "placeClosestMatch": "Beste Übereinstimmung: {{name}}",
+    "placeNotFound": "Keine Orte für „{{query}}“ gefunden"
   },
   "shortcuts": {
     "title": "Tastenkürzel",
@@ -10085,6 +11946,10 @@
     "emptyNetworkError": "Keine Netzwerkfehler-Diagnosedaten erfasst."
   },
   "notifications": {
+    "nativeDocumentCopiesFailed": "Einige importierte Dateien konnten nicht wiederhergestellt werden. Öffnen Sie einen neuen Arbeitsbereich oder importieren Sie die betroffenen Dateien erneut. Details finden Sie unter Diagnose.",
+    "nativeDocumentCopiesInitFailed": "Der Zugriff auf importierte Dateien konnte nicht wiederhergestellt werden. Starten Sie GeoLibre neu, um es erneut zu versuchen. In der Zwischenzeit können Sie einen leeren Arbeitsbereich verwenden. Details finden Sie unter Diagnose.",
+    "liveMcpEnableRetry": "Der Live-MCP-Zugriff konnte nicht aktiviert werden. Es wird automatisch erneut versucht.",
+    "liveMcpDisableRetry": "Der Live-MCP-Zugriff wurde noch nicht widerrufen. Dieses Fenster ist getrennt und GeoLibre versucht es erneut.",
     "regionLabel": "Benachrichtigungen",
     "dismiss": "Benachrichtigung schließen",
     "reportIssue": "Problem melden",
@@ -10098,6 +11963,10 @@
     "tableLayerTruncated": "{{layer}} ist zu lang, um vollständig geladen zu werden: Es werden nur die ersten {{count}} Zeilen angezeigt.",
     "localLayersDropped_one": "{{count}} Layer wurde entfernt: Seine Datei konnte nicht gelesen werden ({{path}}).",
     "localLayersDropped_other": "{{count}} Layer wurden entfernt: Ihre Datei konnte nicht gelesen werden ({{path}}).",
+    "remoteGeoJsonFetchFailed": "Die Ebene „{{layer}}“ hat keine Daten: {{error}}",
+    "remoteGeoJsonNotFetchable": "{{reference}} ist weder eine http(s)-URL noch ein Pfad, der mit „/“ beginnt.",
+    "remoteGeoJsonNotFetchableDesktop": "{{reference}} ist keine http(s)-URL.",
+    "remoteGeoJsonTimedOut": "Der Download von {{url}} wurde nicht innerhalb von {{seconds}} Sekunden abgeschlossen.",
     "pluginActivateFailed": "Das Plugin \"{{id}}\" aus dem Link konnte nicht gestartet werden.",
     "pluginMenuActionFailed": "Die Menüaktion \"{{name}}\" ist fehlgeschlagen.",
     "recordingOverlaysSkipped": "Die Kartenpanels konnten nicht erfasst werden, daher zeigt die Aufnahme nur die Karte.",
@@ -10107,6 +11976,12 @@
     "layerTilesMissingHint": "Jede bisherige Kachelanfrage wurde mit „nicht gefunden“ beantwortet. Prüfen Sie die URL-Vorlage der Ebene.",
     "layerRateLimited": "Der Server für die Ebene „{{name}}“ begrenzt Anfragen",
     "layerRateLimitedHint": "Er hat mit HTTP 429 (zu viele Anfragen) geantwortet, daher fehlen möglicherweise einige Kacheln. Sie werden erneut geladen, wenn Sie nach einem Moment verschieben oder zoomen.",
+    "layerBrokerCapReached": "Die Ebene „{{name}}“ hat das Anfragelimit ihres Credential-Brokers erreicht",
+    "layerBrokerCapReachedHint": "Das monatliche Broker-Kontingent des Kartenautors ist erschöpft, daher kann diese Ebene nicht geladen werden, bis das Limit erhöht wird oder sich im nächsten Monat zurücksetzt.",
+    "layerBrokerUnavailable": "Die Ebene „{{name}}“ konnte sich nicht über ihren Credential-Broker authentifizieren",
+    "layerBrokerRevokedHint": "Die vermittelten Anmeldedaten für diese Ebene wurden vom Kartenautor widerrufen.",
+    "layerBrokerExpiredHint": "Die vermittelten Anmeldedaten für diese Ebene sind abgelaufen.",
+    "layerBrokerOriginDeniedHint": "Der Origin dieser Website steht nicht auf der Zulassungsliste der vermittelten Anmeldedaten.",
     "projectHistoryLoadFailed": "Der Projektverlauf konnte nicht geladen werden.",
     "projectRecoveryUnavailable": "Die Suche nach ungespeicherter Arbeit aus einer früheren Sitzung ist fehlgeschlagen.",
     "autosaveFailed": "Automatisches Speichern fehlgeschlagen. Speichern Sie das Projekt, um Ihre Änderungen zu sichern.",
@@ -10124,7 +11999,9 @@
     "sharedSettingsFailed": "Die geteilten Einstellungen aus dem Link konnten nicht geladen werden, daher werden Ihre eigenen Einstellungen verwendet.",
     "sharedLanguageFailed": "Der Wechsel zu der Sprache, die die geteilten Einstellungen verlangen, war nicht möglich.",
     "languageCatalogFailed": "Die Übersetzung für {{language}} konnte nicht geladen werden, daher zeigt GeoLibre Englisch an.",
-    "dataUrlLoadFailed": "Die Daten-URL konnte nicht geladen werden."
+    "dataUrlLoadFailed": "Die Daten-URL konnte nicht geladen werden.",
+    "groupPolicyLoadFailed": "Die Bereitstellungsrichtlinie Ihrer Gruppe konnte nicht geladen werden. Es werden die Standard-Bereitstellungseinstellungen verwendet.",
+    "groupPolicyInvalid": "Die Bereitstellungsrichtlinie Ihrer Gruppe ist ungültig und wurde ignoriert. Es werden die Standard-Bereitstellungseinstellungen verwendet."
   },
   "shell": {
     "workspaceTitle": "GeoLibre-Kartenarbeitsbereich",
@@ -10529,6 +12406,10 @@
       "showing": "{{shown}} von {{total}} Elementen werden angezeigt."
     },
     "3d-tiles": {
+      "usePanel": "Öffnen Sie Google Photorealistic- und I3S-Kacheln über das Panel „3D Tiles hinzufügen“.",
+      "controlUnavailable": "Das 3D-Tiles-Steuerelement konnte der Karte nicht hinzugefügt werden.",
+      "extentUnavailable": "Die Ausdehnung der 3D Tiles konnte für die Stapelanpassung nicht gelesen werden.",
+      "styleTimeout": "Der Kartenstil wurde für 3D Tiles nicht fertig geladen.",
       "arcgisSourceUnsupported": "Verwenden Sie in dieser ArcGIS-Ansicht eine 3D-Tiles-URL für tileset.json. Google Photorealistic- und I3S-Kacheln benötigen eine andere Render-Engine.",
       "globeGoogleKeyRequired": "Google Photorealistic 3D Tiles benötigen einen Google-Maps-API-Schlüssel in den Einstellungen, um auf dem Globus zu laden.",
       "headersHint": "Eine pro Zeile im Format Name: Wert. Verwenden Sie ${NAME}, um eine Umgebungsvariable aus Einstellungen → Umgebung einzufügen; der Wert wird nicht mit der Ebene gespeichert.",
@@ -10537,7 +12418,11 @@
       "hideKey": "Schlüssel ausblenden",
       "showKeyAria": "Google-Maps-API-Schlüssel anzeigen",
       "hideKeyAria": "Google-Maps-API-Schlüssel ausblenden",
-      "toggleLayerAria": "{{name}} umschalten"
+      "toggleLayerAria": "{{name}} umschalten",
+      "extentHttp": "Die Ausdehnung der 3D Tiles konnte nicht gelesen werden (HTTP {{status}}).",
+      "extentTooLarge": "Das Ausdehnungsmanifest der 3D Tiles überschreitet das Vorschaulimit von 4 MiB.",
+      "extentEmpty": "Das Ausdehnungsmanifest der 3D Tiles ist leer.",
+      "extentNoVolume": "Das 3D-Tiles-Manifest hat kein verwendbares Wurzel-Hüllvolumen."
     },
     "geolibre-osm-downloader": {
       "title": "OSM Downloader",
@@ -10631,6 +12516,7 @@
       "overviewNote": "Aus einer 1/{{factor}}-Übersicht dargestellt; durchsuchen Sie einen kleineren Bereich für volle 10-m-Detailgenauigkeit.",
       "downloadTooLarge": "Der Ausschnitt wäre {{size}} groß; das Limit ist {{limit}}. Zeichnen Sie ein kleineres Rechteck.",
       "downloadingBands": "Bänder werden gelesen: {{done}} von {{total}}…",
+      "saveCancelled": "Speichern abgebrochen.",
       "downloaded": "{{name}} gespeichert ({{size}}).",
       "loadingPoints": "Embeddings für {{tile}} werden geladen…",
       "pointsTooMany": "Der Bereich benötigt {{rows}} Embedding-Zeilen. Zoomen Sie hinein oder zeichnen Sie ein kleineres Rechteck.",
@@ -10732,6 +12618,7 @@
       "to": "Bis",
       "colorBy": "Kacheln einfärben nach",
       "showGrid": "Kachelraster anzeigen",
+      "globeZoomIn": "Zoomen Sie hinein, um das Kachelraster auf dem Globus zu zeichnen.",
       "timeSlider": "Zeitschieberegler",
       "timeSliderTitle": "Die Szenen der ausgewählten Kachel in zeitlicher Reihenfolge durchgehen, jeweils eine Ebene",
       "timeSliderEmpty": "Keine Szenen dieser Kachel entsprechen den Filtern.",
@@ -10976,6 +12863,9 @@
       "groupRegional": "Regional: wird beim Hineinzoomen gezeichnet",
       "groupUnsupported": "Im Browser nicht verfügbar",
       "regionalHint": "Dieser Datensatz speichert in jedem Chunk eine lange Zeitreihe und zeichnet daher jeweils eine Region: ab Zoomstufe {{zoom}}. Beim Hinzufügen wird die Karte bei Bedarf hineingezoomt.",
+      "globeProjected": "Der 3D-Globus kann das projizierte Raster dieses Datensatzes nicht platzieren. Wechseln Sie zu einer 2D-Karte, um ihn als Ebene hinzuzufügen; Punkt-Zeitreihen funktionieren hier weiterhin.",
+      "globeWrapped": "Der 3D-Globus kann die Längengrade von 0 bis 360 Grad dieses Datensatzes nicht zeichnen. Wechseln Sie zu einer 2D-Karte, um ihn als Ebene hinzuzufügen; Punkt-Zeitreihen funktionieren hier weiterhin.",
+      "globeRegional": "Dieser Datensatz zeichnet jeweils eine Region, was der 3D-Globus nicht begrenzen kann. Wechseln Sie zu einer 2D-Karte, um ihn als Ebene hinzuzufügen; Punkt-Zeitreihen funktionieren hier weiterhin.",
       "docs": "Dokumentation",
       "zoom": "Auf Ausdehnung zoomen",
       "validTime": "Gültig {{time}}",
@@ -11304,6 +13194,32 @@
       "startedAll": "{{count}} Downloads gestartet. Wenn Ihr Browser fragt, ob mehrere Downloads zugelassen werden sollen, erlauben Sie es.",
       "atl03NeedsToken": "Fügen Sie ein Earthdata-Login-Token hinzu, um ATL03-Photonen zu lesen.",
       "openAtl03Title": "Die Photonen dieses Granules für den Kartenausschnitt lesen"
+    },
+    "maplibre-gl-swipe": {
+      "dividerLabel": "Trennlinie des Ebenenvergleichs",
+      "active": "Aktiv",
+      "resetPosition": "Auf 50 % zurücksetzen",
+      "cesiumNote": "Cesium unterstützt die vertikale Teilung (links/rechts) für Bild- und 3D-Tiles-Ebenen. Vektor-GeoJSON-Ebenen bleiben auf dem ganzen Globus sichtbar.",
+      "layerColumn": "Ebene",
+      "leftColumn": "Links",
+      "rightColumn": "Rechts",
+      "emptyState": "Keine Bild- oder 3D-Tiles-Ebenen zum Vergleichen. Fügen Sie zum Vergleich eine Raster-, COG-, WMS/WMTS-, Zarr-, PMTiles-, Bild- oder 3D-Tiles-Ebene hinzu.",
+      "hiddenLayer": "{{name}} (ausgeblendet)",
+      "showOnLeft": "{{name}} links anzeigen",
+      "showOnRight": "{{name}} rechts anzeigen"
+    },
+    "maplibre-gl-time-slider": {
+      "histogramAria": "Verteilung der Objektanzahl über die Zeit",
+      "enableWindow": "Nach Zeitfenster filtern",
+      "disableWindow": "Zeitfenstermodus beenden",
+      "windowSelectionAria": "Ausgewähltes Zeitfenster: {{start}} bis {{end}} ({{count}} Objekte)",
+      "windowStartHandleAria": "Beginn des Zeitfensters anpassen",
+      "windowEndHandleAria": "Ende des Zeitfensters anpassen",
+      "windowRangeLabel": "{{start}} bis {{end}}",
+      "windowFeatureCount_one": "{{count}} Objekt",
+      "windowFeatureCount_other": "{{count}} Objekte",
+      "fullRange": "Gesamter Bereich",
+      "resetWindow": "Auf einzelnen Schritt zurücksetzen"
     }
   },
   "arcgisService": {
@@ -11454,5 +13370,147 @@
     "updated": "Verknüpfter Datensatz {{id}} gespeichert.",
     "unchanged": "Nichts geändert, daher wurde nichts gesendet.",
     "deleted": "Verknüpfter Datensatz {{id}} gelöscht."
+  },
+  "mobileShell": {
+    "topBarLabel": "Mobile Werkzeugleiste",
+    "bottomNavLabel": "Navigation des Arbeitsbereichs",
+    "resizeSheet": "Panelgröße ändern",
+    "openMenu": "Menü öffnen",
+    "searchCommands": "Befehle suchen",
+    "addData": "Daten hinzufügen",
+    "tabs": {
+      "layers": "Ebenen",
+      "style": "Stil",
+      "add": "Hinzufügen",
+      "field": "Gelände",
+      "more": "Mehr"
+    },
+    "sheet": {
+      "addTitle": "Daten und Basiskarten hinzufügen",
+      "fieldTitle": "Gelände- und GPS-Werkzeuge",
+      "moreTitle": "Menü",
+      "pluginTitle": "Panel",
+      "bottomPanelTitle": "Arbeitsbereichspanel",
+      "floatingTitle": "Werkzeugpanel"
+    },
+    "add": {
+      "localVector": "Lokale Vektordatei…",
+      "localRaster": "Lokale Rasterdatei…",
+      "delimitedText": "CSV / getrennter Text…",
+      "xyz": "XYZ-Kachel-URL…",
+      "wms": "WMS-/WMTS-Dienst…",
+      "geoParquet": "GeoParquet-Datei…",
+      "basemaps": "Basiskarten",
+      "gallery": "Projektgalerie…",
+      "allSources": "Alle Datenquellen…"
+    },
+    "field": {
+      "crosshairCapture": "Erfassung per Fadenkreuz in der Kartenmitte",
+      "fieldCollection": "Geländeerfassung…",
+      "gpsTracking": "GPS-Tracking…",
+      "geoEditor": "Geometrie zeichnen und bearbeiten",
+      "measure": "Entfernung und Fläche messen",
+      "offlineBasemap": "Offline-Basiskarte…",
+      "addComment": "Kartenkommentar hinzufügen",
+      "keepScreenAwake": "Bildschirm aktiv halten"
+    },
+    "more": {
+      "project": "Projekt",
+      "tools": "Werkzeuge und Panels",
+      "app": "App",
+      "newProject": "Neues Projekt…",
+      "openFile": "Projektdatei öffnen…",
+      "openUrl": "Projekt aus URL öffnen…",
+      "save": "Projekt speichern",
+      "share": "Projekt teilen…",
+      "commandPalette": "Alle Befehle durchsuchen…",
+      "processing": "Verarbeitungswerkzeuge…",
+      "managePlugins": "Plugins verwalten…",
+      "settings": "Einstellungen…",
+      "diagnostics": "Diagnose",
+      "about": "Über GeoLibre",
+      "switchToDesktopUi": "Zum Desktop-Layout wechseln",
+      "switchToTouchUi": "Touch-Layout"
+    },
+    "status": {
+      "gpsLabel": "GPS",
+      "diagnosticsLabel": "Diagnose öffnen ({{count}})"
+    },
+    "menu": {
+      "searchPlaceholder": "Werkzeuge und Befehle suchen…",
+      "clearSearch": "Suche löschen",
+      "noResults": "Keine passenden Aktionen gefunden.",
+      "backTo": "Zurück zu {{title}}"
+    },
+    "layerActions": {
+      "quickActions": "Schnellaktionen",
+      "organize": "Organisieren und exportieren",
+      "manage": "Ebeneninfo"
+    },
+    "selectionBar": {
+      "label": "Auswahlaktionen",
+      "undo": "Rückgängig",
+      "finish": "Fertig"
+    },
+    "crosshair": {
+      "layerName": "Geländeerfassungen",
+      "dropPoint": "Punkt setzen",
+      "useGps": "GPS verwenden",
+      "done": "Fertig",
+      "pointCaptured": "Punkt bei {{coords}} erfasst."
+    },
+    "attributeCards": {
+      "empty": "Keine Objekte entsprechen dem aktuellen Filter.",
+      "featureIdOption": "#ID",
+      "zoomToFeature": "Auf Objekt zoomen",
+      "switchToCards": "Kartenansicht",
+      "switchToTable": "Tabellenansicht",
+      "sortBy": "Sortieren nach",
+      "sortAscending": "Aufsteigend sortieren",
+      "sortDescending": "Absteigend sortieren"
+    }
+  },
+  "perFeatureExport": {
+    "title": "Objektbilder exportieren",
+    "description": "Speichern Sie für jedes Objekt einer Vektorebene ein zugeschnittenes Kartenbild, optional eine Geometriemaske und Metadaten zur Bounding Box als ZIP-Archiv.",
+    "layerLabel": "Vektorebene",
+    "layerPlaceholder": "Vektorebene auswählen",
+    "noLayers": "Fügen Sie eine GeoJSON-Vektorebene hinzu, um Objektbilder zu exportieren.",
+    "scopeLabel": "Zu exportierende Objekte",
+    "scopeAll": "Alle Objekte ({{count}})",
+    "scopeSelected": "Ausgewählte Objekte ({{count}})",
+    "filenameFieldLabel": "Attributfeld für den Dateinamen",
+    "filenameFieldDefault": "Standard (feature_0001)",
+    "imageSizeLabel": "Bildgröße (px)",
+    "widthLabel": "Breite",
+    "heightLabel": "Höhe",
+    "paddingLabel": "Rand der Bounding Box (%)",
+    "maxFeaturesLabel": "Max. Objekte (optional)",
+    "maxFeaturesPlaceholder": "Alle",
+    "includeMask": "Masken-PNG einbeziehen (<name>_mask.png)",
+    "maskModeLabel": "Maskenstil",
+    "maskModeBinary": "Binärmaske (weiß auf schwarz)",
+    "maskModeCutout": "RGBA-Ausschnitt (außerhalb transparent)",
+    "includeBboxJson": "Bounding-Box-Metadaten einbeziehen (<name>_bbox.json)",
+    "summary_one": "Bereit zum Exportieren von {{count}} Objekt ({{width}} × {{height}} px) in ein ZIP-Archiv.",
+    "summary_other": "Bereit zum Exportieren von {{count}} Objekten ({{width}} × {{height}} px) in ein ZIP-Archiv.",
+    "skippedNote_one": "{{count}} Objekt mit fehlender oder leerer Geometrie wird übersprungen.",
+    "skippedNote_other": "{{count}} Objekte mit fehlender oder leerer Geometrie werden übersprungen.",
+    "largeWarning": "Das Exportieren von {{count}} Objekten kann einige Zeit dauern und viel Browserspeicher beanspruchen. Erwägen Sie, eine Teilmenge auszuwählen oder ein Limit für die maximale Objektanzahl festzulegen.",
+    "progress": "Export {{current}} / {{total}}…",
+    "packaging": "ZIP-Archiv wird erstellt…",
+    "exportButton": "ZIP exportieren",
+    "success_one": "{{count}} Objektbild nach {{filename}} exportiert.",
+    "success_other": "{{count}} Objektbilder nach {{filename}} exportiert.",
+    "cancelled": "Export abgebrochen. Kartenansicht wiederhergestellt.",
+    "errors": {
+      "noLayer": "Wählen Sie eine Vektorebene zum Exportieren aus.",
+      "noFeatures": "Die ausgewählte Ebene hat keine gültigen Objekte zum Exportieren.",
+      "mapNotReady": "Der Export von Bildern pro Objekt erfordert eine 2D-Kartenansicht.",
+      "invalidSize": "Geben Sie Bildabmessungen zwischen {{min}} und {{max}} Pixeln ein.",
+      "invalidPadding": "Geben Sie einen Randanteil in Prozent zwischen 0 und {{max}} ein.",
+      "invalidMaxFeatures": "Geben Sie eine positive ganze Zahl für die maximale Objektanzahl ein oder lassen Sie das Feld leer.",
+      "exportFailed": "Objektbilder konnten nicht exportiert werden."
+    }
   }
 }

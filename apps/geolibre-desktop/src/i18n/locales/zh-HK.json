@@ -1,16 +1,255 @@
 {
+  "fileDialogs": {
+    "dataImportError": "無法導入所選文件。",
+    "importedDataCopies_other": "已將 {{count}} 個文件導入 GeoLibre。",
+    "importedDataCopiesDescription": "這些是本地副本。請將編輯後的數據導出為新文件。原始文檔不會被更改。",
+    "shareClosed": "已關閉 {{fileName}} 的共享面板。",
+    "shareClosedDescription": "如果沒有出現共享目標，您可以改為直接下載該文件。",
+    "downloadInstead": "改為下載"
+  },
   "mcpPreview": {
+    "content": {
+      "pmtilesUnreadable": "不是此預覽可讀取的歸檔圖層",
+      "layer": "圖層“{{name}}”（{{kind}}）：{{reason}}。",
+      "cogPreview": "圖層“{{name}}”（{{kind}}）：顯示為降採樣預覽圖像；無法對其使用識別功能。",
+      "arcgisAuthRequired": "需要 ArcGIS 身份驗證，此預覽不支持",
+      "arcgisPortalUnsupported": "此預覽不支持 ArcGIS 門户項目",
+      "arcgisRawTilesUnsupported": "原始切片式 ArcGIS 影像緩存需要使用 ArcGIS 渲染器",
+      "arcgisFeatureLayerIdRequired": "ArcGIS FeatureServer URL 必須指向特定圖層（例如 /FeatureServer/0）",
+      "arcgisUnsupportedService": "此預覽不支持該 ArcGIS 服務類型",
+      "arcgisInvalidStyle": "ArcGIS 矢量瓦片樣式包含不受支持或非公開的數據源",
+      "remoteGeoJsonCredentials": "此預覽不支持帶有嵌入憑據或令牌的遠程 GeoJSON URL",
+      "desktopLocalSource": "需要桌面版本地數據源",
+      "missingTileSourceUrl": "缺少瓦片源 URL",
+      "graticuleFallback": "當前經緯網（{{gridType}}）在此預覽中顯示為地理經緯度格網。",
+      "graticuleLabelsUnavailable": "由於當前地圖樣式未提供文字字形，經緯網標註已隱藏。",
+      "graticuleSpacingCoarsened": "為不超出預覽的線條數量上限，經緯網間距已從 {{requested}}° 放寬為 {{effective}}°。",
+      "unrenderedPlugins": "部分已啓用的插件未在此預覽中加載：{{plugins}}。",
+      "unrenderedControls": "部分已配置的地圖控件未在此預覽中顯示：{{controls}}。"
+    },
+    "remoteGeoJson": {
+      "noPublicUrl": "此 GeoJSON 圖層沒有公開的 HTTP(S) URL。",
+      "invalidJson": "遠程 GeoJSON 響應不是有效的 GeoJSON FeatureCollection、Feature 或 Geometry。",
+      "tooManyFeatures": "遠程 GeoJSON 圖層的要素超過 {{limit}} 個；請在 GeoLibre 中打開項目查看。",
+      "elevationUnsupported": "遠程 GeoJSON 圖層使用了需要 deck.gl 渲染器的三維高程座標。"
+    },
+    "arcgis": {
+      "noPublicUrl": "此 ArcGIS 圖層沒有公開的 HTTP(S) 服務 URL。",
+      "serviceError": "ArcGIS 服務返回錯誤：{{message}}。",
+      "authError": "ArcGIS 服務需要身份驗證，此預覽不支持。",
+      "invalidMetadata": "ArcGIS 服務元數據無效或無法讀取。",
+      "invalidStyle": "無法在此預覽中渲染 ArcGIS 矢量瓦片樣式。",
+      "truncatedFeatures": "圖層“{{name}}”：顯示 ArcGIS FeatureServer 中的前 {{count}} 個要素。"
+    },
+    "cog": {
+      "byteRangesOnly": "COG 預覽僅讀取字節範圍。",
+      "byteBudget": "COG 預覽在請求 {{limit}} MiB 後已停止；請在 GeoLibre 中打開項目查看。",
+      "noPublicUrl": "此 COG 圖層沒有公開 URL。",
+      "affineUnsupported": "此預覽無法放置經過旋轉、傾斜或翻轉的 COG；請在 GeoLibre 中打開。",
+      "noCrs": "此 COG 未聲明座標參考系，因此預覽無法放置它。",
+      "unsupportedCrs": "此 COG 使用 EPSG:{{crs}}；此預覽僅能放置 EPSG:4326 和 EPSG:3857 柵格。",
+      "overviewTooLarge": "此 COG 沒有足夠小的概視圖可供預覽；請添加概視圖或在 GeoLibre 中打開。",
+      "noMatchingMask": "此 COG 沒有與當前預覽級別匹配的透明度掩膜。",
+      "maskTooLarge": "此 COG 的透明度掩膜過大，無法在此預覽中解碼；請添加掩膜概視圖或在 GeoLibre 中打開。"
+    },
+    "pmtiles": {
+      "unsupportedTiles": "預覽不支持此 PMTiles 瓦片格式。",
+      "metadataTooLarge": "PMTiles 元數據過大，無法在此預覽中處理；請在 GeoLibre 中打開項目。",
+      "missingLayers": "PMTiles 歸檔未聲明矢量源圖層名稱；請在項目中提供，或在 GeoLibre 中打開。",
+      "tooManyLayers": "PMTiles 歸檔聲明的源圖層過多，無法在此預覽中處理；請在 GeoLibre 中打開。",
+      "invalidLayer": "PMTiles 歸檔聲明瞭無效的源圖層名稱。",
+      "conflictingLayers": "PMTiles 源圖層名稱在此預覽中衝突；請在 GeoLibre 中打開。",
+      "blockTooLarge": "PMTiles 數據塊過大，無法在此預覽中處理；請在 GeoLibre 中打開項目。",
+      "invalidDirectory": "PMTiles 歸檔的目錄無效。",
+      "directoryTooLarge": "PMTiles 目錄過大，無法在此預覽中處理；請在 GeoLibre 中打開項目。",
+      "unsupportedCompression": "預覽不支持此 PMTiles 壓縮方式。",
+      "archiveUnavailable": "經授權的 PMTiles 歸檔已不可用。"
+    },
+    "render": {
+      "canvasFailed": "預覽無法為 COG 圖像創建畫布。",
+      "encodeFailed": "預覽無法編碼 COG 圖像。",
+      "imageUnavailable": "COG 預覽圖像已不可用。",
+      "unknownColormap": "圖層“{{name}}”：此預覽中沒有色帶“{{colormap}}”，因此以灰度顯示。",
+      "registrationFailed": "無法註冊圖層“{{name}}”；其他圖層仍會顯示。"
+    },
     "networkConsent": {
       "previewLabel": "GeoLibre 地圖預覽",
       "title": "允許地圖連接？",
       "description": "連接前請檢查此地圖所需的外部服務器。",
+      "reviewTitle": "要檢查被阻止的連接嗎？",
+      "reviewDescription": "這些外部服務器此前在此預覽中被阻止。允許它們即可重新加載缺失的地圖數據。",
       "servers_other": "{{count}} 個服務器",
       "privacy": "請求來自您的 GeoLibre Python 服務器。這些服務器會看到該計算機的 IP 地址，它可能與您瀏覽器的 IP 地址不同。",
       "scope": "僅限公共服務器。批准僅適用於此預覽。",
       "allowed": "已允許",
       "blocked": "已阻止",
       "allowAll": "全部允許",
-      "blockAll": "全部阻止"
+      "allowBlocked": "允許被阻止的連接",
+      "blockAll": "全部阻止",
+      "keepBlocked": "繼續阻止",
+      "invalidByteRange": "預覽字節範圍無效。",
+      "unexpectedByteRange": "服務器返回了不同的字節範圍。請更新 GeoLibre MCP 服務器以預覽 PMTiles 或 COG 圖層。",
+      "excessRangeBytes": "服務器返回的字節數超過了預覽請求的數量。",
+      "invalidJsonResource": "服務器資源不是有效的 JSON。請檢查公開資源 URL。"
+    },
+    "toolbar": {
+      "landmark": "地圖檢查工具",
+      "mapLandmark": "交互式地圖",
+      "previewLandmark": "GeoLibre 地圖預覽",
+      "layers": "圖層",
+      "layersCount": "圖層（{{count}}）",
+      "legend": "圖例",
+      "bookmarks": "書籤",
+      "bookmarksCount": "書籤（{{count}}）",
+      "resetView": "重置視圖",
+      "saveView": "保存視圖",
+      "saveLayers": "保存圖層",
+      "saveChanges": "保存更改",
+      "saving": "正在保存…",
+      "notices": "注意事項",
+      "connections": "連接"
+    },
+    "bookmarks": {
+      "title": "書籤",
+      "close": "關閉書籤",
+      "empty": "此項目沒有已保存的書籤。",
+      "jumpTo": "跳轉到書籤 {{name}}",
+      "untitled": "未命名書籤",
+      "zoomLabel": "z{{zoom}}",
+      "announcedJumped": "已將地圖視圖移至書籤“{{name}}”。"
+    },
+    "controls": {
+      "coordinatesRegion": "指針座標",
+      "coordinatesFormat": "{{lng}}, {{lat}}"
+    },
+    "layers": {
+      "title": "圖層",
+      "readOnlyHint": "只讀預覽",
+      "explicitSaveHint": "保存前僅為預覽",
+      "close": "關閉圖層面板",
+      "empty": "此項目沒有圖層。",
+      "toggleVisibility": "切換 {{name}} 的可見性",
+      "zoomToLayer": "縮放到 {{name}}",
+      "noBounds": "{{name}} 的範圍不可用",
+      "unsupported": "未渲染",
+      "unsupportedReason": "未渲染：{{reason}}",
+      "saveVisibility": "保存可見性",
+      "editStyle": "編輯 {{name}} 的樣式",
+      "unsavedStyleBadge": "已編輯",
+      "styleTitle": "樣式",
+      "opacity": "不透明度",
+      "fillColor": "填充顏色",
+      "fillOpacity": "填充不透明度",
+      "strokeColor": "描邊顏色",
+      "strokeWidth": "描邊寬度",
+      "strokeOpacity": "描邊不透明度",
+      "circleRadius": "點半徑",
+      "applyStyle": "應用樣式",
+      "applyingStyle": "正在應用…",
+      "resetStyle": "重置",
+      "announcedShown": "已顯示圖層“{{name}}”。",
+      "announcedHidden": "已隱藏圖層“{{name}}”。",
+      "announcedZoomed": "已縮放到圖層“{{name}}”。",
+      "announcedResetView": "地圖視圖已重置為已保存的相機位置。",
+      "announcedStyleApplied": "已保存圖層“{{name}}”的樣式更改。",
+      "announcedStyleReset": "已重置圖層“{{name}}”的本地樣式更改。",
+      "types": {
+        "geojson": "GeoJSON",
+        "raster": "柵格",
+        "xyz": "XYZ 瓦片",
+        "wms": "WMS",
+        "wmts": "WMTS",
+        "vector-tiles": "矢量瓦片",
+        "image": "圖像",
+        "pmtiles": "PMTiles",
+        "cog": "COG",
+        "mbtiles": "MBTiles",
+        "video": "視頻",
+        "lidar": "LiDAR",
+        "3d-tiles": "3D Tiles",
+        "zarr": "Zarr",
+        "arcgis": "ArcGIS",
+        "gaussian-splat": "高斯潑濺",
+        "vector-file": "矢量文件",
+        "duckdb-query": "DuckDB",
+        "deckgl-viz": "deck.gl",
+        "other": "圖層"
+      }
+    },
+    "legend": {
+      "title": "圖例",
+      "close": "關閉圖例面板",
+      "collapse": "摺疊圖例",
+      "expand": "展開圖例",
+      "empty": "可見圖層沒有圖例條目。",
+      "low": "低",
+      "high": "高",
+      "other": "其他",
+      "colorbarAria": "色標 {{label}}，範圍從 {{min}} 到 {{max}}",
+      "colorbarDefaultLabel": "連續色階"
+    },
+    "feature": {
+      "regionLabel": "要素屬性",
+      "close": "關閉要素彈窗",
+      "pager": "第 {{current}} 個，共 {{total}} 個",
+      "previous": "上一個要素",
+      "next": "下一個要素",
+      "noAttributes": "無屬性",
+      "emptyValue": "null",
+      "emptyString": "（空）",
+      "trueValue": "true",
+      "falseValue": "false",
+      "coordinates": "座標",
+      "fieldColumn": "字段",
+      "valueColumn": "值",
+      "idLabel": "ID",
+      "shareWithAi": "與 AI 共享",
+      "sharedWithAi": "已共享",
+      "askAi": "詢問 AI",
+      "askAiPrompt": "請介紹一下圖層“{{layer}}”中選中的要素“{{title}}”。",
+      "shareUnsupported": "此宿主不接受來自地圖預覽的上下文更新。",
+      "hostRejectedMessage": "宿主拒絕了該消息。",
+      "shareFailed": "無法共享要素上下文：{{message}}",
+      "announcedShared": "已將 {{layer}} 中的要素“{{title}}”共享給 AI。",
+      "announcedAsked": "已將 {{layer}} 中的要素“{{title}}”發送給 AI。",
+      "announced": "正在顯示 {{layer}} 的第 {{current}} 個要素（共 {{total}} 個）：{{title}}。"
+    },
+    "status": {
+      "regionLabel": "預覽狀態和通知",
+      "loadingProject": "正在加載項目…",
+      "loadingResources": "正在加載地圖資源…",
+      "blockedSummary_other": "已阻止外部連接（{{count}} 個服務器）。",
+      "reviewConnections": "檢查連接",
+      "retry": "重試",
+      "retrying": "正在重試失敗的地圖資源…",
+      "failuresSummary_other": "{{count}} 個加載失敗",
+      "failureCount_other": "{{count}} 個失敗",
+      "notesSummary_other": "{{count}} 條預覽備註",
+      "showDetails": "顯示詳情",
+      "hideDetails": "隱藏詳情",
+      "dismiss": "關閉通知",
+      "dismissNotice": "關閉",
+      "reloadProject": "重新加載項目",
+      "staleProjectSummary": "項目已在磁盤上更改。保存前請重新加載。",
+      "savedCamera": "已將地圖視圖保存到項目。",
+      "savedVisibility": "已將圖層可見性保存到項目。",
+      "savedCameraAndVisibility": "已將地圖視圖和圖層可見性保存到項目。",
+      "savedStyle": "已保存“{{name}}”的樣式更改。",
+      "saveFailed": "無法保存更改：{{message}}",
+      "writeRequestFailed": "寫入請求失敗。",
+      "unexpectedSaveResponse": "服務器返回了意外的保存響應。",
+      "announcedAllowed": "已允許被阻止的連接。正在重新加載地圖資源。",
+      "announcedKeptBlocked": "外部連接仍被阻止。"
+    },
+    "errors": {
+      "getMapPreviewFailed": "get_map_preview 失敗",
+      "invalidPreviewSession": "服務器返回了無效的預覽會話。請重新打開預覽或更新 GeoLibre MCP 服務器。",
+      "loadPreviewFailed": "無法加載預覽：{{message}}",
+      "showMapFailed": "show_map 失敗",
+      "invalidProjectSummary": "該工具返回了無效的項目摘要。",
+      "missingProjectPath": "工具結果中不含項目路徑。",
+      "noServerTools": "此宿主不允許預覽調用服務器工具，因此無法加載地圖數據。請在支持服務器工具的宿主中重新打開此視圖。",
+      "hostConnectFailed": "無法連接到預覽宿主：{{message}}"
     }
   },
   "projectHistory": {
@@ -146,6 +385,12 @@
     "noChangelog": "暫無發行説明。請查看下載頁面瞭解詳情。",
     "stepsTitle": "如何更新",
     "download": "下載更新",
+    "installSigned": "下載並安裝更新",
+    "installingSigned": "正在安裝更新…",
+    "installSignedError": "無法自動安裝已簽名的更新。",
+    "noSignedUpdateAvailable": "當前沒有可用的已簽名更新。",
+    "confirmInstall": "GeoLibre 將下載已簽名的更新，並在完成後自動重啓。是否繼續？",
+    "confirmInstallDirty": "您有未保存的項目更改，GeoLibre 重啓安裝更新時這些更改將會丟失。仍要繼續嗎？",
     "steps": {
       "download": "從下載頁面下載適用於您平台的安裝程序。",
       "install": "運行安裝程序。您的本地項目、設置和 API 密鑰將被保留。",
@@ -254,7 +499,13 @@
     "policySideloadDisabled": "部署策略已禁用插件側載。",
     "policyBlocked": "插件「{{pluginId}}」已被部署策略阻止。",
     "policyBlocklisted": "插件「{{pluginId}}」已被插件註冊表阻止：{{reason}}",
-    "policyNotAllowed": "部署策略不允許插件「{{pluginId}}」。"
+    "policyNotAllowed": "部署策略不允許插件「{{pluginId}}」。",
+    "reloadArchiveAria": "重新加載 {{name}}",
+    "capabilitiesAdvisory": "由插件自行聲明；不強制執行。",
+    "reloadedArchive": "已重新加載插件“{{id}}”。",
+    "reloadNotFound": "無法從歸檔中重新加載插件“{{pluginId}}”。",
+    "reloadConflict": "無法重新加載插件“{{pluginId}}”，因為已有另一個來源提供了該 ID。",
+    "reloadReactivateFailed": "插件“{{pluginId}}”已重新加載，但無法重新激活。"
   },
   "viewState": {
     "panelTitle": "信息"
@@ -295,6 +546,77 @@
     "autosavePaused": "自動保存已暫停",
     "autosaveUnavailable": "自動保存已關閉",
     "autosaveUnavailableDetail": "自動保存已關閉：此瀏覽器阻止了本地存儲 (IndexedDB)，某些隱私窗口會這樣，因此不會保留項目歷史和崩潰恢復數據。請將項目保存到磁盤以保留您的工作。"
+  },
+  "editOutbox": {
+    "status_other": "{{count}} 項待同步的編輯",
+    "statusReview_other": "{{count}} 項編輯需要審閲",
+    "statusOffline": "離線",
+    "statusUnreadable": "排隊的編輯無法讀取",
+    "title": "待處理的編輯",
+    "description": "保存到遠程數據源的編輯會在此等待，直至到達數據源。它們在重新加載和重啓後依然保留，並會在連接恢復時自動同步。",
+    "notDurable": "此瀏覽器不會在會話之間保留數據，因此如果關閉或刷新頁面，排隊的編輯將會丟失。",
+    "storageUnreadable": "無法從此設備的存儲中讀取早先會話中排隊的編輯（{{error}}）。它們仍保存在其中，但在存儲恢復可讀之前無法同步；新的編輯僅在本次會話中保留。",
+    "errors": {
+      "postgisNoConnection": "此表沒有可用的 PostgreSQL 連接。請在“添加數據 > PostgreSQL”中重新連接，然後再次同步。",
+      "arcgisLayerClosed": "請打開包含此 ArcGIS 圖層的項目，以同步其排隊的編輯。項目打開後會自動同步。",
+      "arcgisTargetMismatch": "此圖層現在指向的 ArcGIS 服務與排隊的編輯不同，因此這些編輯未被髮送。請放棄它們，或將圖層指回原始服務。",
+      "geolensNotConnected": "請在 GeoLens 面板中使用 API 密鑰連接到此 GeoLens 服務器，以同步其排隊的編輯。",
+      "geopackageUnreachable": "無法訪問該 GeoPackage（其驅動器或網絡共享是否已連接？）。恢復後編輯會自動同步。",
+      "geopackageNoRowIds": "無法讀取該 GeoPackage 的行 ID，因此無法將其編輯與行安全地匹配。",
+      "geopackageEmpty": "保存後該 GeoPackage 圖層將不含任何要素，這是不允許的。"
+    },
+    "offlineNotice": "您已離線。排隊的編輯將在連接恢復時自動同步。",
+    "empty": "沒有等待同步的編輯。",
+    "counts": "新增 {{inserted}}，修改 {{updated}}，刪除 {{deleted}}",
+    "backend": {
+      "postgis": "PostGIS",
+      "arcgis": "ArcGIS",
+      "geolens": "GeoLens",
+      "geopackage": "GeoPackage"
+    },
+    "entryStatus": {
+      "pending": "等待同步",
+      "syncing": "正在同步…",
+      "conflict": "需要審閲",
+      "error": "失敗"
+    },
+    "nextRetry": "將於 {{time}} 重試",
+    "lastError": "上次錯誤：{{error}}",
+    "syncNow": "立即同步",
+    "review_other": "審閲 {{count}} 個衝突",
+    "discard": "放棄",
+    "discardConfirm": "要放棄這些排隊的編輯嗎？數據源將保持其當前數據。",
+    "conflictsTitle": "審閲衝突：{{target}}",
+    "conflictsDescription": "這些要素在您加載後也在數據源上發生了更改。請為每個要素選擇要保留的版本。稍後再決定的要素將繼續排隊。",
+    "conflictReason": {
+      "remoteChanged": "已在數據源上更改",
+      "remoteDeleted": "已在數據源上刪除"
+    },
+    "feature": "要素 {{key}}",
+    "mineDeleted": "您已刪除此要素。",
+    "theirsDeleted": "數據源中已不存在此要素。保留您的版本將重新添加它。",
+    "attribute": "屬性",
+    "mine": "我的",
+    "theirs": "數據源",
+    "geometryDiffers": "形狀或位置不同。",
+    "keepMine": "保留我的",
+    "keepMineDelete": "仍然刪除",
+    "keepTheirs": "保留數據源的",
+    "skip": "稍後決定",
+    "allMine": "全部保留我的",
+    "allTheirs": "全部保留數據源的",
+    "apply_other": "應用 {{count}} 項選擇並同步",
+    "back": "返回",
+    "save": {
+      "synced": "已同步到 {{target}}：插入 {{inserted}}，更新 {{updated}}，刪除 {{deleted}}。",
+      "conflicts_other": "有 {{count}} 個要素也在數據源上發生了更改；請在狀態欄的“待處理的編輯”中審閲。",
+      "queued_other": "無法訪問 {{target}}，因此 {{count}} 項編輯已排隊，並將在其恢復後自動同步。{{error}}",
+      "failed": "無法同步到 {{target}}。編輯仍保留在狀態欄的“待處理的編輯”中。{{error}}",
+      "busy": "{{target}} 的同步已在運行。請在其完成後重試。",
+      "noChanges": "沒有需要保存到 {{target}} 的更改。",
+      "layerGone": "該圖層已不在項目中，因此未保存任何內容。",
+      "reloaded": "由於上次同步無法刷新該圖層，已從表中重新加載。請檢查後再次保存。"
+    }
   },
   "fileNamePrompt": {
     "title": "文件另存為",
@@ -457,6 +779,10 @@
         "label": "添加 GPX 圖層",
         "description": "將 GPX 路點、路線和軌跡添加為一個或多個矢量圖層。"
       },
+      "geopdf": {
+        "label": "添加 GeoPDF 圖層",
+        "description": "將帶地理配準的 PDF（GeoPDF）的地圖框作為圖像圖層添加，並選擇要包含的 PDF 圖層。"
+      },
       "landxml": {
         "label": "添加 LandXML 圖層",
         "description": "導入 LandXML TIN 曲面、平面線形、縱斷面元數據和測量點，並按源座標參考系進行重投影。"
@@ -536,6 +862,10 @@
       "wcs": {
         "description": "從 WCS 1.0.0 / 2.0.1 服務加載數值型 GeoTIFF 子集。",
         "label": "WCS 圖層"
+      },
+      "ogcCoverages": {
+        "label": "添加 OGC API - Coverages",
+        "description": "發現覆蓋範圍集合，並導入 GeoTIFF 或 CoverageJSON 數值子集。"
       }
     },
     "shared": {
@@ -833,6 +1163,22 @@
       "urlPlaceholder": "https://example.com/route.gpx",
       "layerTypes": "圖層類型"
     },
+    "geopdf": {
+      "defaultName": "GeoPDF",
+      "file": "PDF 文件",
+      "chooseFile": "選擇 PDF…",
+      "noFile": "未選擇文件",
+      "reading": "正在讀取 PDF…",
+      "skipped": "一次只能打開一個 PDF。未打開：{{names}}",
+      "hint": "來自 Avenza Maps、USGS、QGIS、ArcGIS 或 GeoLibre 打印佈局的帶地理配準的 PDF 地圖。僅添加地圖框，不包括頁邊距或圖例。",
+      "page": "頁面",
+      "pageOption": "第 {{page}} 頁，共 {{total}} 頁",
+      "layers": "要包含的 PDF 圖層",
+      "errorNoFile": "請先選擇 PDF 文件。",
+      "errorNotGeoreferenced": "此 PDF 沒有 GeoLibre 可讀取的地理配準信息。它需要受支持座標系中的地理空間 PDF（ISO 32000）座標。",
+      "errorRender": "無法將 PDF 的地圖框渲染到地圖上。",
+      "errorRead": "無法讀取 PDF：{{message}}"
+    },
     "landxml": {
       "defaultName": "LandXML",
       "errorFileMissing": "缺少 LandXML 文件數據。",
@@ -1126,7 +1472,14 @@
       "geometryColumn": "幾何列",
       "tableReadOnly": "{{table}}（只讀：無主鍵）",
       "errorSelectTable": "請選擇要加載的表。",
-      "errorRuntimeMissing": "處理服務器未安裝 PostGIS 運行時（psycopg）。請安裝 geolibre-server 的 「postgis」 擴展以加載可編輯圖層。"
+      "errorRuntimeMissing": "處理服務器未安裝 PostGIS 運行時（psycopg）。請安裝 geolibre-server 的 「postgis」 擴展以加載可編輯圖層。",
+      "savedView": "已保存視圖（由服務器強制執行）",
+      "savedViewNone": "無（完整表）",
+      "savedViewRequiredUnavailable": "此表需要服務器配置的已保存視圖，但尚未為其配置。",
+      "savedViewEnforcedHint": "此過濾條件存儲在服務器上，並對使用該視圖的讀寫操作強制執行。",
+      "savedViewDiscoveryPending": "正在檢查所選表的服務器配置已保存視圖…",
+      "savedViewDiscoveryError": "無法加載此表的服務器配置已保存視圖。",
+      "savedViewRetry": "重試查找已保存視圖"
     },
     "video": {
       "defaultName": "視頻圖層",
@@ -1495,6 +1848,19 @@
         "grid": "此覆蓋資料需要受支援的二維規則網格及 WCS 縮放功能。",
         "crs": "此請求的坐標參考系統不可用。沒有 WCS CRS 擴充功能時，只支援原生 EPSG:4326 或 EPSG:3857 坐標參考系統。"
       }
+    },
+    "ogcCoverages": {
+      "subset": "其他軸子集（可選）",
+      "parameter": "CoverageJSON 字段（可選）",
+      "hint": "請輸入 CRS84 邊界框。字段留空則導入所有數值型 CoverageJSON 範圍，或輸入以逗號分隔的名稱。額外的軸必須切片為單個值。下載限制為 128 MiB 和 800 萬個樣本。圖層為快照；請導出其 GeoTIFF 以保留數據。",
+      "errors": {
+        "response": "服務未返回受支持的覆蓋範圍文檔或 GeoTIFF。",
+        "grid": "請選擇 CRS84、EPSG:4326 或 EPSG:3857 中的數值型規則二維格網。請將其他軸切片為單個值。",
+        "empty": "未公佈任何 GeoTIFF 或 CoverageJSON 覆蓋範圍集合。",
+        "size": "覆蓋範圍超出了 128 MiB 下載限制或 800 萬個解碼樣本。",
+        "metadata": "服務目錄過大，無法安全獲取。",
+        "bbox": "請輸入有效的 CRS84 西、南、東、北座標。跨越反子午線的區域請拆分為多個請求。"
+      }
     }
   },
   "offline": {
@@ -1739,6 +2105,7 @@
     "trackExported": "軌跡已導出。",
     "exportCancelled": "導出已取消。",
     "exportFailed": "無法導出軌跡。請重試。",
+    "checkpointQuotaWarning": "無法將 GPS 軌跡檢查點保存到瀏覽器存儲。請導出您的軌跡，以免丟失定位點。",
     "capture": "數字化",
     "capturePoint": "採集點",
     "captureLayerName": "GPS 點",
@@ -2042,6 +2409,8 @@
     "readinessPluginLabel": "插件",
     "readinessReasonCredentialStripped": "使用了共享時會被移除的憑據。",
     "readinessReasonAuthRequired": "該服務拒絕了不帶憑據的請求。",
+    "readinessReasonBrokerCapReached": "此代理憑據已達到每月請求上限。",
+    "readinessReasonBrokerUnavailable": "此代理憑據已過期、已被撤銷，或不允許從此來源使用。",
     "readinessReasonCors": "瀏覽器無法獲取此主機：它未發送跨域標頭，或者無法訪問。",
     "readinessReasonNotFound": "該服務返回「未找到」，因此該鏈接可能已過期或已遷移。",
     "readinessReasonLocalFile": "指向您本機上的文件。",
@@ -2049,6 +2418,9 @@
     "readinessReasonNoSource": "沒有接收者可以打開的數據源。",
     "readinessReasonUnchecked": "無法檢查。",
     "readinessAdviceCredential": "請將該服務設為公開，或告知接收者提供自己的憑據。",
+    "readinessAdviceBrokerCapReached": "請在“設置 > 環境”中註冊每月上限更高的憑據，在共享服務器上更新上限，或等待下月重置。",
+    "readinessAdviceBrokerUnavailable": "請在“設置 > 環境”中註冊替換的代理憑據，或在共享服務器上更新允許的來源。",
+    "readinessManageBroker": "配置憑據代理",
     "readinessAdviceCors": "它仍可在桌面應用中加載，但無法在瀏覽器查看器中加載。",
     "readinessAdviceNotFound": "共享前請更新或替換此圖層的數據源。",
     "readinessAdviceLocal": "請將其轉換為託管數據源，否則接收者將看到空圖層。"
@@ -2159,6 +2531,12 @@
     "exportPng": "導出 PNG",
     "exportSvg": "導出 SVG",
     "exportPdf": "導出 PDF",
+    "geoPdf": {
+      "georeferenced": "此 PDF 已進行地理配準（GeoPDF）：GIS 和移動地圖應用可讀取其地圖座標。",
+      "notGeoreferenced": "此視圖無法進行地理配準，因此 PDF 不含地圖座標。請取消傾斜；當地圖為地球視圖時，請放大或切換到墨卡托投影。自定義 CRS 需要 EPSG 代碼。",
+      "atlas": "當視圖未傾斜且在地球上足夠平坦時，每頁都會進行地理配準（GeoPDF）。",
+      "otherBody": "月球、火星及其他天體的地圖將導出為普通 PDF：GeoPDF 閲讀器會把座標當作地球座標。"
+    },
     "titleLabel": "標題",
     "titlePlaceholder": "地圖標題",
     "subtitleLabel": "副標題",
@@ -2202,7 +2580,9 @@
       "colorbar": "色帶",
       "customLegend": "自定義圖例",
       "dataTable": "屬性表",
-      "dataChart": "圖表"
+      "dataChart": "圖表",
+      "inset": "鷹眼圖（插圖）",
+      "grid": "座標格網"
     },
     "dataBlocks": {
       "layer": "圖層",
@@ -2270,6 +2650,9 @@
     "footerTextLabel": "頁腳文本",
     "footerPlaceholder": "自定義頁腳文本",
     "margin": "頁邊距",
+    "exportDpi": "導出分辨率",
+    "exportDpiOption": "{{dpi}} DPI",
+    "exportDpiPixelPage": "屏幕尺寸按其精確像素大小導出。",
     "marginOption": {
       "normal": "正常",
       "narrow": "窄",
@@ -2372,6 +2755,60 @@
       "exporting": "正在導出第 {{current}} 頁，共 {{total}} 頁...",
       "tokensHint": "標記 {atlas.name}、{atlas.pagenumber}、{atlas.total} 和 {atlas.attr:FIELD} 會在標題、副標題、頁腳和頁面文件名中按頁替換。",
       "alongLineHint": "頁面按順序沿每條線排列；km_start、km_end、segment 和 segments 可作為 {atlas.attr:FIELD} 標記使用。"
+    },
+    "inset": {
+      "heading": "鷹眼圖",
+      "basemap": "底圖",
+      "basemapOption": {
+        "positron": "Positron",
+        "liberty": "Liberty",
+        "bright": "Bright",
+        "dark": "Dark",
+        "fiord": "Fiord",
+        "osm": "OpenStreetMap"
+      },
+      "zoomOffset": "縮小（級數）",
+      "extentColor": "範圍顏色",
+      "needsGeoref": "鷹眼圖需要平面二維截圖。請在二維視圖下重新截取，或關閉鷹眼圖後再導出。",
+      "needsLocation": "此截圖沒有地圖位置。請重新截取地圖，或關閉鷹眼圖後再導出。",
+      "loading": "正在加載鷹眼圖…",
+      "failed": "無法加載鷹眼圖。請檢查網絡連接後重試。",
+      "retry": "重試鷹眼圖",
+      "waitForMap": "請等待鷹眼圖加載完成，或在導出前將其關閉。"
+    },
+    "grid": {
+      "heading": "座標格網",
+      "type": "座標",
+      "typeOption": {
+        "dms": "經緯度（度分秒）",
+        "decimal": "經緯度（十進制）",
+        "utm": "UTM",
+        "mgrs": "MGRS"
+      },
+      "intervalDegrees": "間隔（度，0 = 自動）",
+      "intervalMeters": "間隔（米，0 = 自動）",
+      "mgrsSingleSquare": "MGRS 格網需要一個 100 km 方格。",
+      "mgrsPrecision": "MGRS 標註使用千米精度。正的固定間隔會向上取整到整千米。",
+      "denseInterval": "所請求的間隔對此格網來説過小。將使用 {{interval}} 的間隔。",
+      "fontSize": "標註大小（pt）",
+      "lines": "在地圖上繪製格網線",
+      "needsGeoref": "格網需要平面二維截圖；地球視圖或傾斜視圖下不會繪製。"
+    },
+    "arrange": {
+      "toggle": "排列",
+      "done": "完成",
+      "reset": "重置佈局",
+      "hint": "拖動元素可移動它；拖動其角點手柄可調整大小。方向鍵可微調聚焦的元素；按住 Alt 並按方向鍵可調整其大小。",
+      "resizeHandle": "調整 {{name}} 的大小",
+      "element": {
+        "map": "地圖框",
+        "inset": "鷹眼圖",
+        "title": "標題",
+        "legend": "圖例",
+        "scaleBar": "比例尺",
+        "northArrow": "指北針",
+        "footer": "頁腳"
+      }
     }
   },
   "kml": {
@@ -2381,8 +2818,35 @@
     "dataUrlNoImporter": "無法將 {{name}} 添加到地圖：沒有可用的 KML 導入器。"
   },
   "map": {
+    "dataUrl3dTilesStyleUnsupported": "無法對 3D Tiles 瓦片集應用樣式。",
     "boundsRestricted": "範圍已鎖定",
     "boundsRestrictedTooltip": "地圖範圍受到限制。您可以在「設置」中更改此項。",
+    "offscreenArrows": {
+      "regionLabel": "屏幕外要素箭頭",
+      "countBadge": "{{count}}",
+      "selectedAria_other": "跳轉到{{direction}}方向的 {{count}} 個屏幕外選中要素",
+      "relatedAria_other": "跳轉到{{direction}}方向的 {{count}} 個屏幕外相關要素",
+      "mixedAria_other": "跳轉到{{direction}}方向的 {{count}} 個屏幕外要素（{{selected, number}} 個選中，{{related, number}} 個相關）",
+      "direction": {
+        "n": "北",
+        "ne": "東北",
+        "e": "東",
+        "se": "東南",
+        "s": "南",
+        "sw": "西南",
+        "w": "西",
+        "nw": "西北"
+      }
+    },
+    "compare": {
+      "comparedWith": "與 {{title}} 比較",
+      "comparedWithPinned": "與已固定的要素比較",
+      "pinnedValue": "已固定：{{value}}",
+      "noValue": "（無）",
+      "identical": "所有字段均與已固定的要素相同",
+      "moreDifferences_other": "另有 {{count}} 處差異",
+      "sameFields_other": "{{count}} 個字段相同"
+    },
     "directionsMode": {
       "title": "路線模式已激活",
       "hint": "點擊地圖以添加途經點。拖動途經點可移動它，點擊它可移除。路線會自動更新。",
@@ -2517,6 +2981,16 @@
   },
   "basemapExtract": {
     "title": "提取離線底圖",
+    "source": "來源",
+    "remotePmtiles": "遠程 PMTiles 歸檔",
+    "localMbtiles": "本地 MBTiles 文件",
+    "chooseMbtiles": "選擇 MBTiles 文件…",
+    "mbtilesHint": "選擇本地歸檔，然後選擇區域和縮放範圍。原始文件保持不變。",
+    "mbtilesRenderingHint": "柵格包將成為底圖影像。其他矢量模式將作為圖層添加。",
+    "mbtilesProgress": "已複製瓦片：{{count}} · {{size}}",
+    "inspectingMbtiles": "正在讀取 MBTiles 元數據…",
+    "successMbtiles": "已將 {{count}} 個瓦片保存為此設備上的包。",
+    "addPackageToMap": "將包添加到地圖",
     "url": "底圖 URL",
     "urlPlaceholder": "https://data.source.coop/…/planet.pmtiles",
     "useView": "使用地圖視圖",
@@ -2533,6 +3007,10 @@
     "maxZoom": "最大縮放級別",
     "zoomHint": "縮放級別必須為整數，且最小值 ≤ 最大值（0–30）。超出存檔最大級別的部分將被忽略。",
     "errorNoSourceLayers": "此矢量存檔沒有圖層元數據，因此無法渲染。請嘗試其他存檔。",
+    "errorPackageZoom": "此包需要縮放級別 {{zoom}}。請在“地圖設置”中提高項目的最大縮放級別，或選擇包含較低縮放級別瓦片的歸檔。地圖最高支持 24 級縮放。",
+    "errorSavedPackageZoom": "已在此設備上保存“{{name}}”，但它需要縮放級別 {{zoom}} 才能顯示。請在“地圖設置”中提高項目的最大縮放級別，然後從“已保存的底圖”中應用它。請勿再次提取。地圖最高支持 24 級縮放。",
+    "errorPackageZoomUnsupported": "此包需要縮放級別 {{zoom}}，超出了地圖支持的最大值 24。請選擇瓦片縮放級別不超過 24 的歸檔。",
+    "errorSavedPackageZoomUnsupported": "已在此設備上保存“{{name}}”，但此地圖無法顯示從縮放級別 {{zoom}} 開始的瓦片。支持的最大值為 24。請選擇瓦片縮放級別不超過 24 的歸檔。請勿重複此次提取。",
     "savedTitle": "已保存的底圖",
     "openFile": "打開文件…",
     "savedEmpty": "尚無已保存的底圖。請在上方提取一個，或打開 .pmtiles 文件。",
@@ -2566,7 +3044,16 @@
     "successAddedSaveFailed": "已添加到地圖，但保存到磁盤失敗：{{error}}",
     "successBasemapSaved": "已保存到 {{path}} 並設為底圖。",
     "successBasemapApplied": "已設為底圖（文件未保存）。",
-    "successBasemapSaveFailed": "已設為底圖，但保存到磁盤失敗：{{error}}"
+    "successBasemapSaveFailed": "已設為底圖，但保存到磁盤失敗：{{error}}",
+    "errorNativePackages": "無法加載已保存的離線包。請打開“離線底圖”重試。",
+    "errorPackageInUse": "請先移除使用此包的圖層，再將其刪除。",
+    "successCached": "已保存到此設備供離線使用，並已添加到地圖。",
+    "successCachedApplied": "正在使用保存在此設備上的包。",
+    "confirmDeletePackage": "要從此設備刪除該包嗎？使用它的已保存項目將失去其離線地圖。",
+    "exportPackage": "導出包…",
+    "unavailablePackage": "不可用的離線包",
+    "errorUnavailablePackage": "歸檔或其元數據已損壞或缺失。",
+    "unavailablePackages_other": "有 {{count}} 個離線包不可用。請打開“離線底圖”查看。"
   },
   "rasterSubset": {
     "title": "提取子集",
@@ -2682,7 +3169,64 @@
     "viewshedLayerName": "可視域 ({{radius}})",
     "viewshedToolName": "可視域",
     "viewshedNoResult": "無法在此處計算可視區域。",
-    "lineOfSightHere": "從此處進行視線分析"
+    "viewshedCurvature": "可視域：地球曲率和大氣折射",
+    "viewshedCurvatureOn": "已開啓。點按可關閉。",
+    "viewshedCurvatureOff": "已關閉。點按可開啓。",
+    "lineOfSightHere": "從此處進行視線分析",
+    "cogoHere": "在此開始 COGO 導線"
+  },
+  "cogo": {
+    "title": "COGO 與追蹤",
+    "close": "關閉 COGO 與追蹤",
+    "tolerance": "捕捉容差：{{pixels}} px。",
+    "geometry": "幾何類型",
+    "polygon": "多邊形",
+    "line": "線",
+    "pickStart": "拾取起點",
+    "pickPoint": "添加點",
+    "trace": "追蹤",
+    "longWay": "沿環的長邊追蹤",
+    "bearing": "方位角",
+    "bearingPlaceholder": "N45°30'E 或 135.5",
+    "bearingHelp": "輸入以度為單位的方位角（135.5、135°30'）或象限角（S44°30'E）。每一段都從最後一個頂點開始。",
+    "distance": "距離",
+    "unit": "距離單位",
+    "units": {
+      "meters": "m",
+      "kilometers": "km",
+      "feet": "ft",
+      "usSurveyFeet": "美製測量英尺",
+      "miles": "mi"
+    },
+    "addLeg": "添加線段",
+    "vertices": "頂點",
+    "length": "長度",
+    "lastLeg": "最後一段",
+    "closing": "閉合邊",
+    "meters": "{{value}} m",
+    "addToEditor": "添加到編輯器",
+    "saveLayer": "另存為圖層",
+    "undo": "撤銷上一步",
+    "clear": "清除",
+    "layerName": "COGO 要素",
+    "hint": {
+      "start": "點擊地圖以放置第一個頂點。",
+      "point": "點擊地圖以添加頂點。",
+      "traceFrom": "點擊要素邊緣上追蹤的起點。",
+      "traceTo": "點擊同一條邊上追蹤的終點。",
+      "idle": "按方位角和距離添加線段、添加點，或追蹤要素。"
+    },
+    "status": {
+      "needStart": "請先放置起始頂點。",
+      "badBearing": "請輸入方位角，例如 135.5 或 S44°30'E。",
+      "badDistance": "請輸入大於零的距離。",
+      "nothingToTrace": "捕捉容差範圍內沒有線或多邊形的邊。",
+      "sameBoundary": "請點擊追蹤起點所在的同一要素邊。",
+      "tooFewVertices": "請先添加更多頂點：線需要 2 個，多邊形需要 3 個。",
+      "editorUnavailable": "Geo 編輯器不可用，或正忙於編輯圖層。請改為另存為圖層。",
+      "addedToEditor": "已添加到 Geo 編輯器。",
+      "savedLayer": "已另存為新圖層。"
+    }
   },
   "lineOfSight": {
     "title": "視線分析",
@@ -2690,6 +3234,9 @@
     "observerHeight": "觀察者高度（米）",
     "targetHeight": "目標高度（米）",
     "curvature": "地球曲率與大氣折射",
+    "refractionCoefficient": "折射係數",
+    "earthRadius": "地球半徑（km）",
+    "usingValue": "使用 {{value, number}}（允許範圍內）。",
     "pickObserver": "單擊地圖放置觀察者。",
     "pickTarget": "單擊地圖放置目標。",
     "pickAgain": "單擊地圖開始新的視線。",
@@ -2861,7 +3408,8 @@
       "environment": "環境",
       "cloudStorage": "雲存儲",
       "updates": "更新",
-      "startup": "啓動"
+      "startup": "啓動",
+      "geoEditor": "GeoEditor"
     },
     "cloudStorage": {
       "title": "S3 連接",
@@ -3001,6 +3549,8 @@
       "globeByDefaultHint": "在未提供啓動項目或項目鏈接時，用於未命名的工作區。",
       "openS3Browser": "啓動時打開 S3 瀏覽器",
       "openS3BrowserHint": "每次啓動 GeoLibre 時顯示 S3 瀏覽器面板。打開項目時它會保持打開。",
+      "allowLiveMcp": "允許 AI 代理操控地圖",
+      "allowLiveMcpHint": "允許 GeoLibre MCP 服務器的實時工具控制此地圖。GeoLibre 會自行監聽這些工具，因此無需 Jupyter 筆記本或處理服務器。只有此計算機上能讀取您用户文件夾的程序才能連接。",
       "defaultView": "默認地圖視圖",
       "defaultViewHint": "為未命名的工作區設置中心點和縮放級別。",
       "longitude": "中心經度",
@@ -3043,6 +3593,11 @@
       "renderWorldCopies": "渲染世界副本",
       "zoomToNewLayers": "縮放至新添加的圖層",
       "zoomToNewLayersHint": "添加數據或運行工具後，將地圖縮放至圖層範圍。關閉此項可保持當前視圖。",
+      "offscreenFeatureArrows": "顯示指向屏幕外要素的箭頭",
+      "offscreenFeatureArrowsHint": "在地圖邊緣顯示帶有數量的方向箭頭，指向當前視圖之外的選中要素。點擊箭頭即可跳轉到這些要素。",
+      "offscreenFeatureRelationField": "相關要素字段（可選）",
+      "offscreenFeatureRelationFieldPlaceholder": "例如 owner_id",
+      "offscreenFeatureRelationFieldHint": "同時為同一圖層中未選中、但該字段值與當前選擇相同的要素顯示箭頭。",
       "ellipsoid": "天體",
       "ellipsoidHint": "設置用於距離、面積和比例尺測量的半徑。請在「添加數據」中選擇匹配的星球底圖。",
       "scaleUnit": "比例尺單位",
@@ -3123,6 +3678,13 @@
       "compactLayerList": "緊湊圖層面板（僅在所選圖層上顯示圖層控件）",
       "bottomPanelsUnderMap": "將底部面板保持在地圖下方",
       "showAttributePanel": "顯示屬性面板",
+      "touchUi": "觸控界面",
+      "touchUiDescription": "在手機和平板電腦上使用更大的觸控目標和移動端底部面板佈局。",
+      "touchUiMode": {
+        "auto": "自動",
+        "touch": "觸控",
+        "desktop": "桌面"
+      },
       "urlParamsNote": "在共享查看器鏈接中存在時，URL 佈局參數仍然生效。"
     },
     "appearance": {
@@ -3227,6 +3789,42 @@
       "tokenStorageNote": "僅存儲在本設備上，並且僅發送到 {{shareHost}} 用於驗證上傳。在 Web 版本中，它與其他站點數據共用同一瀏覽器存儲，因此如果您的設備遭到入侵，請在 {{shareHost}} 上撤銷該令牌。",
       "tokenStorageNoteKeychain": "存儲在您的系統鑰匙串中，且僅發送給 {{shareHost}} 以驗證上傳。如果您的計算機遭到入侵，請在 {{shareHost}} 上撤銷它。",
       "tokenUnavailable": "此部署未配置項目共享服務器，因此無需 API 令牌。",
+      "broker": {
+        "title": "憑據代理",
+        "description": "在 {{shareHost}} 上註冊上游 API 密鑰，這樣共享或嵌入的地圖就可以引用不透明的 /broker URL，而不會向查看者暴露密鑰。",
+        "addButton": "註冊憑據",
+        "registerButton": "保存憑據",
+        "loading": "正在加載代理憑據…",
+        "empty": "尚未註冊任何代理憑據。",
+        "signInRequired": "請登錄或在上方配置共享令牌，以管理代理憑據。",
+        "unsupported": "{{shareHost}} 未提供憑據代理 API。",
+        "containerRoutesTitle": "自託管容器代理路由",
+        "nameLabel": "標籤",
+        "namePlaceholder": "Mapbox Satellite",
+        "upstreamLabel": "上游 HTTPS 基礎 URL",
+        "authTypeLabel": "憑據注入類型",
+        "authTypeHeader": "HTTP 標頭",
+        "authTypeQuery": "查詢參數",
+        "authNameLabel": "標頭或參數名稱",
+        "authPrefixLabel": "值前綴",
+        "secretLabel": "憑據密鑰",
+        "secretPlaceholder": "在服務器上加密存儲；不會再次顯示",
+        "originsLabel": "允許的來源（以逗號分隔）",
+        "rateLimitLabel": "每分鐘請求數",
+        "monthlyCapLabel": "每月請求上限",
+        "copyUrl": "複製 URL",
+        "revoke": "撤銷",
+        "loadError": "無法加載代理憑據。",
+        "createError": "無法註冊代理憑據。",
+        "revokeError": "無法撤銷代理憑據。",
+        "usageSummary": "{{month}}：{{used}} / {{cap}} 次請求（限制 {{rate}}/分鐘）",
+        "status": {
+          "active": "有效",
+          "cap_reached": "已達上限",
+          "expired": "已過期",
+          "revoked": "已撤銷"
+        }
+      },
       "tokenHostInvalid": "此部署的項目共享服務器地址無效，因此無法使用此令牌。",
       "tokenPlaceholder": "glb_…",
       "cesiumTokenTitle": "Cesium Ion 令牌",
@@ -3313,7 +3911,9 @@
         "errorService": "服務報告了錯誤：{{detail}}",
         "errorNetwork": "無法訪問該服務。它可能處於離線狀態，或不允許來自此應用的請求（CORS）。",
         "searchField": "搜索字段",
+        "searchFieldStructured": "所有結構化字段（表單）",
         "searchFieldHint": "搜索框、「地理編碼地址」和地址導入所填寫的發佈輸入。選擇結構化字段（例如地塊或資產 ID）即可按該字段搜索。僅單行字段提供建議。",
+        "searchFieldStructuredHint": "此定位器沒有單行字段。請使用“圖層”面板中的結構化搜索表單，或在“地理編碼地址”中映射列，也可在此選擇一個已發佈字段用於單框搜索。",
         "approvalsTitle": "允許接收門戶登錄信息的服務器",
         "approvalsDescription": "在登錄狀態下檢查定位器並保存設置時，會在此設備上獲得批准。撤銷後將停止發送登錄信息，直到再次檢查並保存該定位器。",
         "approvalEntry": "{{portalHost}} 登錄信息 → {{locatorHost}}",
@@ -3405,6 +4005,35 @@
         "revokeUnconfirmed": "已在此處退出登錄，但 OpenAI 未確認結束會話。為確保安全，請在 ChatGPT 設置中斷開 GeoLibre 的連接。",
         "desktopOnly": "使用 ChatGPT 登錄功能僅在 GeoLibre 桌面應用中可用。"
       }
+    },
+    "geoEditor": {
+      "title": "GeoEditor",
+      "description": "選擇其他字段，並自定義字段標籤和類型。現有圖層屬性會自動包含在內。這些設置會隨項目保存。",
+      "showAfterDraw": "繪製後打開要素屬性",
+      "snapTolerance": "捕捉容差（px）",
+      "snapToleranceHelp": "指針距離頂點或線段多近（以屏幕像素計）時會捕捉到它。用於編輯器的繪製工具以及 COGO 與追蹤。",
+      "field": "字段 {{number}}",
+      "name": "屬性名稱",
+      "label": "顯示標籤",
+      "type": "字段類型",
+      "geometry": "幾何類型",
+      "remove": "移除字段",
+      "add": "添加字段",
+      "namesHelp": "請使用唯一的屬性名稱，不要包含引號、反斜槓或控制字符。無效、重複和保留的名稱在保存時會被忽略。",
+      "types": {
+        "string": "文本",
+        "number": "數字",
+        "boolean": "複選框",
+        "color": "顏色",
+        "date": "日期",
+        "textarea": "多行文本"
+      },
+      "geometries": {
+        "all": "所有幾何類型",
+        "polygon": "多邊形",
+        "line": "線",
+        "point": "點"
+      }
     }
   },
   "panel": {
@@ -3457,7 +4086,11 @@
         "cctvPreviews": "在地圖上顯示快照",
         "cctvPreviewsAuto": "放大時",
         "cctvPreviewsAlways": "始終",
-        "cctvPreviewsOff": "關閉（僅標記）"
+        "cctvPreviewsOff": "關閉（僅標記）",
+        "flightModels": "3D 模型",
+        "flightModelsOff": "關閉（僅標記）",
+        "flightModelsProximity": "最近的",
+        "flightModelsAll": "全部"
       },
       "loading": "正在更新…",
       "updateFailed": "更新失敗",
@@ -3705,6 +4338,9 @@
       "projectOpenUrl": "從 URL 打開項目",
       "projectSave": "保存項目",
       "projectSaveAs": "項目另存為…",
+      "projectSaveLayerEdits": "將圖層編輯保存到源文件…",
+      "projectExportGeojsonZip": "將圖層導出為 GeoJSON ZIP…",
+      "projectExportFeatureImages": "導出要素圖像…",
       "projectShare": "共享項目…",
       "projectCollaborate": "協作…",
       "projectPrint": "打印…",
@@ -3740,6 +4376,7 @@
       "objectDetection": "目標檢測",
       "segmentEverything": "萬物分割",
       "lineOfSight": "視線分析",
+      "cogoTrace": "COGO 與追蹤數字化",
       "toggleControl": "切換{{name}}控件",
       "toggleAtmosphereEffects": "切換大氣效果",
       "toggleDirections": "切換路線",
@@ -3765,6 +4402,7 @@
       "switchToDark": "切換到深色模式",
       "colorVisionPreviewMode": "色覺預覽：{{mode}}",
       "colorVisionPreviewOff": "關閉色覺預覽",
+      "toggleOffscreenFeatureArrows": "切換屏幕外要素箭頭",
       "keyboardShortcuts": "鍵盤快捷鍵",
       "website": "網站",
       "githubRepository": "GitHub 倉庫",
@@ -3774,12 +4412,14 @@
       "about": "關於",
       "togglePlugin": "切換 {{name}}",
       "managePlugins": "管理插件",
-      "styleManager": "樣式管理器…"
+      "styleManager": "樣式管理器…",
+      "ogcProcesses": "OGC API - Processes…"
     },
     "layerType": {
       "delimitedText": "分隔文本圖層",
       "photos": "帶地理標記的照片",
       "gpx": "GPX 圖層",
+      "geopdf": "GeoPDF 圖層",
       "landxml": "LandXML 圖層",
       "indoorgml": "IndoorGML 圖層",
       "mbtiles": "MBTiles 圖層",
@@ -3802,7 +4442,8 @@
       "mssql": "SQL Server 圖層",
       "iceberg": "Apache Iceberg 圖層",
       "polyline": "編碼折線",
-      "wcs": "WCS 圖層"
+      "wcs": "WCS 圖層",
+      "ogcCoverages": "OGC API - Coverages"
     },
     "conversion": {
       "vectorToVector": "矢量轉矢量",
@@ -3813,6 +4454,7 @@
       "readFeatures": "已從 {{name}} 讀取 {{features}} 個要素",
       "savedFile": "已保存 {{name}}",
       "cancelled": "已取消轉換。",
+      "errorCancel": "無法取消轉換。",
       "saveCanceled": "轉換已完成；保存已取消。",
       "vectorToGeoparquet": "矢量轉 GeoParquet",
       "vectorToFlatgeobuf": "矢量轉 FlatGeobuf",
@@ -3917,16 +4559,24 @@
       "fixGeometries": "修復幾何",
       "checkTopologyRules": "檢查拓撲規則",
       "fixTopology": "修復拓撲",
+      "fixPolygonOverlaps": "修復多邊形重疊",
+      "fillPolygonGaps": "填補多邊形間隙",
       "decodePolyline": "解碼折線",
       "encodePolyline": "將線編碼為折線字符串",
       "extractVertices": "提取頂點",
       "pointsAlongGeometry": "沿幾何生成點",
-      "mergeLayers": "合併圖層"
+      "mergeLayers": "合併圖層",
+      "createRoutes": "創建路線",
+      "locateFeaturesAlongRoutes": "沿路線定位要素",
+      "dynamicSegmentation": "動態分段"
     },
     "networkTool": {
       "isochrone": "等時圈 / 服務區",
       "odMatrix": "OD 成本矩陣",
-      "sequentialRoute": "順序路線（導航路線）"
+      "sequentialRoute": "順序路線（導航路線）",
+      "localShortestPath": "最短路徑（本地網絡）",
+      "localClosestFacility": "最近設施點（本地網絡）",
+      "localServiceArea": "服務區（本地網絡）"
     },
     "statisticsTool": {
       "globalMoransI": "全局莫蘭指數",
@@ -3935,7 +4585,12 @@
       "averageNearestNeighbor": "平均最近鄰",
       "kernelDensity": "核密度估計（熱力圖）",
       "emergingHotSpot": "新興熱點分析（時空立方體）",
-      "compositeScore": "綜合評分（適宜性指數）"
+      "compositeScore": "綜合評分（適宜性指數）",
+      "olsRegression": "普通最小二乘法（OLS）",
+      "gwr": "地理加權迴歸（GWR）",
+      "dbscan": "DBSCAN 聚類",
+      "hdbscan": "HDBSCAN 聚類",
+      "krigingDiagnostics": "克里金變異函數與交叉驗證"
     },
     "rasterTool": {
       "downloadGlobalDem": "下載全球 DEM",
@@ -3956,6 +4611,20 @@
       "reclassify": "重分類",
       "mosaic": "鑲嵌 / 合併",
       "focal": "焦點統計",
+      "changeDifference": "波段差值",
+      "ndviChange": "NDVI 變化",
+      "transitionMatrix": "轉移矩陣",
+      "sarDb": "線性 / dB 轉換",
+      "speckleFilter": "斑點濾波",
+      "sarRgb": "雙極化 RGB 合成",
+      "floodMap": "洪水製圖（SAR 閾值）",
+      "cutFill": "挖填方體積",
+      "inputExistingSurface": "現有地表",
+      "buildingShadows": "建築陰影與日照時數",
+      "inputBuildings": "建築輪廓（GeoJSON）",
+      "inputBefore": "前期柵格",
+      "inputVv": "VV 柵格",
+      "inputPostEvent": "事件後柵格",
       "inputRaster": "輸入柵格",
       "inputRasterA": "輸入柵格 A",
       "inputRaster1": "第一個柵格",
@@ -3963,11 +4632,21 @@
       "engine": "引擎",
       "engineClient": "客戶端（瀏覽器）",
       "engineSidecar": "Sidecar（rasterio/GDAL）",
+      "processingRestricted": "在當前應用權限下，柵格處理不可用。",
+      "sidecarRestricted": "在當前應用權限下，無法執行 Sidecar。請選擇瀏覽器引擎。",
+      "clientMemoryLimit": "解碼後的輸入和輸出超出了瀏覽器內存限制。請在運行此工具前裁剪或降採樣柵格。",
+      "vectorMemoryLimit": "瀏覽器中的 GeoJSON 輸入限制為 {{limit}} MiB。請使用更小的文件或 Sidecar 引擎。",
       "clientHint": "在您的瀏覽器中計算並將結果添加到地圖。對於大型柵格或地理座標系地形，建議使用 Sidecar。",
       "switchToClientHint": "或將引擎切換為客戶端以在瀏覽器中運行此工具。",
       "chooseGeoTiff": "選擇一個 GeoTIFF",
+      "chooseGeoJson": "選擇 GeoJSON 文件",
       "downloadGeoTiff": "下載 GeoTIFF",
+      "downloadGeoJson": "下載 GeoJSON",
       "chooseInputRaster": "請選擇輸入柵格。",
+      "chooseInputPoints": "請選擇輸入點圖層（GeoJSON）。",
+      "chooseInputGeoJson": "請選擇輸入的 GeoJSON 文件。",
+      "invalidGeoJson": "“{{name}}”不是有效的 GeoJSON。",
+      "clientOnlyHint": "此工具在您的瀏覽器中運行，並將結果添加到地圖。",
       "useAddedLayer": "使用地圖上的圖層",
       "useAddedLayerPlaceholder": "選擇一個圖層…",
       "loadingLayer": "正在加載圖層…",
@@ -3975,7 +4654,12 @@
       "runningInBrowser": "正在瀏覽器中運行「{{tool}}」...",
       "loadedRaster": "已加載柵格：{{width}}×{{height}}，{{bands}} 個波段。",
       "computedInBrowser": "已在瀏覽器中計算「{{tool}}」。",
+      "readingInputs": "正在讀取輸入…",
+      "computingInBackground": "正在後台計算。運行期間地圖仍可使用。",
+      "progressSunPositions": "太陽位置 {{done}} / {{total}}",
+      "cancelled": "已取消。",
       "addedToMap": "已將「{{name}}」添加到地圖。",
+      "combinedInputsTooLarge": "計算器的合併輸入對瀏覽器內引擎來説過大。請改用 Sidecar（rasterio/GDAL）引擎。",
       "mapAddFailed": "添加到地圖失敗（結果仍可下載）：{{message}}",
       "mapAddError": "無法將結果添加到地圖。",
       "runError": "無法運行柵格工具。",
@@ -4038,6 +4722,12 @@
       "selectByExpressionEllipsis": "按表達式選擇...",
       "selectByLocationEllipsis": "按位置選擇...",
       "zoomToSelection": "縮放至所選內容",
+      "showEdgeLengths": "顯示邊長",
+      "showEdgeLengthsUnsupported": "僅在 MapLibre 和 Mapbox 地圖上顯示邊長。",
+      "pinToCompare": "固定要素以進行比較",
+      "pinToCompareHint": "選擇一個要素將其固定，然後將鼠標懸停在其圖層的其他要素上進行比較。",
+      "pinToCompareUnsupported": "要素比較適用於 MapLibre、Mapbox 和 ArcGIS 地圖。",
+      "stopComparing": "停止比較",
       "invertSelection": "反轉選擇",
       "clearSelection": "清除選擇",
       "exportSelection": "將所選要素導出為圖層",
@@ -4057,6 +4747,7 @@
       "splitViewGrid3x3": "3 × 3 網格",
       "splitViewSync": "同步視圖",
       "colorVisionPreview": "色覺預覽",
+      "offscreenFeatureArrows": "屏幕外要素箭頭",
       "cvdOff": "關閉",
       "cvdProtanopia": "紅色盲（Protanopia）",
       "cvdDeuteranopia": "綠色盲（Deuteranopia）",
@@ -4119,12 +4810,16 @@
       "subGroupH3": "H3",
       "subGroupMovement": "移動與時間",
       "subGroupDataQuality": "數據質量",
+      "subGroupLinearReferencing": "線性參考",
       "subGroupTerrain": "地形",
       "subGroupReproject": "重投影",
       "subGroupClip": "裁剪",
       "subGroupRasterToVector": "柵格轉矢量",
       "subGroupVectorToRaster": "矢量轉柵格",
       "subGroupAnalysis": "分析",
+      "subGroup3dTerrain": "三維地形分析",
+      "subGroupChangeDetection": "變化檢測",
+      "subGroupSar": "SAR",
       "mapControls": "地圖控件",
       "fieldCollection": "野外採集...",
       "gpsTracking": "GPS 跟蹤...",
@@ -4188,22 +4883,60 @@
       "importArcgisProjectEllipsis": "導入 ArcGIS Pro 項目…",
       "importLayerStylesEllipsis": "導入圖層樣式…",
       "arcgisImportComplete": "ArcGIS Pro 項目已導入",
+      "arcgisChooseMapTitle": "選擇要導入的地圖",
+      "arcgisChooseMapDescription": "{{fileName}} 包含多個地圖。一個 GeoLibre 項目只能容納一個地圖，請選擇要導入哪一個。三維場景未列出。",
+      "arcgisUnnamedMap": "地圖 {{number}}",
+      "arcgisImportReadingGdb_other": "正在讀取 {{count}} 個文件地理數據庫圖層…",
+      "arcgisImportReadingFiles_other": "正在讀取 {{count}} 個本地數據圖層…",
       "arcgisImportWarnings_other": "項目已導入，但有 {{count}} 個圖層無法加載。",
       "arcgisUnknownLayerType": "未知",
+      "arcgisImportSymbologyOnly": "項目已導入，但其中部分內容的顯示與 ArcGIS Pro 中不完全一致。",
+      "arcgisSymbologyIssue": {
+        "renderer": "未導入該圖層的符號系統，因此使用單一符號或默認樣式：不支持其渲染器類型（{{layerType}}）。",
+        "multiple-fields": "未導入該圖層的符號系統，因此使用單一符號或默認樣式：唯一值僅支持恰好一個字段，不支持多個字段或無字段。",
+        "expression": "未導入該圖層的符號系統，因此使用單一符號或默認樣式：不支持由 Arcade 表達式驅動的符號系統。",
+        "normalization": "未導入該圖層的符號系統，因此使用單一符號或默認樣式：不支持歸一化的分類間斷。",
+        "graduated-symbols": "未導入該圖層的符號系統，因此使用單一符號或默認樣式：不支持漸變符號（按大小繪製的分類）。",
+        "exclusion": "未導入該圖層的符號系統，因此使用單一符號或默認樣式：不支持排除某些值的分類間斷。",
+        "symbol": "未導入該圖層的符號系統，因此使用單一符號或默認樣式：其某個符號（{{layerType}}）沒有 GeoLibre 可繪製的純色。",
+        "no-classes": "未導入該圖層的符號系統，因此使用單一符號或默認樣式：其渲染器沒有可用的分類，或沒有可用於分類的字段。",
+        "visual-variables": "已導入該圖層的符號系統，但不會顯示其視覺變量（大小、顏色、旋轉或透明度）帶來的變化。",
+        "symbol-layers": "已導入該圖層的符號系統，但其符號的部分內容（{{layerType}}，例如暈線或沿線標記）不會繪製。",
+        "color": "已導入該圖層的符號系統，但無法讀取填充或輪廓顏色（{{layerType}}），因此不會繪製該填充或輪廓。",
+        "transparency": "已導入該圖層的符號系統，但不會保留各分類不同的輪廓或線透明度：所有輪廓和線均使用圖層統一的透明度。",
+        "effects": "已導入該圖層的符號系統，但不會繪製其符號的幾何效果（{{layerType}}，例如虛線或偏移）：線將以實線且不偏移地繪製。",
+        "marker-shape": "已導入該圖層的符號系統，但其點標記（{{layerType}}）將繪製為圓形，而非其自身的形狀。",
+        "alternate-symbols": "已導入該圖層的符號系統，但未導入適用於其他地圖比例尺的備用符號：每個分類在所有比例尺下都繪製其主符號。"
+      },
+      "arcgisRepairHeading": "定位已移動的數據",
+      "arcgisRepairDescription": "無法從項目保存的文件夾中加載這些圖層。請選擇每個文件夾現在所在的位置，以加載其圖層。只會讀取您選擇的文件夾。在關閉此報告前未定位的圖層將不會包含在項目中。",
+      "arcgisRepairLocateFolder": "定位文件夾…",
+      "arcgisRepairLocateFolderFor": "定位文件夾 {{folder}}…",
+      "arcgisRepairAllRestored": "已加載所有需要修復的圖層。",
+      "arcgisRepairRestored_other": "已從所選文件夾加載 {{count}} 個圖層。",
+      "arcgisRepairStillMissing_other": "此文件夾中仍有 {{count}} 個圖層無法加載。",
+      "arcgisRepairNoneFound": "無法從 {{folder}} 加載任何預期的文件。未做任何更改。",
+      "arcgisRepairNetworkFolder": "請選擇本地或映射驅動器上的文件夾。已保存的項目無法重新打開網絡共享中的圖層，因此未做任何更改。",
       "importWarningLayerCount_other": "{{count}} 個圖層",
       "showLayerNames": "顯示圖層名稱",
       "hideLayerNames": "隱藏圖層名稱",
       "arcgisImportReason": {
         "layer-type": "不支持 {{layerType}} 圖層類型。",
         "missing-source": "該圖層沒有可讀取的本地數據源。",
+        "data-not-found": "在項目保存的位置未找到該圖層的數據文件，或無法讀取。",
         "format": "不支持該圖層的數據格式。",
         "file-geodatabase": "項目中的文件地理數據庫（.gdb）數據源不會被加載。請在 GeoLibre Desktop 中通過添加數據 → 文件地理數據庫（GDB）添加。",
         "file-geodatabase-raster": "存儲在文件地理數據庫（.gdb）中的柵格數據集不受支持。請將柵格導出為 GeoTIFF，再作為柵格圖層添加。",
+        "file-geodatabase-read": "無法從其文件地理數據庫（.gdb）中讀取該要素類。地理數據庫可能已被移動，或 GeoLibre 的處理服務器可能啓動失敗或正忙。請檢查地理數據庫是否仍在項目指定的路徑，然後重新導入項目。",
+        "file-geodatabase-crs": "無法檢測該要素類的座標系。請通過“添加數據 → 文件地理數據庫（GDB）”添加它，並輸入其源 CRS。",
         "network-path": "出於安全原因，不加載網絡共享路徑。",
         "service": "暫不支持項目中的 ArcGIS 服務圖層。",
+        "service-unavailable": "無法加載該 ArcGIS 要素服務。它可能已離線，或需要 GeoLibre 沒有的登錄憑據。",
         "browser-local-file": "已引用該本地文件，但瀏覽器無法重新打開 ArcGIS Pro 數據路徑。請使用 GeoLibre Desktop 加載。",
         "map-extent": "保存的地圖範圍使用了 GeoLibre 無法轉換的座標系，因此地圖以默認視圖打開。",
-        "nesting": "該分組嵌套層級過深，或項目又引用了已包含它的分組。"
+        "nesting": "該分組嵌套層級過深，或項目又引用了已包含它的分組。",
+        "symbology": "不支持該圖層的符號系統，因此使用單一符號或默認樣式。",
+        "symbology-partial": "已導入該圖層的分類，但其符號系統的部分內容不會顯示。"
       },
       "qgisImportComplete": "QGIS 項目已導入",
       "qgisImportWarnings_other": "項目已導入，但有 {{count}} 個圖層無法加載。",
@@ -4265,6 +4998,23 @@
       "embedVectorEmbedButton": "嵌入數據",
       "embedVectorReferenceButton": "保存文件引用",
       "embedVectorSkipButton": "不含數據保存",
+      "embedVectorOverwriteSourcesButton": "將編輯保存到源",
+      "embedVectorSaveCopiesButton": "保存外部副本…",
+      "embedVectorExportCopiesZipButton": "導出副本（ZIP）…",
+      "saveLayerEditsEllipsis": "將圖層編輯保存到源文件…",
+      "exportGeojsonZipEllipsis": "將圖層導出為 GeoJSON ZIP…",
+      "exportFeatureImagesEllipsis": "導出要素圖像…",
+      "exportGeojsonZipAsTitle": "將圖層導出為 GeoJSON ZIP",
+      "exportGeojsonZipAsDesc": "請輸入文件名。點擊“保存”後，ZIP 歸檔將下載到瀏覽器的下載文件夾。",
+      "exportGeojsonZipFileName": "文件名",
+      "exportGeojsonZipFileNamePlaceholder": "my-map-geojson.zip",
+      "geojsonZipFile": "GeoJSON ZIP 歸檔",
+      "geojsonZipExported_other": "已將 {{count}} 個圖層導出為 GeoJSON ZIP。",
+      "geojsonZipSkipped_other": "有 {{count}} 個圖層無法導出：{{names}}",
+      "geojsonZipBlockedDrafts_other": "已跳過 {{count}} 個圖層，因為它們有無法保存的未保存屬性編輯：{{names}}",
+      "saveCopiesWritten_other": "已將 {{count}} 個 GeoJSON 副本保存到所選文件夾。",
+      "saveLayerEditsSuccess_other": "已將 {{count}} 個圖層的編輯保存到其源。",
+      "saveLayerEditsWarnings_other": "已保存 {{count}} 個圖層，但有警告：{{details}}",
       "saveProjectFileName": "文件名",
       "saveProjectFileNamePlaceholder": "my-project.geolibre.json",
       "exportHtmlAsTitle": "導出為交互式 HTML",
@@ -4333,6 +5083,7 @@
       "pointerElevationNoticeTitle": "高程會使用公共服務",
       "pointerElevationNoticeDesc": "啓用三維地形時，高程直接由地圖計算，不會發送任何數據。未啓用時將查詢公共 Open-Meteo API，指針下方的座標會離開您的設備。",
       "batchTools": "批處理工具",
+      "ogcProcesses": "OGC API - Processes",
       "subGroupDataManagement": "數據管理"
     },
     "plugin": {
@@ -4431,6 +5182,26 @@
       "savePromptTitle": "關閉前保存更改？",
       "savePromptDescription": "當前項目有未保存的更改。是否在關閉 GeoLibre 前保存？"
     },
+    "saveLayerEdits": {
+      "title": "將圖層編輯保存到源文件",
+      "description": "選擇要寫回其源文件或服務的圖層。您也可以在不修改原件的情況下保存外部副本。",
+      "emptyDesktop": "此項目中沒有圖層具有可寫的源（本地 GeoJSON 或 GeoPackage 文件、PostGIS 或 SQL Server 表，或可寫的 ArcGIS 要素服務）。",
+      "emptyWeb": "直接覆蓋本地源文件的功能在桌面應用中可用。您可以改為將矢量圖層導出為 GeoJSON ZIP 歸檔。",
+      "selectAll": "全選",
+      "selectEditedOnly": "選擇已編輯的（{{count}}）",
+      "selectedCount": "已選擇 {{selected}} / {{total}}",
+      "layerListLabel": "可寫圖層",
+      "editedBadge": "已編輯",
+      "savingLayer": "正在保存圖層…",
+      "savingButton": "正在保存…",
+      "saveButton_other": "保存 {{count}} 個圖層",
+      "saveCopiesToFolder": "將副本保存到文件夾…",
+      "exportZip": "導出 ZIP…",
+      "disabledGeometryEdit": "請先完成幾何編輯，再保存到源文件。",
+      "disabledMssqlRefresh": "請先刷新此 SQL Server 圖層，再次保存編輯。",
+      "disabledPostgisRefresh": "請先重新加載此 PostGIS 圖層，再次保存編輯，以免重複插入新添加的要素。",
+      "disabledReadOnly": "在當前會話中，您沒有編輯此圖層的權限。"
+    },
     "remoteSave": {
       "signInTitle": "登錄以保存項目",
       "signInDescriptionOAuth": "登錄 {{shareHost}} 以將項目保存到服務器。",
@@ -4461,6 +5232,10 @@
       "couldNotImportLayerStyles": "無法導入圖層樣式。",
       "noLayerStylesToExport": "此項目沒有可導出樣式的圖層。",
       "couldNotExportLayers": "無法導出圖層。",
+      "couldNotExportGeojsonZip": "無法將圖層導出為 GeoJSON ZIP。",
+      "noGeojsonLayersToExport": "此項目沒有可導出的 GeoJSON 圖層。",
+      "couldNotSaveLayerCopies": "無法保存已編輯圖層的外部副本。",
+      "saveLayerEditsFailed_other": "無法將 {{count}} 個圖層保存到其源：{{details}}",
       "noLayersToExport": "此項目沒有可導出的圖層。",
       "noReferencedLayersToExport": "此項目的圖層均無法導出：圖層文件僅包含從 URL 或文件路徑加載數據的圖層。",
       "osmPbfNoFeatures": "在此 OSM PBF 文件中未找到點、線或面要素。",
@@ -4506,6 +5281,16 @@
       "run": "運行",
       "runHint": "運行 (Ctrl/Cmd+Enter)",
       "clear": "清除",
+      "explain": "解釋",
+      "explainHint": "請 AI 助手解釋此查詢的作用",
+      "fix": "修復",
+      "fixHint": "請 AI 助手給出修正後的查詢",
+      "explainPrompt": "請逐步解釋 SQL 工作區中的這條 {{engine}} 查詢的作用。不要運行它，也不要更改地圖。",
+      "fixPrompt": "SQL 工作區中的這條 {{engine}} 查詢執行失敗。請指出問題所在，並回復一條我可以粘貼回去的修正後查詢。不要向地圖添加任何內容。",
+      "promptEngineNote": "它運行在 {{engine}} 上，而不是 DuckDB，因此請遵循 {{engine}} 語法。",
+      "promptQuery": "查詢：",
+      "promptError": "錯誤：",
+      "promptTruncated": "（在此處截斷）",
       "completions": "自動補全",
       "placeholder": "在此輸入 SQL · Ctrl/Cmd+Enter 運行 · Tab 或 Ctrl+Space 自動補全",
       "resultsPlaceholder": "運行查詢以在此查看結果。",
@@ -4640,6 +5425,12 @@
     "apiKeyRequired": "{{provider}} 需要 API 密鑰。請在「設置」中添加以獲取結果。",
     "corsNote": "Google 官方並不允許瀏覽器直接請求其地理編碼 API；除非通過同源代理提供服務，否則請求可能會被阻止。",
     "addressColumn": "地址列",
+    "locator": "定位器",
+    "noLocatorConfigured": "尚未配置組織定位器。請在“設置 → 地理編碼”中添加。",
+    "useStructuredFields": "將 CSV 列映射到定位器的已發佈字段",
+    "structuredFieldsHint": "此定位器使用結構化輸入字段。請映射您要發送的每個已發佈字段。",
+    "unmappedField": "未映射",
+    "mapAtLeastOneField": "請至少將一個定位器字段映射到 CSV 列。",
     "keepLocatorAttributes": "將定位器的結果字段（例如地塊或資產 ID）添加為 geocode_attr_* 列",
     "run": "開始地理編碼",
     "cancel": "取消",
@@ -4951,7 +5742,8 @@
     "recording": "正在錄製",
     "recordingFailed": "錄製失敗。",
     "recordingUnsupported": "此瀏覽器不支持畫布錄製。",
-    "loadingTiles": "正在加載瓦片…"
+    "loadingTiles": "正在加載瓦片…",
+    "recordingNeedsMap": "錄製需要二維地圖。請切換渲染引擎後再錄製。"
   },
   "mapillary": {
     "title": "Mapillary",
@@ -5658,7 +6450,12 @@
       "emptyBar": "沒有可分組的行。",
       "emptyPie": "沒有正值可用於繪圖。",
       "pieCaptionCount_other": "行數 · {{count}} 個類別",
-      "pieCaptionSum_other": "總和 · {{count}} 個類別"
+      "pieCaptionSum_other": "總和 · {{count}} 個類別",
+      "underflowLabel": "< {{value}}",
+      "overflowLabel": "> {{value}}",
+      "underflowTitle_other": "低於 {{value}}：{{formattedCount}} 個值",
+      "overflowTitle_other": "高於 {{value}}：{{formattedCount}} 個值",
+      "outliersCaption": "兩端的柱子表示第 1 至第 99 百分位之外的值"
     },
     "editor": {
       "addTitle": "添加組件",
@@ -5917,9 +6714,14 @@
     "heading": "網絡",
     "run": "運行",
     "outputPlaceholder": "輸出將顯示在此處。",
-    "endpointNotice": "點座標會被髮送到路由服務器（{{endpoint}}）。默認使用共享的公共 Valhalla 服務器（FOSSGIS），有速率限制。如需大量使用，請在上方「路由服務器 (Valhalla)」字段中輸入您自己服務器的 URL。"
+    "endpointNotice": "點座標會被髮送到路由服務器（{{endpoint}}）。默認使用共享的公共 Valhalla 服務器（FOSSGIS），有速率限制。如需大量使用，請在上方「路由服務器 (Valhalla)」字段中輸入您自己服務器的 URL。",
+    "localNotice": "此工具在您的瀏覽器中對所選線圖層運行。不會向任何路徑服務器發送數據。",
+    "consentRequired": "此工具會將點座標發送到路徑服務器。請先從“處理”菜單打開它，查看並接受路徑通知。",
+    "styleFailed": "無法為“{{name}}”設置樣式：{{reason}}",
+    "cancelled": "已取消。未向地圖添加任何內容。"
   },
   "statistics": {
+    "cancelled": "已取消",
     "title": "空間統計",
     "description": "空間自相關、熱點分析和密度度量。所有工具均在您的 GeoJSON 圖層上於客戶端運行。",
     "heading": "空間統計",
@@ -5992,6 +6794,7 @@
       "outputPlaceholder": "輸出將顯示在此處。"
     },
     "modelBuilder": {
+      "minimapAriaLabel": "模型畫布縮略圖",
       "title": "模型構建器",
       "description": "將工具拖到畫布上，並將它們連接成一個處理模型。",
       "modelName": "模型名稱",
@@ -6162,7 +6965,13 @@
         "rasterUnsupported": "示例數據「{{name}}」是柵格數據，此版本無法將其添加到地圖。",
         "dataUnusable": "不是 GeoJSON FeatureCollection",
         "dataTooLarge": "大於 {{size}} MB"
-      }
+      },
+      "undo": "撤銷",
+      "redo": "重做",
+      "duplicateSelected": "複製所選節點",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "resetZoom": "將縮放重置為 100%"
     },
     "parameterField": {
       "selectLayer": "選擇一個圖層...",
@@ -6247,6 +7056,7 @@
       "stopServer": "停止服務器",
       "loadingTools": "正在加載…",
       "lockedPrefix": "[已鎖定] ",
+      "lockedFallback": "此工具已鎖定。",
       "missingRequiredParameter": "缺少必填參數：{{label}}",
       "sidecarCannotReadBrowserFiles": "Sidecar 無法讀取 {{label}} 的瀏覽器所選文件。請本地運行（WASM），或輸入 sidecar 可訪問的文件系統路徑。",
       "selectedLayersMissing": "{{label}} 的一個或多個所選圖層已不存在。",
@@ -6254,13 +7064,16 @@
       "layerNotFetchable": "無法獲取圖層「{{layer}}」以用於 {{label}}。",
       "layerMissingPath": "圖層「{{layer}}」沒有可用於 {{label}} 的文件系統路徑。",
       "importOutputFailed": "無法導入 Whitebox 輸出。",
+      "backgroundImportFailed": "無法導入 {{tool}} 的輸出：{{message}}",
       "showingSnapshotOnly": "僅顯示 GitHub 目錄。",
+      "sidecarStopped": "GeoLibre Sidecar 已停止。",
       "liveCatalogEmpty": "實時目錄為空。僅顯示 GitHub 目錄。",
       "jobStatus": {
         "pending": "等待中",
         "running": "正在運行",
         "succeeded": "已成功",
-        "failed": "已失敗"
+        "failed": "已失敗",
+        "cancelled": "已取消"
       },
       "categoryGeneral": "常規",
       "categoryAll": "全部（{{total}}）",
@@ -6268,6 +7081,7 @@
       "errorLoadLive": "無法加載實時工具目錄。",
       "errorConnect": "無法連接到 sidecar。",
       "errorPoll": "無法查詢作業狀態。",
+      "errorCancel": "無法取消該作業。",
       "errorStartTool": "無法啓動 Whitebox 工具。",
       "errorStartSidecar": "無法啓動 GeoLibre sidecar。",
       "errorStopSidecar": "無法停止 GeoLibre sidecar。",
@@ -7190,6 +8004,48 @@
             }
           }
         },
+        "fix-polygon-overlaps": {
+          "name": "修復多邊形重疊",
+          "description": "消除多邊形之間的重疊：每塊重疊區域由一個多邊形保留（最大、最小、第一個或按屬性優先級），並從其他多邊形中裁去",
+          "params": {
+            "layer": {
+              "label": "輸入圖層"
+            },
+            "rule": {
+              "label": "重疊部分歸屬於",
+              "options": {
+                "largest": "最大的多邊形",
+                "smallest": "最小的多邊形",
+                "attribute": "屬性優先級",
+                "first": "圖層中的第一個要素"
+              }
+            },
+            "priorityField": {
+              "label": "優先級字段",
+              "description": "沒有值的要素排在最後。"
+            },
+            "priorityOrder": {
+              "label": "優先級順序",
+              "options": {
+                "high": "值最大者優先",
+                "low": "值最小者優先"
+              }
+            }
+          }
+        },
+        "fill-polygon-gaps": {
+          "name": "填補多邊形間隙",
+          "description": "填補多邊形圖層所圍合的間隙：不超過最大面積的每個間隙都會合併到與其共享邊界最長的相鄰多邊形中",
+          "params": {
+            "layer": {
+              "label": "輸入圖層"
+            },
+            "maxArea": {
+              "label": "最大間隙面積（m²）",
+              "description": "大於此面積的間隙保持不變。默認值 0 表示不限面積，填補每個圍合的間隙。單個多邊形內部的孔洞不會被填補。"
+            }
+          }
+        },
         "extract-vertices": {
           "name": "提取頂點",
           "description": "將輸入要素的每個頂點轉換為點，保留原始屬性並添加 vertex_index 和 part_index 列（同名的源屬性將被覆蓋）",
@@ -7277,6 +8133,90 @@
               "description": "用於存儲來源圖層名稱的字段名稱"
             }
           }
+        },
+        "create-routes": {
+          "name": "創建路線",
+          "description": "根據線的長度或起止測量值字段，為線添加 M（測量）值，使其可用作線性參考的路線",
+          "params": {
+            "layer": {
+              "label": "線圖層"
+            },
+            "routeIdField": {
+              "label": "路線 ID 字段",
+              "description": "複製到 route_id。留空則使用要素 ID 或索引。"
+            },
+            "measureSource": {
+              "label": "測量值來源",
+              "options": {
+                "length": "線長度",
+                "fields": "起點和終點字段"
+              }
+            },
+            "unit": {
+              "label": "測量單位",
+              "options": {
+                "meters": "米",
+                "kilometers": "千米",
+                "feet": "英尺",
+                "miles": "英里"
+              }
+            },
+            "fromField": {
+              "label": "起點測量值字段"
+            },
+            "toField": {
+              "label": "終點測量值字段"
+            }
+          }
+        },
+        "locate-features-along-routes": {
+          "name": "沿路線定位要素",
+          "description": "為每個點查找路線和測量值：搜索半徑內最近的路線，或其內的所有路線",
+          "params": {
+            "layer": {
+              "label": "點圖層"
+            },
+            "routes": {
+              "label": "路線圖層"
+            },
+            "routeIdField": {
+              "label": "路線 ID 字段",
+              "description": "留空則使用路線要素 ID 或索引。"
+            },
+            "radius": {
+              "label": "搜索半徑（m）"
+            },
+            "allRoutes": {
+              "label": "報告半徑內的所有路線",
+              "description": "否則僅報告最近的路線。"
+            }
+          }
+        },
+        "dynamic-segmentation": {
+          "name": "動態分段",
+          "description": "將包含路線 ID 和測量值的事件錶轉換為要素：線事件（起止測量值）成為路線分段，點事件（單個測量值）成為點",
+          "params": {
+            "routes": {
+              "label": "路線圖層"
+            },
+            "routeIdField": {
+              "label": "路線 ID 字段",
+              "description": "留空則使用路線要素 ID 或索引。"
+            },
+            "layer": {
+              "label": "事件表"
+            },
+            "eventRouteField": {
+              "label": "事件路線 ID 字段"
+            },
+            "fromField": {
+              "label": "起點（或點）測量值字段"
+            },
+            "toField": {
+              "label": "終點測量值字段",
+              "description": "點事件請留空。"
+            }
+          }
         }
       },
       "network": {
@@ -7355,6 +8295,292 @@
             },
             "endpoint": {
               "label": "路徑規劃服務器 (Valhalla)"
+            }
+          }
+        },
+        "local-shortest-path": {
+          "name": "最短路徑（本地網絡）",
+          "description": "在您自己的線圖層（道路、小徑、管道）上按順序經過各停靠點規劃路徑，無需路徑服務器。邊的成本可以是其長度、成本字段，或根據速度字段得出的行程時間，並遵守單行線規則。",
+          "params": {
+            "network": {
+              "label": "網絡線"
+            },
+            "costMode": {
+              "label": "邊成本",
+              "options": {
+                "length": "長度（米）",
+                "field": "成本字段（每個要素的總成本）",
+                "speed": "速度字段（km/h，成本以分鐘計）"
+              }
+            },
+            "costField": {
+              "label": "成本或速度字段",
+              "description": "對於成本字段，為穿越整個要素的成本（按長度分攤到要素上）。對於速度字段，單位為 km/h。值缺失或無效的要素將不納入網絡。"
+            },
+            "directionField": {
+              "label": "單行道字段（可選）",
+              "description": "yes、true、1 或 FT：僅沿數字化方向通行。-1、reverse 或 TF：僅逆向通行。N 或 closed：禁止通行。其他值：雙向通行。"
+            },
+            "snapTolerance": {
+              "label": "捕捉容差（m）",
+              "description": "與另一條線的距離小於此值的線端點會與其連接。共用頂點的線始終相連；僅相交的線則不連接。"
+            },
+            "turns": {
+              "label": "轉彎規則",
+              "description": "通過轉彎表、每次左轉或右轉的成本或掉頭限制來禁止轉彎或為其計費。成本使用邊成本的單位。",
+              "options": {
+                "none": "無（轉彎無成本）",
+                "rules": "轉彎限制和成本"
+              }
+            },
+            "turnTable": {
+              "label": "轉彎表（可選）",
+              "description": "每行表示從一條網絡線轉向另一條的一次轉彎，通過線 ID 字段匹配。該行適用於兩條線相交的任何位置。"
+            },
+            "networkIdField": {
+              "label": "網絡線 ID 字段",
+              "description": "轉彎表的起始和終止字段所引用的網絡屬性。"
+            },
+            "turnFromField": {
+              "label": "轉彎起始線字段"
+            },
+            "turnToField": {
+              "label": "轉彎終止線字段"
+            },
+            "turnCostField": {
+              "label": "轉彎成本字段（可選）",
+              "description": "為該轉彎增加的成本。沒有此字段時，每一行都禁止其轉彎；有此字段時，空白、負數或非數字的值表示禁止該轉彎。"
+            },
+            "leftTurnCost": {
+              "label": "左轉成本",
+              "description": "在三條或更多線的交叉口，當路線向左轉彎超過 30 度時增加。"
+            },
+            "rightTurnCost": {
+              "label": "右轉成本",
+              "description": "在三條或更多線的交叉口，當路線向右轉彎超過 30 度時增加。"
+            },
+            "uturns": {
+              "label": "掉頭",
+              "options": {
+                "allow": "任何位置均允許",
+                "junctions": "在交叉口和斷頭路",
+                "dead-ends": "僅在斷頭路",
+                "never": "從不"
+              }
+            },
+            "uturnCost": {
+              "label": "掉頭成本",
+              "description": "在允許掉頭的位置，每次掉頭增加此成本。"
+            },
+            "stops": {
+              "label": "停靠點"
+            },
+            "order_field": {
+              "label": "排序字段（可選）",
+              "description": "按此字段（數字或時間戳）排序訪問各停靠點。留空則使用圖層的要素順序。"
+            },
+            "algorithm": {
+              "label": "搜索算法",
+              "options": {
+                "astar": "A*（haversine 啓發式）",
+                "dijkstra": "Dijkstra"
+              }
+            }
+          }
+        },
+        "local-closest-facility": {
+          "name": "最近設施點（本地網絡）",
+          "description": "針對每個事件點，在您自己的線圖層上按網絡成本查找最近的設施點，並繪製到它們的路徑。",
+          "params": {
+            "network": {
+              "label": "網絡線"
+            },
+            "costMode": {
+              "label": "邊成本",
+              "options": {
+                "length": "長度（米）",
+                "field": "成本字段（每個要素的總成本）",
+                "speed": "速度字段（km/h，成本以分鐘計）"
+              }
+            },
+            "costField": {
+              "label": "成本或速度字段",
+              "description": "對於成本字段，為穿越整個要素的成本（按長度分攤到要素上）。對於速度字段，單位為 km/h。值缺失或無效的要素將不納入網絡。"
+            },
+            "directionField": {
+              "label": "單行道字段（可選）",
+              "description": "yes、true、1 或 FT：僅沿數字化方向通行。-1、reverse 或 TF：僅逆向通行。N 或 closed：禁止通行。其他值：雙向通行。"
+            },
+            "snapTolerance": {
+              "label": "捕捉容差（m）",
+              "description": "與另一條線的距離小於此值的線端點會與其連接。共用頂點的線始終相連；僅相交的線則不連接。"
+            },
+            "turns": {
+              "label": "轉彎規則",
+              "description": "通過轉彎表、每次左轉或右轉的成本或掉頭限制來禁止轉彎或為其計費。成本使用邊成本的單位。",
+              "options": {
+                "none": "無（轉彎無成本）",
+                "rules": "轉彎限制和成本"
+              }
+            },
+            "turnTable": {
+              "label": "轉彎表（可選）",
+              "description": "每行表示從一條網絡線轉向另一條的一次轉彎，通過線 ID 字段匹配。該行適用於兩條線相交的任何位置。"
+            },
+            "networkIdField": {
+              "label": "網絡線 ID 字段",
+              "description": "轉彎表的起始和終止字段所引用的網絡屬性。"
+            },
+            "turnFromField": {
+              "label": "轉彎起始線字段"
+            },
+            "turnToField": {
+              "label": "轉彎終止線字段"
+            },
+            "turnCostField": {
+              "label": "轉彎成本字段（可選）",
+              "description": "為該轉彎增加的成本。沒有此字段時，每一行都禁止其轉彎；有此字段時，空白、負數或非數字的值表示禁止該轉彎。"
+            },
+            "leftTurnCost": {
+              "label": "左轉成本",
+              "description": "在三條或更多線的交叉口，當路線向左轉彎超過 30 度時增加。"
+            },
+            "rightTurnCost": {
+              "label": "右轉成本",
+              "description": "在三條或更多線的交叉口，當路線向右轉彎超過 30 度時增加。"
+            },
+            "uturns": {
+              "label": "掉頭",
+              "options": {
+                "allow": "任何位置均允許",
+                "junctions": "在交叉口和斷頭路",
+                "dead-ends": "僅在斷頭路",
+                "never": "從不"
+              }
+            },
+            "uturnCost": {
+              "label": "掉頭成本",
+              "description": "在允許掉頭的位置，每次掉頭增加此成本。"
+            },
+            "incidents": {
+              "label": "事件點"
+            },
+            "facilities": {
+              "label": "設施點"
+            },
+            "count": {
+              "label": "每個事件點要查找的設施點數"
+            },
+            "maxCost": {
+              "label": "最大成本（0 = 不限制）"
+            },
+            "travelDirection": {
+              "label": "行進方向",
+              "options": {
+                "to": "從事件點到設施點",
+                "from": "從設施點到事件點"
+              }
+            }
+          }
+        },
+        "local-service-area": {
+          "name": "服務區（本地網絡）",
+          "description": "從設施點出發，在成本間隔內可到達的自有線網絡部分，以線和（可選的）緩衝多邊形表示。",
+          "params": {
+            "network": {
+              "label": "網絡線"
+            },
+            "costMode": {
+              "label": "邊成本",
+              "options": {
+                "length": "長度（米）",
+                "field": "成本字段（每個要素的總成本）",
+                "speed": "速度字段（km/h，成本以分鐘計）"
+              }
+            },
+            "costField": {
+              "label": "成本或速度字段",
+              "description": "對於成本字段，為穿越整個要素的成本（按長度分攤到要素上）。對於速度字段，單位為 km/h。值缺失或無效的要素將不納入網絡。"
+            },
+            "directionField": {
+              "label": "單行道字段（可選）",
+              "description": "yes、true、1 或 FT：僅沿數字化方向通行。-1、reverse 或 TF：僅逆向通行。N 或 closed：禁止通行。其他值：雙向通行。"
+            },
+            "snapTolerance": {
+              "label": "捕捉容差（m）",
+              "description": "與另一條線的距離小於此值的線端點會與其連接。共用頂點的線始終相連；僅相交的線則不連接。"
+            },
+            "turns": {
+              "label": "轉彎規則",
+              "description": "通過轉彎表、每次左轉或右轉的成本或掉頭限制來禁止轉彎或為其計費。成本使用邊成本的單位。",
+              "options": {
+                "none": "無（轉彎無成本）",
+                "rules": "轉彎限制和成本"
+              }
+            },
+            "turnTable": {
+              "label": "轉彎表（可選）",
+              "description": "每行表示從一條網絡線轉向另一條的一次轉彎，通過線 ID 字段匹配。該行適用於兩條線相交的任何位置。"
+            },
+            "networkIdField": {
+              "label": "網絡線 ID 字段",
+              "description": "轉彎表的起始和終止字段所引用的網絡屬性。"
+            },
+            "turnFromField": {
+              "label": "轉彎起始線字段"
+            },
+            "turnToField": {
+              "label": "轉彎終止線字段"
+            },
+            "turnCostField": {
+              "label": "轉彎成本字段（可選）",
+              "description": "為該轉彎增加的成本。沒有此字段時，每一行都禁止其轉彎；有此字段時，空白、負數或非數字的值表示禁止該轉彎。"
+            },
+            "leftTurnCost": {
+              "label": "左轉成本",
+              "description": "在三條或更多線的交叉口，當路線向左轉彎超過 30 度時增加。"
+            },
+            "rightTurnCost": {
+              "label": "右轉成本",
+              "description": "在三條或更多線的交叉口，當路線向右轉彎超過 30 度時增加。"
+            },
+            "uturns": {
+              "label": "掉頭",
+              "options": {
+                "allow": "任何位置均允許",
+                "junctions": "在交叉口和斷頭路",
+                "dead-ends": "僅在斷頭路",
+                "never": "從不"
+              }
+            },
+            "uturnCost": {
+              "label": "掉頭成本",
+              "description": "在允許掉頭的位置，每次掉頭增加此成本。"
+            },
+            "facilities": {
+              "label": "設施點"
+            },
+            "breaks": {
+              "label": "成本間隔",
+              "description": "以逗號分隔的成本值，單位與邊成本相同（米、字段單位或分鐘）。"
+            },
+            "overlap": {
+              "label": "重疊區域",
+              "options": {
+                "merge": "合併（每個間隔一個區域）",
+                "separate": "每個設施點單獨一個區域"
+              }
+            },
+            "travelDirection": {
+              "label": "行進方向",
+              "options": {
+                "from": "離開設施點",
+                "to": "前往設施點"
+              }
+            },
+            "polygonWidth": {
+              "label": "多邊形修剪寬度（m，0 = 僅輸出線）",
+              "description": "同時按此距離緩衝可達的線，輸出多邊形。"
             }
           }
         }
@@ -7556,6 +8782,117 @@
             "keepComponents": {
               "label": "保留歸一化分量",
               "description": "將每個字段的歸一化值單獨寫入一列，這樣評分可以被核查，而不必憑空信任。"
+            }
+          }
+        },
+        "ols-regression": {
+          "name": "普通最小二乘法（OLS）",
+          "description": "對一個字段關於一個或多個解釋字段進行全局線性迴歸：給出係數、標準誤、t 值和 p 值、R²、AICc，以及每個要素的擬合值和殘差。",
+          "params": {
+            "layer": {
+              "label": "圖層"
+            },
+            "dependent": {
+              "label": "因變量"
+            },
+            "explanatory": {
+              "label": "解釋字段",
+              "description": "以逗號分隔的數值字段，例如 income, age, density。"
+            }
+          }
+        },
+        "gwr": {
+          "name": "地理加權迴歸（GWR）",
+          "description": "係數隨空間變化的局部迴歸，使用雙平方核或高斯核，以及固定（米）或自適應（最近鄰）帶寬；帶寬設為 0 時按 AICc 選取。為每個要素寫入局部係數、t 值、擬合值、殘差和局部 R²。",
+          "params": {
+            "layer": {
+              "label": "圖層"
+            },
+            "dependent": {
+              "label": "因變量"
+            },
+            "explanatory": {
+              "label": "解釋字段",
+              "description": "以逗號分隔的數值字段，例如 income, age, density。"
+            },
+            "kernel": {
+              "label": "核函數",
+              "options": {
+                "bisquare": "雙平方核",
+                "gaussian": "高斯核"
+              }
+            },
+            "bandwidthType": {
+              "label": "帶寬類型",
+              "options": {
+                "adaptive": "自適應（最近鄰）",
+                "fixed": "固定距離（米）"
+              }
+            },
+            "bandwidth": {
+              "label": "帶寬（0 = 按 AICc 優化）",
+              "description": "自適應核為鄰居數量（包含要素自身），固定核為以米為單位的距離。"
+            }
+          }
+        },
+        "dbscan": {
+          "name": "DBSCAN 聚類",
+          "description": "基於密度的聚類：在搜索距離內至少有最小數量鄰居的點會形成聚類種子；孤立的點標記為噪聲（-1）。",
+          "params": {
+            "layer": {
+              "label": "圖層"
+            },
+            "eps": {
+              "label": "搜索距離（m）"
+            },
+            "minPoints": {
+              "label": "最少點數",
+              "description": "核心點在搜索距離內所需的鄰居數量（包含該點自身）。"
+            }
+          }
+        },
+        "hdbscan": {
+          "name": "HDBSCAN 聚類",
+          "description": "能適應不同密度的層次化密度聚類，無需調整搜索距離：只需設置最小聚類大小。為每個要素寫入其所屬聚類（噪聲為 -1）和隸屬概率。",
+          "params": {
+            "layer": {
+              "label": "圖層"
+            },
+            "minClusterSize": {
+              "label": "最小聚類大小"
+            },
+            "minSamples": {
+              "label": "最小樣本數（0 = 聚類大小）",
+              "description": "值越大，聚類越保守，被標記為噪聲的點越多。"
+            }
+          }
+        },
+        "kriging-diagnostics": {
+          "name": "克里金變異函數與交叉驗證",
+          "description": "按照插值（IDW / 克里金）柵格工具的方式為點字段擬合半變異函數，然後對普通克里金進行留一法交叉驗證：給出每個點的預測值、誤差和標準化誤差，以及 RMSE 和 RMSSE。可比較所有模型以擇優。",
+          "params": {
+            "layer": {
+              "label": "點圖層"
+            },
+            "field": {
+              "label": "值字段"
+            },
+            "model": {
+              "label": "變異函數模型",
+              "options": {
+                "compare": "全部比較（保留 RMSE 最低者）",
+                "spherical": "球狀",
+                "exponential": "指數",
+                "gaussian": "高斯",
+                "linear": "線性"
+              }
+            },
+            "lags": {
+              "label": "滯後區間數"
+            },
+            "maxLag": {
+              "label": "最大滯後距（m，0 = 全部範圍）",
+              "description": "距離更遠的點對不納入半變異函數。常用取值為範圍的一半。"
             }
           }
         }
@@ -7797,6 +9134,294 @@
             }
           }
         },
+        "change-difference": {
+          "name": "波段差值",
+          "description": "逐像元比較兩個日期的某一波段：差值、百分比變化、比值或對數比（dB），還可按閾值劃分為減少 / 無變化 / 增加三類。",
+          "params": {
+            "after_path": {
+              "label": "後期柵格",
+              "description": "較晚的影像，與前期柵格位於相同的像元格網上（如有需要，請先對其重投影或重採樣）。"
+            },
+            "band": {
+              "label": "波段"
+            },
+            "mode": {
+              "label": "變化度量",
+              "options": {
+                "difference": "差值（後期 - 前期）",
+                "percent": "百分比變化",
+                "ratio": "比值（後期 / 前期）",
+                "log-ratio": "對數比（dB）"
+              }
+            },
+            "output": {
+              "label": "輸出",
+              "options": {
+                "continuous": "連續變化",
+                "classified": "分類（-1 減少，0 無變化，1 增加）"
+              }
+            },
+            "threshold": {
+              "label": "變化閾值",
+              "description": "計為增加或減少的最小變化量，單位與所選度量一致（比值與 1 比較）。"
+            }
+          }
+        },
+        "ndvi-change": {
+          "name": "NDVI 變化",
+          "description": "為多波段影像的兩個日期計算 NDVI 及其差值（後期 - 前期），還可按閾值劃分為植被減少 / 穩定 / 增加三類。",
+          "params": {
+            "after_path": {
+              "label": "後期柵格",
+              "description": "較晚的影像，與前期柵格位於相同的像元格網上（如有需要，請先對其重投影或重採樣）。"
+            },
+            "sensor": {
+              "label": "傳感器 / 波段佈局",
+              "description": "預設的紅光/近紅外波段編號。選擇“自定義”可手動設置。",
+              "options": {
+                "sentinel2": "Sentinel-2（B2、B3、B4、B8、B11、B12）",
+                "landsat89": "Landsat 8/9（B1–B7）",
+                "naip": "NAIP（R、G、B、NIR）",
+                "custom": "自定義（在下方設置波段編號）"
+              }
+            },
+            "red": {
+              "label": "紅光波段編號"
+            },
+            "nir": {
+              "label": "近紅外波段編號"
+            },
+            "output": {
+              "label": "輸出",
+              "options": {
+                "difference": "NDVI 差值",
+                "classified": "分類（-1 減少，0 穩定，1 增加）"
+              }
+            },
+            "threshold": {
+              "label": "NDVI 變化閾值",
+              "description": "計為減少或增加的最小 NDVI 差值。"
+            }
+          }
+        },
+        "transition-matrix": {
+          "name": "轉移矩陣",
+          "description": "對兩個分類（土地覆蓋）柵格進行交叉製表：記錄起始/終止類別的轉移矩陣，並寫出一個柵格，將每個像元的轉移編碼為 起始 x 10^n + 終止。",
+          "params": {
+            "after_path": {
+              "label": "後期柵格",
+              "description": "較晚的影像，與前期柵格位於相同的像元格網上（如有需要，請先對其重投影或重採樣）。"
+            },
+            "band": {
+              "label": "波段"
+            }
+          }
+        },
+        "sar-db": {
+          "name": "線性 / dB 轉換",
+          "description": "在線性單位與分貝之間轉換 SAR 後向散射（功率用 10 log10，振幅用 20 log10）。將線性單位轉換為 dB 時，小於或等於零的值沒有 dB 值，將變為 NoData。",
+          "params": {
+            "direction": {
+              "label": "方向",
+              "options": {
+                "to-db": "線性轉 dB",
+                "to-linear": "dB 轉線性"
+              }
+            },
+            "quantity": {
+              "label": "物理量",
+              "options": {
+                "power": "功率 / 強度（10 log10）",
+                "amplitude": "振幅（20 log10）"
+              }
+            }
+          }
+        },
+        "speckle-filter": {
+          "name": "斑點濾波",
+          "description": "使用 Lee 濾波或保邊的精製 Lee 濾波來降低 SAR 斑點噪聲。濾波在線性功率上進行；dB 輸入會先轉換，濾波後再轉換回去。",
+          "params": {
+            "method": {
+              "label": "濾波器",
+              "options": {
+                "refined-lee": "精製 Lee（7x7，邊緣對齊）",
+                "lee": "Lee"
+              }
+            },
+            "size": {
+              "label": "窗口大小",
+              "description": "以像素為單位的奇數窗口大小。"
+            },
+            "enl": {
+              "label": "等效視數",
+              "description": "斑點強度（噪聲方差 = 1 / ENL）。Sentinel-1 IW GRD 高分辨率約為 4.4。"
+            },
+            "units": {
+              "label": "輸入單位",
+              "options": {
+                "linear": "線性功率（sigma0 / gamma0）",
+                "db": "分貝（dB）"
+              }
+            }
+          }
+        },
+        "sar-rgb": {
+          "name": "雙極化 RGB 合成",
+          "description": "生成 Sentinel-1 假彩色合成：紅 = VV，綠 = VH，藍 = VV/VH 比值，每個通道都在一個 dB 範圍內拉伸。VH 來自第二個柵格或輸入的另一個波段。",
+          "params": {
+            "vh_path": {
+              "label": "VH 柵格（可選）",
+              "description": "位於相同格網上的單獨 VH 影像。留空則從輸入的某個波段讀取 VH。"
+            },
+            "units": {
+              "label": "輸入單位",
+              "options": {
+                "linear": "線性功率（sigma0 / gamma0）",
+                "db": "分貝（dB）"
+              }
+            },
+            "vv_band": {
+              "label": "VV 波段"
+            },
+            "vh_band": {
+              "label": "VH 波段",
+              "description": "留空則對單獨的 VH 柵格使用波段 1，對堆疊輸入使用波段 2。輸入波段編號可覆蓋此默認值。"
+            },
+            "vv_min": {
+              "label": "VV 最小值（dB）"
+            },
+            "vv_max": {
+              "label": "VV 最大值（dB）"
+            },
+            "vh_min": {
+              "label": "VH 最小值（dB）"
+            },
+            "vh_max": {
+              "label": "VH 最大值（dB）"
+            },
+            "ratio_min": {
+              "label": "VV/VH 最小值（dB）"
+            },
+            "ratio_max": {
+              "label": "VV/VH 最大值（dB）"
+            }
+          }
+        },
+        "flood-map": {
+          "name": "洪水製圖（SAR 閾值）",
+          "description": "使用 dB 閾值，根據 VV 後向散射提取開闊水體。如有事件前影像，可利用後向散射下降量將新增洪水與永久水體區分開。",
+          "params": {
+            "pre_path": {
+              "label": "事件前柵格（可選）",
+              "description": "位於相同格網上的洪水前影像。輸出：0 既非永久水體也非新增洪水，1 永久水體，2 新增洪水。沒有它時：0 非水體，1 水體。"
+            },
+            "units": {
+              "label": "輸入單位",
+              "options": {
+                "linear": "線性功率（sigma0 / gamma0）",
+                "db": "分貝（dB）"
+              }
+            },
+            "band": {
+              "label": "VV 波段"
+            },
+            "threshold_db": {
+              "label": "水體閾值（dB）",
+              "description": "低於此值的 VV 後向散射視為水體。典型值為 -15 至 -20 dB。"
+            },
+            "change_db": {
+              "label": "最小下降量（dB）",
+              "description": "有事件前影像時：像元必須變暗多少才算新增洪水。"
+            }
+          }
+        },
+        "cut-fill": {
+          "name": "挖填方體積",
+          "description": "將現有地表與參考平面或同一格網上的第二個地表進行比較，還可限定在邊界多邊形內。報告挖方、填方和淨體積（m³）及其面積，並寫出差值柵格（現有 - 參考；正值 = 挖方，負值 = 填方）。",
+          "params": {
+            "reference": {
+              "label": "參考",
+              "options": {
+                "plane": "固定高程的平面",
+                "surface": "第二個地表（設計或後續測量）"
+              }
+            },
+            "plane_elevation": {
+              "label": "平面高程",
+              "description": "參考平面的高程，單位為柵格的高程單位。"
+            },
+            "surface_path": {
+              "label": "參考地表",
+              "description": "與現有地表位於相同像元格網上的設計地表或後續測量（如有需要，請先對其重投影或重採樣）。"
+            },
+            "boundary_path": {
+              "label": "邊界多邊形（可選）",
+              "description": "僅統計中心落在這些多邊形內的像元，輸出也會裁剪到這些多邊形範圍。"
+            },
+            "band": {
+              "label": "波段"
+            },
+            "z_units": {
+              "label": "高程單位",
+              "description": "體積始終以立方米報告，面積始終以平方米報告。",
+              "options": {
+                "m": "米",
+                "ft": "英尺",
+                "us-ft": "美製測量英尺"
+              }
+            }
+          }
+        },
+        "building-shadows": {
+          "name": "建築陰影與日照時數",
+          "description": "根據拉伸的建築輪廓（高度或層數屬性）計算指定日期和時間的投影，或模擬全天：地面和屋頂上的直射日照時數，或晴空直射輻照量（kWh/m²）。",
+          "params": {
+            "mode": {
+              "label": "輸出",
+              "options": {
+                "shadow": "指定日期和時間的陰影",
+                "sun-hours": "全天直射日照時數",
+                "insolation": "全天晴空直射輻照量（kWh/m²）"
+              }
+            },
+            "date": {
+              "label": "日期（YYYY-MM-DD）"
+            },
+            "time": {
+              "label": "本地時間（HH:MM）"
+            },
+            "utc_offset": {
+              "label": "UTC 偏移（小時）",
+              "description": "本地時間減去 UTC，例如美國東部夏令時為 -4，CEST 為 2。"
+            },
+            "step_minutes": {
+              "label": "時間步長（分鐘）",
+              "description": "全天對太陽位置採樣的頻率。"
+            },
+            "height_field": {
+              "label": "高度屬性",
+              "description": "建築高度，單位為米。"
+            },
+            "levels_field": {
+              "label": "層數屬性",
+              "description": "建築沒有高度時使用：層數乘以層高。"
+            },
+            "level_height": {
+              "label": "層高（m）"
+            },
+            "default_height": {
+              "label": "默認高度（m）",
+              "description": "建築兩種屬性都沒有時使用。"
+            },
+            "cell_size": {
+              "label": "像元大小（m）"
+            },
+            "margin": {
+              "label": "地面邊距（m）",
+              "description": "在建築周圍添加的空地，為其陰影留出落下的空間。"
+            }
+          }
+        },
         "hillshade": {
           "name": "山體陰影",
           "description": "由高程模型計算暈渲地貌（山體陰影）柵格。",
@@ -7905,22 +9530,135 @@
       }
     },
     "toolGroup": {
+      "3dTerrain": "三維地形",
       "analysis": "分析",
+      "changeDetection": "變化檢測",
       "clip": "裁剪",
       "dataQuality": "數據質量",
+      "densityClustering": "密度聚類",
       "dggs": "DGGS",
       "geometry": "幾何",
+      "geostatistics": "地統計",
       "join": "連接",
+      "linearReferencing": "線性參考",
+      "localNetwork": "本地網絡",
       "movementTime": "移動與時間",
       "network": "網絡",
       "overlay": "疊加",
       "rasterToVector": "柵格轉矢量",
       "reproject": "重投影",
+      "sar": "SAR",
       "select": "選擇",
+      "spatialRegression": "空間迴歸",
       "spatialStatistics": "空間統計",
       "terrain": "地形",
       "vectorToRaster": "矢量轉柵格",
       "dataManagement": "數據管理"
+    },
+    "ogcProcesses": {
+      "title": "OGC API - Processes",
+      "loadFailed": "無法加載“處理”對話框。請檢查網絡連接並重新加載應用後重試。",
+      "reloadApp": "重新加載應用",
+      "description": "運行遠程進程、監控作業並導入結果。",
+      "serviceUrl": "服務 URL",
+      "retrieve": "獲取進程",
+      "process": "進程",
+      "inputs": "輸入",
+      "sendNotice": "輸入和所選圖層數據將發送到上方顯示的執行端點。執行輸入限制為 1 MiB。",
+      "executionDestination": "執行端點：{{url}}",
+      "syncNotice": "同步執行在等待 120 秒後停止。關閉此對話框或停止等待不會取消遠程工作。重試將開始新的執行。如需可恢復的作業 URL，請在可用時使用異步執行。",
+      "jsonMode": "以 JSON 編輯所有輸入",
+      "inputsJson": "輸入 JSON",
+      "executionMode": "執行模式",
+      "synchronous": "同步",
+      "asynchronous": "異步",
+      "job": "作業",
+      "jobUrl": "作業狀態 URL",
+      "jobNotice": "關閉此對話框或停止監控不會撤銷遠程作業。請使用“撤銷作業”來停止或刪除它。",
+      "progress": "作業進度",
+      "resume": "繼續監控",
+      "dismiss": "撤銷作業",
+      "results": "結果",
+      "outputBytes_other": "{{count}} 字節",
+      "outputWarnings": {
+        "invalidReference": "服務已完成此次執行，但返回了不可用的輸出鏈接。請將此條目作為元數據下載；其他輸出仍然可用。",
+        "invalidDocument": "服務已完成此次執行，但返回了無法讀取的結果文檔。請下載原始響應。重試該進程將開始新的執行。"
+      },
+      "layerName": "OGC：{{id}}",
+      "download": "下載",
+      "addToMap": "添加到地圖",
+      "stopWaiting": "停止等待",
+      "run": "運行進程",
+      "notSet": "未設置",
+      "true": "是",
+      "false": "否",
+      "layerInput": "{{name}} 的圖層輸入",
+      "insertLayer": "插入圖層數據",
+      "features": "GeoJSON 要素",
+      "geometries": "GeoJSON 幾何",
+      "schema": "輸入模式",
+      "resultFile": "進程結果",
+      "phase": {
+        "idle": "就緒",
+        "discovering": "正在獲取進程…",
+        "describing": "正在加載進程描述…",
+        "executing": "正在提交執行…",
+        "awaiting": "正在等待提交結果…",
+        "monitoring": "正在監控作業…",
+        "dismissing": "正在撤銷作業…",
+        "output": "正在加載結果…"
+      },
+      "status": {
+        "accepted": "已接受",
+        "running": "正在運行",
+        "successful": "成功",
+        "failed": "失敗",
+        "dismissed": "已撤銷"
+      },
+      "errors": {
+        "invalidDocument": "服務返回了無效的 OGC 進程文檔。",
+        "invalidUrl": "OGC 進程鏈接必須是不含用户信息的 HTTP(S) URL。",
+        "responseLimit": "OGC 進程響應限制無效。",
+        "inputLimit": "OGC 進程輸入超過 1 MiB。",
+        "inputOccurrences": "輸入 {{name}} 接受 {{minimum}} 到 {{maximum}} 次出現；當前選擇有 {{count}} 次。",
+        "inputDepth": "OGC 進程輸入超出 {{depth}} 層的 JSON 嵌套限制。",
+        "inputUnicode": "OGC 進程輸入包含無效的 Unicode 字符。",
+        "invalidBase64": "服務返回了無效的 base64 編碼輸出。",
+        "responseInterrupted": "服務響應在下載完成前中斷。請重新下載結果。",
+        "inputObject": "進程輸入必須是 JSON 對象。",
+        "inputsJsonSyntax": "輸入必須是有效的 JSON。",
+        "inputRepresentation": "對於模式字段無法表示的引用輸入或限定輸入，請保持 JSON 模式。",
+        "executionUncertain": "執行響應已中斷。服務可能仍在運行，也可能已完成工作。重試將提交新的執行。重試前請檢查服務，或在可用時使用異步執行以獲得可恢復的作業 URL。{{detail}}",
+        "requestBody": "只有 OGC 進程執行的 POST 請求才可以帶有請求體。",
+        "requestTimeout": "OGC 進程請求在 120 秒後超時。",
+        "redirectLimit": "OGC 進程服務返回的重定向過多。",
+        "monitoringTimeout": "監控在 30 分鐘後暫停。請使用保留的作業 URL 繼續監控。",
+        "submissionPending": "上一次提交仍在等待結果。請等待其作業 URL 返回後再開始另一次執行。",
+        "responseTooLarge": "OGC 進程響應超出其下載限制。",
+        "rasterUnreadable": "進程結果不是可讀取的 GeoTIFF。",
+        "rasterPrecision": "柵格轉換未能保持數值精度。請改為下載原始結果。",
+        "geodataOnly": "只有 GeoJSON 和 GeoTIFF 結果可以添加到地圖。",
+        "invalidGeometry": "進程結果包含無效的 GeoJSON 幾何或座標。",
+        "missingInput": "缺少進程輸入：{{name}}",
+        "inputNumber": "進程輸入 {{name}} 必須是數字。",
+        "inputInteger": "進程輸入 {{name}} 必須是整數。",
+        "inputBoolean": "進程輸入 {{name}} 必須是布爾值。",
+        "inputJson": "進程輸入 {{name}} 必須是有效的 JSON。",
+        "unknownInputs": "對於不在已公佈模式中的輸入，請保持 JSON 模式。",
+        "noIdentifier": "該進程沒有標識符。",
+        "catalogCycle": "OGC 進程目錄包含分頁循環。",
+        "noService": "此服務未公佈 OGC API Processes。",
+        "catalogLimit": "OGC 進程目錄超過 5,000 個進程。",
+        "noProcesses": "未找到 OGC 進程。",
+        "pageLimit": "OGC 進程目錄超過 50 頁。",
+        "unknownJobStatus": "服務返回了未知的 OGC 作業狀態。",
+        "noStatusUrl": "服務已接受該作業，但未返回狀態 URL。它可能仍在運行。開始另一次執行前請檢查服務。",
+        "resultTooLarge": "OGC 進程結果超出其下載限制。",
+        "jobFailed": "OGC 進程作業未成功完成。",
+        "http": "OGC 進程 HTTP {{status}}{{detail}}"
+      },
+      "completeResponse": "完整的 JSON 響應",
+      "featureCollection": "GeoJSON FeatureCollection"
     }
   },
   "segmentation": {
@@ -8410,6 +10148,7 @@
     "refreshTitle": "從數據源重新讀取要素，以獲取在其他位置所做的更改",
     "refreshTitleLocalFile": "從磁盤上的文件重新加載要素",
     "refreshTitlePendingEdits": "刷新前請保存或放棄您的編輯",
+    "discardDraftsConfirm_other": "屬性表在 {{count}} 個圖層上有未保存的編輯：{{layers}}。這些編輯不會隨項目保存，將會丟失。是否繼續？",
     "title": "屬性表",
     "resize": "調整屬性表大小",
     "editValues": "編輯屬性值",
@@ -8439,6 +10178,7 @@
     "charts": "圖表",
     "dashboardTitle": "打開儀表盤以構建圖表組件",
     "dashboard": "儀表盤",
+    "moreActions": "更多表格操作",
     "exportSelectedLayer": "導出所選圖層",
     "exportTitleDisabled": "導出需要基於 GeoJSON 的圖層",
     "exportTitleCapabilityDisabled": "此圖層已禁用導出",
@@ -8556,7 +10296,40 @@
     "calcCouldNotApply": "無法將該計算應用於此圖層。",
     "calcAppliedWithErrors": "已應用，但 {{evaluated}} 個要素中有 {{errors}} 個出錯，已寫入為 null。",
     "exportFailed": "無法導出所選圖層。",
-    "saveTitleFormErrors": "保存前請修復屬性表單違規"
+    "saveTitleFormErrors": "保存前請修復屬性表單違規",
+    "fieldReserved": "此字段名稱已保留給 GeoEditor。",
+    "multiSortHint": "點擊排序；按住 Shift 點擊可添加次要排序",
+    "columnFilter": {
+      "toggle": "按列過濾",
+      "column": "過濾列",
+      "mode": "過濾模式",
+      "contains": "包含",
+      "equals": "等於",
+      "range": "數值範圍",
+      "isNull": "為空",
+      "notNull": "不為空",
+      "valuePlaceholder": "過濾值…",
+      "min": "最小值",
+      "max": "最大值",
+      "clearAll": "清除過濾器"
+    },
+    "bulkEdit": {
+      "title": "查找替換 / 批量填充",
+      "description": "通過屬性編輯草稿隊列更新同一列中的多行。",
+      "findReplace": "查找替換",
+      "bulkFill": "批量填充",
+      "column": "列",
+      "scope": "目標行",
+      "scopeSelected": "選中的行（{{count}}）",
+      "scopeFiltered": "過濾後的行（{{count}}）",
+      "find": "查找文本",
+      "replaceWith": "替換為",
+      "matchCase": "區分大小寫",
+      "wholeCell": "匹配整個單元格",
+      "fillValue": "填充值",
+      "apply": "應用到草稿",
+      "updatedCount": "已在草稿中更新 {{count}} 個單元格。點擊“保存”以提交。"
+    }
   },
   "styleManager": {
     "title": "樣式管理器",
@@ -8601,6 +10374,11 @@
     "noLayer": "請選擇矢量圖層以保存或應用樣式。"
   },
   "style": {
+    "graduatedHistogram": {
+      "ariaLabel": "屬性值分佈直方圖",
+      "sampleCount": "n = {{count}}",
+      "binSummary": "{{min}} 至 {{max}}：{{count}}"
+    },
     "i3sBuilding": {
       "heading": "建築",
       "overview": "概覽",
@@ -8745,6 +10523,12 @@
       "placement": "位置",
       "placementPoint": "質心 / 點",
       "placementLine": "沿線 / 多邊形邊緣",
+      "lineGap": "在每個標註下方截斷線",
+      "lineGapHint": "將文字印在其所在線的缺口中，就像地形圖上的等高線數值，這樣無需光暈即可清晰閲讀。將光暈寬度設為 0 可獲得乾淨的缺口。",
+      "lineGapPadding": "缺口內邊距（px）",
+      "onePerPolygon": "每個多邊形一個標註",
+      "onePerPolygonHint": "與 QGIS 一樣，在每個多邊形的最大部分內放置單個標註。關閉後將為每個部分添加標註，並在大型多邊形上重複標註。當過濾器或標註表達式測試幾何類型、包含關係（within）或距離時不起作用。",
+      "lineSpacing": "標註間距（px）",
       "textSize": "文字大小",
       "haloWidth": "光暈寬度",
       "textColor": "文字顏色",
@@ -9264,6 +11048,16 @@
       "blankName": "字段名稱不能為空。",
       "duplicateName": "每個跟蹤字段需要不同的名稱。",
       "columnTaken": "「{{name}}」已是屬性字段，跟蹤會覆蓋其中的值。"
+    },
+    "savedView": {
+      "heading": "已保存視圖",
+      "serverEnforcedBadge": "由服務器強制執行",
+      "filterLabel": "服務器過濾條件",
+      "allowedFieldsLabel": "允許的字段",
+      "ownFeaturesActive": "僅限自己的要素：行範圍限定為您已認證的賬户（{{column}}）。",
+      "ownFeaturesExempt": "僅限自己要素的視圖（{{column}}）：您的角色已被豁免，可以訪問此視圖中的所有行。",
+      "enforcedNotice": "此過濾條件存儲在服務器上，並對使用此視圖的請求強制執行。服務器端的必需視圖和調用方授權規則（以及數據庫憑據控制）決定是否阻止未過濾的訪問。",
+      "unfilteredNotice": "此 PostGIS 圖層未附加服務器強制執行的已保存視圖。已保存視圖在服務器上配置，僅適用於服務器支持的逐請求圖層。"
     }
   },
   "quickFilters": {
@@ -9293,6 +11087,7 @@
     },
     "searchValues": "搜索值",
     "noValues": "該字段沒有可供選擇的值。",
+    "blankValue": "（空白）",
     "loadingValues": "正在讀取值…",
     "noMatchingValues": "沒有值與您的搜索匹配。",
     "selectAll": "全選",
@@ -9302,6 +11097,9 @@
     "rangeMin": "最小值",
     "rangeMax": "最大值",
     "rangeSeparator": "至",
+    "belowTypical_other": "{{formattedCount}} 個值低於 {{value}}",
+    "aboveTypical_other": "{{formattedCount}} 個值高於 {{value}}",
+    "outliersHint": "滑塊覆蓋第 1 至第 99 百分位。當滑塊手柄位於端點時，超出該端點的值仍會包含在內。",
     "dateFrom": "從",
     "dateTo": "至",
     "textOperator": "匹配方式",
@@ -9346,6 +11144,7 @@
     "moveDown": "下移",
     "zoomToLayer": "縮放至圖層",
     "zoomToLayerUnknownExtent": "「{{name}}」的範圍未知。請將地圖平移到其數據所在位置，然後再次嘗試「縮放至圖層」。",
+    "zoomToLayerOutsideMapCrs": "“{{name}}”位於此地圖座標參考系所能顯示的區域之外。請在“設置 → 地圖”中選擇其他座標參考系以查看它。",
     "layerActions": "圖層操作",
     "exportSketchesAsLayer": "將草圖導出為新圖層",
     "exportSketchesKeep": "在草圖中保留要素",
@@ -9369,6 +11168,7 @@
     "selectFeaturesRadius": "半徑選擇要素",
     "selectFeaturesModifiers": "Shift 添加，Alt 移除，Shift+Alt 相交。按 Esc 取消。",
     "exportGeoTiff": "GeoTIFF (COG)",
+    "exportShapefileZipped": "Shapefile（壓縮）",
     "exportLas": "LAS",
     "exportLaz": "LAZ（壓縮）",
     "exportCopc": "COPC（雲優化）",
@@ -9434,6 +11234,9 @@
     "exportLidarSuccess": "點雲已導出。",
     "exportLidarError": "無法導出此點雲。",
     "saveEditsToSource": "保存編輯到源文件",
+    "saveEditsToImportedCopy": "將編輯保存到導入的副本",
+    "importedCopyDestination": "GeoLibre 副本：{{name}}",
+    "saveEditsImportedCopySuccess": "已將 {{count}} 個要素保存到 GeoLibre 中導入的副本。原始文檔未被更改。",
     "saveEditsSuccess": "已將 {{count}} 個要素保存到源文件。",
     "saveEditsNoFeatures": "此圖層沒有可保存的要素。",
     "saveEditsError": "無法將編輯保存到源文件。",
@@ -9465,6 +11268,13 @@
     "searchPlacesGoToH3Cell": "前往 H3 單元 {{cell}}（分辨率 {{resolution}}）",
     "searchPlacesGroup": "地點",
     "searchFeaturesPartial": "（部分）",
+    "searchStructuredToggle": "結構化定位器字段",
+    "searchStructuredTitle": "結構化搜索（{{name}}）",
+    "searchStructuredSubmit": "搜索",
+    "searchStructuredClear": "清除",
+    "searchStructuredClose": "關閉結構化搜索",
+    "searchStructuredNotice": "此定位器使用結構化字段。",
+    "searchStructuredOpen": "打開字段搜索",
     "background": "背景",
     "typeBackground": "背景",
     "backgroundCannotReorder": "背景無法重新排序",
@@ -9523,6 +11333,8 @@
     "showLayer": "顯示圖層",
     "editingGeometry": "正在編輯幾何",
     "arcgisEditsUnsent": "編輯尚未提交到 ArcGIS 服務。請選擇「圖層操作 → 將編輯保存到 ArcGIS 服務」進行發送。",
+    "savedViewBadge": "服務器強制執行的已保存視圖：{{name}}",
+    "savedViewBadgeWithSummary": "服務器強制執行的已保存視圖：{{name}}（{{summary}}）",
     "rename": "重命名",
     "materializeToEditable": "轉換為可編輯圖層",
     "finishEditingGeometry": "完成幾何編輯",
@@ -9618,6 +11430,7 @@
     "export3dModelNoSolids": "沒有可導出的拉伸多邊形。請為圖層提供高度高於拉伸基準面的多邊形。",
     "export3dModelSkipped_other": "3D 模型已導出。已忽略 {{count}} 個高度未超過基準面或面積為零的要素。",
     "exportPolyline": "編碼折線（精度 {{precision}}）",
+    "exportFeatureImages": "導出要素圖像…",
     "refreshIntervals": {
       "off": "關閉",
       "s15": "15 秒",
@@ -9818,6 +11631,10 @@
     "cogConvertRemoteConfirm": "「{{name}}」是普通（條帶式）GeoTIFF，無法直接顯示。要顯示它，需要下載整個文件並在瀏覽器中將其轉換為雲優化 GeoTIFF，對於大文件而言這可能會很慢且佔用大量內存。是否繼續？",
     "cogConvertLargeConfirm": "「{{name}}」是一個 {{width}}×{{height}} 的大型 GeoTIFF，並非雲優化 GeoTIFF。在瀏覽器中轉換它可能會很慢且佔用大量內存。是否仍要轉換並加載？",
     "cogConvertTooLarge": "「{{name}}」過大，無法在瀏覽器中安全轉換。請使用 gdal_translate 或 rio cogeo 將其轉換為雲優化 GeoTIFF，然後加載轉換結果。",
+    "overviewlessNotice": "“{{name}}”沒有概視圖，因此只有放大時才會顯示。",
+    "overviewlessConvertHint": "將其轉換為雲優化 GeoTIFF，即可在每個縮放級別下查看。",
+    "overviewlessGdalHint": "若要在每個縮放級別下查看，請使用 gdaladdo 添加概視圖，或使用 gdal_translate -of COG 將其轉換為雲優化 GeoTIFF，然後加載結果。",
+    "overviewlessConvertAction": "轉換為 COG",
     "cogConvertFailed": "無法將「{{name}}」轉換為雲優化 GeoTIFF。請嘗試使用 gdal_translate 或 rio cogeo 進行轉換，然後加載結果。",
     "rasterDownloadFailed": "無法下載「{{name}}」。服務器可能響應緩慢、無法訪問或阻止跨域請求，或者文件可能過大而無法保存在內存中。請檢查 URL 並重試。",
     "rasterNotGeotiff": "「{{name}}」未返回 GeoTIFF。服務器可能返回了錯誤或登錄頁面。請檢查 URL 並重試。",
@@ -9896,8 +11713,17 @@
   },
   "commandPalette": {
     "title": "命令面板",
+    "searchAllAria": "搜索命令、圖層、要素和地點",
+    "searchPlaceholderAll": "搜索命令、圖層、要素和地點…",
     "listAria": "命令",
-    "noMatches": "沒有匹配的命令"
+    "noMatches": "沒有匹配的命令",
+    "layersGroup": "圖層",
+    "featuresGroup": "{{layer}} 中的要素",
+    "featuresGroupPartial": "{{layer}} 中的要素（部分）",
+    "placesGroup": "地點",
+    "searchPlace": "搜索“{{query}}”的地點",
+    "placeClosestMatch": "最接近的匹配：{{name}}",
+    "placeNotFound": "未找到“{{query}}”的地點"
   },
   "shortcuts": {
     "title": "鍵盤快捷鍵",
@@ -9936,6 +11762,10 @@
     "emptyNetworkError": "未捕獲任何網絡錯誤診斷信息。"
   },
   "notifications": {
+    "nativeDocumentCopiesFailed": "部分導入的文件無法恢復。請打開新的工作區，或重新導入受影響的文件。詳細信息見“診斷”。",
+    "nativeDocumentCopiesInitFailed": "無法恢復對導入文件的訪問。請重啓 GeoLibre 重試。在此期間您可以使用空白工作區。詳細信息見“診斷”。",
+    "liveMcpEnableRetry": "無法啓用實時 MCP 訪問。正在自動重試。",
+    "liveMcpDisableRetry": "實時 MCP 訪問尚未被撤銷。此窗口已斷開連接，GeoLibre 正在重試。",
     "regionLabel": "通知",
     "dismiss": "關閉通知",
     "reportIssue": "報告問題",
@@ -9948,6 +11778,10 @@
     "libraryLayerRestoreFailed": "無法從我的數據添加「{{name}}」。",
     "tableLayerTruncated": "{{layer}} 過長，無法完整加載：僅顯示前 {{count}} 行。",
     "localLayersDropped_other": "已移除 {{count}} 個圖層：無法讀取其文件（{{path}}）。",
+    "remoteGeoJsonFetchFailed": "圖層“{{layer}}”沒有數據：{{error}}",
+    "remoteGeoJsonNotFetchable": "{{reference}} 不是 http(s) URL，也不是以“/”開頭的路徑。",
+    "remoteGeoJsonNotFetchableDesktop": "{{reference}} 不是 http(s) URL。",
+    "remoteGeoJsonTimedOut": "{{url}} 未能在 {{seconds}} 秒內完成下載。",
     "pluginActivateFailed": "無法從鏈接啓動插件「{{id}}」。",
     "pluginMenuActionFailed": "菜單操作「{{name}}」失敗。",
     "recordingOverlaysSkipped": "無法捕獲地圖面板，因此錄製內容僅顯示地圖。",
@@ -9957,6 +11791,12 @@
     "layerTilesMissingHint": "到目前為止，每個瓦片請求都返回未找到。請檢查該圖層的 URL 模板。",
     "layerRateLimited": "圖層「{{name}}」的服務器正在限制請求",
     "layerRateLimitedHint": "服務器返回 HTTP 429（請求過多），因此部分瓦片可能缺失。稍後平移或縮放時，它們會重新加載。",
+    "layerBrokerCapReached": "圖層“{{name}}”已達到其憑據代理的請求上限",
+    "layerBrokerCapReachedHint": "地圖作者的每月代理配額已用盡，因此在上限提高或下月重置之前，此圖層無法加載。",
+    "layerBrokerUnavailable": "圖層“{{name}}”無法通過其憑據代理進行身份驗證",
+    "layerBrokerRevokedHint": "此圖層的代理憑據已被地圖作者撤銷。",
+    "layerBrokerExpiredHint": "此圖層的代理憑據已過期。",
+    "layerBrokerOriginDeniedHint": "此站點的來源不在代理憑據的允許列表中。",
     "projectHistoryLoadFailed": "無法加載項目歷史。",
     "projectRecoveryUnavailable": "無法檢查上一次會話中未保存的工作。",
     "autosaveFailed": "自動保存失敗。請保存項目以保留您的更改。",
@@ -9974,7 +11814,9 @@
     "sharedSettingsFailed": "無法從鏈接加載共享設置，因此將使用您自己的設置。",
     "sharedLanguageFailed": "無法切換到共享設置所要求的語言。",
     "languageCatalogFailed": "無法加載{{language}}翻譯，因此 GeoLibre 將顯示英文。",
-    "dataUrlLoadFailed": "無法加載數據 URL。"
+    "dataUrlLoadFailed": "無法加載數據 URL。",
+    "groupPolicyLoadFailed": "無法加載您的組部署策略。將使用默認部署設置。",
+    "groupPolicyInvalid": "您的組部署策略無效，已被忽略。將使用默認部署設置。"
   },
   "shell": {
     "workspaceTitle": "GeoLibre 地圖工作區",
@@ -10378,6 +12220,10 @@
       "showing": "顯示 {{total}} 個項目中的 {{shown}} 個。"
     },
     "3d-tiles": {
+      "usePanel": "請從“添加 3D Tiles”面板打開 Google Photorealistic 和 I3S 瓦片。",
+      "controlUnavailable": "無法將 3D Tiles 控件添加到地圖。",
+      "extentUnavailable": "無法讀取 3D Tiles 範圍以進行批量取景。",
+      "styleTimeout": "地圖樣式未能為 3D Tiles 加載完成。",
       "arcgisSourceUnsupported": "請在此 ArcGIS 視圖中使用 3D Tiles 的 tileset.json URL。Google Photorealistic 和 I3S 瓦片需要其他渲染引擎。",
       "globeGoogleKeyRequired": "在地球視圖中加載 Google Photorealistic 3D Tiles 需要在「設置」中配置 Google Maps API 密鑰。",
       "headersHint": "每行一個，格式為 Name: Value。使用 ${NAME} 插入「設置 → 環境變量」中的環境變量；該值不會隨圖層保存。",
@@ -10386,7 +12232,11 @@
       "hideKey": "隱藏密鑰",
       "showKeyAria": "顯示 Google Maps API 密鑰",
       "hideKeyAria": "隱藏 Google Maps API 密鑰",
-      "toggleLayerAria": "切換 {{name}}"
+      "toggleLayerAria": "切換 {{name}}",
+      "extentHttp": "無法讀取 3D Tiles 範圍（HTTP {{status}}）。",
+      "extentTooLarge": "3D Tiles 範圍清單超過 4 MiB 的預覽限制。",
+      "extentEmpty": "3D Tiles 範圍清單為空。",
+      "extentNoVolume": "3D Tiles 清單沒有可用的根包圍體。"
     },
     "geolibre-osm-downloader": {
       "title": "OSM 下載器",
@@ -10480,6 +12330,7 @@
       "overviewNote": "由 1/{{factor}} 概視圖渲染；搜索更小的區域可獲得完整的 10 m 細節。",
       "downloadTooLarge": "裁剪結果將為 {{size}}，上限為 {{limit}}。請繪製更小的框。",
       "downloadingBands": "正在讀取波段 {{done}} / {{total}}…",
+      "saveCancelled": "已取消保存。",
       "downloaded": "已保存 {{name}}（{{size}}）。",
       "loadingPoints": "正在加載 {{tile}} 的嵌入…",
       "pointsTooMany": "該區域需要 {{rows}} 行嵌入數據。請放大或繪製更小的框。",
@@ -10581,6 +12432,7 @@
       "to": "至",
       "colorBy": "瓦片着色依據",
       "showGrid": "顯示瓦片格網",
+      "globeZoomIn": "請放大以在地球上繪製瓦片格網。",
       "timeSlider": "時間滑塊",
       "timeSliderTitle": "按時間順序逐個瀏覽所選瓦片的場景，每次一個圖層",
       "timeSliderEmpty": "此瓦片沒有符合篩選條件的場景。",
@@ -10825,6 +12677,9 @@
       "groupRegional": "區域型：放大後繪製",
       "groupUnsupported": "在瀏覽器中不可用",
       "regionalHint": "此數據集在每個數據塊中存儲較長的時間序列，因此按區域逐塊繪製：從縮放級別 {{zoom}} 起。添加時如有需要會放大地圖。",
+      "globeProjected": "三維地球無法放置此數據集的投影格網。請切換到二維地圖以將其添加為圖層；點時間序列在此仍可使用。",
+      "globeWrapped": "三維地球無法繪製此數據集的 0 到 360 度經度。請切換到二維地圖以將其添加為圖層；點時間序列在此仍可使用。",
+      "globeRegional": "此數據集一次繪製一個區域，三維地球無法對此加以限制。請切換到二維地圖以將其添加為圖層；點時間序列在此仍可使用。",
       "docs": "文檔",
       "zoom": "縮放至範圍",
       "validTime": "有效時間 {{time}}",
@@ -11151,6 +13006,31 @@
       "startedAll": "已開始 {{count}} 個下載。如果瀏覽器詢問是否允許多個下載，請允許。",
       "atl03NeedsToken": "請添加 Earthdata Login 令牌以讀取 ATL03 光子。",
       "openAtl03Title": "讀取此數據粒在地圖視圖中的光子"
+    },
+    "maplibre-gl-swipe": {
+      "dividerLabel": "圖層捲簾分隔條",
+      "active": "啓用",
+      "resetPosition": "重置為 50%",
+      "cesiumNote": "Cesium 支持對影像和 3D Tiles 圖層進行垂直（左/右）分割。矢量 GeoJSON 圖層保持全球顯示。",
+      "layerColumn": "圖層",
+      "leftColumn": "左",
+      "rightColumn": "右",
+      "emptyState": "沒有可用於捲簾的影像或 3D Tiles 圖層。請添加柵格、COG、WMS/WMTS、Zarr、PMTiles、圖像或 3D Tiles 圖層進行比較。",
+      "hiddenLayer": "{{name}}（已隱藏）",
+      "showOnLeft": "在左側顯示 {{name}}",
+      "showOnRight": "在右側顯示 {{name}}"
+    },
+    "maplibre-gl-time-slider": {
+      "histogramAria": "要素數量隨時間的分佈",
+      "enableWindow": "按時間窗口過濾",
+      "disableWindow": "退出時間窗口模式",
+      "windowSelectionAria": "所選時間窗口：{{start}} 至 {{end}}（{{count}} 個要素）",
+      "windowStartHandleAria": "調整時間窗口起點",
+      "windowEndHandleAria": "調整時間窗口終點",
+      "windowRangeLabel": "{{start}} 至 {{end}}",
+      "windowFeatureCount_other": "{{count}} 個要素",
+      "fullRange": "完整範圍",
+      "resetWindow": "重置為單步"
     }
   },
   "arcgisService": {
@@ -11299,5 +13179,144 @@
     "updated": "已保存相關記錄 {{id}}。",
     "unchanged": "沒有任何更改，因此未發送任何內容。",
     "deleted": "已刪除相關記錄 {{id}}。"
+  },
+  "mobileShell": {
+    "topBarLabel": "移動工具欄",
+    "bottomNavLabel": "工作區導航",
+    "resizeSheet": "調整面板大小",
+    "openMenu": "打開菜單",
+    "searchCommands": "搜索命令",
+    "addData": "添加數據",
+    "tabs": {
+      "layers": "圖層",
+      "style": "樣式",
+      "add": "添加",
+      "field": "外業",
+      "more": "更多"
+    },
+    "sheet": {
+      "addTitle": "添加數據和底圖",
+      "fieldTitle": "外業和 GPS 工具",
+      "moreTitle": "菜單",
+      "pluginTitle": "面板",
+      "bottomPanelTitle": "工作區面板",
+      "floatingTitle": "工具面板"
+    },
+    "add": {
+      "localVector": "本地矢量文件…",
+      "localRaster": "本地柵格文件…",
+      "delimitedText": "CSV / 分隔文本…",
+      "xyz": "XYZ 瓦片 URL…",
+      "wms": "WMS / WMTS 服務…",
+      "geoParquet": "GeoParquet 文件…",
+      "basemaps": "底圖",
+      "gallery": "項目圖庫…",
+      "allSources": "所有數據源…"
+    },
+    "field": {
+      "crosshairCapture": "地圖中心十字準線採集",
+      "fieldCollection": "外業採集…",
+      "gpsTracking": "GPS 跟蹤…",
+      "geoEditor": "繪製和編輯幾何",
+      "measure": "測量距離和麪積",
+      "offlineBasemap": "離線底圖…",
+      "addComment": "添加地圖評論",
+      "keepScreenAwake": "保持屏幕常亮"
+    },
+    "more": {
+      "project": "項目",
+      "tools": "工具和麪板",
+      "app": "應用",
+      "newProject": "新建項目…",
+      "openFile": "打開項目文件…",
+      "openUrl": "從 URL 打開項目…",
+      "save": "保存項目",
+      "share": "共享項目…",
+      "commandPalette": "搜索所有命令…",
+      "processing": "處理工具…",
+      "managePlugins": "管理插件…",
+      "settings": "設置…",
+      "diagnostics": "診斷",
+      "about": "關於 GeoLibre",
+      "switchToDesktopUi": "切換到桌面佈局",
+      "switchToTouchUi": "觸控佈局"
+    },
+    "status": {
+      "gpsLabel": "GPS",
+      "diagnosticsLabel": "打開診斷（{{count}}）"
+    },
+    "menu": {
+      "searchPlaceholder": "搜索工具和命令…",
+      "clearSearch": "清除搜索",
+      "noResults": "未找到匹配的操作。",
+      "backTo": "返回{{title}}"
+    },
+    "layerActions": {
+      "quickActions": "快捷操作",
+      "organize": "整理和導出",
+      "manage": "圖層信息"
+    },
+    "selectionBar": {
+      "label": "選擇操作",
+      "undo": "撤銷",
+      "finish": "完成"
+    },
+    "crosshair": {
+      "layerName": "外業採集點",
+      "dropPoint": "放置點",
+      "useGps": "使用 GPS",
+      "done": "完成",
+      "pointCaptured": "已在 {{coords}} 採集點。"
+    },
+    "attributeCards": {
+      "empty": "沒有要素與當前過濾條件匹配。",
+      "featureIdOption": "#ID",
+      "zoomToFeature": "縮放到要素",
+      "switchToCards": "卡片視圖",
+      "switchToTable": "表格視圖",
+      "sortBy": "排序依據",
+      "sortAscending": "升序",
+      "sortDescending": "降序"
+    }
+  },
+  "perFeatureExport": {
+    "title": "導出要素圖像",
+    "description": "為矢量圖層中的每個要素保存裁剪後的地圖圖像、可選的幾何蒙版和邊界框元數據，並打包為 ZIP 歸檔。",
+    "layerLabel": "矢量圖層",
+    "layerPlaceholder": "選擇矢量圖層",
+    "noLayers": "請添加 GeoJSON 矢量圖層以導出要素圖像。",
+    "scopeLabel": "要導出的要素",
+    "scopeAll": "所有要素（{{count}}）",
+    "scopeSelected": "選中的要素（{{count}}）",
+    "filenameFieldLabel": "文件名屬性字段",
+    "filenameFieldDefault": "默認（feature_0001）",
+    "imageSizeLabel": "圖像大小（px）",
+    "widthLabel": "寬度",
+    "heightLabel": "高度",
+    "paddingLabel": "邊界框內邊距（%）",
+    "maxFeaturesLabel": "最大要素數（可選）",
+    "maxFeaturesPlaceholder": "全部",
+    "includeMask": "包含蒙版 PNG（<name>_mask.png）",
+    "maskModeLabel": "蒙版樣式",
+    "maskModeBinary": "二值蒙版（黑底白色）",
+    "maskModeCutout": "RGBA 摳圖（外部透明）",
+    "includeBboxJson": "包含邊界框元數據（<name>_bbox.json）",
+    "summary_other": "準備將 {{count}} 個要素（{{width}} × {{height}} px）導出為 ZIP 歸檔。",
+    "skippedNote_other": "將跳過 {{count}} 個幾何缺失或為空的要素。",
+    "largeWarning": "導出 {{count}} 個要素可能需要較長時間並佔用大量瀏覽器內存。建議選擇子集或設置最大要素數限制。",
+    "progress": "正在導出 {{current}} / {{total}}…",
+    "packaging": "正在打包 ZIP 歸檔…",
+    "exportButton": "導出 ZIP",
+    "success_other": "已將 {{count}} 張要素圖像導出到 {{filename}}。",
+    "cancelled": "導出已取消。地圖視圖已恢復。",
+    "errors": {
+      "noLayer": "請選擇要導出的矢量圖層。",
+      "noFeatures": "所選圖層沒有可導出的有效要素。",
+      "mapNotReady": "逐要素圖像導出需要二維地圖視圖。",
+      "invalidSize": "請輸入介於 {{min}} 和 {{max}} 像素之間的圖像尺寸。",
+      "invalidPadding": "請輸入 0 到 {{max}} 之間的內邊距百分比。",
+      "invalidMaxFeatures": "請為最大要素數輸入正整數，或留空。",
+      "exportFailed": "無法導出要素圖像。"
+    }
   }
 }
