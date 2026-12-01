@@ -18,6 +18,7 @@ import {
   aircraftOrientationQuaternion,
   buildAircraftGlb,
   getAircraftModelDataUri,
+  getAircraftModelUri,
 } from "../packages/plugins/src/plugins/gods-eye-view-aircraft-model";
 
 const observation: AircraftObservation = {
@@ -306,6 +307,13 @@ describe("God's Eye View aircraft feeds", () => {
     assert.equal(uri, getAircraftModelDataUri(), "data URI is cached");
     const decoded = Buffer.from(uri.slice("data:model/gltf-binary;base64,".length), "base64");
     assert.deepEqual(new Uint8Array(decoded), glb);
+
+    const compactUri = getAircraftModelUri();
+    assert.equal(compactUri, getAircraftModelUri(), "model URI is cached");
+    assert.ok(
+      compactUri.startsWith("blob:") || compactUri === uri,
+      "compact model URI uses a blob object URL when available",
+    );
   });
 
   it("computes Earth-fixed heading quaternions matching Cesium ENU axes", () => {
@@ -398,7 +406,7 @@ describe("God's Eye View aircraft feeds", () => {
     for (const packet of modelPackets) {
       assert.equal("point" in packet, false, "3D model packets omit the point dot");
       const model = packet.model as Record<string, unknown>;
-      assert.equal(model.gltf, getAircraftModelDataUri());
+      assert.equal(model.gltf, getAircraftModelUri());
       assert.equal(model.scale, 1);
       assert.equal(model.minimumPixelSize, 28);
       assert.equal(model.maximumScale, 20_000);
@@ -539,5 +547,114 @@ describe("God's Eye View aircraft feeds", () => {
     assert.equal(militaryCalls, 1);
     assert.ok("point" in offMil.packets[1]);
     assert.ok("model" in allMil.packets[1]);
+    assert.ok(offOpenSky.fetchedAt instanceof Date);
+    assert.equal(
+      proxOpenSky.fetchedAt?.getTime(),
+      offOpenSky.fetchedAt?.getTime(),
+      "cached OpenSky redraw preserves the original upstream fetch timestamp",
+    );
+    assert.equal(
+      allMil.fetchedAt?.getTime(),
+      offMil.fetchedAt?.getTime(),
+      "cached military redraw preserves the original upstream fetch timestamp",
+    );
+  });
+
+  it("ranks proximity models by great-circle distance and age-predicted rendered position", () => {
+    const now = new Date("2026-09-20T12:02:00Z");
+    // Viewport centered at (0, 80): 39 filler aircraft right at center, plus:
+    // - highLatClose at (2, 80): ~39 km great-circle distance (2 deg lon at 80N)
+    // - highLatFar at (0, 81): ~111 km great-circle distance (1 deg lat)
+    const fillers: AircraftObservation[] = Array.from(
+      { length: AIRCRAFT_MODEL_PROXIMITY_LIMIT - 1 },
+      (_, index) => ({
+        ...observation,
+        id: `fill${String(index).padStart(2, "0")}`,
+        longitude: 0,
+        latitude: 80,
+        speedMps: 0,
+        observedAtMs: now.getTime(),
+      }),
+    );
+    const highLatClose: AircraftObservation = {
+      ...observation,
+      id: "near80",
+      longitude: 2,
+      latitude: 80,
+      speedMps: 0,
+      observedAtMs: now.getTime(),
+    };
+    const highLatFar: AircraftObservation = {
+      ...observation,
+      id: "far81",
+      longitude: 0,
+      latitude: 81,
+      speedMps: 0,
+      observedAtMs: now.getTime(),
+    };
+    const polarPayload = aircraftToCzml([...fillers, highLatFar, highLatClose], now, {
+      name: "Polar Flights",
+      idPrefix: "opensky",
+      color: [53, 208, 255, 255],
+      coastSeconds: 45,
+      modelMode: "proximity",
+      bounds: [-1, 79, 1, 81],
+    });
+    const polarById = new Map(polarPayload.packets.slice(1).map((p) => [p.id, p]));
+    assert.ok(
+      "model" in (polarById.get("opensky-near80") ?? {}),
+      "aircraft 39 km east at 80N beats aircraft 111 km north",
+    );
+    assert.ok("point" in (polarById.get("opensky-far81") ?? {}));
+
+    // Age-predicted position test: viewport at (0, 0), 39 stationary fillers at (0, 0).
+    // - inbound was observed 120 s ago at (-0.25, 0) flying east at 250 m/s (~30 km = 0.27 deg),
+    //   so its rendered position at `now` is ~(+0.02, 0), right next to center!
+    // - staticMid sits at (0.15, 0) (closer by raw observation than -0.25, farther at `now`).
+    const eqFillers: AircraftObservation[] = Array.from(
+      { length: AIRCRAFT_MODEL_PROXIMITY_LIMIT - 1 },
+      (_, index) => ({
+        ...observation,
+        id: `eq${String(index).padStart(2, "0")}`,
+        longitude: 0,
+        latitude: 0,
+        speedMps: 0,
+        observedAtMs: now.getTime(),
+      }),
+    );
+    const inbound: AircraftObservation = {
+      ...observation,
+      id: "inbound",
+      longitude: -0.25,
+      latitude: 0,
+      speedMps: 250,
+      courseDeg: 90,
+      observedAtMs: now.getTime() - 120_000,
+    };
+    const staticMid: AircraftObservation = {
+      ...observation,
+      id: "staticm",
+      longitude: 0.15,
+      latitude: 0,
+      speedMps: 0,
+      observedAtMs: now.getTime(),
+    };
+    const predPayload = aircraftToCzml([...eqFillers, staticMid, inbound], now, {
+      name: "Predicted Flights",
+      idPrefix: "opensky",
+      color: [53, 208, 255, 255],
+      coastSeconds: 0,
+      modelMode: "proximity",
+      bounds: [-1, -1, 1, 1],
+    });
+    const predById = new Map(predPayload.packets.slice(1).map((p) => [p.id, p]));
+    const inboundPacket = predById.get("opensky-inbound") ?? {};
+    assert.ok("model" in inboundPacket, "inbound aircraft promoted using its rendered position");
+    assert.ok("point" in (predById.get("opensky-staticm") ?? {}));
+    // With coastSeconds === 0, start and end positions coincide so orientation uses unitQuaternion.
+    assert.ok(
+      "unitQuaternion" in ((inboundPacket.orientation as Record<string, unknown>) ?? {}),
+      "zero-motion coast falls back to static heading quaternion",
+    );
   });
 });

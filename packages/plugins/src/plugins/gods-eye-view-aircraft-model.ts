@@ -386,6 +386,7 @@ export function buildAircraftGlb(): Uint8Array {
 }
 
 let cachedAircraftModelDataUri: string | null = null;
+let cachedAircraftModelUri: string | null = null;
 
 /** Return the cached glTF 2.0 binary data URI for the procedural aircraft mesh. */
 export function getAircraftModelDataUri(): string {
@@ -393,6 +394,31 @@ export function getAircraftModelDataUri(): string {
     cachedAircraftModelDataUri = `data:model/gltf-binary;base64,${encodeBase64(buildAircraftGlb())}`;
   }
   return cachedAircraftModelDataUri;
+}
+
+/**
+ * Return a compact cached URI for the procedural aircraft GLB.
+ *
+ * Uses a single session-scoped `blob:` object URL when available so CZML
+ * snapshots with up to 250 aircraft share one ~60-byte URI (and Cesium
+ * `ResourceCache` entry) instead of duplicating ~11.5 KB of base64 per entity.
+ * Falls back to {@link getAircraftModelDataUri} where `URL.createObjectURL` is
+ * unavailable.
+ */
+export function getAircraftModelUri(): string {
+  if (!cachedAircraftModelUri) {
+    if (typeof Blob !== "undefined" && typeof URL !== "undefined" && "createObjectURL" in URL) {
+      const glb = buildAircraftGlb();
+      const buffer = new ArrayBuffer(glb.byteLength);
+      new Uint8Array(buffer).set(glb);
+      cachedAircraftModelUri = URL.createObjectURL(
+        new Blob([buffer], { type: "model/gltf-binary" }),
+      );
+    } else {
+      cachedAircraftModelUri = getAircraftModelDataUri();
+    }
+  }
+  return cachedAircraftModelUri;
 }
 
 /**

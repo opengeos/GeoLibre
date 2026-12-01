@@ -39,6 +39,7 @@ import {
 } from "./gods-eye-view-viewport-feeds";
 import { OVERPASS_REQUEST_TIMEOUT_MS } from "./osm-downloader-api";
 import {
+  AIRCRAFT_MODEL_ALL_LIMIT,
   type AircraftModelMode,
   fetchMilitaryFlightsCzml,
   fetchOpenSkyCzml,
@@ -684,6 +685,13 @@ function aircraftViewportKey(
 ): string {
   const mode = aircraftModelMode(feed);
   if (mode === "off" || !bounds) return mode;
+  // In `all` mode, every aircraft already receives a 3D model when the snapshot
+  // fits within the cap, so panning does not change which entities get models
+  // and should not trigger pan redraws or post-cache-TTL refetches.
+  const count = ownedLayer(feed)?.geojson?.features.length;
+  if (mode === "all" && count !== undefined && count <= AIRCRAFT_MODEL_ALL_LIMIT) {
+    return mode;
+  }
   const [centerLon, centerLat] = viewportCenter(bounds);
   return `${mode}:${Math.round(centerLon)},${Math.round(centerLat)}`;
 }
@@ -944,12 +952,12 @@ async function refreshFeed(feed: FeedId, force = true): Promise<void> {
       options,
     });
     if (generation !== state.generation || !state.enabled) return;
-    const updatedAt = new Date();
-    upsertLayer(feed, payload, updatedAt);
+    const snapshotAt = payload.fetchedAt ?? new Date();
+    upsertLayer(feed, payload, snapshotAt);
     if (descriptor.ownsClockWindow) applyFeedClockWindow(window);
-    state.lastUpdated = updatedAt;
+    state.lastUpdated = snapshotAt;
     state.retryAfter = 0;
-    state.lastViewportKey = viewportKey;
+    state.lastViewportKey = descriptor.viewportKey?.(bounds, zoom) ?? viewportKey;
     state.lastOptionsKey = optionsKey;
     if (feed === "satellites") syncDenseCatalog();
   } catch (error) {

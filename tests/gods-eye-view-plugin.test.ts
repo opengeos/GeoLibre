@@ -1241,6 +1241,9 @@ describe("God's Eye View feed options", () => {
       assert.ok("point" in (nearOrigin.find((p) => p.id === "opensky-50002c") ?? {}));
 
       // Switch flights to "all": all 45 flights get 3D models (still cached), persisted in project state.
+      const initialUpdatedAt = useAppStore
+        .getState()
+        .layers.find((l) => l.metadata?.[GODS_EYE_VIEW_FLIGHTS_FLAG] === true)?.metadata?.updatedAt;
       choose(globe.panel, "gods-eye-view-option-flights-models", "all");
       for (let i = 0; i < 8; i++) await flush();
       assert.equal(openSkyCalls, 1);
@@ -1250,6 +1253,21 @@ describe("God's Eye View feed options", () => {
           .filter((packet) => "model" in packet).length,
         45,
       );
+      const afterCachedSwitchUpdatedAt = useAppStore
+        .getState()
+        .layers.find((l) => l.metadata?.[GODS_EYE_VIEW_FLIGHTS_FLAG] === true)?.metadata?.updatedAt;
+      assert.equal(
+        afterCachedSwitchUpdatedAt,
+        initialUpdatedAt,
+        "cached model-mode redraw does not advance upstream snapshot timestamp",
+      );
+
+      // Panning in "all" mode with <= 250 flights should not trigger an extra refresh or redraw.
+      globe.setViewBounds([20, -1, 22, 1]);
+      globe.fireMoveEnd();
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      assert.equal(openSkyCalls, 1);
+
       assert.deepEqual((godsEyeViewPlugin.getProjectState?.() as { options?: unknown }).options, {
         flights: { models: "all" },
         militaryFlights: { models: "all" },
