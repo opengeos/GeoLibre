@@ -1,5 +1,5 @@
 import { featureSelectionId, useAppStore } from "@geolibre/core";
-import buffer from "@turf/buffer";
+import { bufferGeometryEllipsoidal } from "@geolibre/map/derived-geometry";
 import union from "@turf/union";
 import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 
@@ -161,10 +161,8 @@ export function isBufferable(geometry: Geometry): boolean {
 export function bufferGeometry(geometry: Geometry, kilometers: number): Geometry {
   if (!isBufferable(geometry) || !(kilometers > 0)) return geometry;
   try {
-    const widened = buffer({ type: "Feature", properties: {}, geometry }, kilometers, {
-      units: "kilometers",
-    });
-    return widened ? roundGeometry(widened.geometry) : geometry;
+    const widened = bufferGeometryEllipsoidal(geometry, kilometers * 1000);
+    return widened ? roundGeometry(widened) : geometry;
   } catch {
     return geometry;
   }

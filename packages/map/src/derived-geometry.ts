@@ -1,17 +1,39 @@
 import bboxPolygon from "@turf/bbox-polygon";
 import bbox from "@turf/bbox";
-import buffer from "@turf/buffer";
 import centroid from "@turf/centroid";
 import convex from "@turf/convex";
+import jsts from "@turf/jsts";
 import mask from "@turf/mask";
-import type { Feature, FeatureCollection, MultiPolygon, Polygon } from "geojson";
-import type { GeometryGeneratorType, LayerStyle } from "@geolibre/core";
-import {
-  bodyLengthToEarth,
-  getActiveBodyRadiusRatio,
-  horizontalBbox,
-  styleValue,
-} from "@geolibre/core";
+import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
+import type { Ellipsoid, GeometryGeneratorType, LayerStyle } from "@geolibre/core";
+import { getActiveEllipsoid, horizontalBbox, styleValue } from "@geolibre/core";
+import { projectBufferGeometry } from "@geolibre/core/geodesic";
+
+const { BufferOp, GeoJSONReader, GeoJSONWriter } = jsts;
+const jstsReader = new GeoJSONReader();
+const jstsWriter = new GeoJSONWriter();
+
+function jstsPlanarBuffer(
+  projected: Geometry,
+  distanceMeters: number,
+  steps: number,
+): Geometry | null {
+  const geom = jstsReader.read(projected);
+  const buffered = BufferOp.bufferOp(geom, distanceMeters, steps);
+  return jstsWriter.write(buffered);
+}
+
+/**
+ * Buffer `geometry` by `distanceMeters` on `ellipsoid` (defaulting to the
+ * active celestial body). Shared by derived geometry symbology and plugins.
+ */
+export function bufferGeometryEllipsoidal(
+  geometry: Geometry,
+  distanceMeters: number,
+  options?: { steps?: number; ellipsoid?: Ellipsoid },
+): Polygon | MultiPolygon | null {
+  return projectBufferGeometry(geometry, distanceMeters, jstsPlanarBuffer, options);
+}
 
 /**
  * Derived feature collections for the symbology pack (#1323): the inverted
@@ -183,11 +205,11 @@ export function buildGeneratedGeometry(
   // A zero flat distance buffers nothing — unless a field supplies the real
   // distances, in which case it is only the fallback for unreadable values.
   if (type === "buffer" && distance === 0 && !property) return EMPTY;
-  // The body's radius ratio is part of the buffer's identity: switching planets
+  // The active ellipsoid is part of the buffer's identity: switching bodies
   // changes the ground distance those metres cover, so it must not hit a cache
   // entry computed for the previous body.
   const key =
-    type === "buffer" ? `buffer:${distance}:${property}:${getActiveBodyRadiusRatio()}` : type;
+    type === "buffer" ? `buffer:${distance}:${property}:${getActiveEllipsoid().id}` : type;
   let byKey = generatorCache.get(collection);
   if (!byKey) {
     byKey = new Map();
@@ -271,16 +293,16 @@ function deriveFeature(
       }
       case "convex-hull":
         return convex({ type: "FeatureCollection", features: [feature] });
-      case "buffer":
+      case "buffer": {
         // In data-defined mode the collection-wide zero guard no longer
-        // applies, and turf's zero buffer returns the source geometry — which
-        // would draw the untouched feature as if it were its own buffer.
-        if (bufferDistance === 0) return null;
-        // turf bakes in Earth's radius, so on a Moon/Mars project the metres
-        // the user asked for would be laid out as Earth metres. Convert to the
-        // Earth-equivalent distance that spans the same ground on this body
-        // (GeoLibre#1128); a no-op on Earth.
-        return buffer(feature, bodyLengthToEarth(bufferDistance), { units: "meters" }) ?? null;
+        // applies, and a zero buffer would draw the untouched feature as if it
+        // were its own buffer.
+        if (bufferDistance === 0 || !feature.geometry) return null;
+        const geometry = bufferGeometryEllipsoidal(feature.geometry, bufferDistance);
+        return geometry
+          ? { type: "Feature", properties: feature.properties ?? {}, geometry }
+          : null;
+      }
     }
   } catch {
     // Per-feature failures (invalid geometry) skip that feature only.

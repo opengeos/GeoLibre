@@ -11,13 +11,20 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
   centralAngle,
+  createAzimuthalEquidistant,
+  geodesicCircle,
+  geodesicDestination,
   geodesicDistance,
-  geodesicRadiusBounds,
+  geodesicInverse,
   geodesicLength,
+  geodesicLine,
+  geodesicRadiusBounds,
   geodesicRingArea,
+  geodesicSector,
   getEllipsoid,
   isLonLat,
   latLonBoxArea,
+  projectBufferGeometry,
   setActiveEllipsoidId,
   withinGeodesicDistance,
 } from "@geolibre/core";
@@ -304,5 +311,136 @@ describe("isLonLat", () => {
     assert.equal(isLonLat([0, 90.0001]), false);
     assert.equal(isLonLat([Number.NaN, 0]), false);
     assert.equal(isLonLat([0, Number.POSITIVE_INFINITY]), false);
+  });
+});
+
+describe("geodesicDestination, geodesicInverse and geodesicLine", () => {
+  it("round-trips Torino to Trieste and samples midpoints on WGS 84", () => {
+    const inv = geodesicInverse(TORINO, TRIESTE);
+    assertClose(inv.distance, 480833.0879751366, 1e-6);
+    const dest = geodesicDestination(TORINO, inv.distance, inv.initialAzimuth);
+    assertClose(geodesicDistance(dest, TRIESTE), 0, 1e-6);
+
+    const line = geodesicLine(TORINO, TRIESTE);
+    assertClose(line.length, inv.distance, 1e-6);
+    const mid = line.positionAt(line.length / 2);
+    assertClose(geodesicDistance(TORINO, mid), line.length / 2, 1e-6);
+    assertClose(geodesicDistance(mid, TRIESTE), line.length / 2, 1e-6);
+    assert.deepEqual(line.positionAt(0), TORINO);
+    assert.deepEqual(line.positionAt(line.length), TRIESTE);
+  });
+
+  it("handles zero distance and invalid inputs cleanly", () => {
+    assert.deepEqual(geodesicDestination(TORINO, 0, 90), TORINO);
+    const bad = geodesicDestination([0, 95], 1000, 0);
+    assert.ok(Number.isNaN(bad[0]) && Number.isNaN(bad[1]));
+  });
+
+  it("uses the active body's ellipsoid", () => {
+    setActiveEllipsoidId("mars");
+    const dest = geodesicDestination([0, 0], 585893.7980130863, 0);
+    assertClose(dest[0], 0, 1e-9);
+    assertClose(dest[1], 10, 1e-9);
+  });
+});
+
+describe("geodesicCircle and geodesicSector", () => {
+  it("keeps every circle vertex at the exact WGS 84 geodesic radius", () => {
+    // Issue #3267: a spherical 10 km buffer in Roma ranges from 9,989 m N-S
+    // to 10,026 m E-W on the ellipsoid. Every geodesicCircle vertex sits at 10,000 m.
+    const roma: Position = [12.4964, 41.9028];
+    const ring = geodesicCircle(roma, 10_000, { steps: 64 });
+    assert.equal(ring.length, 65);
+    assert.deepEqual(ring[0], ring[ring.length - 1]);
+    for (const vertex of ring) {
+      assertClose(geodesicDistance(roma, vertex), 10_000, 1e-5);
+    }
+    // RFC 7946 counter-clockwise exterior ring: signed area > 0 in lon/lat.
+    let signed = 0;
+    for (let i = 0; i < ring.length - 1; i += 1) {
+      signed += (ring[i + 1][0] - ring[i][0]) * (ring[i + 1][1] + ring[i][1]);
+    }
+    assert.ok(signed < 0, `expected CCW ring (shoelace < 0 in screen coords), got ${signed}`);
+  });
+
+  it("traces sectors accurately, including across north and full 360°", () => {
+    const bolzano: Position = [11.3548, 46.4983];
+    const wedge = geodesicSector(bolzano, 10_000, -15, 15, { steps: 16 });
+    assert.equal(wedge.length, 19); // center + 17 arc points + center
+    assert.deepEqual(wedge[0], bolzano);
+    assert.deepEqual(wedge[wedge.length - 1], bolzano);
+    for (const vertex of wedge.slice(1, -1)) {
+      assertClose(geodesicDistance(bolzano, vertex), 10_000, 1e-5);
+    }
+    // Equal normalized bearings return a full circle.
+    const full = geodesicSector(bolzano, 10_000, 45, 405, { steps: 32 });
+    assert.equal(full.length, 33);
+    for (const vertex of full) {
+      assertClose(geodesicDistance(bolzano, vertex), 10_000, 1e-5);
+    }
+  });
+
+  it("returns an empty ring for invalid inputs", () => {
+    assert.deepEqual(geodesicCircle([0, 95], 1000), []);
+    assert.deepEqual(geodesicCircle([0, 0], 0), []);
+    assert.deepEqual(geodesicCircle([0, 0], -5), []);
+    assert.deepEqual(geodesicSector([0, 0], 0, 0, 90), []);
+    assert.deepEqual(geodesicSector([0, 95], 1000, 0, 90), []);
+  });
+});
+
+describe("createAzimuthalEquidistant", () => {
+  it("projects and unprojects exact ellipsoidal distances across Earth, Mars, and poles", () => {
+    const roma: Position = [12.4964, 41.9028];
+    const proj = createAzimuthalEquidistant(roma);
+    assert.deepEqual(proj.forward(roma), [0, 0]);
+    assert.deepEqual(proj.inverse([0, 0]), roma);
+
+    for (const [dx, dy] of [
+      [0, 10_000],
+      [10_000, 0],
+      [0, -10_000],
+      [-10_000, 0],
+      [7071.0678118654755, 7071.0678118654755],
+    ] as [number, number][]) {
+      const ll = proj.inverse([dx, dy]);
+      assertClose(geodesicDistance(roma, ll), 10_000, 1e-5);
+      const back = proj.forward(ll);
+      assertClose(back[0], dx, 1e-5);
+      assertClose(back[1], dy, 1e-5);
+    }
+
+    // Exact South Pole centre.
+    const southPole = createAzimuthalEquidistant([0, -90]);
+    const p = southPole.inverse([0, 50_000]);
+    assertClose(geodesicDistance([0, -90], p), 50_000, 1e-5);
+
+    // Mars ellipsoid.
+    const mars = getEllipsoid("mars");
+    const marsProj = createAzimuthalEquidistant([0, 30], mars);
+    const mp = marsProj.inverse([10_000, 0]);
+    assertClose(geodesicDistance([0, 30], mp, mars), 10_000, 1e-5);
+  });
+});
+
+describe("projectBufferGeometry", () => {
+  it("returns null for invalid inputs and non-positive point/line distances", () => {
+    const noop = () => null;
+    assert.equal(projectBufferGeometry({ type: "Point", coordinates: [0, 95] }, 1000, noop), null);
+    assert.equal(projectBufferGeometry({ type: "Point", coordinates: [0, 0] }, 0, noop), null);
+    assert.equal(
+      projectBufferGeometry(
+        {
+          type: "LineString",
+          coordinates: [
+            [0, 0],
+            [1, 0],
+          ],
+        },
+        -100,
+        noop,
+      ),
+      null,
+    );
   });
 });

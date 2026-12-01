@@ -1,6 +1,7 @@
 /**
- * Distances and areas on the active body's ellipsoid, for the Field Calculator
- * and the processing tools.
+ * Distances, areas, circles, sectors, and local azimuthal projections on the
+ * active body's ellipsoid, for the Field Calculator, map derived geometry, and
+ * processing tools.
  *
  * The geodesic math is Charles Karney's GeographicLib (`geographiclib-geodesic`,
  * MIT, no dependencies), the same algorithms PROJ's `geod` and pyproj use, with
@@ -18,7 +19,7 @@
  * GeographicLib.
  */
 import geographiclib from "geographiclib-geodesic";
-import type { Position } from "geojson";
+import type { Geometry, MultiPolygon, Polygon, Position } from "geojson";
 import { getActiveEllipsoid, type Ellipsoid } from "./ellipsoids";
 
 type GeodesicSolver = InstanceType<typeof geographiclib.Geodesic.Geodesic>;
@@ -210,4 +211,393 @@ export function latLonBoxArea(
 export function isLonLat(position: Position): boolean {
   const [lon, lat] = position;
   return Number.isFinite(lon) && Number.isFinite(lat) && Math.abs(lat) <= 90;
+}
+
+const RAD_TO_DEG = 180 / Math.PI;
+const DIRECT_LON_LAT_MASK = geographiclib.Geodesic.LATITUDE | geographiclib.Geodesic.LONGITUDE;
+const INVERSE_DIST_AZI_MASK = geographiclib.Geodesic.DISTANCE | geographiclib.Geodesic.AZIMUTH;
+
+/**
+ * Solve the direct geodesic problem: the `[lon, lat]` position reached by
+ * travelling `distanceMeters` along the geodesic leaving `origin` at
+ * `azimuthDegrees` (degrees clockwise from north).
+ */
+export function geodesicDestination(
+  origin: Position,
+  distanceMeters: number,
+  azimuthDegrees: number,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
+): Position {
+  if (!isLonLat(origin) || !Number.isFinite(distanceMeters) || !Number.isFinite(azimuthDegrees)) {
+    return [Number.NaN, Number.NaN];
+  }
+  if (distanceMeters === 0) return [origin[0], origin[1]];
+  const result = solverFor(ellipsoid).Direct(
+    origin[1],
+    origin[0],
+    azimuthDegrees,
+    distanceMeters,
+    DIRECT_LON_LAT_MASK,
+  );
+  return [result.lon2!, result.lat2!];
+}
+
+/** Result of solving the inverse geodesic problem between two positions. */
+export interface GeodesicInverseResult {
+  /** Geodesic distance in metres. */
+  distance: number;
+  /** Initial forward azimuth at `from`, in degrees clockwise from north. */
+  initialAzimuth: number;
+  /** Final forward azimuth at `to`, in degrees clockwise from north. */
+  finalAzimuth: number;
+}
+
+/** Solve the inverse geodesic problem between two positions on `ellipsoid`. */
+export function geodesicInverse(
+  from: Position,
+  to: Position,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
+): GeodesicInverseResult {
+  const result = solverFor(ellipsoid).Inverse(
+    from[1],
+    from[0],
+    to[1],
+    to[0],
+    INVERSE_DIST_AZI_MASK,
+  );
+  return {
+    distance: result.s12!,
+    initialAzimuth: result.azi1!,
+    finalAzimuth: result.azi2!,
+  };
+}
+
+/** A precomputed geodesic segment that samples positions along it in O(1). */
+export interface GeodesicSegment {
+  /** Total geodesic length of the segment in metres. */
+  length: number;
+  /** Position `distanceMeters` along the segment from its start. */
+  positionAt(distanceMeters: number): Position;
+}
+
+/**
+ * Precompute the geodesic connecting `from` to `to` so repeated point sampling
+ * (for example, Points along geometry) reuses the inverse solution.
+ */
+export function geodesicLine(
+  from: Position,
+  to: Position,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
+): GeodesicSegment {
+  const line = solverFor(ellipsoid).InverseLine(from[1], from[0], to[1], to[0]);
+  const length = line.s13 ?? Number.NaN;
+  return {
+    length,
+    positionAt(distanceMeters: number): Position {
+      if (!Number.isFinite(distanceMeters) || !Number.isFinite(length)) {
+        return [Number.NaN, Number.NaN];
+      }
+      if (distanceMeters <= 0) return [from[0], from[1]];
+      if (distanceMeters >= length) return [to[0], to[1]];
+      const point = line.Position(distanceMeters, DIRECT_LON_LAT_MASK);
+      return [point.lon2!, point.lat2!];
+    },
+  };
+}
+
+/** Options shared by {@link geodesicCircle} and {@link geodesicSector}. */
+export interface GeodesicShapeOptions {
+  /** Number of arc segments (defaults to 64). */
+  steps?: number;
+  /** Ellipsoid to trace geodesics on (defaults to the active body). */
+  ellipsoid?: Ellipsoid;
+}
+
+/**
+ * Closed linear ring tracing a geodesic circle of `radiusMeters` around
+ * `center` on `ellipsoid` (counter-clockwise, RFC 7946 exterior winding).
+ * Returns an empty array for invalid inputs.
+ */
+export function geodesicCircle(
+  center: Position,
+  radiusMeters: number,
+  options: GeodesicShapeOptions = {},
+): Position[] {
+  const steps = options.steps ?? 64;
+  const ellipsoid = options.ellipsoid ?? getActiveEllipsoid();
+  if (
+    !isLonLat(center) ||
+    !Number.isFinite(radiusMeters) ||
+    !(radiusMeters > 0) ||
+    !Number.isFinite(steps) ||
+    steps < 3
+  ) {
+    return [];
+  }
+  const count = Math.round(steps);
+  const ring: Position[] = [];
+  for (let i = 0; i < count; i += 1) {
+    ring.push(geodesicDestination(center, radiusMeters, (i * -360) / count, ellipsoid));
+  }
+  ring.push([ring[0][0], ring[0][1]]);
+  return ring;
+}
+
+function normalizeAzimuth360(angle: number): number {
+  const wrapped = angle % 360;
+  return wrapped < 0 ? wrapped + 360 : wrapped;
+}
+
+/**
+ * Closed linear ring tracing a geodesic sector (wedge) of `radiusMeters` around
+ * `center`, sweeping clockwise from `bearing1` to `bearing2` (degrees clockwise
+ * from north). Emits counter-clockwise RFC 7946 exterior winding. When both
+ * bearings normalize to the same direction, returns a full {@link geodesicCircle}.
+ */
+export function geodesicSector(
+  center: Position,
+  radiusMeters: number,
+  bearing1: number,
+  bearing2: number,
+  options: GeodesicShapeOptions = {},
+): Position[] {
+  const steps = options.steps ?? 64;
+  const ellipsoid = options.ellipsoid ?? getActiveEllipsoid();
+  if (
+    !isLonLat(center) ||
+    !Number.isFinite(radiusMeters) ||
+    !(radiusMeters > 0) ||
+    !Number.isFinite(bearing1) ||
+    !Number.isFinite(bearing2) ||
+    !Number.isFinite(steps) ||
+    steps < 1
+  ) {
+    return [];
+  }
+  const angle1 = normalizeAzimuth360(bearing1);
+  const angle2 = normalizeAzimuth360(bearing2);
+  if (angle1 === angle2) {
+    return geodesicCircle(center, radiusMeters, options);
+  }
+  const sweep = angle1 < angle2 ? angle2 - angle1 : angle2 + 360 - angle1;
+  const count = Math.max(1, Math.round(steps));
+  const ring: Position[] = [[center[0], center[1]]];
+  // Walk from angle2 back to angle1 so the wedge ring is counter-clockwise.
+  for (let i = count; i >= 0; i -= 1) {
+    const azimuth = i === count ? angle1 + sweep : i === 0 ? angle1 : angle1 + (i * sweep) / count;
+    ring.push(geodesicDestination(center, radiusMeters, azimuth, ellipsoid));
+  }
+  ring.push([center[0], center[1]]);
+  return ring;
+}
+
+/** Local ellipsoidal Azimuthal Equidistant projection in metres around a centre. */
+export interface AzimuthalEquidistantProjection {
+  /** Project `[lon, lat]` degrees into local `[x, y]` metres (east, north). */
+  forward(position: Position): [number, number];
+  /** Unproject local `[x, y]` metres back into `[lon, lat]` degrees. */
+  inverse(point: [number, number]): Position;
+}
+
+/**
+ * Build a local Azimuthal Equidistant projection on `ellipsoid` centred at
+ * `center`. Every geodesic ray from `center` maps to a straight ray from the
+ * origin with true geodesic length and initial azimuth, so planar operations
+ * near `center` (such as line and polygon buffering) use true ellipsoidal
+ * metres on Earth and other celestial bodies alike.
+ */
+export function createAzimuthalEquidistant(
+  center: Position,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
+): AzimuthalEquidistantProjection {
+  const solver = solverFor(ellipsoid);
+  const [lon0, lat0] = center;
+  const validCenter = isLonLat(center);
+  return {
+    forward(position: Position): [number, number] {
+      if (!validCenter || !isLonLat(position)) return [Number.NaN, Number.NaN];
+      const inv = solver.Inverse(lat0, lon0, position[1], position[0], INVERSE_DIST_AZI_MASK);
+      const s = inv.s12!;
+      if (!Number.isFinite(s)) return [Number.NaN, Number.NaN];
+      if (s === 0) return [0, 0];
+      const azi = inv.azi1! * DEG_TO_RAD;
+      return [s * Math.sin(azi), s * Math.cos(azi)];
+    },
+    inverse(point: [number, number]): Position {
+      const [x, y] = point;
+      if (!validCenter || !Number.isFinite(x) || !Number.isFinite(y)) {
+        return [Number.NaN, Number.NaN];
+      }
+      const s = Math.hypot(x, y);
+      if (s === 0) return [lon0, lat0];
+      const azi = Math.atan2(x, y) * RAD_TO_DEG;
+      const dir = solver.Direct(lat0, lon0, azi, s, DIRECT_LON_LAT_MASK);
+      return [dir.lon2!, dir.lat2!];
+    },
+  };
+}
+
+/** Options for {@link projectBufferGeometry}. */
+export interface ProjectBufferOptions {
+  /** Quadrant segments passed to the planar buffer engine (defaults to 8). */
+  steps?: number;
+  /** Ellipsoid to buffer on (defaults to the active body). */
+  ellipsoid?: Ellipsoid;
+}
+
+/** Planar buffer callback operating on a projected metre-space GeoJSON geometry. */
+export type PlanarBufferFn = (
+  projected: Geometry,
+  distanceMeters: number,
+  steps: number,
+) => Geometry | null | undefined;
+
+function scanGeometryBounds(
+  geometry: Geometry,
+  bounds: {
+    minLon: number;
+    minLat: number;
+    maxLon: number;
+    maxLat: number;
+    count: number;
+    invalid: boolean;
+  },
+): void {
+  if (geometry.type === "GeometryCollection") {
+    for (const child of geometry.geometries) {
+      scanGeometryBounds(child, bounds);
+      if (bounds.invalid) return;
+    }
+    return;
+  }
+  const visit = (coords: unknown): void => {
+    if (bounds.invalid || !Array.isArray(coords) || coords.length === 0) return;
+    if (typeof coords[0] === "number") {
+      const pos = coords as Position;
+      if (!isLonLat(pos)) {
+        bounds.invalid = true;
+        return;
+      }
+      if (pos[0] < bounds.minLon) bounds.minLon = pos[0];
+      if (pos[0] > bounds.maxLon) bounds.maxLon = pos[0];
+      if (pos[1] < bounds.minLat) bounds.minLat = pos[1];
+      if (pos[1] > bounds.maxLat) bounds.maxLat = pos[1];
+      bounds.count += 1;
+      return;
+    }
+    for (const item of coords) {
+      visit(item);
+      if (bounds.invalid) return;
+    }
+  };
+  visit(geometry.coordinates);
+}
+
+function mapGeometryPositions(
+  geometry: Geometry,
+  fn: (position: Position) => Position,
+  state: { count: number; invalid: boolean },
+): Geometry {
+  if (geometry.type === "GeometryCollection") {
+    return {
+      type: "GeometryCollection",
+      geometries: geometry.geometries.map((child) => mapGeometryPositions(child, fn, state)),
+    };
+  }
+  const transform = (coords: unknown): unknown => {
+    if (!Array.isArray(coords)) return coords;
+    if (coords.length === 0) return [];
+    if (typeof coords[0] === "number") {
+      const out = fn(coords as Position);
+      if (!Number.isFinite(out[0]) || !Number.isFinite(out[1])) {
+        state.invalid = true;
+      }
+      state.count += 1;
+      return out;
+    }
+    return coords.map(transform);
+  };
+  return {
+    type: geometry.type,
+    coordinates: transform(geometry.coordinates),
+  } as Geometry;
+}
+
+/**
+ * Buffer a GeoJSON geometry in true metres on `ellipsoid`:
+ * - a `Point` with a positive distance uses {@link geodesicCircle} directly
+ *   (GeographicLib's direct problem, exact to nanometres);
+ * - lines, polygons, multi-part geometries, and geometry collections project
+ *   into a local ellipsoidal Azimuthal Equidistant plane centred on the
+ *   geometry, run `planarBuffer` in metres, and project back.
+ *
+ * Keeps `@geolibre/core` free of planar geometry engines (such as JSTS) while
+ * sharing one ellipsoidal projection path across processing, map, and plugins.
+ */
+export function projectBufferGeometry(
+  geometry: Geometry,
+  distanceMeters: number,
+  planarBuffer: PlanarBufferFn,
+  options: ProjectBufferOptions = {},
+): Polygon | MultiPolygon | null {
+  const steps = options.steps ?? 8;
+  const ellipsoid = options.ellipsoid ?? getActiveEllipsoid();
+  if (!Number.isFinite(distanceMeters) || !Number.isFinite(steps) || !(steps > 0)) {
+    return null;
+  }
+  const quadrantSegments = Math.max(1, Math.round(steps));
+
+  if (geometry.type === "Point") {
+    if (distanceMeters <= 0) return null;
+    const ring = geodesicCircle(geometry.coordinates, distanceMeters, {
+      steps: Math.max(64, quadrantSegments * 4),
+      ellipsoid,
+    });
+    return ring.length >= 4 ? { type: "Polygon", coordinates: [ring] } : null;
+  }
+
+  if (
+    distanceMeters <= 0 &&
+    (geometry.type === "MultiPoint" ||
+      geometry.type === "LineString" ||
+      geometry.type === "MultiLineString")
+  ) {
+    return null;
+  }
+
+  const bounds = {
+    minLon: Number.POSITIVE_INFINITY,
+    minLat: Number.POSITIVE_INFINITY,
+    maxLon: Number.NEGATIVE_INFINITY,
+    maxLat: Number.NEGATIVE_INFINITY,
+    count: 0,
+    invalid: false,
+  };
+  scanGeometryBounds(geometry, bounds);
+  if (bounds.invalid || bounds.count === 0) return null;
+
+  const center: Position = [
+    (bounds.minLon + bounds.maxLon) / 2,
+    Math.max(-90, Math.min(90, (bounds.minLat + bounds.maxLat) / 2)),
+  ];
+  const projection = createAzimuthalEquidistant(center, ellipsoid);
+
+  const forwardState = { count: 0, invalid: false };
+  const projected = mapGeometryPositions(geometry, (pos) => projection.forward(pos), forwardState);
+  if (forwardState.invalid || forwardState.count === 0) return null;
+
+  const buffered = planarBuffer(projected, distanceMeters, quadrantSegments);
+  if (!buffered || (buffered.type !== "Polygon" && buffered.type !== "MultiPolygon")) {
+    return null;
+  }
+
+  const inverseState = { count: 0, invalid: false };
+  const unprojected = mapGeometryPositions(
+    buffered,
+    (pos) => projection.inverse([pos[0], pos[1]]),
+    inverseState,
+  ) as Polygon | MultiPolygon;
+  if (inverseState.invalid || inverseState.count === 0) return null;
+
+  return unprojected;
 }

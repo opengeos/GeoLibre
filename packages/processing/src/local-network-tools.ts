@@ -1,12 +1,7 @@
 import { featureCollection } from "@turf/helpers";
-import buffer from "@turf/buffer";
-import {
-  bodyLengthToEarth,
-  compareSequenceValues,
-  type GeoLibreLayer,
-} from "@geolibre/core/worker-safe";
+import { compareSequenceValues, type GeoLibreLayer } from "@geolibre/core/worker-safe";
 import type { RoutingPoint } from "@geolibre/core";
-import type { Feature, Point, Position, Polygon, MultiPolygon } from "geojson";
+import type { Feature, Point, Position } from "geojson";
 import {
   buildLocalNetwork,
   createNetworkSearchBudget,
@@ -26,6 +21,7 @@ import {
   unwrapPolygonal,
   splitPolygonalAtAntimeridian,
 } from "./antimeridian-buffer";
+import { bufferGeometryEllipsoidal } from "./ellipsoidal-buffer";
 import type { AlgorithmParameter, ProcessingAlgorithm, ProcessingContext } from "./types";
 
 /**
@@ -930,15 +926,16 @@ export const localServiceAreaTool: ProcessingAlgorithm = {
           const { feature: input, referenceLon } = prepareAntimeridianInput(lineFeat);
           await yieldToHost(ctx);
           if (ctx.signal?.aborted) return;
-          const area = buffer(input, bodyLengthToEarth(width), { units: "meters" });
-          if (area?.geometry)
-            area.geometry = splitPolygonalAtAntimeridian(
-              unwrapPolygonal(area.geometry as Polygon | MultiPolygon, referenceLon),
-              referenceLon,
-            );
-          if (area?.geometry) {
-            area.properties = { ...properties };
-            polygons.push(area);
+          const rawArea = input.geometry ? bufferGeometryEllipsoidal(input.geometry, width) : null;
+          const areaGeometry = rawArea
+            ? splitPolygonalAtAntimeridian(unwrapPolygonal(rawArea, referenceLon), referenceLon)
+            : null;
+          if (areaGeometry) {
+            polygons.push({
+              type: "Feature",
+              properties: { ...properties },
+              geometry: areaGeometry,
+            });
           }
         }
       }

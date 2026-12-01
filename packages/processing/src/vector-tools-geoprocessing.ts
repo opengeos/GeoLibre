@@ -1,6 +1,5 @@
 // Geoprocessing vector tools: buffer, centroids, hulls, dissolve, simplify and overlays.
 
-import buffer from "@turf/buffer";
 import centroid from "@turf/centroid";
 import convex from "@turf/convex";
 import dissolve from "@turf/dissolve";
@@ -12,13 +11,14 @@ import union from "@turf/union";
 import bbox from "@turf/bbox";
 import { featureCollection } from "@turf/helpers";
 import type { Feature, FeatureCollection, GeoJsonProperties, Polygon, MultiPolygon } from "geojson";
-import { bodyLengthToEarth, horizontalBbox } from "@geolibre/core/worker-safe";
+import { horizontalBbox } from "@geolibre/core/worker-safe";
 import type { ProcessingAlgorithm } from "./types";
 import {
   prepareAntimeridianInput,
   splitPolygonalAtAntimeridian,
   unwrapPolygonal,
 } from "./antimeridian-buffer";
+import { bufferGeometryEllipsoidal } from "./ellipsoidal-buffer";
 import {
   MAX_CLIENT_PAIRS,
   requireFeatures,
@@ -31,6 +31,7 @@ import {
   overlayFieldOutputNames,
   propertyKeys,
   bboxesOverlap,
+  METERS_PER_LINEAR_UNIT,
   type LinearUnit,
 } from "./vector-tools-common";
 
@@ -138,17 +139,22 @@ function nonEmptyBuffer(result: Feature | undefined | null): Feature | null {
  */
 function bufferOneFeature(
   feature: Feature,
-  radius: number,
+  radiusMeters: number,
   side: BufferSide,
-  units: LinearUnit,
 ): Feature | null {
-  const options = { units };
   // A feature split at the antimeridian is buffered as one continuous shape,
   // and every result is made continuous again (unwrapped past ±180) before it
   // is combined, then cut at ±180 on the way out (GeoLibre#3469).
   const { feature: input, referenceLon } = prepareAntimeridianInput(feature);
-  const grow = (distance: number): Feature | null => {
-    const result = nonEmptyBuffer(buffer(input, distance, options));
+  const grow = (distanceMeters: number): Feature | null => {
+    if (!input.geometry) return null;
+    const raw = bufferGeometryEllipsoidal(input.geometry, distanceMeters);
+    if (!raw) return null;
+    const result = nonEmptyBuffer({
+      type: "Feature",
+      properties: {},
+      geometry: raw,
+    });
     if (!result) return null;
     const geometry = unwrapPolygonal(result.geometry as Polygon | MultiPolygon, referenceLon);
     return geometry === result.geometry ? result : { ...result, geometry };
@@ -159,15 +165,14 @@ function bufferOneFeature(
       result.geometry as Polygon | MultiPolygon,
       referenceLon,
     );
-    // turf carries its input's properties through, but for a shifted feature
-    // that input is our own copy — restore the source feature's attributes.
-    // Cutting can leave nothing (every piece degenerate); drop that too.
+    // Restore the source feature's attributes; cutting can also leave nothing
+    // (every piece degenerate), so drop that too.
     return nonEmptyBuffer({ ...result, geometry, properties: feature.properties ?? {} });
   };
-  if (side === "inside") return finish(grow(-radius));
-  const outer = grow(radius);
+  if (side === "inside") return finish(grow(-radiusMeters));
+  const outer = grow(radiusMeters);
   if (side === "outside" || !outer) return finish(outer);
-  const inner = grow(-radius);
+  const inner = grow(-radiusMeters);
   if (!inner) return finish(outer);
   const band = difference(
     featureCollection([
@@ -321,10 +326,8 @@ export const bufferTool: ProcessingAlgorithm = {
       ctx.log("Error: buffer distance must be >= 0; use the buffer side to buffer inward");
       return;
     }
-    // turf bakes in Earth's radius, so the requested distance would lay out as
-    // Earth ground on a Moon/Mars project. Convert to the Earth-equivalent that
-    // spans the same distance on this body (GeoLibre#1128) — a no-op on Earth.
-    const radius = bodyLengthToEarth(distance);
+    // Buffer directly in true metres on the active body's ellipsoid (GeoLibre#3267).
+    const radiusMeters = distance * METERS_PER_LINEAR_UNIT[units];
     const features: Feature[] = [];
     let dropped = 0;
     let failed = 0;
@@ -338,7 +341,7 @@ export const bufferTool: ProcessingAlgorithm = {
       }
       let buffered: Feature | null = null;
       try {
-        buffered = bufferOneFeature(feature, radius, side, units);
+        buffered = bufferOneFeature(feature, radiusMeters, side);
       } catch {
         // jsts can throw on a degenerate or self-intersecting geometry — the
         // erosion step in `inside`/`both` is a new way to produce one. Report

@@ -1,10 +1,10 @@
 /**
  * Keep client-side buffers whole across the antimeridian.
  *
- * `@turf/buffer` projects each feature onto an azimuthal plane centred on the
- * centre of its plain bounding box, buffers it there, and projects back with
- * d3, which wraps every longitude into ±180. Two things go wrong near the
- * antimeridian (GeoLibre#3469):
+ * Local azimuthal buffering projects each feature onto an ellipsoidal
+ * azimuthal plane centred on the midpoint of its coordinate extent, buffers it
+ * there, and projects back with GeographicLib, which wraps every longitude into
+ * ±180. Two things go wrong near the antimeridian (GeoLibre#3469):
  *
  * - A buffer that reaches across it comes back as one ring jumping from 179°
  *   to -179° and back, which renders as a band across the whole map.
