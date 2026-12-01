@@ -139,13 +139,17 @@ Ontario 511, DriveBC, Live Traffic NSW, and Caltrans under each provider's
 public-data terms.
 
 Some layers have options under their own row, saved with the project.
-**Radio Stations** has a **Category** filter (News, Talk, Weather / Emergency,
-Public Safety, Aviation / Marine, Traffic / Transit, Music, or Other), matched
-from each station's Radio Browser tags. **Public CCTV Cameras** has **Snapshots
-on map**: by default, snapshots appear only once you zoom in past street level;
-**Always** shows them at any zoom, and **Off** keeps plain markers, with the
-snapshot still in each camera's popup. Either way, cameras load only for a view
-less than 5° across.
+**Live Flights** and **Military Flights** have a **3D models** option: **Off
+(markers only)** is the default; **Nearest** renders 3D aircraft models oriented
+along their track for the flights closest to the map center (keeping plain
+markers for the rest); and **All** renders 3D aircraft models across the
+snapshot up to a per-feed safety cap. **Radio Stations** has a **Category**
+filter (News, Talk, Weather / Emergency, Public Safety, Aviation / Marine,
+Traffic / Transit, Music, or Other), matched from each station's Radio Browser
+tags. **Public CCTV Cameras** has **Snapshots on map**: by default, snapshots
+appear only once you zoom in past street level; **Always** shows them at any
+zoom, and **Off** keeps plain markers, with the snapshot still in each camera's
+popup. Either way, cameras load only for a view less than 5° across.
 
 Two layers use a key of your own, entered under **API keys** at the bottom of
 the panel. **Live AIS Vessels** streams ship positions from

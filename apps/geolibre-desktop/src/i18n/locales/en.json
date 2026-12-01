@@ -4128,7 +4128,11 @@
         "cctvPreviews": "Snapshots on map",
         "cctvPreviewsAuto": "When zoomed in",
         "cctvPreviewsAlways": "Always",
-        "cctvPreviewsOff": "Off (markers only)"
+        "cctvPreviewsOff": "Off (markers only)",
+        "flightModels": "3D models",
+        "flightModelsOff": "Off (markers only)",
+        "flightModelsProximity": "Nearest",
+        "flightModelsAll": "All"
       },
       "loading": "Updating…",
       "updateFailed": "Update failed",
