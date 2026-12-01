@@ -133,6 +133,7 @@
       "next": "Next feature",
       "noAttributes": "No attributes",
       "emptyValue": "null",
+      "emptyString": "(empty)",
       "trueValue": "true",
       "falseValue": "false",
       "coordinates": "Coordinates",
@@ -161,6 +162,16 @@
       "dismiss": "Dismiss notices",
       "announcedAllowed": "Blocked connections allowed. Reloading map resources.",
       "announcedKeptBlocked": "External connections remain blocked."
+    },
+    "errors": {
+      "getMapPreviewFailed": "get_map_preview failed",
+      "invalidPreviewSession": "The server returned an invalid preview session. Reopen the preview or update the GeoLibre MCP server.",
+      "loadPreviewFailed": "Could not load the preview: {{message}}",
+      "showMapFailed": "show_map failed",
+      "invalidProjectSummary": "The tool returned an invalid project summary.",
+      "missingProjectPath": "The tool result carried no project path.",
+      "noServerTools": "This host does not let previews call server tools, so the map data cannot be loaded. Reopen this view in a host with server-tool support.",
+      "hostConnectFailed": "Could not connect to the preview host: {{message}}"
     }
   },
   "projectHistory": {

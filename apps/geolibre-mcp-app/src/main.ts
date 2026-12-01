@@ -34,6 +34,7 @@ import { previewOrigins, unsupportedContent } from "./unsupported-content";
 
 const tLayers = previewI18n.getFixedT(null, "translation", "mcpPreview.layers");
 const tStatus = previewI18n.getFixedT(null, "translation", "mcpPreview.status");
+const tErrors = previewI18n.getFixedT(null, "translation", "mcpPreview.errors");
 
 const app = new App({ name: "GeoLibre map preview", version: "1.0.0" });
 const shellEl = document.getElementById("preview-shell")!;
@@ -344,9 +345,7 @@ async function loadProjectPath(path: string): Promise<void> {
   renderUi();
 
   if (!app.getHostCapabilities()?.serverTools) {
-    showFailure(
-      "This host does not let previews call server tools, so the map data cannot be loaded. Reopen this view in a host with server-tool support.",
-    );
+    showFailure(tErrors("noServerTools"));
     return;
   }
 
@@ -420,7 +419,9 @@ async function loadProjectPath(path: string): Promise<void> {
     await disposePreview();
     if (current !== generation) return;
     showFailure(
-      `Could not load the preview: ${error instanceof Error ? error.message : String(error)}`,
+      tErrors("loadPreviewFailed", {
+        message: error instanceof Error ? error.message : String(error),
+      }),
     );
   }
 }
@@ -483,6 +484,8 @@ try {
   applyContext(app.getHostContext() ?? {});
 } catch (error) {
   showFailure(
-    `Could not connect to the preview host: ${error instanceof Error ? error.message : String(error)}`,
+    tErrors("hostConnectFailed", {
+      message: error instanceof Error ? error.message : String(error),
+    }),
   );
 }

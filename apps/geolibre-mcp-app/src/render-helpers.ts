@@ -1,5 +1,6 @@
 import type { GeoLibreLayer, GeoLibreProject } from "@geolibre/core";
 import {
+  getRegisteredPMTilesArchive,
   registerPMTilesSource,
   sourceId,
   styleLayerZoomRange,
@@ -57,6 +58,7 @@ export function findErrorLayer(
     (candidate) =>
       sourceId(candidate.id) === sourceIdValue ||
       candidate.id === sourceIdValue ||
+      `${candidate.id}-cog-preview` === sourceIdValue ||
       (typeof candidate.metadata.sourceId === "string" &&
         candidate.metadata.sourceId === sourceIdValue) ||
       (Array.isArray(candidate.metadata.sourceIds) &&
@@ -187,7 +189,7 @@ export function moveNewLayersBeforeAnchor(
   }
 }
 
-/** Register one remote PMTiles archive through preview network consent if not yet registered. */
+/** Register one remote PMTiles archive through preview network consent if not yet live. */
 export function registerConsentPMTiles(
   layer: GeoLibreLayer,
   pmtilesKeys: Set<string>,
@@ -196,7 +198,8 @@ export function registerConsentPMTiles(
 ): void {
   const key = pmtilesArchiveKey(layer);
   const url = pmtilesArchiveUrl(layer);
-  if (!key || !url || pmtilesKeys.has(key)) return;
+  if (!key || !url) return;
+  if (pmtilesKeys.has(key) && getRegisteredPMTilesArchive(key)) return;
   registerPMTilesSource(new ConsentPMTilesSource(key, url, fetchRange, signal), {
     decompress: (buffer, compression) => decompressPreviewPMTiles(buffer, compression, signal),
     cache: new SharedPromiseCache(16, undefined, (buffer, compression) =>
@@ -207,8 +210,9 @@ export function registerConsentPMTiles(
 }
 
 /**
- * Evict a failed PMTiles archive registration when no mounted layer still uses
- * it so a subsequent retry recreates the archive with a fresh SharedPromiseCache.
+ * Reconcile or evict a failed PMTiles archive registration before retry.
+ * Drops stale keys if disposal already removed the archive from the registry,
+ * and unregisters unused live archives so retry creates a fresh SharedPromiseCache.
  */
 export function resetFailedPMTilesArchive(
   layer: GeoLibreLayer,
@@ -218,6 +222,10 @@ export function resetFailedPMTilesArchive(
 ): boolean {
   const key = pmtilesArchiveKey(layer);
   if (!key || !pmtilesKeys.has(key)) return false;
+  if (!getRegisteredPMTilesArchive(key)) {
+    pmtilesKeys.delete(key);
+    return true;
+  }
   const stillMounted = plannedLayers.some(
     (other) =>
       other.kind === "pmtiles" &&

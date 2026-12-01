@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, parseProject, type GeoLibreLayer } from "@geolibre/core";
-import { getRegisteredPMTilesArchive, sourceId } from "@geolibre/map/headless";
+import {
+  getRegisteredPMTilesArchive,
+  sourceId,
+  unregisterPMTilesArchive,
+} from "@geolibre/map/headless";
 import { cogPreviewStyle } from "../apps/geolibre-mcp-app/src/cog-preview";
 import {
   collectClickedFeatures,
@@ -1002,6 +1006,24 @@ describe("MCP preview toolbar and render helpers", () => {
     );
     assert.equal(pmtilesKeys.has(key), true);
 
+    // If disposal unregistered the shared archive while a sibling layer is mounted,
+    // reconcile pmtilesKeys and restore the consent-backed archive.
+    unregisterPMTilesArchive(key);
+    assert.equal(getRegisteredPMTilesArchive(key), undefined);
+    assert.equal(
+      resetFailedPMTilesArchive(
+        plannedLayers[0].layer,
+        plannedLayers,
+        new Set(["pm-2"]),
+        pmtilesKeys,
+      ),
+      true,
+    );
+    assert.equal(pmtilesKeys.has(key), false);
+    registerConsentPMTiles(plannedLayers[0].layer, pmtilesKeys, fakeFetch, abort.signal);
+    assert.ok(getRegisteredPMTilesArchive(key));
+    assert.equal(pmtilesKeys.has(key), true);
+
     // No mounted layer uses the archive: unregister and clear key so retry builds a fresh cache.
     const firstArchive = getRegisteredPMTilesArchive(key);
     assert.equal(
@@ -1038,14 +1060,15 @@ describe("MCP preview toolbar and render helpers", () => {
     assert.notEqual(rebuiltBtn, initialBtn);
     assert.equal(document.activeElement, rebuiltBtn);
 
-    // Status banner delegates live announcements to formatStatusAnnouncement instead of transient role="status".
+    // Status banner allows dismissing notices even when failures are present,
+    // and formatStatusAnnouncement includes undismissed notices only.
     const statusHost = document.createElement("section");
     document.body.append(statusHost);
     const statusState = {
       loading: "",
       blockedOrigins: ["https://tiles.example.test"],
       failures: [{ source: "Layer A", message: "HTTP 500", count: 1 }],
-      notices: [],
+      notices: ["COG downsampled"],
       detailsExpanded: false,
       noticesDismissed: false,
       canRetry: true,
@@ -1057,9 +1080,34 @@ describe("MCP preview toolbar and render helpers", () => {
       onDismissNotices: () => {},
     });
     assert.equal(statusHost.querySelector('[role="status"]'), null);
+    assert.ok(statusHost.querySelector('button[data-status-action="dismiss"]'));
     const announcement = formatStatusAnnouncement(statusState);
     assert.match(announcement, /External connections blocked/i);
     assert.match(announcement, /1 loading failure/i);
+    assert.match(announcement, /1 preview note/i);
+    assert.equal(
+      formatStatusAnnouncement({
+        ...statusState,
+        blockedOrigins: [],
+        failures: [],
+        noticesDismissed: true,
+      }),
+      "",
+    );
+
+    // Empty string is distinguished from null in feature cells.
+    assert.equal(
+      formatFeatureCellValue({ field: "a", label: "a", value: null, text: "", kind: "auto" }).text,
+      previewI18n.t("mcpPreview.feature.emptyValue"),
+    );
+    assert.equal(
+      formatFeatureCellValue({ field: "a", label: "a", value: "", text: "", kind: "auto" }).text,
+      previewI18n.t("mcpPreview.feature.emptyString"),
+    );
+
+    // findErrorLayer recognizes COG preview image sources.
+    const cogLayer = makeLayer("dem", "cog");
+    assert.equal(findErrorLayer({ sourceId: "dem-cog-preview" }, [cogLayer])?.id, "dem");
 
     // Feature ID row uses the localized mcpPreview.feature.idLabel key.
     const layer = makeLayer("pts", "geojson");

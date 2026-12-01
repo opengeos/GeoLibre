@@ -55,6 +55,9 @@ export function formatStatusAnnouncement(state: StatusBannerState): string {
   if (state.failures.length > 0) {
     parts.push(t("failuresSummary", { count: state.failures.length }));
   }
+  if (!state.noticesDismissed && state.notices.length > 0) {
+    parts.push(t("notesSummary", { count: state.notices.length }));
+  }
   return parts.join(" ");
 }
 
@@ -177,7 +180,7 @@ export function renderStatusBanner(
     detailsBtn.addEventListener("click", () => handlers.onToggleDetails());
     actions.append(detailsBtn);
 
-    if (state.failures.length === 0 && showNotices) {
+    if (showNotices) {
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
       dismissBtn.className = "preview-icon-btn";

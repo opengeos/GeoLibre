@@ -13,6 +13,7 @@ import { previewI18n } from "./preview-i18n";
 const tToolbar = previewI18n.getFixedT(null, "translation", "mcpPreview.toolbar");
 const tLayers = previewI18n.getFixedT(null, "translation", "mcpPreview.layers");
 const tStatus = previewI18n.getFixedT(null, "translation", "mcpPreview.status");
+const tErrors = previewI18n.getFixedT(null, "translation", "mcpPreview.errors");
 const summarySchema = z.object({ path: z.string().optional() });
 const previewSchema = z.object({ project: z.unknown(), previewId: z.string().min(1) });
 const previewSessionSchema = z.object({ previewId: z.string().min(1) });
@@ -34,7 +35,8 @@ export function parsePreviewResponse(data: {
   if (data.isError) {
     return {
       ok: false,
-      error: data.content?.find((item) => item.type === "text")?.text ?? "get_map_preview failed",
+      error:
+        data.content?.find((item) => item.type === "text")?.text ?? tErrors("getMapPreviewFailed"),
       shouldCloseSession: false,
     };
   }
@@ -42,8 +44,7 @@ export function parsePreviewResponse(data: {
   if (!preview.success) {
     return {
       ok: false,
-      error:
-        "The server returned an invalid preview session. Reopen the preview or update the GeoLibre MCP server.",
+      error: tErrors("invalidPreviewSession"),
       shouldCloseSession: true,
     };
   }
@@ -53,7 +54,9 @@ export function parsePreviewResponse(data: {
   } catch (error) {
     return {
       ok: false,
-      error: `Could not load the preview: ${error instanceof Error ? error.message : String(error)}`,
+      error: tErrors("loadPreviewFailed", {
+        message: error instanceof Error ? error.message : String(error),
+      }),
       shouldCloseSession: true,
     };
   }
@@ -155,15 +158,15 @@ export function parseToolResultPath(result: {
   if (result.isError) {
     return {
       ok: false,
-      error: result.content?.find((item) => item.type === "text")?.text ?? "show_map failed",
+      error: result.content?.find((item) => item.type === "text")?.text ?? tErrors("showMapFailed"),
     };
   }
   const summary = summarySchema.safeParse(result.structuredContent ?? {});
   if (!summary.success) {
-    return { ok: false, error: "The tool returned an invalid project summary." };
+    return { ok: false, error: tErrors("invalidProjectSummary") };
   }
   if (!summary.data.path) {
-    return { ok: false, error: "The tool result carried no project path." };
+    return { ok: false, error: tErrors("missingProjectPath") };
   }
   return { ok: true, path: summary.data.path };
 }

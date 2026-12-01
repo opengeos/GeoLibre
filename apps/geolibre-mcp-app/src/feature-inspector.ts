@@ -119,8 +119,11 @@ export interface FormattedCell {
 
 /** Format one popup row value safely for presentation in the property table. */
 export function formatFeatureCellValue(row: PopupRow, locale?: string): FormattedCell {
-  if (row.value === null || row.value === undefined || (row.kind === "auto" && row.text === "")) {
+  if (row.value === null || row.value === undefined) {
     return { kind: "empty", text: t("emptyValue") };
+  }
+  if (row.kind === "auto" && row.text === "") {
+    return { kind: "empty", text: t("emptyString") };
   }
 
   if (row.kind === "link") {
