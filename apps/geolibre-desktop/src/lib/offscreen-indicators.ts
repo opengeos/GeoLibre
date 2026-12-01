@@ -66,8 +66,6 @@ export interface OffscreenEdgeIndicator extends ClampedEdgePoint {
   featureIds: string[];
   /** Combined antimeridian-aware geographic bounds `[west, south, east, north]`. */
   bbox: [number, number, number, number];
-  /** Representative geographic point `[lng, lat]` for this cluster. */
-  targetPoint: [number, number];
 }
 
 export interface ComputeOffscreenIndicatorsParams {
@@ -93,6 +91,8 @@ const DEFAULT_EDGE_PADDING = 28;
 const DEFAULT_CLUSTER_RADIUS_PX = 48;
 /** Cap unselected related-feature targets so low-cardinality columns stay responsive while panning. */
 export const DEFAULT_MAX_RELATED_FEATURES = 1000;
+/** Cap per-feature vertices projected during exact viewport-intersection checks while panning. */
+const MAX_INTERSECTION_VERTICES = 2000;
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 
@@ -481,13 +481,27 @@ function isPointInProjectedRing(point: ScreenPoint, ring: readonly ScreenPoint[]
   return inside;
 }
 
+interface IntersectionContext {
+  referenceLng: number;
+  viewport: ViewportSize;
+  project: ComputeOffscreenIndicatorsParams["project"];
+  viewCenter: readonly [number, number] | null;
+  isGlobe: boolean;
+  remainingVertices: number;
+  budgetExhausted: boolean;
+}
+
 function projectPositions(
   positions: readonly Position[],
-  referenceLng: number,
-  project: ComputeOffscreenIndicatorsParams["project"],
+  ctx: IntersectionContext,
 ): Array<ScreenPoint | null> {
   const projected: Array<ScreenPoint | null> = [];
   for (const position of positions) {
+    if (ctx.remainingVertices <= 0) {
+      ctx.budgetExhausted = true;
+      break;
+    }
+    ctx.remainingVertices--;
     if (!Array.isArray(position) || position.length < 2) {
       projected.push(null);
       continue;
@@ -497,7 +511,11 @@ function projectPositions(
       projected.push(null);
       continue;
     }
-    projected.push(safeProject(project, [nearestWrappedLongitude(lng, referenceLng), lat]));
+    if (ctx.isGlobe && ctx.viewCenter && isBehindGlobeHorizon(ctx.viewCenter, [lng, lat])) {
+      projected.push(null);
+      continue;
+    }
+    projected.push(safeProject(ctx.project, [nearestWrappedLongitude(lng, ctx.referenceLng), lat]));
   }
   return projected;
 }
@@ -527,26 +545,26 @@ function polylineIntersectsViewport(
 
 function polygonIntersectsViewport(
   rings: readonly (readonly Position[])[],
-  referenceLng: number,
-  viewport: ViewportSize,
-  project: ComputeOffscreenIndicatorsParams["project"],
+  ctx: IntersectionContext,
 ): boolean {
   if (rings.length === 0) return false;
-  const outerProjected = projectPositions(rings[0], referenceLng, project);
-  if (polylineIntersectsViewport(outerProjected, viewport, true)) return true;
+  const outerProjected = projectPositions(rings[0], ctx);
+  if (polylineIntersectsViewport(outerProjected, ctx.viewport, true)) return true;
+  if (ctx.budgetExhausted) return false;
 
   const outerValid = outerProjected.filter((pt): pt is ScreenPoint => pt !== null);
   if (outerValid.length < 3) return false;
 
-  const viewportCenter: ScreenPoint = { x: viewport.width / 2, y: viewport.height / 2 };
+  const viewportCenter: ScreenPoint = { x: ctx.viewport.width / 2, y: ctx.viewport.height / 2 };
   if (!isPointInProjectedRing(viewportCenter, outerValid)) return false;
 
   for (let ringIndex = 1; ringIndex < rings.length; ringIndex++) {
-    const holeProjected = projectPositions(rings[ringIndex], referenceLng, project);
-    if (polylineIntersectsViewport(holeProjected, viewport, true)) {
+    const holeProjected = projectPositions(rings[ringIndex], ctx);
+    if (polylineIntersectsViewport(holeProjected, ctx.viewport, true)) {
       // A hole edge crosses the viewport, so polygon area beside the hole is visible.
       return true;
     }
+    if (ctx.budgetExhausted) return false;
     const holeValid = holeProjected.filter((pt): pt is ScreenPoint => pt !== null);
     if (holeValid.length >= 3 && isPointInProjectedRing(viewportCenter, holeValid)) {
       // The entire viewport lies inside this hole.
@@ -556,41 +574,33 @@ function polygonIntersectsViewport(
   return true;
 }
 
-function geometryIntersectsViewport(
-  geometry: Geometry,
-  referenceLng: number,
-  viewport: ViewportSize,
-  project: ComputeOffscreenIndicatorsParams["project"],
-): boolean {
+function geometryIntersectsViewport(geometry: Geometry, ctx: IntersectionContext): boolean {
+  if (ctx.budgetExhausted) return false;
   switch (geometry.type) {
     case "Point": {
-      const [pt] = projectPositions([geometry.coordinates], referenceLng, project);
-      return pt !== null && isPointInViewport(pt, viewport);
+      const [pt] = projectPositions([geometry.coordinates], ctx);
+      return pt !== null && isPointInViewport(pt, ctx.viewport);
     }
     case "MultiPoint":
-      return projectPositions(geometry.coordinates, referenceLng, project).some(
-        (pt) => pt !== null && isPointInViewport(pt, viewport),
+      return projectPositions(geometry.coordinates, ctx).some(
+        (pt) => pt !== null && isPointInViewport(pt, ctx.viewport),
       );
     case "LineString":
       return polylineIntersectsViewport(
-        projectPositions(geometry.coordinates, referenceLng, project),
-        viewport,
+        projectPositions(geometry.coordinates, ctx),
+        ctx.viewport,
         false,
       );
     case "MultiLineString":
       return geometry.coordinates.some((line) =>
-        polylineIntersectsViewport(projectPositions(line, referenceLng, project), viewport, false),
+        polylineIntersectsViewport(projectPositions(line, ctx), ctx.viewport, false),
       );
     case "Polygon":
-      return polygonIntersectsViewport(geometry.coordinates, referenceLng, viewport, project);
+      return polygonIntersectsViewport(geometry.coordinates, ctx);
     case "MultiPolygon":
-      return geometry.coordinates.some((polygon) =>
-        polygonIntersectsViewport(polygon, referenceLng, viewport, project),
-      );
+      return geometry.coordinates.some((polygon) => polygonIntersectsViewport(polygon, ctx));
     case "GeometryCollection":
-      return geometry.geometries.some((member) =>
-        geometryIntersectsViewport(member, referenceLng, viewport, project),
-      );
+      return geometry.geometries.some((member) => geometryIntersectsViewport(member, ctx));
     default:
       return false;
   }
@@ -598,13 +608,11 @@ function geometryIntersectsViewport(
 
 function doesFeatureIntersectViewport(
   target: OffscreenTargetFeature,
-  referenceLng: number,
-  viewport: ViewportSize,
-  project: ComputeOffscreenIndicatorsParams["project"],
+  ctx: IntersectionContext,
 ): boolean {
   const [west, south, east, north] = target.bbox;
   if (west === east && south === north) return false;
-  const unwrappedWest = nearestWrappedLongitude(west, referenceLng);
+  const unwrappedWest = nearestWrappedLongitude(west, ctx.referenceLng);
   const span = east - west;
   const unwrappedEast = unwrappedWest + (span >= 0 ? span : span + 360);
 
@@ -621,21 +629,28 @@ function doesFeatureIntersectViewport(
   let maxY = Number.NEGATIVE_INFINITY;
 
   for (const corner of corners) {
-    const projected = safeProject(project, corner);
-    if (!projected) return false;
+    const behind = ctx.isGlobe && ctx.viewCenter && isBehindGlobeHorizon(ctx.viewCenter, corner);
+    const projected = behind ? null : safeProject(ctx.project, corner);
+    if (!projected) {
+      // A corner could not be projected (e.g. behind a globe or past Mercator poles);
+      // defer to the geometry check rather than assuming the feature is off-screen.
+      return target.geometry ? geometryIntersectsViewport(target.geometry, ctx) : false;
+    }
     if (projected.x < minX) minX = projected.x;
     if (projected.x > maxX) maxX = projected.x;
     if (projected.y < minY) minY = projected.y;
     if (projected.y > maxY) maxY = projected.y;
   }
 
-  const bboxOverlaps = maxX >= 0 && minX <= viewport.width && maxY >= 0 && minY <= viewport.height;
+  const bboxOverlaps =
+    maxX >= 0 && minX <= ctx.viewport.width && maxY >= 0 && minY <= ctx.viewport.height;
   if (!bboxOverlaps) return false;
 
   // Bbox overlap is only a preliminary filter: a diagonal line or L-shaped
   // polygon can have an overlapping bbox while its geometry stays off-screen.
   if (target.geometry) {
-    return geometryIntersectsViewport(target.geometry, referenceLng, viewport, project);
+    const intersects = geometryIntersectsViewport(target.geometry, ctx);
+    return intersects || ctx.budgetExhausted;
   }
   return true;
 }
@@ -715,21 +730,38 @@ export function computeOffscreenIndicators(
     let dx = 0;
     let dy = 0;
 
+    const isPointTarget =
+      !target.geometry ||
+      target.geometry.type === "Point" ||
+      (target.bbox[0] === target.bbox[2] && target.bbox[1] === target.bbox[3]);
+    const intersectionCtx: IntersectionContext = {
+      referenceLng: wrappedLng,
+      viewport,
+      project,
+      viewCenter: hasCenter ? viewCenter : null,
+      isGlobe,
+      remainingVertices: MAX_INTERSECTION_VERTICES,
+      budgetExhausted: false,
+    };
+
     if (projected) {
-      const isPointTarget =
-        !target.geometry ||
-        target.geometry.type === "Point" ||
-        (target.bbox[0] === target.bbox[2] && target.bbox[1] === target.bbox[3]);
       if (isPointTarget) {
         if (isPointInViewport(projected, viewport)) {
           continue;
         }
-      } else if (doesFeatureIntersectViewport(target, wrappedLng, viewport, project)) {
+      } else if (doesFeatureIntersectViewport(target, intersectionCtx)) {
         continue;
       }
       dx = projected.x - cx;
       dy = projected.y - cy;
     } else if (hasCenter) {
+      if (
+        !isPointTarget &&
+        target.geometry &&
+        geometryIntersectsViewport(target.geometry, intersectionCtx)
+      ) {
+        continue;
+      }
       const fallback = sphericalScreenDirection(viewCenter, target.point, bearingDeg);
       if (!fallback) continue;
       dx = fallback.x;
@@ -818,13 +850,6 @@ export function computeOffscreenIndicators(
     const combinedBbox =
       unionLonLatExtents(cluster.members.map((member) => member.target.bbox)) ??
       cluster.members[0].target.bbox;
-    const targetPoint: [number, number] =
-      cluster.members.length === 1
-        ? cluster.members[0].target.point
-        : [
-            wrapLongitude((combinedBbox[0] + combinedBbox[2]) / 2),
-            (combinedBbox[1] + combinedBbox[3]) / 2,
-          ];
 
     return {
       id: sortedIds.join(","),
@@ -838,7 +863,6 @@ export function computeOffscreenIndicators(
       relatedCount,
       featureIds: sortedIds,
       bbox: combinedBbox,
-      targetPoint,
     };
   });
 }

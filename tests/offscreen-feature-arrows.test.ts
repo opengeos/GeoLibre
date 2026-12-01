@@ -319,9 +319,10 @@ describe("offscreen-indicators pure math", () => {
   });
 
   it("confirms geometry visibility rather than suppressing off-screen diagonal lines whose bbox overlaps", () => {
-    // Square 100x100 viewport covering [-50, -50] to [50, 50] at 1 px/deg.
+    // Square 100x100 viewport covering [-45, -50] to [55, 50] at 1 px/deg.
+    // Offset center [5, 0] so the donut's bbox center [0, 0] projects left of viewport center.
     const viewport = { width: 100, height: 100 };
-    const center: [number, number] = [0, 0];
+    const center: [number, number] = [5, 0];
     const project = linearProjector(center, viewport, 1);
 
     const diagonalOffscreen: Feature = {
@@ -348,7 +349,7 @@ describe("offscreen-indicators pure math", () => {
         ],
       },
     };
-    // Donut polygon whose outer ring encloses the viewport, but the viewport lies entirely inside its hole.
+    // Donut polygon whose outer ring encloses the viewport, while the viewport lies entirely inside its hole.
     const donutHoleCoversViewport: Feature = {
       type: "Feature",
       id: "donut-hole",
@@ -384,11 +385,64 @@ describe("offscreen-indicators pure math", () => {
       project,
     });
 
-    // Crossing line is suppressed; off-screen diagonal line keeps its arrow.
-    // Donut has its bbox center at [0,0] (inside viewport), so only diag-off produces an arrow.
+    // Crossing line is suppressed; off-screen diagonal line and donut whose hole contains the viewport keep arrows.
     const ids = indicators.flatMap((ind) => ind.featureIds);
     assert.ok(ids.includes("diag-off"), "off-screen diagonal line should keep its indicator");
     assert.ok(!ids.includes("line-on"), "crossing line should be suppressed");
+    assert.ok(ids.includes("donut-hole"), "viewport inside a hole should not count as visible");
+  });
+
+  it("checks geometry visibility on globe far-side centers and when bbox corners fail to project", () => {
+    const viewport = { width: 800, height: 600 };
+    const center: [number, number] = [0, 0];
+    const baseProject = linearProjector(center, viewport, 50);
+
+    // 1. Globe mode: bbox center is at lng 100 (behind horizon), but an endpoint sits at [0, 0] on screen.
+    const transHemisphereLine: Feature = {
+      type: "Feature",
+      id: "globe-line",
+      properties: {},
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [0, 0],
+          [160, 0],
+        ],
+      },
+    };
+    const globeIndicators = computeOffscreenIndicators(
+      collectTargetFeatures([transHemisphereLine], ["globe-line"]),
+      {
+        viewport,
+        viewCenter: center,
+        isGlobe: true,
+        project: baseProject,
+      },
+    );
+    assert.equal(globeIndicators.length, 0);
+
+    // 2. Failed bbox-corner projection (e.g. north pole past Mercator limits) defers to geometry check.
+    const polarLine: Feature = {
+      type: "Feature",
+      id: "polar-line",
+      properties: {},
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [0, 0],
+          [0, 89],
+        ],
+      },
+    };
+    const polarIndicators = computeOffscreenIndicators(
+      collectTargetFeatures([polarLine], ["polar-line"]),
+      {
+        viewport,
+        viewCenter: center,
+        project: ([lng, lat]) => (lat > 85 ? null : baseProject([lng, lat])),
+      },
+    );
+    assert.equal(polarIndicators.length, 0);
   });
 
   it("caps related features via maxRelatedFeatures and shares the active layer selector", () => {
