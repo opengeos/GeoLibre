@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   createElement,
@@ -18,6 +19,11 @@ export interface StatusFailureEntry {
   count: number;
 }
 
+export interface AuthoringNotice {
+  kind: "saved" | "error";
+  message: string;
+}
+
 export interface StatusBannerState {
   loading: string;
   blockedOrigins: readonly string[];
@@ -26,6 +32,8 @@ export interface StatusBannerState {
   detailsExpanded: boolean;
   noticesDismissed: boolean;
   canRetry: boolean;
+  staleConflict?: string;
+  authoringNotice?: AuthoringNotice | null;
 }
 
 export interface StatusBannerHandlers {
@@ -33,12 +41,16 @@ export interface StatusBannerHandlers {
   onRetry(): void;
   onToggleDetails(): void;
   onDismissNotices(): void;
+  onReloadProject?(): void;
+  onDismissAuthoringNotice?(): void;
 }
 
 /** Whether the status banner currently has anything to display. */
 export function hasVisibleStatus(state: StatusBannerState): boolean {
   return Boolean(
     state.loading ||
+    state.staleConflict ||
+    state.authoringNotice ||
     state.blockedOrigins.length > 0 ||
     state.failures.length > 0 ||
     (!state.noticesDismissed && state.notices.length > 0),
@@ -49,6 +61,8 @@ export function hasVisibleStatus(state: StatusBannerState): boolean {
 export function formatStatusAnnouncement(state: StatusBannerState): string {
   const parts: string[] = [];
   if (state.loading) parts.push(state.loading);
+  if (state.staleConflict) parts.push(state.staleConflict);
+  if (state.authoringNotice) parts.push(state.authoringNotice.message);
   if (state.blockedOrigins.length > 0) {
     parts.push(t("blockedSummary", { count: state.blockedOrigins.length }));
   }
@@ -87,6 +101,73 @@ export function renderStatusBanner(
     text.className = "status-text";
     text.textContent = state.loading;
     row.append(spinner, text);
+    stack.append(row);
+  }
+
+  if (state.staleConflict) {
+    const row = document.createElement("div");
+    row.className = "status-bar status-bar-stale";
+
+    const icon = createElement(AlertTriangle, {
+      width: 15,
+      height: 15,
+      class: "status-icon",
+      "aria-hidden": "true",
+    });
+    const text = document.createElement("span");
+    text.className = "status-text";
+    text.textContent = state.staleConflict;
+    row.append(icon, text);
+
+    if (handlers.onReloadProject) {
+      const reloadBtn = document.createElement("button");
+      reloadBtn.type = "button";
+      reloadBtn.className = "status-action-btn status-action-primary";
+      reloadBtn.dataset.statusAction = "reload-project";
+      reloadBtn.append(
+        createElement(RefreshCw, { width: 12, height: 12, "aria-hidden": "true" }),
+        document.createTextNode(t("reloadProject")),
+      );
+      reloadBtn.addEventListener("click", () => handlers.onReloadProject?.());
+      row.append(reloadBtn);
+    }
+
+    stack.append(row);
+  }
+
+  if (state.authoringNotice) {
+    const row = document.createElement("div");
+    row.className =
+      state.authoringNotice.kind === "saved"
+        ? "status-bar status-bar-saved"
+        : "status-bar status-bar-error";
+
+    const icon = createElement(
+      state.authoringNotice.kind === "saved" ? CheckCircle2 : AlertTriangle,
+      {
+        width: 15,
+        height: 15,
+        class: "status-icon",
+        "aria-hidden": "true",
+      },
+    );
+    const text = document.createElement("span");
+    text.className = "status-text";
+    text.textContent = state.authoringNotice.message;
+    row.append(icon, text);
+
+    if (handlers.onDismissAuthoringNotice) {
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "preview-icon-btn";
+      dismissBtn.dataset.statusAction = "dismiss-authoring";
+      dismissBtn.setAttribute("aria-label", t("dismissNotice"));
+      dismissBtn.title = t("dismissNotice");
+      dismissBtn.append(createElement(X, { width: 14, height: 14, "aria-hidden": "true" }));
+      dismissBtn.addEventListener("click", () => handlers.onDismissAuthoringNotice?.());
+      row.append(dismissBtn);
+    }
+
     stack.append(row);
   }
 

@@ -78,6 +78,36 @@ def _finite(value: Any, field: str) -> float:
     return number
 
 
+def parse_project_bytes(raw: bytes, source: str | Path = "<memory>") -> dict[str, Any]:
+    """Parse raw UTF-8 JSON bytes into a normalized GeoLibre project dict.
+
+    Args:
+        raw: Raw UTF-8 project file bytes.
+        source: Display label for error messages.
+
+    Returns:
+        The parsed project dict with ``layers`` guaranteed to be a list.
+
+    Raises:
+        ValueError: If ``raw`` exceeds ``MAX_PROJECT_BYTES``, is not valid UTF-8
+            JSON, or does not decode to a JSON object.
+    """
+    if len(raw) > MAX_PROJECT_BYTES:
+        raise ValueError(f"Project file exceeds the {MAX_PROJECT_BYTES // (1024 * 1024)} MB limit")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Project file is not valid JSON: {source} ({exc})") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Project file must contain a JSON object: {source}")
+    # `layers` is the one field every operation here indexes into. Seeding it
+    # keeps a hand-written or truncated project usable instead of raising a
+    # KeyError from deep inside an unrelated call.
+    if not isinstance(data.get("layers"), list):
+        data["layers"] = []
+    return data
+
+
 def load_project(path: str | Path) -> dict[str, Any]:
     """Read a ``.geolibre.json`` file into a project dict.
 
@@ -96,18 +126,7 @@ def load_project(path: str | Path) -> dict[str, Any]:
         raise ValueError(f"Project file not found: {file}")
     if file.stat().st_size > MAX_PROJECT_BYTES:
         raise ValueError(f"Project file exceeds the {MAX_PROJECT_BYTES // (1024 * 1024)} MB limit")
-    try:
-        data = json.loads(file.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Project file is not valid JSON: {file} ({exc})") from exc
-    if not isinstance(data, dict):
-        raise ValueError(f"Project file must contain a JSON object: {file}")
-    # `layers` is the one field every operation here indexes into. Seeding it
-    # keeps a hand-written or truncated project usable instead of raising a
-    # KeyError from deep inside an unrelated call.
-    if not isinstance(data.get("layers"), list):
-        data["layers"] = []
-    return data
+    return parse_project_bytes(file.read_bytes(), file)
 
 
 _GEOJSON_TYPES = frozenset(
@@ -162,12 +181,51 @@ def _serialize_project_value(value: Any, depth: int) -> str:
     return json.dumps(value, allow_nan=False)
 
 
-def save_project(path: str | Path, project: dict[str, Any]) -> Path:
-    """Write a project dict to disk as formatted JSON.
+def serialize_project_bytes(project: dict[str, Any], *, max_bytes: int | None = None) -> bytes:
+    """Serialize a project dict to formatted UTF-8 bytes with an optional byte cap."""
+    encoded = (_serialize_project_value(project, 0) + "\n").encode("utf-8")
+    if max_bytes is not None and len(encoded) > max_bytes:
+        raise ValueError(f"Project file exceeds the {max_bytes // (1024 * 1024)} MB limit")
+    return encoded
 
-    Parent directories are created. The file is written with a trailing newline
-    and two-space indentation so it reads and diffs like the rest of the repo's
-    JSON.
+
+def save_project_bytes(
+    path: str | Path,
+    payload: bytes,
+    *,
+    before_replace: Callable[[], None] | None = None,
+) -> Path:
+    """Atomically write serialized UTF-8 LF-only project bytes to disk.
+
+    Always writes LF line endings (binary mode) so project files produce
+    identical SHA-256 ``projectVersion`` fingerprints across platforms.
+    """
+    file = Path(path).expanduser()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        "wb", dir=file.parent, prefix=f".{file.name}.", delete=False
+    )
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(payload)
+        if file.exists():
+            os.chmod(temporary, stat.S_IMODE(file.stat().st_mode))
+        if before_replace is not None:
+            before_replace()
+        os.replace(temporary, file)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return file
+
+
+def save_project(path: str | Path, project: dict[str, Any]) -> Path:
+    """Write a project dict to disk as formatted UTF-8 JSON with LF line endings.
+
+    Parent directories are created. The file is written with a trailing LF
+    newline and two-space indentation so it reads, diffs, and hashes
+    identically across platforms.
 
     The write goes to a temporary file alongside the destination and is then
     moved into place, so an interrupted write cannot leave a half-written
@@ -192,32 +250,7 @@ def save_project(path: str | Path, project: dict[str, Any]) -> Path:
     Returns:
         The resolved path written to.
     """
-    file = Path(path).expanduser()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=file.parent, prefix=f".{file.name}.", delete=False
-    )
-    temporary = Path(handle.name)
-    try:
-        with handle:
-            # allow_nan=False so an Infinity/NaN that reached the dict by some
-            # other path fails loudly here rather than being written as a bare
-            # token the app's JSON.parse rejects. Camera fields are already
-            # checked at the setter (see _finite); this is the backstop.
-            # Embedded GeoJSON subtrees are written compactly to match the app's
-            # serializeProject and avoid multi-fold whitespace bloat.
-            handle.write(_serialize_project_value(project, 0) + "\n")
-        # NamedTemporaryFile creates at 0600. Carry the destination's mode over
-        # so re-saving an existing project does not quietly make it private —
-        # the MCP server calls this on every edit, however small. S_IMODE drops
-        # the file-type bits, keeping only the permissions.
-        if file.exists():
-            os.chmod(temporary, stat.S_IMODE(file.stat().st_mode))
-        os.replace(temporary, file)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-    return file
+    return save_project_bytes(path, serialize_project_bytes(project))
 
 
 # -- layer lookup -------------------------------------------------------------

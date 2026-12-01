@@ -120,14 +120,15 @@ into a virtualenv), give the interpreter instead:
 
 Call `show_map(path="city.geolibre.json")` after creating or changing a project.
 Clients supporting [MCP Apps](https://apps.extensions.modelcontextprotocol.io/)
-render an interactive, **read-only** map inline: saved camera, GeoLibre layer
+render an interactive map inline: saved camera, GeoLibre layer
 styling, pan/zoom, collapsible **Layers**, **Bookmarks**, and **Legend** panels
-(client-side visibility toggles, zoom-to-layer, saved bookmark jump-to views,
-saved legends and colorbars), configured map controls (scale bar, navigation and
-compass, globe toggle, fullscreen, and pointer coordinates readout), active
-geographic graticule gridlines, and structured multi-feature click-to-identify
-popups. Other clients receive a text/structured summary without inlined feature
-data. Neither preview tool writes the project.
+(visibility toggles, per-layer style editing, zoom-to-layer, saved bookmark
+jump-to views, saved legends and colorbars), configured map controls (scale bar,
+navigation and compass, globe toggle, fullscreen, and pointer coordinates
+readout), active geographic graticule gridlines, and structured multi-feature
+click-to-identify popups. Other clients receive a text/structured summary
+without inlined feature data. Opening a preview never writes the project;
+saving changes back to disk requires an explicit user action in the preview UI.
 
 The App uses the workspace `@geolibre/core` and `@geolibre/map/headless`
 renderer, not a hosted-viewer iframe. It draws MapLibre-native layers (inline
@@ -179,17 +180,68 @@ compact responsive drawers for narrow chat panes.
 
 The host must support App-to-server tool calls (`serverTools`): the preview
 loads the credential-redacted project through app-only `get_map_preview`, then
-uses app-only tools to approve origins, fetch resource bytes, and close the
-preview session. Do not call those tools directly; full feature data is not
-part of `show_map`'s model-visible result. Hosts without this capability show
-an explanation rather than receiving feature data through the summary.
+uses app-only tools to approve origins, fetch resource bytes, save explicit
+user changes, and close the preview session. Do not call those tools directly;
+full feature data is not part of `show_map`'s model-visible result. Hosts
+without this capability show an explanation rather than receiving feature data
+through the summary.
 
 App-only tool visibility requires a compliant host that honors
 `ui.visibility: ["app"]`. It is not server-side authentication: a client that
-ignores this metadata can expose the redacted project and approval/fetch tools
-to the model. The consent UI is therefore not an independent server-side
-security boundary. Grant, public-address, and resource-limit checks remain
-enforced by the server regardless of the caller.
+ignores this metadata can expose the redacted project, approval/fetch tools,
+and preview write-back tools to the model. The preview UI is therefore not an
+independent server-side security boundary. Session binding, workspace
+confinement, version checks, input bounds, grant checks, public-address checks,
+and resource limits remain enforced by the server regardless of the caller.
+
+### Deliberate authoring integration
+
+Preview exploration is local until the user explicitly chooses to persist a
+change or share context with the conversation:
+
+- **Session-bound write-backs**: `get_map_preview` binds each `previewId`
+  session to the resolved workspace `.geolibre.json` file and returns its
+  on-disk SHA-256 fingerprint (`projectVersion`). The app-only write-back tools
+  `save_map_preview_state` (camera `map_view` and per-layer `layer_visibility`)
+  and `apply_map_preview_style` (bounded layer `opacity` and canonical vector
+  style properties `fillColor`, `fillOpacity`, `strokeColor`, `strokeWidth`,
+  `strokeOpacity`, `circleRadius`) accept no `path` argument and operate
+  strictly on that session's bound file through `geolibre.authoring`.
+- **No auto-writes**: panning, zooming, toggling layer visibility, or adjusting
+  live style sliders never writes to disk automatically. Dirty camera or layer
+  visibility states enable an explicit **Save view** / **Save layers** / **Save
+  changes** button in the toolbar (and **Save visibility** in the Layers
+  drawer); each supported layer's expandable Style editor provides explicit
+  **Apply style** and **Reset** actions.
+- **Stale-project protection**: before saving, the server re-verifies the
+  active session and compares `expected_version` against the current on-disk
+  SHA-256 fingerprint under an in-process per-file write lock shared with the
+  MCP server's own project-editing tools, and re-checks the version right
+  before atomic replacement. If the file changed externally (for example, via
+  another MCP tool or GeoLibre Desktop), the write is refused with a structured
+  `STALE_PROJECT` conflict containing `currentVersion`, leaving the external
+  edit intact and showing a one-click **Reload project** recovery action in the
+  status bar. External processes such as GeoLibre Desktop do not share the MCP
+  server's in-process lock, so concurrent writes across separate processes are
+  guarded by optimistic SHA-256 version checks (last-writer-wins applies only
+  inside the narrow atomic-replace window).
+- **Credential preservation and redaction**: write-backs reload the project
+  from disk, mutate only the requested camera, visibility, or bounded style
+  fields, and save atomically via `authoring.save_project`. On-disk credentials
+  that were redacted in the preview payload are preserved on disk and remain
+  redacted in every tool response.
+- **Model-visible feature and state context**: inside the Feature Inspector
+  popup, supported hosts show **Share with AI** (calls
+  `app.updateModelContext`) and **Ask AI** (calls `app.updateModelContext` when
+  supported, then `app.sendMessage`). Shared feature payloads are deterministic,
+  bounded (at most 24 sorted properties, 200 characters per value, 4,000
+  characters total, representative coordinates and bounding box rounded to 6
+  decimal places instead of raw vertex arrays), and redacted (home directory
+  prefixes, credential-like URL parameters, feature attribute names matching
+  credential keywords such as `key`, `token`, `auth`, `sig`, or `pwd`, inline
+  tokens, and inline base64 images are conservatively scrubbed). After an explicit save or style apply, the preview also
+  updates model context when the host supports `updateModelContext`, degrading
+  silently on unsupported hosts.
 
 ### Network access
 

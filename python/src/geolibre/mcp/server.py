@@ -3,8 +3,10 @@
 Project-authoring tools apply changes through :mod:`geolibre.authoring` and
 write ``.geolibre.json`` files, so the project on disk is the only state. They
 need no browser, running app, or bundled web build. ``show_map`` also offers
-an interactive, read-only MCP Apps preview using a bundled single-file view;
-clients without Apps support still receive its project summary.
+an interactive MCP Apps preview using a bundled single-file view (read-only by
+default, with explicit user-triggered save-back through session-bound,
+version-checked app tools); clients without Apps support still receive its
+project summary.
 
 The ``mcp`` SDK is an optional dependency (``pip install "geolibre[mcp]"``); it
 is imported here and nowhere else in the package, so the rest of ``geolibre``
@@ -16,9 +18,14 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import copy
 import functools
+import hashlib
 import inspect
+import math
 import os
+import re
+import secrets
 import sys
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -32,7 +39,7 @@ from .. import project as _project
 from ..geolibre import render_project_html
 from ..legends import builtin_legend_names
 from . import live
-from .network import PreviewSessions, fetch_resource
+from .network import PreviewSessions, compute_file_version, fetch_resource, read_project_snapshot
 from .workspace import (
     EXPORT_SUFFIXES,
     IMAGE_SUFFIXES,
@@ -61,8 +68,10 @@ frame it (`style_layer`, `classify_layer`, `set_view`, `add_legend`) ->
 `export_html` if the user wants something they can open in a browser directly.
 
 After building or changing a map, `show_map` previews it inline in clients that
-support MCP Apps (an interactive, read-only map); elsewhere it returns the same
-summary `describe_project` would start from.
+support MCP Apps (an interactive map that opens read-only and lets the user
+explicitly save camera, layer visibility, or bounded layer styling back to the
+project, or share a selected feature with the conversation); elsewhere it
+returns the same summary `describe_project` would start from.
 
 When GeoLibre Desktop is open, the `live_*` tools change that map on screen.
 The user opens Processing → Jupyter Notebook once so the desktop relay is
@@ -125,6 +134,255 @@ def _require_previewable(file: Path, project: dict[str, Any]) -> None:
         raise WorkspaceError(
             f"{file} is not a GeoLibre project the preview can open (missing {', '.join(missing)})."
         )
+
+
+_PREVIEW_MAP_VIEW_KEYS = frozenset({"center", "zoom", "bearing", "pitch"})
+_PREVIEW_VECTOR_STYLE_TYPES = frozenset(
+    {"geojson", "vector-tiles", "flatgeobuf", "geoparquet", "duckdb-query"}
+)
+_PREVIEW_RASTER_STYLE_TYPES = frozenset({"raster", "xyz", "wms", "wmts", "cog", "image"})
+_PREVIEW_VECTOR_ONLY_STYLE_KEYS = frozenset(
+    {"fillColor", "fillOpacity", "strokeColor", "strokeWidth", "strokeOpacity", "circleRadius"}
+)
+_PREVIEW_ALLOWED_STYLE_KEYS = frozenset({"opacity", *_PREVIEW_VECTOR_ONLY_STYLE_KEYS})
+_PREVIEW_HEX_COLOR_RE = re.compile(
+    r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+)
+_COLOR_NUM = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_COLOR_CHAN = rf"{_COLOR_NUM}%?"
+_COLOR_ALPHA = rf"(?:{_COLOR_NUM}%?)"
+_PREVIEW_RGB_COMMA_RE = re.compile(
+    rf"^rgba?\(\s*{_COLOR_CHAN}\s*,\s*{_COLOR_CHAN}\s*,\s*{_COLOR_CHAN}"
+    rf"(?:\s*,\s*{_COLOR_ALPHA})?\s*\)$",
+    re.IGNORECASE,
+)
+_PREVIEW_RGB_SPACE_RE = re.compile(
+    rf"^rgba?\(\s*{_COLOR_CHAN}\s+{_COLOR_CHAN}\s+{_COLOR_CHAN}"
+    rf"(?:\s*/\s*{_COLOR_ALPHA})?\s*\)$",
+    re.IGNORECASE,
+)
+_PREVIEW_HSL_COMMA_RE = re.compile(
+    rf"^hsla?\(\s*[+-]?{_COLOR_NUM}(?:deg|rad|grad|turn)?\s*,\s*{_COLOR_NUM}%"
+    rf"\s*,\s*{_COLOR_NUM}%(?:\s*,\s*{_COLOR_ALPHA})?\s*\)$",
+    re.IGNORECASE,
+)
+_PREVIEW_HSL_SPACE_RE = re.compile(
+    rf"^hsla?\(\s*[+-]?{_COLOR_NUM}(?:deg|rad|grad|turn)?\s+{_COLOR_NUM}%"
+    rf"\s+{_COLOR_NUM}%(?:\s*/\s*{_COLOR_ALPHA})?\s*\)$",
+    re.IGNORECASE,
+)
+_ARCGIS_VECTOR_TILE_RE = re.compile(r"/VectorTileServer(?:/|$)", re.IGNORECASE)
+_ARCGIS_FEATURE_LAYER_RE = re.compile(
+    r"/(?:FeatureServer|MapServer)/\d+(?:/query)?/?$",
+    re.IGNORECASE,
+)
+_ARCGIS_RASTER_SERVICE_RE = re.compile(r"/(?:MapServer|ImageServer)(?:/|$)", re.IGNORECASE)
+
+
+class _StaleProjectConflict(Exception):
+    """Internal sentinel raised when on-disk SHA-256 changes before atomic replace."""
+
+    def __init__(self, current_version: str):
+        self.current_version = current_version
+
+
+def _preview_style_mode(layer: dict[str, Any]) -> str | None:
+    """Return the project-schema style mode (`vector` or `opacity`) for one layer.
+
+    This enforces schema-level style compatibility (preventing vector-only keys on
+    raster layers or styling non-stylable types like vector tiles or 3D tiles).
+    Iframe sandbox renderability gates (e.g. auth tokens or desktop-local paths)
+    are enforced separately in the preview app UI.
+    """
+    layer_type = str(layer.get("type", ""))
+    source = layer.get("source") if isinstance(layer.get("source"), dict) else {}
+    metadata = layer.get("metadata") if isinstance(layer.get("metadata"), dict) else {}
+
+    if layer_type == "pmtiles":
+        if source.get("type") == "raster" or metadata.get("pmtilesType") == "raster":
+            return "opacity"
+        return "vector"
+
+    if layer_type == "arcgis":
+        arcgis_type = str(metadata.get("arcgisLayerType", "")).lower()
+        source_kind = str(metadata.get("sourceKind", "")).lower()
+        url = str(source.get("arcgisQueryUrl") or source.get("url") or "")
+        if (
+            metadata.get("arcgisRawTiles") is True
+            or metadata.get("arcgisSourceType") == "portal-item"
+            or arcgis_type == "vector-tile"
+            or source_kind == "arcgis-vector-tile"
+            or source.get("arcgisSources") is not None
+            or source.get("arcgisLayers") is not None
+            or _ARCGIS_VECTOR_TILE_RE.search(url)
+        ):
+            return None
+        if (
+            isinstance(source.get("arcgisQueryUrl"), str)
+            and source["arcgisQueryUrl"].strip()
+            or arcgis_type == "feature"
+            or source_kind == "arcgis-feature"
+            or source.get("type") == "geojson"
+            or _ARCGIS_FEATURE_LAYER_RE.search(url)
+        ):
+            return "vector"
+        if (
+            arcgis_type in {"map-service", "image-service", "map-image", "tile"}
+            or source_kind in {"arcgis-map", "arcgis-image", "arcgis-raster"}
+            or source.get("type") == "raster"
+            or _ARCGIS_RASTER_SERVICE_RE.search(url)
+        ):
+            return "opacity"
+        return None
+
+    if layer_type in _PREVIEW_RASTER_STYLE_TYPES:
+        return "opacity"
+    if layer_type in _PREVIEW_VECTOR_STYLE_TYPES:
+        return "vector"
+    return None
+
+
+def _validate_expected_version(expected_version: Any) -> str:
+    if (
+        not isinstance(expected_version, str)
+        or not expected_version.strip()
+        or not expected_version.isascii()
+    ):
+        raise ValueError("expected_version must be a non-empty ASCII version fingerprint.")
+    return expected_version.strip()
+
+
+def _validate_preview_number(value: Any, field: str, minimum: float, maximum: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a finite number.")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{field} must be a finite number.") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{field} must be a finite number.")
+    if number < minimum or number > maximum:
+        raise ValueError(f"{field} must be between {minimum} and {maximum}, got {number}.")
+    return number
+
+
+def _validate_preview_color(value: Any, field: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a CSS color string.")
+    trimmed = value.strip()
+    if (
+        not trimmed
+        or len(trimmed) > 64
+        or any(ord(char) < 0x20 or ord(char) >= 0x7F for char in trimmed)
+    ):
+        raise ValueError(f"{field} must be a valid hex, rgb(), or hsl() color.")
+    if not any(
+        pattern.fullmatch(trimmed)
+        for pattern in (
+            _PREVIEW_HEX_COLOR_RE,
+            _PREVIEW_RGB_COMMA_RE,
+            _PREVIEW_RGB_SPACE_RE,
+            _PREVIEW_HSL_COMMA_RE,
+            _PREVIEW_HSL_SPACE_RE,
+        )
+    ):
+        raise ValueError(f"{field} must be a valid hex, rgb(), or hsl() color.")
+    return trimmed
+
+
+def _validate_preview_map_view(map_view: Any) -> dict[str, Any]:
+    if not isinstance(map_view, dict) or not map_view:
+        raise ValueError("map_view must be a non-empty object.")
+    unknown = sorted(set(map_view) - _PREVIEW_MAP_VIEW_KEYS)
+    if unknown:
+        raise ValueError(f"Unsupported map_view keys: {', '.join(unknown)}.")
+    cleaned: dict[str, Any] = {}
+    if "center" in map_view:
+        center = map_view["center"]
+        if not isinstance(center, (list, tuple)) or len(center) != 2:
+            raise ValueError("map_view.center must be [longitude, latitude].")
+        lng = _validate_preview_number(center[0], "map_view.center[0]", -180.0, 180.0)
+        lat = _validate_preview_number(center[1], "map_view.center[1]", -90.0, 90.0)
+        cleaned["center"] = [lng, lat]
+    if "zoom" in map_view:
+        cleaned["zoom"] = _validate_preview_number(map_view["zoom"], "map_view.zoom", 0.0, 24.0)
+    if "bearing" in map_view:
+        cleaned["bearing"] = _validate_preview_number(
+            map_view["bearing"], "map_view.bearing", -360.0, 360.0
+        )
+    if "pitch" in map_view:
+        cleaned["pitch"] = _validate_preview_number(map_view["pitch"], "map_view.pitch", 0.0, 85.0)
+    return cleaned
+
+
+def _validate_preview_layer_visibility(layer_visibility: Any) -> dict[str, bool]:
+    if not isinstance(layer_visibility, dict) or not layer_visibility:
+        raise ValueError("layer_visibility must be a non-empty object of layerId -> boolean.")
+    cleaned: dict[str, bool] = {}
+    for layer_id, visible in layer_visibility.items():
+        if not isinstance(layer_id, str) or not layer_id.strip():
+            raise ValueError("Each layer_visibility key must be a non-empty layer id string.")
+        if not isinstance(visible, bool):
+            raise ValueError(f"layer_visibility[{layer_id!r}] must be a boolean.")
+        cleaned[layer_id] = visible
+    return cleaned
+
+
+def _find_layer_by_exact_id(project: dict[str, Any], layer_id: Any) -> dict[str, Any]:
+    if not isinstance(layer_id, str) or not layer_id.strip():
+        raise ValueError("layer_id must be a non-empty string.")
+    for layer in authoring.layers_of(project):
+        if isinstance(layer, dict) and layer.get("id") == layer_id:
+            return layer
+    raise ValueError(f"Unknown layer id: {layer_id!r}.")
+
+
+def _validate_preview_style(
+    style: Any, layer: dict[str, Any]
+) -> tuple[float | None, dict[str, Any]]:
+    if not isinstance(style, dict) or not style:
+        raise ValueError("style must be a non-empty object.")
+    unknown = sorted(set(style) - _PREVIEW_ALLOWED_STYLE_KEYS)
+    if unknown:
+        raise ValueError(f"Unsupported preview style keys: {', '.join(unknown)}.")
+    layer_type = str(layer.get("type", ""))
+    mode = _preview_style_mode(layer)
+    if mode is None:
+        raise ValueError(f"Layer type {layer_type!r} does not support preview styling.")
+    if mode == "opacity":
+        vector_keys = sorted(set(style) & _PREVIEW_VECTOR_ONLY_STYLE_KEYS)
+        if vector_keys:
+            raise ValueError(
+                f"Layer type {layer_type!r} supports only opacity in the preview "
+                f"(unsupported keys: {', '.join(vector_keys)})."
+            )
+    opacity: float | None = None
+    style_patch: dict[str, Any] = {}
+    if "opacity" in style:
+        opacity = _validate_preview_number(style["opacity"], "style.opacity", 0.0, 1.0)
+    if "fillColor" in style:
+        style_patch["fillColor"] = _validate_preview_color(style["fillColor"], "style.fillColor")
+    if "fillOpacity" in style:
+        style_patch["fillOpacity"] = _validate_preview_number(
+            style["fillOpacity"], "style.fillOpacity", 0.0, 1.0
+        )
+    if "strokeColor" in style:
+        style_patch["strokeColor"] = _validate_preview_color(
+            style["strokeColor"], "style.strokeColor"
+        )
+    if "strokeWidth" in style:
+        style_patch["strokeWidth"] = _validate_preview_number(
+            style["strokeWidth"], "style.strokeWidth", 0.0, 32.0
+        )
+    if "strokeOpacity" in style:
+        style_patch["strokeOpacity"] = _validate_preview_number(
+            style["strokeOpacity"], "style.strokeOpacity", 0.0, 1.0
+        )
+    if "circleRadius" in style:
+        style_patch["circleRadius"] = _validate_preview_number(
+            style["circleRadius"], "style.circleRadius", 0.0, 64.0
+        )
+    return opacity, style_patch
 
 
 def _require_project(file: Path, project: dict[str, Any]) -> None:
@@ -295,12 +553,13 @@ def build_server(workspace: Workspace) -> MCPServer:
         file that happens to sit inside a root.
         """
         file = workspace.resolve_output(path, suffixes=PROJECT_SUFFIXES, overwrite=True)
-        if not file.is_file():
-            raise WorkspaceError(f"File not found: {file}")
-        project = authoring.load_project(file)
-        _require_project(file, project)
-        yield file, project
-        authoring.save_project(file, project)
+        with preview_sessions.project_write_lock(file):
+            if not file.is_file():
+                raise WorkspaceError(f"File not found: {file}")
+            project = authoring.load_project(file)
+            _require_project(file, project)
+            yield file, project
+            authoring.save_project(file, project)
 
     def load_geojson(data: Any) -> tuple[dict[str, Any], str | None]:
         """Coerce a GeoJSON input to a FeatureCollection and its source URL.
@@ -366,23 +625,24 @@ def build_server(workspace: Workspace) -> MCPServer:
         # destroy an unrelated config. A file that cannot be read as a project
         # at all — malformed, not an object, oversized — is the case to refuse
         # hardest, not the one where the check falls away.
-        if file.exists():
-            try:
-                existing = authoring.load_project(file)
-            except ValueError as exc:
-                raise WorkspaceError(
-                    f"{file} exists and could not be read as a GeoLibre project ({exc}). "
-                    "Refusing to overwrite it; delete it first if it is not wanted."
-                ) from exc
-            _require_project(file, existing)
-        project = _project.build_empty_project(name, center=center)
-        if zoom is not None:
-            # Through set_view so the initial zoom is clamped to [0, 24] exactly
-            # as a later set_view call would clamp it.
-            authoring.set_view(project, zoom=zoom)
-        if basemap:
-            authoring.set_basemap(project, basemap)
-        authoring.save_project(file, project)
+        with preview_sessions.project_write_lock(file):
+            if file.exists():
+                try:
+                    existing = authoring.load_project(file)
+                except ValueError as exc:
+                    raise WorkspaceError(
+                        f"{file} exists and could not be read as a GeoLibre project ({exc}). "
+                        "Refusing to overwrite it; delete it first if it is not wanted."
+                    ) from exc
+                _require_project(file, existing)
+            project = _project.build_empty_project(name, center=center)
+            if zoom is not None:
+                # Through set_view so the initial zoom is clamped to [0, 24] exactly
+                # as a later set_view call would clamp it.
+                authoring.set_view(project, zoom=zoom)
+            if basemap:
+                authoring.set_basemap(project, basemap)
+            authoring.save_project(file, project)
         return _summarize(file, project, mapView=project["mapView"])
 
     @tool()
@@ -2610,7 +2870,10 @@ def build_server(workspace: Workspace) -> MCPServer:
         SHOW_MAP_URI,
         name="show_map_view",
         title="GeoLibre map preview",
-        description="Interactive read-only map view used by show_map.",
+        description=(
+            "Interactive map view used by show_map. Opens read-only and supports "
+            "explicit user-triggered saves via session-bound app tools."
+        ),
         mime_type=MCP_APP_MIME_TYPE,
         meta={
             "ui": {
@@ -2629,10 +2892,13 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     @tool(meta={"ui": {"resourceUri": SHOW_MAP_URI}})
     def show_map(path: str) -> dict[str, Any]:
-        """Show an existing project as an interactive, read-only map inline.
+        """Show an existing project as an interactive map inline.
 
         Clients supporting MCP Apps render the map; other clients get only the
-        summary. Never modifies the file.
+        summary. Opening the preview never modifies the file. Inside supported
+        hosts, the user can explicitly save camera, layer visibility, or
+        bounded layer styling back to the same session-bound project file
+        (with on-disk version checks), or share a selected feature with the AI.
 
         Args:
             path: Path to an existing `.geolibre.json` project in the workspace.
@@ -2655,22 +2921,173 @@ def build_server(workspace: Workspace) -> MCPServer:
         """Internal: the project data behind the show_map preview.
 
         Call show_map instead; this returns the full project, including inlined
-        features.
+        features, and binds the preview session to the resolved project path
+        and on-disk SHA-256 fingerprint for version-checked write-backs.
 
         Args:
             path: Path to an existing `.geolibre.json` project in the workspace.
 
         Returns:
-            Resolved path and a detached, credential-redacted project.
+            Resolved path, detached credential-redacted project, preview session
+            id, and on-disk SHA-256 `projectVersion`.
         """
         file = workspace.resolve(path, must_exist=True)
-        project = authoring.load_project(file)
-        _require_previewable(file, project)
+        with preview_sessions.project_write_lock(file):
+            raw_bytes, version = read_project_snapshot(file, max_bytes=authoring.MAX_PROJECT_BYTES)
+            project = authoring.parse_project_bytes(raw_bytes, file)
+            _require_previewable(file, project)
         return {
             "path": str(file),
             "project": _project.redact_credentials(project, strip_non_exportable=False),
-            "previewId": preview_sessions.create(),
+            "previewId": preview_sessions.create(project_path=file),
+            "projectVersion": version,
         }
+
+    def _stale_conflict_response(current_version: str) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "code": "STALE_PROJECT",
+            "currentVersion": current_version,
+            "error": (
+                "The project file changed on disk since this preview opened. "
+                "Reload the preview before saving."
+            ),
+        }
+
+    def _preview_write_transaction(
+        preview_id: str,
+        expected_version: str,
+        mutate: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Execute a session-bound, version-checked preview write through authoring APIs."""
+        version = _validate_expected_version(expected_version)
+        bound_file = preview_sessions.authorize_project_write(preview_id)
+        file = workspace.resolve_output(str(bound_file), suffixes=PROJECT_SUFFIXES, overwrite=True)
+        if file != bound_file:
+            raise WorkspaceError("The bound project path is no longer valid in this workspace.")
+        with preview_sessions.project_write_lock(file):
+            # Re-verify session inside the write lock so a closed/expired session cannot race.
+            if preview_sessions.authorize_project_write(preview_id) != file:
+                raise WorkspaceError("The preview session is no longer bound to this project.")
+            raw_bytes, current_version = read_project_snapshot(
+                file, max_bytes=authoring.MAX_PROJECT_BYTES
+            )
+            if not secrets.compare_digest(current_version, version):
+                return _stale_conflict_response(current_version)
+            project = authoring.parse_project_bytes(raw_bytes, file)
+            _require_project(file, project)
+            _require_previewable(file, project)
+            details = mutate(project)
+            payload = authoring.serialize_project_bytes(
+                project, max_bytes=authoring.MAX_PROJECT_BYTES
+            )
+
+            def _recheck_before_replace() -> None:
+                latest_version = compute_file_version(file, max_bytes=authoring.MAX_PROJECT_BYTES)
+                if not secrets.compare_digest(latest_version, version):
+                    raise _StaleProjectConflict(latest_version)
+
+            try:
+                authoring.save_project_bytes(file, payload, before_replace=_recheck_before_replace)
+            except _StaleProjectConflict as conflict:
+                return _stale_conflict_response(conflict.current_version)
+            new_version = hashlib.sha256(payload).hexdigest()
+        return {
+            "ok": True,
+            "projectVersion": new_version,
+            "path": str(file),
+            "name": project.get("name"),
+            **details,
+        }
+
+    @tool(meta={"ui": {"visibility": ["app"]}})
+    def save_map_preview_state(
+        preview_id: str,
+        expected_version: str,
+        map_view: dict[str, Any] | None = None,
+        layer_visibility: dict[str, bool] | None = None,
+    ) -> dict[str, Any]:
+        """Internal: persist explicit user-triggered camera or layer visibility changes.
+
+        Operates strictly on the project file bound to ``preview_id`` under the
+        in-process write lock and checks the file's SHA-256 fingerprint against
+        ``expected_version`` before replacing it (best-effort optimistic check
+        for external writers outside this server process).
+        """
+        if map_view is None and layer_visibility is None:
+            raise ValueError("Provide map_view, layer_visibility, or both.")
+        validated_view = _validate_preview_map_view(map_view) if map_view is not None else None
+        validated_visibility = (
+            _validate_preview_layer_visibility(layer_visibility)
+            if layer_visibility is not None
+            else None
+        )
+
+        def _apply(project: dict[str, Any]) -> dict[str, Any]:
+            if validated_visibility is not None:
+                # Verify every layer id exists before mutating anything.
+                for lid in validated_visibility:
+                    _find_layer_by_exact_id(project, lid)
+            if validated_view is not None:
+                authoring.set_view(
+                    project,
+                    center=validated_view.get("center"),
+                    zoom=validated_view.get("zoom"),
+                    bearing=validated_view.get("bearing"),
+                    pitch=validated_view.get("pitch"),
+                )
+            if validated_visibility is not None:
+                for lid, visible in validated_visibility.items():
+                    authoring.update_layer(project, lid, visible=visible)
+            return {
+                "mapView": copy.deepcopy(project["mapView"]),
+                "layerVisibility": {
+                    str(layer["id"]): bool(layer.get("visible", True))
+                    for layer in authoring.layers_of(project)
+                    if isinstance(layer, dict) and isinstance(layer.get("id"), str)
+                },
+            }
+
+        return _preview_write_transaction(preview_id, expected_version, _apply)
+
+    @tool(meta={"ui": {"visibility": ["app"]}})
+    def apply_map_preview_style(
+        preview_id: str,
+        expected_version: str,
+        layer_id: str,
+        style: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Internal: persist explicit user-triggered bounded style changes on one layer.
+
+        Operates strictly on the project file bound to ``preview_id`` under the
+        in-process write lock and checks the file's SHA-256 fingerprint against
+        ``expected_version`` before replacing it (best-effort optimistic check
+        for external writers outside this server process).
+        """
+        if not isinstance(layer_id, str) or not layer_id.strip():
+            raise ValueError("layer_id must be a non-empty string.")
+        if not isinstance(style, dict) or not style:
+            raise ValueError("style must be a non-empty object.")
+        unknown = sorted(set(style) - _PREVIEW_ALLOWED_STYLE_KEYS)
+        if unknown:
+            raise ValueError(f"Unsupported preview style keys: {', '.join(unknown)}.")
+
+        def _apply(project: dict[str, Any]) -> dict[str, Any]:
+            layer = _find_layer_by_exact_id(project, layer_id)
+            opacity, style_patch = _validate_preview_style(style, layer)
+            if opacity is not None:
+                authoring.update_layer(project, layer_id, opacity=opacity)
+            if style_patch:
+                authoring.apply_style(project, layer_id, style_patch)
+            applied: dict[str, Any] = dict(style_patch)
+            if opacity is not None:
+                applied["opacity"] = layer.get("opacity")
+            return {
+                "layer": authoring.layer_summary(layer),
+                "appliedStyle": applied,
+            }
+
+        return _preview_write_transaction(preview_id, expected_version, _apply)
 
     @tool(meta={"ui": {"visibility": ["app"]}})
     def approve_map_origin(preview_id: str, origin: str) -> dict[str, Any]:

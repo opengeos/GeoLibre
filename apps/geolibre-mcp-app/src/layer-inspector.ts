@@ -5,9 +5,26 @@ import {
   type GeoLibreProject,
 } from "@geolibre/core";
 import { getLayerBounds } from "@geolibre/map/headless";
-import { createElement, Eye, EyeOff, LocateFixed, RotateCcw, X } from "lucide";
+import {
+  createElement,
+  Eye,
+  EyeOff,
+  LocateFixed,
+  RotateCcw,
+  Save,
+  SlidersHorizontal,
+  X,
+} from "lucide";
 import { sanitizeCssColor } from "./legend-panel";
 import { previewI18n } from "./preview-i18n";
+import {
+  extractLayerStyleDraft,
+  getLayerStyleEditMode,
+  isLayerStyleDirty,
+  renderLayerStyleEditor,
+  type LayerStyleDraft,
+  type LayerStyleEditMode,
+} from "./style-editor";
 import { classifyPreviewLayer, type PreviewRenderKind } from "./unsupported-content";
 
 const t = previewI18n.getFixedT(null, "translation", "mcpPreview.layers");
@@ -23,6 +40,8 @@ export interface LayerInspectorEntry {
   visible: boolean;
   supported: boolean;
   renderKind: PreviewRenderKind | null;
+  styleEditMode: LayerStyleEditMode;
+  layer: GeoLibreLayer;
   unsupportedReason?: string;
   swatchColor: string | null;
   bounds: BoundsTuple | null;
@@ -142,9 +161,11 @@ export function buildLayerInspectorEntries(
   const groupNameById = new Map(
     (project.layerGroups ?? []).map((group) => [group.id, group.name] as const),
   );
+  const rawById = new Map(project.layers.map((layer) => [layer.id, layer] as const));
   // Saved order is bottom-to-top; inspector displays top-to-bottom like Desktop.
   return [...effectiveLayers].reverse().map((layer) => {
     const classification = classifyPreviewLayer(layer);
+    const rawLayer = rawById.get(layer.id) ?? layer;
     const typeKey = KNOWN_TYPE_KEYS.has(layer.type) ? layer.type : "other";
     const visible = visibilityById.has(layer.id)
       ? visibilityById.get(layer.id) === true
@@ -158,8 +179,10 @@ export function buildLayerInspectorEntries(
       visible,
       supported: classification.kind !== null,
       renderKind: classification.kind,
+      styleEditMode: getLayerStyleEditMode(rawLayer, classification.kind),
+      layer: rawLayer,
       unsupportedReason: classification.unsupportedReason,
-      swatchColor: layerSwatchColor(layer),
+      swatchColor: layerSwatchColor(rawLayer),
       bounds: getPreviewLayerBounds(layer, discoveredBounds),
     };
   });
@@ -170,6 +193,21 @@ export interface LayerInspectorHandlers {
   onZoomToLayer(layerId: string): void;
   onResetView(): void;
   onClose(): void;
+  onSaveVisibility?(): void;
+  onToggleStyleEditor?(layerId: string): void;
+  onPreviewStyle?(layerId: string, draft: LayerStyleDraft): void;
+  onApplyStyle?(layerId: string): void;
+  onResetStyle?(layerId: string): void;
+}
+
+export interface LayerInspectorOptions {
+  canSave?: boolean;
+  visibilityDirty?: boolean;
+  savePending?: boolean;
+  expandedStyleLayerId?: string | null;
+  styleDrafts?: ReadonlyMap<string, LayerStyleDraft>;
+  styleBaselines?: ReadonlyMap<string, LayerStyleDraft>;
+  styleSavePendingLayerId?: string | null;
 }
 
 /** Render the collapsible Layers panel into `container`. */
@@ -177,6 +215,7 @@ export function renderLayerInspector(
   container: HTMLElement,
   entries: readonly LayerInspectorEntry[],
   handlers: LayerInspectorHandlers,
+  options: LayerInspectorOptions = {},
 ): void {
   container.replaceChildren();
   container.setAttribute("aria-label", t("title"));
@@ -191,7 +230,7 @@ export function renderLayerInspector(
   heading.textContent = t("title");
   const subtitle = document.createElement("span");
   subtitle.className = "preview-panel-subtitle";
-  subtitle.textContent = t("readOnlyHint");
+  subtitle.textContent = options.canSave ? t("explicitSaveHint") : t("readOnlyHint");
   titleGroup.append(heading, subtitle);
 
   const headerActions = document.createElement("div");
@@ -315,6 +354,47 @@ export function renderLayerInspector(
       info.append(reason);
     }
 
+    const rowMain = document.createElement("div");
+    rowMain.className = "layer-row-main";
+
+    const editMode = entry.styleEditMode;
+    const baseline =
+      editMode !== null
+        ? (options.styleBaselines?.get(entry.id) ?? extractLayerStyleDraft(entry.layer, editMode))
+        : undefined;
+    const draft = editMode !== null ? (options.styleDrafts?.get(entry.id) ?? baseline) : undefined;
+    const styleDirty =
+      editMode !== null && draft !== undefined && baseline !== undefined
+        ? isLayerStyleDirty(draft, baseline, editMode)
+        : false;
+    const styleExpanded = editMode !== null && options.expandedStyleLayerId === entry.id;
+
+    if (styleDirty) {
+      const dirtyBadge = document.createElement("span");
+      dirtyBadge.className = "layer-edited-badge";
+      dirtyBadge.textContent = t("unsavedStyleBadge");
+      metaRow.append(dirtyBadge);
+    }
+
+    const rowActions = document.createElement("div");
+    rowActions.className = "layer-row-actions";
+
+    if (editMode !== null && handlers.onToggleStyleEditor) {
+      const styleBtn = document.createElement("button");
+      styleBtn.type = "button";
+      styleBtn.className = "preview-icon-btn layer-style-btn";
+      styleBtn.classList.toggle("layer-style-btn-active", styleExpanded);
+      styleBtn.dataset.layerStyleToggle = entry.id;
+      styleBtn.setAttribute("aria-expanded", String(styleExpanded));
+      styleBtn.setAttribute("aria-label", t("editStyle", { name: entry.name }));
+      styleBtn.title = t("editStyle", { name: entry.name });
+      styleBtn.append(
+        createElement(SlidersHorizontal, { width: 14, height: 14, "aria-hidden": "true" }),
+      );
+      styleBtn.addEventListener("click", () => handlers.onToggleStyleEditor?.(entry.id));
+      rowActions.append(styleBtn);
+    }
+
     const zoomBtn = document.createElement("button");
     zoomBtn.type = "button";
     zoomBtn.className = "preview-icon-btn layer-zoom-btn";
@@ -332,11 +412,50 @@ export function renderLayerInspector(
     if (canZoom) {
       zoomBtn.addEventListener("click", () => handlers.onZoomToLayer(entry.id));
     }
+    rowActions.append(zoomBtn);
 
-    item.append(toggle, info, zoomBtn);
+    rowMain.append(toggle, info, rowActions);
+    item.append(rowMain);
+
+    if (styleExpanded && editMode !== null && draft !== undefined) {
+      item.append(
+        renderLayerStyleEditor({
+          layerId: entry.id,
+          layerName: entry.name,
+          mode: editMode,
+          draft,
+          dirty: styleDirty,
+          saving: options.styleSavePendingLayerId === entry.id || Boolean(options.savePending),
+          canSave: Boolean(options.canSave),
+          onChange: (next) => handlers.onPreviewStyle?.(entry.id, next),
+          onApply: () => handlers.onApplyStyle?.(entry.id),
+          onReset: () => handlers.onResetStyle?.(entry.id),
+        }),
+      );
+    }
+
     list.append(item);
   }
 
   body.append(list);
   container.append(body);
+
+  if (options.canSave && options.visibilityDirty && handlers.onSaveVisibility) {
+    const footer = document.createElement("div");
+    footer.className = "preview-panel-footer";
+    const saveVisBtn = document.createElement("button");
+    saveVisBtn.type = "button";
+    saveVisBtn.className = "style-editor-btn style-editor-btn-primary layer-save-vis-btn";
+    saveVisBtn.dataset.inspectorAction = "save-visibility";
+    saveVisBtn.disabled = Boolean(options.savePending);
+    saveVisBtn.append(
+      createElement(Save, { width: 13, height: 13, "aria-hidden": "true" }),
+      document.createTextNode(
+        options.savePending ? previewI18n.t("mcpPreview.toolbar.saving") : t("saveVisibility"),
+      ),
+    );
+    saveVisBtn.addEventListener("click", () => handlers.onSaveVisibility?.());
+    footer.append(saveVisBtn);
+    container.append(footer);
+  }
 }
