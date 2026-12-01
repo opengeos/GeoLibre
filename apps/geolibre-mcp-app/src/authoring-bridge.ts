@@ -685,9 +685,7 @@ export interface PreviewAuthoringSession {
   setCurrentCamera(camera: PreviewCameraState): void;
   toggleStyleEditor(layerId: string): void;
   updateStyleDraft(layerId: string, draft: LayerStyleDraft): LayerStyleEditMode;
-  resetStyleDraft(
-    layerId: string,
-  ): {
+  resetStyleDraft(layerId: string): {
     baseline: LayerStyleDraft;
     mode: Exclude<LayerStyleEditMode, null>;
     layerName: string;
