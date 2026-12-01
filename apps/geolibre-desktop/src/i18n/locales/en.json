@@ -13089,6 +13089,19 @@
       "hiddenLayer": "{{name}} (hidden)",
       "showOnLeft": "Show {{name}} on left",
       "showOnRight": "Show {{name}} on right"
+    },
+    "maplibre-gl-time-slider": {
+      "histogramAria": "Feature count distribution over time",
+      "enableWindow": "Filter by time window",
+      "disableWindow": "Exit time window mode",
+      "windowSelectionAria": "Selected time window: {{start}} to {{end}} ({{count}} features)",
+      "windowStartHandleAria": "Adjust time window start",
+      "windowEndHandleAria": "Adjust time window end",
+      "windowRangeLabel": "{{start}} to {{end}}",
+      "windowFeatureCount_one": "{{count}} feature",
+      "windowFeatureCount_other": "{{count}} features",
+      "fullRange": "Full range",
+      "resetWindow": "Reset to single step"
     }
   },
   "arcgisService": {

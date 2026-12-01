@@ -14,6 +14,7 @@ export {
 import { TIME_SLIDER_PLUGIN_ID } from "../plugin-ids";
 export { TIME_SLIDER_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
+import { createPluginTranslator } from "../plugin-i18n";
 import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import type { Feature, FeatureCollection } from "geojson";
 import type { Map as MapLibreMap } from "maplibre-gl";
@@ -44,6 +45,29 @@ import {
   type TemporalLayerAdapter,
 } from "./temporal-layers";
 import { usesMosaicManifest } from "./time-slider-source-url";
+import {
+  isTileVectorLayer,
+  sampleTileFeatureRecords,
+  type TileSampleMap,
+} from "./time-slider-tile-sample";
+import {
+  buildTimeRangeFilter,
+  chooseHistogramBinCount,
+  clampTimeWindow,
+  collectTemporalHistogram,
+  extractBoundTimestamps,
+  isTimeSpanVisibleAtInstant,
+  isTimeSpanVisibleInWindow,
+  translateTimeWindow,
+  type TimeHistogram,
+  type TimeSpanSample,
+  type TimeWindowRange,
+} from "./time-slider-histogram";
+import {
+  createTimeSliderHistogramOverlay,
+  findTimeSliderDockElement,
+  type TimeSliderHistogramOverlay,
+} from "./time-slider-histogram-overlay";
 
 /**
  * Default configuration applied on first activation. No data sources are seeded:
@@ -193,6 +217,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       timeSliderControl = null;
       return false;
     }
+    mountHistogramOverlay(control);
     // Layers (especially the async COG) only exist a tick after the control is
     // added, so reconcile the store once they have been created. Capture the
     // control locally so a later reassignment cannot redirect this callback.
@@ -264,7 +289,9 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     // A control its map already removed reports the snapshot instead of its
     // (now empty) live state; keep that snapshot in step with what was applied.
     if (configBeforeRemoval.has(control)) configBeforeRemoval.set(control, nextConfig);
+    activeTimeWindow = null;
     control.setConfig(nextConfig);
+    refreshHistogramOverlay(control);
     setTimeout(() => syncStoreLayers(control), 0);
     return true;
   },
@@ -543,6 +570,7 @@ function attachStoreSync(control: TimeSliderControl): void {
   detachStoreSync = () => {
     control.off("sourceadd", onSourceAdd);
     control.off("sourceremove", onSourceRemove);
+    unmountHistogramOverlay();
     detachCesiumMirror();
     detachBindingSync();
     detachDisplaySync();
@@ -654,6 +682,263 @@ let pendingBoundFilterControl: TimeSliderControl | null = null;
 // `applyingBoundFilters`) so they do not re-trigger the store subscription.
 let applyingOverlayVisibility = false;
 
+// Histogram & draggable time-window state (null = normal point-in-time or
+// cumulative mode). Reset whenever the dock detaches or all temporal layers go.
+const HISTOGRAM_TILE_SAMPLE_LIMIT = 2000;
+const tr = createPluginTranslator(() => activeHost, TIME_SLIDER_PLUGIN_ID);
+let activeTimeWindow: TimeWindowRange | null = null;
+let lastSliderDateMs: number | null = null;
+let syncingControlDateFromWindow = false;
+let histogramOverlay: TimeSliderHistogramOverlay | null = null;
+let detachHistogramLocale: (() => void) | null = null;
+let detachHistogramMapIdle: (() => void) | null = null;
+let mountingHistogramOverlay = false;
+
+// Cache parsed timestamps per GeoJSON object reference and memoize the computed
+// histogram across playback ticks and brush drags when neither the range, bin
+// count, nor bound data changed.
+const geojsonRefIds = new WeakMap<FeatureCollection, number>();
+let nextGeojsonRefId = 1;
+const parsedGeoJsonTimestamps = new WeakMap<FeatureCollection, Map<string, number[]>>();
+let tileHistogramRevision = 0;
+let cachedHistogram: { key: string; histogram: TimeHistogram } | null = null;
+
+function getGeoJsonRefId(geojson: FeatureCollection | undefined): number {
+  if (!geojson) return 0;
+  let id = geojsonRefIds.get(geojson);
+  if (id === undefined) {
+    id = nextGeojsonRefId++;
+    geojsonRefIds.set(geojson, id);
+  }
+  return id;
+}
+
+function getCachedGeoJsonTimestamps(geojson: FeatureCollection, property: string): number[] {
+  let byProperty = parsedGeoJsonTimestamps.get(geojson);
+  if (!byProperty) {
+    byProperty = new Map();
+    parsedGeoJsonTimestamps.set(geojson, byProperty);
+  }
+  let cached = byProperty.get(property);
+  if (!cached) {
+    const records = (geojson.features ?? []).map((feature) => feature?.properties);
+    cached = extractBoundTimestamps(records, property);
+    byProperty.set(property, cached);
+  }
+  return cached;
+}
+
+function getControlRangeMs(control: TimeSliderControl): {
+  minMs: number;
+  maxMs: number;
+  currentMs: number;
+  granularity: TimeGranularity;
+} {
+  const state = typeof control.getState === "function" ? control.getState() : undefined;
+  const config = control.getConfig();
+  const currentMs = state ? state.currentDate.getTime() : new Date(config.currentDate).getTime();
+  const rawStart = state ? state.startDate.getTime() : new Date(config.startDate).getTime();
+  const rawEnd = state
+    ? state.endDate.getTime()
+    : config.endDate
+      ? new Date(config.endDate).getTime()
+      : Date.now();
+  const minMs = Number.isFinite(rawStart) ? rawStart : Number.isFinite(currentMs) ? currentMs : 0;
+  const maxMs = Number.isFinite(rawEnd) ? rawEnd : minMs;
+  return {
+    minMs: Math.min(minMs, maxMs),
+    maxMs: Math.max(minMs, maxMs),
+    currentMs: Number.isFinite(currentMs) ? currentMs : minMs,
+    granularity: (state?.granularity ?? config.granularity ?? "day") as TimeGranularity,
+  };
+}
+
+function buildControlHistogram(control: TimeSliderControl): TimeHistogram {
+  const { minMs, maxMs } = getControlRangeMs(control);
+  const binCount = chooseHistogramBinCount(maxMs - minMs, histogramOverlay?.getTrackWidth());
+  const layers = useAppStore.getState().layers;
+
+  const keyParts: string[] = [`${minMs}|${maxMs}|${binCount}`];
+  let hasTileBound = false;
+  for (const layer of layers) {
+    const binding = layer.metadata?.timeBinding as TimeBinding | undefined;
+    if (binding && typeof binding.property === "string") {
+      if (layer.geojson?.features) {
+        keyParts.push(
+          `g:${layer.id}:${binding.property}:${getGeoJsonRefId(layer.geojson)}:${layer.geojson.features.length}`,
+        );
+      } else if (isTileVectorLayer(layer)) {
+        hasTileBound = true;
+        keyParts.push(`t:${layer.id}:${binding.property}`);
+      }
+    }
+    const span = layer.metadata?.timeSpan as
+      | { begin: number | null; end: number | null }
+      | undefined;
+    if (span && typeof span.begin === "number") {
+      const featureCount = layer.geojson?.features?.length ?? 0;
+      keyParts.push(`s:${layer.id}:${span.begin}:${span.end ?? ""}:${featureCount}`);
+    }
+  }
+  if (hasTileBound) keyParts.push(`tileRev:${tileHistogramRevision}`);
+  const cacheKey = keyParts.join(";");
+  if (cachedHistogram && cachedHistogram.key === cacheKey) {
+    return cachedHistogram.histogram;
+  }
+
+  const map = hasTileBound
+    ? ((control.getMap?.() ?? getControlMap(activeHost)) as TileSampleMap | null | undefined)
+    : undefined;
+  const timestampGroups: number[][] = [];
+  const timeSpans: TimeSpanSample[] = [];
+
+  for (const layer of layers) {
+    const binding = layer.metadata?.timeBinding as TimeBinding | undefined;
+    if (binding && typeof binding.property === "string") {
+      if (layer.geojson?.features) {
+        timestampGroups.push(getCachedGeoJsonTimestamps(layer.geojson, binding.property));
+      } else if (isTileVectorLayer(layer)) {
+        const records = sampleTileFeatureRecords(
+          map ?? undefined,
+          layer,
+          HISTOGRAM_TILE_SAMPLE_LIMIT,
+        );
+        timestampGroups.push(extractBoundTimestamps(records, binding.property));
+      }
+    }
+    const span = layer.metadata?.timeSpan as
+      | { begin: number | null; end: number | null }
+      | undefined;
+    if (span && typeof span.begin === "number") {
+      const featureCount = layer.geojson?.features?.length ?? 0;
+      timeSpans.push({
+        begin: span.begin,
+        end: typeof span.end === "number" ? span.end : null,
+        weight: featureCount > 0 ? featureCount : 1,
+      });
+    }
+  }
+
+  const histogram = collectTemporalHistogram({
+    minMs,
+    maxMs,
+    binCount,
+    timestampGroups,
+    timeSpans,
+  });
+  if (hasTileBound) histogram.sampled = true;
+  cachedHistogram = { key: cacheKey, histogram };
+  return histogram;
+}
+
+function refreshHistogramOverlay(control: TimeSliderControl): void {
+  const dock = findTimeSliderDockElement(control);
+  if (!dock) return;
+  if (!histogramOverlay || !histogramOverlay.isMountedOn(dock)) {
+    if (!mountingHistogramOverlay && timeSliderControl === control) {
+      mountHistogramOverlay(control);
+    }
+    return;
+  }
+  const { currentMs, granularity } = getControlRangeMs(control);
+  histogramOverlay.update({
+    histogram: buildControlHistogram(control),
+    window: activeTimeWindow,
+    currentDateMs: currentMs,
+    granularity,
+    locale: activeHost?.getLocale?.(),
+  });
+}
+
+function setActiveTimeWindow(control: TimeSliderControl, nextWindow: TimeWindowRange | null): void {
+  const { minMs, maxMs } = getControlRangeMs(control);
+  if (nextWindow === null) {
+    activeTimeWindow = null;
+  } else {
+    activeTimeWindow = clampTimeWindow(nextWindow, minMs, maxMs);
+    if (activeTimeWindow && typeof control.goTo === "function") {
+      syncingControlDateFromWindow = true;
+      try {
+        control.goTo(new Date(activeTimeWindow.startMs));
+      } finally {
+        syncingControlDateFromWindow = false;
+      }
+      const nextCurrentMs = new Date(control.getConfig().currentDate).getTime();
+      if (Number.isFinite(nextCurrentMs)) lastSliderDateMs = nextCurrentMs;
+    }
+  }
+  scheduleSelectorTimes(control);
+  scheduleBoundFilters(control);
+  applyTimeOverlayVisibility(control, getTimeOverlayFrames());
+  refreshHistogramOverlay(control);
+}
+
+function unmountHistogramOverlay(): void {
+  detachHistogramLocale?.();
+  detachHistogramLocale = null;
+  detachHistogramMapIdle?.();
+  detachHistogramMapIdle = null;
+  histogramOverlay?.destroy();
+  histogramOverlay = null;
+  cachedHistogram = null;
+}
+
+function mountHistogramOverlay(control: TimeSliderControl): void {
+  if (mountingHistogramOverlay) return;
+  mountingHistogramOverlay = true;
+  try {
+    unmountHistogramOverlay();
+    const dock = findTimeSliderDockElement(control);
+    if (!dock) return;
+    const overlay = createTimeSliderHistogramOverlay({
+      dock,
+      tr,
+      onWindowChange: (next) => setActiveTimeWindow(control, next),
+      onTrackResize: () => refreshHistogramOverlay(control),
+    });
+    if (!overlay) return;
+    histogramOverlay = overlay;
+    detachHistogramLocale =
+      activeHost?.onLocaleChange?.(() => {
+        refreshHistogramOverlay(control);
+      }) ?? null;
+
+    const map = control.getMap?.() ?? getControlMap(activeHost);
+    if (map && typeof map.on === "function" && typeof map.off === "function") {
+      // Only re-sample tile-vector layers when new vector source data has
+      // loaded since the previous refresh, rather than on every pan/zoom idle.
+      let tileSourceDataDirty = true;
+      const onSourceData = (event: { dataType?: string; isSourceLoaded?: boolean }) => {
+        if (event?.dataType === "source" && event?.isSourceLoaded) {
+          tileSourceDataDirty = true;
+        }
+      };
+      const onMapIdle = () => {
+        if (!tileSourceDataDirty) return;
+        const hasTileBound = useAppStore.getState().layers.some((layer) => {
+          const binding = layer.metadata?.timeBinding as TimeBinding | undefined;
+          return Boolean(
+            binding && typeof binding.property === "string" && isTileVectorLayer(layer),
+          );
+        });
+        if (!hasTileBound) return;
+        tileSourceDataDirty = false;
+        tileHistogramRevision += 1;
+        refreshHistogramOverlay(control);
+      };
+      map.on("sourcedata", onSourceData);
+      map.on("idle", onMapIdle);
+      detachHistogramMapIdle = () => {
+        map.off("sourcedata", onSourceData);
+        map.off("idle", onMapIdle);
+      };
+    }
+    refreshHistogramOverlay(control);
+  } finally {
+    mountingHistogramOverlay = false;
+  }
+}
+
 interface BoundLayer {
   id: string;
   binding: TimeBinding;
@@ -700,9 +985,10 @@ function getTimeOverlayFrames(): TimeOverlayFrame[] {
 
 /**
  * Show only the KML frames whose `[begin, end)` window contains the control's
- * current date; hide the rest. Writes are guarded and diffed so scrubbing does
- * not churn the store. A frame with an open end (the last in a sequence) stays
- * visible for any date at or after its start.
+ * current date (or overlaps the active brushed time window); hide the rest.
+ * Writes are guarded and diffed so scrubbing does not churn the store. A frame
+ * with an open end (the last in a sequence) stays visible for any date at or
+ * after its start.
  */
 function applyTimeOverlayVisibility(control: TimeSliderControl, frames: TimeOverlayFrame[]): void {
   if (frames.length === 0) return;
@@ -711,7 +997,9 @@ function applyTimeOverlayVisibility(control: TimeSliderControl, frames: TimeOver
   applyingOverlayVisibility = true;
   try {
     for (const frame of frames) {
-      const visible = now >= frame.begin && (frame.end === null || now < frame.end);
+      const visible = activeTimeWindow
+        ? isTimeSpanVisibleInWindow(frame, activeTimeWindow)
+        : isTimeSpanVisibleAtInstant(frame, now);
       const layer = store.layers.find((item) => item.id === frame.id);
       // Compare against the layer's live visibility (not a cache) so the slider
       // both avoids redundant writes and re-asserts the date-driven frame after
@@ -773,7 +1061,9 @@ function applyBoundFilters(control: TimeSliderControl, bound: BoundLayer[]): voi
     for (const { id, binding } of bound) {
       const layer = store.layers.find((item) => item.id === id);
       if (!layer) continue;
-      const filter = buildTimeFilter(binding, date);
+      const filter = activeTimeWindow
+        ? buildTimeRangeFilter(binding, activeTimeWindow)
+        : buildTimeFilter(binding, date);
       const key = JSON.stringify(filter);
       // Compare against the last filter we applied (one serialization) rather
       // than re-serializing the stored filter on every tick.
@@ -825,10 +1115,28 @@ export function __scheduleBoundFiltersForTests(control: TimeSliderControl): void
   scheduleBoundFilters(control);
 }
 
-/** Reset the module-level throttle between tests. */
+/** Test seam for driving the brushed histogram window against store filters/frames. */
+export function __setActiveTimeWindowForTests(
+  control: TimeSliderControl,
+  window: TimeWindowRange | null,
+): void {
+  setActiveTimeWindow(control, window);
+}
+
+/** Test seam for reading the active brushed histogram window. */
+export function __getActiveTimeWindowForTests(): TimeWindowRange | null {
+  return activeTimeWindow;
+}
+
+/** Reset the module-level throttle and histogram window state between tests. */
 export function __resetBoundFilterScheduleForTests(): void {
   clearBoundFilterSchedule();
   appliedFilterKeys.clear();
+  activeTimeWindow = null;
+  lastSliderDateMs = null;
+  syncingControlDateFromWindow = false;
+  cachedHistogram = null;
+  tileHistogramRevision = 0;
 }
 
 // Last time index *requested* per selector-bound layer, so a tick that lands on
@@ -1029,6 +1337,12 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
     preBindingRange = null;
     lastBoundRangeKey = null;
   }
+  if (bound.length === 0 && frames.length === 0) {
+    activeTimeWindow = null;
+  } else if (activeTimeWindow !== null) {
+    const { minMs, maxMs } = getControlRangeMs(control);
+    activeTimeWindow = clampTimeWindow(activeTimeWindow, minMs, maxMs);
+  }
   // Drop the memo for any layer that is no longer selector-bound, so re-binding
   // it re-applies the current date instead of assuming the last index still holds.
   const selectorIds = new Set(selectors.map((entry) => entry.id));
@@ -1038,6 +1352,7 @@ function reconcileBoundLayers(control: TimeSliderControl): void {
   scheduleSelectorTimes(control);
   scheduleBoundFilters(control);
   applyTimeOverlayVisibility(control, frames);
+  refreshHistogramOverlay(control);
 }
 
 /** Exercise binding reconciliation with a stub control in unit tests. */
@@ -1057,6 +1372,10 @@ function attachBindingSync(control: TimeSliderControl): () => void {
   clearBoundFilterSchedule();
   lastBoundRangeKey = null;
   preBindingRange = null;
+  activeTimeWindow = null;
+  lastSliderDateMs = new Date(control.getConfig().currentDate).getTime();
+  if (!Number.isFinite(lastSliderDateMs)) lastSliderDateMs = null;
+  syncingControlDateFromWindow = false;
   appliedTimeIndices.clear();
   selectorApplyChains.clear();
   appliedFilterKeys.clear();
@@ -1064,9 +1383,29 @@ function attachBindingSync(control: TimeSliderControl): () => void {
   // range/granularity changes, which is exactly when bound filters, data cubes,
   // and overlay frames must update.
   const onStateChange = () => {
+    const nowMs = new Date(control.getConfig().currentDate).getTime();
+    if (
+      activeTimeWindow !== null &&
+      !syncingControlDateFromWindow &&
+      lastSliderDateMs !== null &&
+      Number.isFinite(nowMs) &&
+      nowMs !== lastSliderDateMs
+    ) {
+      const { minMs, maxMs } = getControlRangeMs(control);
+      activeTimeWindow = translateTimeWindow(
+        activeTimeWindow,
+        nowMs - lastSliderDateMs,
+        minMs,
+        maxMs,
+      );
+    }
+    if (Number.isFinite(nowMs)) {
+      lastSliderDateMs = nowMs;
+    }
     scheduleSelectorTimes(control);
     scheduleBoundFilters(control);
     applyTimeOverlayVisibility(control, getTimeOverlayFrames());
+    refreshHistogramOverlay(control);
   };
   control.on("statechange", onStateChange);
   // An adapter can register after its binding is restored (a cube's renderer
@@ -1113,6 +1452,9 @@ function attachBindingSync(control: TimeSliderControl): () => void {
     appliedFilterKeys.clear();
     lastBoundRangeKey = null;
     preBindingRange = null;
+    activeTimeWindow = null;
+    lastSliderDateMs = null;
+    syncingControlDateFromWindow = false;
   };
 }
 
@@ -1122,10 +1464,22 @@ function attachBindingSync(control: TimeSliderControl): () => void {
  * store updates.
  */
 function temporalSignature(): string {
+  const layers = useAppStore.getState().layers;
+  const geojsonMeta = new Map<string, [number, number]>();
+  for (const layer of layers) {
+    if (layer.geojson?.features) {
+      geojsonMeta.set(layer.id, [getGeoJsonRefId(layer.geojson), layer.geojson.features.length]);
+    }
+  }
   return JSON.stringify({
     selectors: getSelectorLayers().map(({ id, binding }) => [id, binding]),
-    bound: getBoundLayers().map(({ id, binding }) => [id, binding]),
-    frames: getTimeOverlayFrames().map((frame) => [frame.id, frame.begin, frame.end]),
+    bound: getBoundLayers().map(({ id, binding }) => [id, binding, geojsonMeta.get(id) ?? [0, 0]]),
+    frames: getTimeOverlayFrames().map((frame) => [
+      frame.id,
+      frame.begin,
+      frame.end,
+      geojsonMeta.get(frame.id) ?? [0, 0],
+    ]),
   });
 }
 
