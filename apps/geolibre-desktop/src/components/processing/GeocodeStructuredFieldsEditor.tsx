@@ -1,6 +1,6 @@
 import type { GeocodingLocator } from "@geolibre/core";
 import { Label, Select } from "@geolibre/ui";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 interface GeocodeStructuredFieldsEditorProps {
@@ -15,6 +15,7 @@ interface GeocodeStructuredFieldsEditorProps {
   useStructuredFields: boolean;
   keepAttributes: boolean;
   disabled: boolean;
+  singleColumnField?: ReactNode;
   onSelectLocator: (locatorId: string) => void;
   onToggleStructured: (checked: boolean) => void;
   onToggleKeepAttributes: (checked: boolean) => void;
@@ -38,6 +39,7 @@ export function GeocodeStructuredFieldsEditor({
   useStructuredFields,
   keepAttributes,
   disabled,
+  singleColumnField,
   onSelectLocator,
   onToggleStructured,
   onToggleKeepAttributes,
@@ -121,7 +123,9 @@ export function GeocodeStructuredFieldsEditor({
             </p>
           ) : null}
         </div>
-      ) : null}
+      ) : (
+        singleColumnField
+      )}
 
       <label className="flex items-start gap-2 text-xs">
         <input

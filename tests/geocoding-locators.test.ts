@@ -400,6 +400,20 @@ describe("locatorAcceptsPortalToken", () => {
     // No portal configured: a public locator never gets a token.
     assert.equal(await locatorAcceptsPortalToken(BASE, undefined), false);
   });
+
+  it("matches www.arcgis.com owningSystemUrl for *.maps.arcgis.com org portals", async () => {
+    serveInfo("https://www.arcgis.com");
+    const agolLocator = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer";
+    assert.equal(
+      await locatorAcceptsPortalToken(agolLocator, "https://myutk.maps.arcgis.com"),
+      true,
+    );
+    // An Enterprise portal must still match its own host, not www.arcgis.com.
+    assert.equal(
+      await locatorAcceptsPortalToken(agolLocator, "https://enterprise.example.org/portal"),
+      false,
+    );
+  });
 });
 
 describe("locators in the project file", () => {

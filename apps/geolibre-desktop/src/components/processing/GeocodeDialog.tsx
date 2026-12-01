@@ -158,12 +158,12 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
   const structuredFieldsKey = `${config.locator?.id ?? ""}:${structuredFields.join(",")}`;
 
   // Default to structured column mapping when the chosen locator has no
-  // single-line field, and auto-map matching CSV column names.
+  // single-line field, and auto-map matching CSV column names. Do not depend
+  // on `running` so finishing a batch run preserves the user's mode/mapping.
   useEffect(() => {
-    if (running) return;
     setUseStructuredFields(requiresStructured);
     setFieldMapping(csv ? matchCsvColumnsToLocatorFields(structuredFields, csv.fields) : {});
-  }, [structuredFieldsKey, requiresStructured, csv, running, structuredFields]);
+  }, [structuredFieldsKey, requiresStructured, csv, structuredFields]);
 
   const hasMappedStructuredField = structuredFields.some((field) => Boolean(fieldMapping[field]));
   const cap = rowCap(config.forwardEndpoint);
@@ -336,6 +336,23 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
     t,
   ]);
 
+  const singleColumnField = csv ? (
+    <div className="flex flex-col gap-1">
+      <Label className="text-xs">{t("geocode.addressColumn")}</Label>
+      <Select
+        value={addressColumn}
+        onChange={(e) => setAddressColumn(e.target.value)}
+        disabled={running}
+      >
+        {csv.fields.map((field) => (
+          <option key={field} value={field}>
+            {field}
+          </option>
+        ))}
+      </Select>
+    </div>
+  ) : null;
+
   return (
     <Dialog
       open={open}
@@ -407,23 +424,6 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
             <p className="text-xs text-amber-600 dark:text-amber-500">{t("geocode.corsNote")}</p>
           ) : null}
 
-          {csv && !structuredActive ? (
-            <div className="flex flex-col gap-1">
-              <Label className="text-xs">{t("geocode.addressColumn")}</Label>
-              <Select
-                value={addressColumn}
-                onChange={(e) => setAddressColumn(e.target.value)}
-                disabled={running}
-              >
-                {csv.fields.map((field) => (
-                  <option key={field} value={field}>
-                    {field}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          ) : null}
-
           {providerId === "arcgis-locator" ? (
             <GeocodeStructuredFieldsEditor
               locators={locators}
@@ -437,6 +437,7 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
               useStructuredFields={useStructuredFields}
               keepAttributes={keepAttributes}
               disabled={running}
+              singleColumnField={singleColumnField}
               onSelectLocator={setSelectedLocatorId}
               onToggleStructured={setUseStructuredFields}
               onToggleKeepAttributes={setKeepAttributes}
@@ -444,7 +445,9 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
                 setFieldMapping((current) => ({ ...current, [field]: column }))
               }
             />
-          ) : null}
+          ) : (
+            singleColumnField
+          )}
 
           {csv && willCap ? (
             <p className="text-xs text-amber-600 dark:text-amber-500">
