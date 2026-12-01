@@ -1515,6 +1515,136 @@ behalf of viewers while enforcing:
   `X-GeoLibre-Broker-Status: redirect-blocked`) and re-checks method allowlist
   when `303` converts `POST` to `GET`.
 
+## Group deployment policies
+
+Organizations can assign complete `deployment.json` (version 1) policies to
+organization-owned GeoLibre groups so different user groups (for example
+Viewers versus Analysts) receive tailored plugin, interface, capability,
+data-source, and curated service-catalog configurations after signing in to the
+projects server.
+
+### Admin endpoints
+
+All admin endpoints require organization administrator permission (honoring the
+organization's admin IP allowlist and re-authentication window), return
+`Cache-Control: private, no-store`, and record audit events on mutations.
+Policies are validated strictly against `schema/deployment.schema.json` (version
+1) plus additional group-policy security rules:
+
+- Invalid policies submitted through `PUT` or `PATCH` are rejected with `422`.
+  If a stored database row fails validation on read (`GET` admin endpoints or
+  `GET /api/deployment-policy/effective`), the server fails closed with `500`
+  rather than serving invalid policy data or silently falling through to a
+  lower-priority group; administrators can replace or remove the row with `PUT`
+  or `DELETE`.
+- `plugins.fileAccess` is rejected (`422`) because local filesystem allowlists
+  are only honoured from machine-wide desktop `deployment.json` files.
+- `sharing.shareUrl` may only be `"off"` (`422` for any URL) so group policies
+  cannot redirect member credentials to another projects host.
+- URL fields beyond the base v1 schema undergo stricter checks: `https://` (or
+  `wss://` for `sharing.collabUrl`) is required, plain `http://`/`ws://` is
+  limited to loopback hosts (`localhost`, `127.0.0.1`, `[::1]`), and embedded
+  credentials, invalid host authorities/ports, whitespace, and disallowed query
+  or fragment strings are rejected with `422` (for example,
+  `geolens.url: "http://geolens.internal"` and
+  `plugins.registryUrl: "http://plugins.internal/registry.json"` are rejected).
+- Catalog numeric field values must be finite and, when integral, within the
+  JavaScript safe-integer range (`±(2^53 - 1)`).
+
+> **Important (complete policy replacement and plugin trust boundary):** A
+> matched group policy replaces the client's startup `deployment.json` as a
+> complete document rather than merging with it. Any startup IT restrictions
+> (`plugins.blocked`, `plugins.allowed`, `plugins.sideload: false`,
+> `services.builtins: false`, or explicit `capabilities`) must be repeated in
+> every group policy where they should remain in effect (except
+> `plugins.fileAccess`, which is always rejected; `sharing.shareUrl`, which
+> only permits `"off"`; and omitted `capabilities`, which retains the startup
+> list). Setting `plugins.registryUrl` or `plugins.sideload: true` allows
+> third-party plugin code to be fetched and executed in members' clients, so
+> treat group-policy administration as a trusted operator capability.
+
+| Method | Path | Scope | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/organizations/:id/deployment-policies` | `admin:org` or `read:projects` | List all group deployment policies in the organization, ordered by descending `priority`, then ascending `groupId` |
+| `GET` | `/api/organizations/:id/groups/:groupId/deployment-policy` | `admin:org` or `read:projects` | Fetch the deployment policy assigned to one group in the organization (`404` if none is assigned or the group is not in the organization) |
+| `PUT` | `/api/organizations/:id/groups/:groupId/deployment-policy` | `admin:org` or `write:projects` | Assign or replace a group's complete deployment policy and integer `priority` (`-1000000` to `1000000`, default `0`) |
+| `PATCH` | `/api/organizations/:id/groups/:groupId/deployment-policy` | `admin:org` or `write:projects` | Update `priority` and/or `policy` on an existing assignment (`404` if none exists) |
+| `DELETE` | `/api/organizations/:id/groups/:groupId/deployment-policy` | `admin:org` or `write:projects` | Remove the group's deployment policy assignment (`204`, idempotent) |
+
+Example `PUT /api/organizations/:id/groups/:groupId/deployment-policy` body:
+
+```json
+{
+  "priority": 100,
+  "policy": {
+    "version": 1,
+    "capabilities": ["data:add"],
+    "interface": {
+      "enabled": true,
+      "level": "beginner",
+      "lock": true,
+      "hiddenDataSources": ["postgres", "arcgis"],
+      "hiddenMenus": ["processing"]
+    },
+    "plugins": {
+      "allowed": ["acme-viewer"],
+      "sideload": false
+    },
+    "services": {
+      "builtins": false,
+      "catalog": [
+        {
+          "id": "city-wms",
+          "name": "City WMS",
+          "kind": "wms",
+          "fields": { "endpoint": "https://maps.example.com/wms" }
+        }
+      ]
+    }
+  }
+}
+```
+
+### Effective policy retrieval
+
+`GET /api/deployment-policy/effective` (`read:projects` scope, `Cache-Control: private, no-store`)
+resolves the signed-in user's accepted GeoLibre organization and group
+memberships, including memberships populated through OIDC group mappings or
+SCIM (never raw identity-provider claims).
+
+- When multiple assigned groups match, the server selects one complete policy:
+  the group with the highest integer `priority`, breaking ties deterministically
+  by ascending `groupId`. Competing policies are never merged.
+- When no assigned group matches, the endpoint returns `200` with
+  `{"policy": null, "assignment": null}`.
+- When a group matches, the endpoint returns `200` with:
+
+```json
+{
+  "policy": { "version": 1, "capabilities": ["data:add"] },
+  "assignment": {
+    "groupId": "group-uuid",
+    "groupName": "Viewers",
+    "organizationId": "org-uuid",
+    "priority": 100,
+    "updatedAt": "2026-11-30T12:00:00Z"
+  }
+}
+```
+
+### Security boundary
+
+Group deployment policies govern the client experience (UI profile, hidden data
+sources and menus, external plugin controls, capabilities, and service
+catalogs). Hiding a data-source type or removing a catalog entry does not
+authorize access to underlying services or data. Client-side plugin or layout
+restrictions do not replace project permissions and do not alter a Docker
+container's startup-configured nginx route enforcement. Organization
+administrators who configure `plugins.registryUrl`, `sharing.collabUrl`, or
+`sharing.embedOrigins` are trusted to supply safe endpoints for their group
+members; `plugins.registryUrl` can introduce external plugin code that runs in
+the client. `sharing.shareUrl` cannot be redirected to another host.
+
 ## Compatibility
 
 The API is additive within version 1. Implementations must not repurpose fields

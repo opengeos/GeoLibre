@@ -683,14 +683,54 @@ function loadDesktopSettings(): DesktopSettings {
   }
 }
 
+// Non-persisted baseline captured while a signed-in group deployment policy
+// overrides `desktopSettings.uiProfile`. Keeping the baseline separate ensures
+// group-policy UI profiles are never written to localStorage and signing out
+// restores the exact pre-sign-in profile without stale state.
+let persistedUiProfileBaseline: UiProfileSettings | null = null;
+
+/** True while a signed-in group deployment policy is overriding the UI profile. */
+export function isGroupPolicyUiProfileActive(): boolean {
+  return persistedUiProfileBaseline !== null;
+}
+
+/**
+ * Install an ephemeral UI profile derived from a signed-in group deployment
+ * policy, or pass null to restore the pre-sign-in baseline UI profile cleanly.
+ */
+export function applyGroupPolicyUiProfile(uiProfile: UiProfileSettings | null): void {
+  const { desktopSettings, setDesktopSettings } = useDesktopSettingsStore.getState();
+  if (uiProfile !== null) {
+    persistedUiProfileBaseline ??= desktopSettings.uiProfile;
+    setDesktopSettings({
+      ...desktopSettings,
+      uiProfile: normalizeUiProfileSettings(uiProfile),
+    });
+    return;
+  }
+  if (persistedUiProfileBaseline === null) return;
+  const restored = persistedUiProfileBaseline;
+  persistedUiProfileBaseline = null;
+  setDesktopSettings({
+    ...desktopSettings,
+    uiProfile: restored,
+  });
+}
+
 /**
  * The localStorage form of `settings`. On desktop the credentials are stripped
  * (they live in the OS credential store), except legacy values whose migration
- * failed this session.
+ * failed this session. When a group deployment policy is overriding `uiProfile`,
+ * the pre-sign-in baseline is persisted instead so no identity-scoped policy
+ * ever leaks across sessions.
  */
 export function serializeDesktopSettingsForStorage(settings: DesktopSettings): string {
-  if (credentialStorageLocation() === "browser") return JSON.stringify(settings);
-  const { publicSettings } = splitDesktopSettingsSecrets(settings);
+  const toPersist =
+    persistedUiProfileBaseline !== null
+      ? { ...settings, uiProfile: persistedUiProfileBaseline }
+      : settings;
+  if (credentialStorageLocation() === "browser") return JSON.stringify(toPersist);
+  const { publicSettings } = splitDesktopSettingsSecrets(toPersist);
   return JSON.stringify(
     preservedLegacyCredentialSecrets
       ? mergeDesktopSettingsSecrets(publicSettings, preservedLegacyCredentialSecrets)

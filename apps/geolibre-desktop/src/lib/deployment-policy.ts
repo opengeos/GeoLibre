@@ -473,6 +473,46 @@ export function resolveDeploymentPolicy(raw: unknown): DeploymentPolicy | null {
   return policy as unknown as DeploymentPolicy;
 }
 
+export type StrictDeploymentPolicyResult =
+  | { ok: true; policy: DeploymentPolicy }
+  | { ok: false; error: string };
+
+/**
+ * Strictly validates a complete deployment.json v1 policy document (for example
+ * a group deployment policy retrieved from the projects server).
+ *
+ * Unlike {@link resolveDeploymentPolicy}, which drops invalid sections leniently
+ * on startup, any unknown key or invalid section fails the entire document so
+ * the caller falls back to the base deployment policy and warns the user.
+ */
+export function validateStrictDeploymentPolicy(raw: unknown): StrictDeploymentPolicyResult {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: "deployment policy must be a JSON object" };
+  }
+  if (raw.version !== DEPLOYMENT_POLICY_VERSION) {
+    const shown = raw.version === undefined ? "(missing)" : JSON.stringify(raw.version);
+    return { ok: false, error: `unsupported version ${shown}` };
+  }
+  if (raw.$schema !== undefined && typeof raw.$schema !== "string") {
+    return { ok: false, error: "'$schema' must be a string" };
+  }
+  const unknownKeys = Object.keys(raw).filter((key) => !TOP_LEVEL_KEYS.has(key));
+  if (unknownKeys.length > 0) {
+    return { ok: false, error: `unknown top-level keys: ${unknownKeys.join(", ")}` };
+  }
+
+  const policy: Record<string, unknown> = { version: DEPLOYMENT_POLICY_VERSION };
+  for (const [section, read] of Object.entries(SECTION_READERS)) {
+    if (raw[section] === undefined) continue;
+    const r = read(raw[section]);
+    if ("error" in r) {
+      return { ok: false, error: `invalid '${section}': ${r.error}` };
+    }
+    policy[section] = r.value;
+  }
+  return { ok: true, policy: policy as unknown as DeploymentPolicy };
+}
+
 /**
  * Parses deployment.json text. Returns `null` silently for null/empty input,
  * non-JSON (a web fetch can legitimately return an HTML fallback page) or a

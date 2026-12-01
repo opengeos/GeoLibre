@@ -122,6 +122,11 @@ export interface ExternalPluginLoadResult {
 // plugins until the app restarts.
 const externallyLoadedPluginSources = new Map<string, string>();
 
+// External plugin ids whose `defaultActive` mark was applied from the active
+// deployment policy (as opposed to a bundled manifest's own `activeByDefault`),
+// so dynamic policy switches can cleanly clear stale policy defaults.
+const policyDefaultActivePluginIds = new Set<string>();
+
 // In-flight upgrade promises keyed by manifest URL. reloadExternalUrlPlugin is
 // otherwise not re-entrant-safe: concurrent calls for the same URL capture the
 // same existingId/wasActive snapshot and would double-register. Coalescing them
@@ -178,6 +183,8 @@ export async function loadExternalPlugins(
     registryManifestUrls?: readonly string[];
     /** Original settings directories when the caller suppresses them for policy. */
     configuredPluginDirectories?: readonly string[];
+    /** Aborts in-flight URL fetches and prevents stale scans from registering plugins. */
+    signal?: AbortSignal;
   } = {},
 ): Promise<ExternalPluginLoadResult> {
   const issues: ExternalPluginLoadIssue[] = [];
@@ -213,9 +220,24 @@ export async function loadExternalPlugins(
           bundles: [],
           errors: [],
         }),
-    loadPluginUrlBundles(pluginManifestUrls, issues, bundledUrls, policy, urlSource),
+    loadPluginUrlBundles(
+      pluginManifestUrls,
+      issues,
+      bundledUrls,
+      policy,
+      urlSource,
+      options.signal,
+    ),
     loadWebInstalledPluginBundles(),
   ]);
+  if (options.signal?.aborted) {
+    return {
+      pluginsDirectories: filesystemResult.pluginsDirectories,
+      pluginSources: [...pluginManifestUrls, ...filesystemResult.pluginsDirectories],
+      loadedPluginIds: [],
+      issues: [],
+    };
+  }
   for (const error of filesystemResult.errors) {
     issues.push({
       archiveName: error.archiveName,
@@ -239,6 +261,7 @@ export async function loadExternalPlugins(
     ...webBundles.map((bundle) => ({ bundle, source: "zip" as const })),
   ];
   for (const { bundle, source } of bundles) {
+    if (options.signal?.aborted) break;
     try {
       enforcePluginPolicy(bundle.manifest.id, source, policy, bundle.archiveName, bundle.sourceUrl);
       // URL bundles were hash-checked when fetched; archives and plugin
@@ -246,6 +269,7 @@ export async function loadExternalPlugins(
       if (source === "zip" || source === "directory") {
         await assertBundleNotBlocklisted(bundle);
       }
+      if (options.signal?.aborted) break;
       const loadedFrom = externallyLoadedPluginSources.get(bundle.manifest.id);
       if (loadedFrom !== undefined) {
         // Already loaded by a previous scan; a settings change re-runs the
@@ -270,17 +294,21 @@ export async function loadExternalPlugins(
       }
 
       const plugin = await importExternalPlugin(bundle);
+      if (options.signal?.aborted) break;
       manager.register(plugin);
       // Deployment defaults may opt permitted external plugins in; manifest
       // activeByDefault remains bundled-only. Restore uses these marks only
       // when the project has no saved plugin state.
-      if (
-        policy?.plugins?.defaultActive?.includes(plugin.id) ||
-        (bundle.manifest.activeByDefault === true &&
-          bundle.sourceUrl !== undefined &&
-          bundledUrls.has(bundle.sourceUrl))
-      ) {
+      const bundledDefaultActive =
+        bundle.manifest.activeByDefault === true &&
+        bundle.sourceUrl !== undefined &&
+        bundledUrls.has(bundle.sourceUrl);
+      const policyDefaultActive = Boolean(policy?.plugins?.defaultActive?.includes(plugin.id));
+      if (policyDefaultActive || bundledDefaultActive) {
         manager.markDefaultActive(plugin.id);
+        if (policyDefaultActive && !bundledDefaultActive) {
+          policyDefaultActivePluginIds.add(plugin.id);
+        }
       }
       registeredPluginIds.add(plugin.id);
       externallyLoadedPluginSources.set(plugin.id, bundle.archiveName);
@@ -377,6 +405,7 @@ async function loadPluginUrlBundles(
   bundledUrls: ReadonlySet<string>,
   policy: DeploymentPolicy | null,
   urlSource: (url: string) => PluginSource,
+  signal?: AbortSignal,
 ): Promise<ExternalPluginBundle[]> {
   const bundles: ExternalPluginBundle[] = [];
   // Record the attempt before the fetch, not after a successful verification:
@@ -387,9 +416,10 @@ async function loadPluginUrlBundles(
   }
   const results = await Promise.allSettled(
     manifestUrls.map((manifestUrl) =>
-      loadPluginUrlBundle(manifestUrl, undefined, policy, urlSource(manifestUrl)),
+      loadPluginUrlBundle(manifestUrl, signal, policy, urlSource(manifestUrl)),
     ),
   );
+  if (signal?.aborted) return [];
   for (const [index, result] of results.entries()) {
     if (result.status === "fulfilled") {
       const bundle = result.value;
@@ -767,7 +797,10 @@ export async function installWebPluginArchive(
   }
 
   manager.register(plugin);
-  if (policy?.plugins?.defaultActive?.includes(plugin.id)) manager.markDefaultActive(plugin.id);
+  if (policy?.plugins?.defaultActive?.includes(plugin.id)) {
+    manager.markDefaultActive(plugin.id);
+    policyDefaultActivePluginIds.add(plugin.id);
+  }
   externallyLoadedPluginSources.set(plugin.id, webPluginSource(plugin.id));
   if (bundle.styleSource) {
     injectExternalPluginStyle(plugin.id, bundle.styleSource);
@@ -984,6 +1017,69 @@ export function unloadRemovedUrlPlugins(
     heldBackBundles.delete(url);
     removePluginBundlePin(url);
   }
+  return toRemove;
+}
+
+/**
+ * Unregister any currently loaded external plugin (URL, bundled drop-in, web zip,
+ * or desktop filesystem/directory) that the active deployment policy now denies,
+ * and reconcile policy-applied `defaultActive` marks for remaining external plugins.
+ *
+ * Integrity pins and installed archives are preserved so restoring a more
+ * permissive policy (for example on sign-out) can cleanly re-load them.
+ */
+export function unloadPolicyDeniedExternalPlugins(
+  manager: PluginManager,
+  policy: DeploymentPolicy | null,
+  app: GeoLibreAppAPI,
+  options: {
+    bundledManifestUrls?: readonly string[];
+    registryManifestUrls?: readonly string[];
+  } = {},
+): string[] {
+  const bundledUrls = new Set(options.bundledManifestUrls ?? []);
+  const registryUrls = new Set(options.registryManifestUrls ?? []);
+  const toRemove: string[] = [];
+
+  for (const [pluginId, source] of externallyLoadedPluginSources) {
+    let pluginSource: PluginSource;
+    if (source === webPluginSource(pluginId)) {
+      pluginSource = "zip";
+    } else if (bundledUrls.has(source)) {
+      pluginSource = "bundled";
+    } else if (registryUrls.has(source)) {
+      pluginSource = "registry";
+    } else if (isManagedUrlSource(source)) {
+      pluginSource = "manifest-url";
+    } else {
+      pluginSource = "directory";
+    }
+    if (!evaluatePlugin(pluginId, pluginSource, policy).allowed) {
+      toRemove.push(pluginId);
+    }
+  }
+
+  for (const pluginId of toRemove) {
+    manager.unregister(pluginId, app);
+    removeExternalPluginStyle(pluginId);
+    externallyLoadedPluginSources.delete(pluginId);
+    policyDefaultActivePluginIds.delete(pluginId);
+  }
+
+  const nextDefaults = new Set(policy?.plugins?.defaultActive ?? []);
+  for (const pluginId of Array.from(policyDefaultActivePluginIds)) {
+    if (!nextDefaults.has(pluginId)) {
+      manager.unmarkDefaultActive(pluginId);
+      policyDefaultActivePluginIds.delete(pluginId);
+    }
+  }
+  for (const pluginId of externallyLoadedPluginSources.keys()) {
+    if (nextDefaults.has(pluginId) && !manager.isDefaultActive(pluginId)) {
+      manager.markDefaultActive(pluginId);
+      policyDefaultActivePluginIds.add(pluginId);
+    }
+  }
+
   return toRemove;
 }
 
@@ -1228,7 +1324,10 @@ async function reloadExternalUrlPluginUncoalesced(
   removeExternalPluginStyle(existingId);
   externallyLoadedPluginSources.delete(existingId);
   manager.register(plugin);
-  if (policy?.plugins?.defaultActive?.includes(plugin.id)) manager.markDefaultActive(plugin.id);
+  if (policy?.plugins?.defaultActive?.includes(plugin.id)) {
+    manager.markDefaultActive(plugin.id);
+    policyDefaultActivePluginIds.add(plugin.id);
+  }
   externallyLoadedPluginSources.set(plugin.id, manifestUrl);
   // Explicit user reload: accept this version as the new trusted baseline so the
   // next auto-scan doesn't flag it as changed.

@@ -33,6 +33,7 @@ import { usePaletteCommands } from "../../hooks/toolbar/usePaletteCommands";
 import { openSimplifyInterface, useToolbarCommands } from "../../hooks/toolbar/useToolbarCommands";
 import { useToolbarDialogs } from "../../hooks/toolbar/useToolbarDialogs";
 import { resolveAppName } from "../../lib/app-name";
+import { useDeploymentPolicyRevision } from "../../hooks/useDeploymentPolicy";
 import { IS_MAS_BUILD } from "../../lib/build-flags";
 import { googleEarthUrl, googleMapsUrl } from "../../lib/external-map-links";
 import { isMobile } from "../../lib/is-mobile";
@@ -276,6 +277,8 @@ export function TopToolbar({
   // name from tauri.ios.conf.json, the home-screen icon, and the store listing),
   // so titling it "GeoLibre Desktop" there contradicts every other surface.
   // A deployment can replace either with its own name (GEOLIBRE_APP_NAME).
+  // Subscribe to deployment policy revisions so branding.appName updates live.
+  useDeploymentPolicyRevision();
   const appTitle = resolveAppName(isTauri() && !isMobile() ? "GeoLibre Desktop" : "GeoLibre");
   const renderToolbarLabel = (label: string) =>
     showLabels ? <span className="hidden sm:inline">{label}</span> : null;
