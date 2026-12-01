@@ -425,7 +425,7 @@ export function renderLayerInspector(
           mode: editMode,
           draft,
           dirty: styleDirty,
-          saving: options.styleSavePendingLayerId === entry.id,
+          saving: options.styleSavePendingLayerId === entry.id || Boolean(options.savePending),
           canSave: Boolean(options.canSave),
           onChange: (next) => handlers.onPreviewStyle?.(entry.id, next),
           onApply: () => handlers.onApplyStyle?.(entry.id),

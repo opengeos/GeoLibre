@@ -174,31 +174,54 @@ export function isLayerStyleDirty(
   return Object.keys(diffLayerStyleDraft(draft, baseline, mode)).length > 0;
 }
 
-/** Produce a cloned layer carrying a live preview style draft, with optional group opacity multiplier. */
+/**
+ * Produce a cloned layer carrying a live preview style draft.
+ *
+ * When `baseline` is provided, only fields that actually changed relative to
+ * `baseline` overwrite `layer`, preserving exact unrounded saved values on
+ * untouched fields.
+ */
 export function applyLayerStyleDraftToLayer(
   layer: GeoLibreLayer,
   draft: LayerStyleDraft,
   mode: Exclude<LayerStyleEditMode, null>,
   groupOpacityMultiplier = 1,
+  baseline?: LayerStyleDraft,
 ): GeoLibreLayer {
+  const patch = baseline ? diffLayerStyleDraft(draft, baseline, mode) : null;
+  const rawOpacity =
+    patch === null
+      ? draft.opacity
+      : typeof patch.opacity === "number"
+        ? patch.opacity
+        : layer.opacity;
   const effectiveOpacity = round(
-    clamp(draft.opacity * groupOpacityMultiplier, 0, 1, layer.opacity),
+    clamp(rawOpacity * groupOpacityMultiplier, 0, 1, layer.opacity),
     4,
   );
   if (mode === "opacity") {
     return { ...layer, opacity: effectiveOpacity };
   }
+  const styleUpdates: Partial<GeoLibreLayer["style"]> =
+    patch === null
+      ? {
+          ...(draft.fillColor !== undefined ? { fillColor: draft.fillColor } : {}),
+          ...(draft.fillOpacity !== undefined ? { fillOpacity: draft.fillOpacity } : {}),
+          ...(draft.strokeColor !== undefined ? { strokeColor: draft.strokeColor } : {}),
+          ...(draft.strokeWidth !== undefined ? { strokeWidth: draft.strokeWidth } : {}),
+          ...(draft.strokeOpacity !== undefined ? { strokeOpacity: draft.strokeOpacity } : {}),
+          ...(draft.circleRadius !== undefined ? { circleRadius: draft.circleRadius } : {}),
+        }
+      : (() => {
+          const { opacity: _opacity, ...rest } = patch;
+          return rest as Partial<GeoLibreLayer["style"]>;
+        })();
   return {
     ...layer,
     opacity: effectiveOpacity,
     style: {
       ...layer.style,
-      ...(draft.fillColor !== undefined ? { fillColor: draft.fillColor } : {}),
-      ...(draft.fillOpacity !== undefined ? { fillOpacity: draft.fillOpacity } : {}),
-      ...(draft.strokeColor !== undefined ? { strokeColor: draft.strokeColor } : {}),
-      ...(draft.strokeWidth !== undefined ? { strokeWidth: draft.strokeWidth } : {}),
-      ...(draft.strokeOpacity !== undefined ? { strokeOpacity: draft.strokeOpacity } : {}),
-      ...(draft.circleRadius !== undefined ? { circleRadius: draft.circleRadius } : {}),
+      ...styleUpdates,
     },
   };
 }
@@ -224,6 +247,7 @@ function createRangeRow(options: {
   max: number;
   step: number;
   value: number;
+  disabled: boolean;
   formatValue(v: number): string;
   onInput(next: number): void;
 }): HTMLElement {
@@ -246,6 +270,7 @@ function createRangeRow(options: {
   input.max = String(options.max);
   input.step = String(options.step);
   input.value = String(options.value);
+  input.disabled = options.disabled;
   input.dataset.styleControl = `${options.layerId}:${options.field}`;
   input.setAttribute("aria-label", options.label);
   input.addEventListener("input", () => {
@@ -264,6 +289,7 @@ function createColorRow(options: {
   field: string;
   label: string;
   value: string;
+  disabled: boolean;
   onInput(next: string): void;
 }): HTMLElement {
   const row = document.createElement("label");
@@ -277,6 +303,7 @@ function createColorRow(options: {
   input.type = "color";
   input.className = "style-editor-color";
   input.value = options.value;
+  input.disabled = options.disabled;
   input.dataset.styleControl = `${options.layerId}:${options.field}`;
   input.setAttribute("aria-label", options.label);
   input.addEventListener("input", () => {
@@ -285,6 +312,71 @@ function createColorRow(options: {
 
   row.append(labelEl, input);
   return row;
+}
+
+/**
+ * Update the edited badge and Apply/Reset buttons in place while dragging sliders
+ * or picking colors so native inputs are never unmounted mid-interaction.
+ */
+export function patchStyleEditorStateInPlace(
+  container: HTMLElement,
+  layerId: string,
+  state: { dirty: boolean; saving: boolean; canSave: boolean },
+): void {
+  const escape = (val: string): string =>
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(val)
+      : val.replace(/["\\]/g, "\\$&");
+  const escapedId = escape(layerId);
+  const row = container.querySelector<HTMLElement>(`li[data-layer-id="${escapedId}"]`);
+  if (row) {
+    const metaRow = row.querySelector<HTMLElement>(".layer-meta-row");
+    const existingBadge = metaRow?.querySelector<HTMLElement>(".layer-edited-badge");
+    if (state.dirty && metaRow && !existingBadge) {
+      const badge = document.createElement("span");
+      badge.className = "layer-edited-badge";
+      badge.textContent = t("unsavedStyleBadge");
+      metaRow.append(badge);
+    } else if (!state.dirty && existingBadge) {
+      existingBadge.remove();
+    }
+  }
+  const resetBtn = container.querySelector<HTMLButtonElement>(
+    `button[data-style-action="${escape(`${layerId}:reset`)}"]`,
+  );
+  if (resetBtn) resetBtn.disabled = !state.dirty || state.saving;
+  const applyBtn = container.querySelector<HTMLButtonElement>(
+    `button[data-style-action="${escape(`${layerId}:apply`)}"]`,
+  );
+  if (applyBtn) applyBtn.disabled = !state.canSave || !state.dirty || state.saving;
+}
+
+/** Handle one live style slider/color change without rebuilding the Layers drawer DOM. */
+export function applyLiveStyleInput(params: {
+  layerId: string;
+  draft: LayerStyleDraft;
+  inspectorEl: HTMLElement;
+  updateDraft(
+    id: string,
+    draft: LayerStyleDraft,
+  ): { mode: Exclude<LayerStyleEditMode, null>; baseline: LayerStyleDraft; dirty: boolean } | null;
+  previewOnMap(
+    id: string,
+    draft: LayerStyleDraft,
+    mode: Exclude<LayerStyleEditMode, null>,
+    baseline: LayerStyleDraft,
+  ): void;
+  getSaveFlags(): { savePending: boolean; canSave: boolean } | undefined;
+}): void {
+  const updated = params.updateDraft(params.layerId, params.draft);
+  if (!updated) return;
+  params.previewOnMap(params.layerId, params.draft, updated.mode, updated.baseline);
+  const flags = params.getSaveFlags();
+  patchStyleEditorStateInPlace(params.inspectorEl, params.layerId, {
+    dirty: updated.dirty,
+    saving: Boolean(flags?.savePending),
+    canSave: Boolean(flags?.canSave),
+  });
 }
 
 /** Render the compact expandable per-layer style editor DOM block. */
@@ -297,6 +389,11 @@ export function renderLayerStyleEditor(opts: LayerStyleEditorRenderOptions): HTM
 
   const formatPct = (v: number): string => `${Math.round(v * 100)}%`;
   const formatPx = (v: number): string => `${round(v, 1)} px`;
+  let liveDraft: LayerStyleDraft = { ...opts.draft };
+  const emitChange = (patch: Partial<LayerStyleDraft>): void => {
+    liveDraft = { ...liveDraft, ...patch };
+    opts.onChange(liveDraft);
+  };
 
   panel.append(
     createRangeRow({
@@ -306,9 +403,10 @@ export function renderLayerStyleEditor(opts: LayerStyleEditorRenderOptions): HTM
       min: 0,
       max: 1,
       step: 0.05,
-      value: opts.draft.opacity,
+      value: liveDraft.opacity,
+      disabled: opts.saving,
       formatValue: formatPct,
-      onInput: (opacity) => opts.onChange({ ...opts.draft, opacity }),
+      onInput: (opacity) => emitChange({ opacity }),
     }),
   );
 
@@ -320,15 +418,17 @@ export function renderLayerStyleEditor(opts: LayerStyleEditorRenderOptions): HTM
         layerId: opts.layerId,
         field: "fillColor",
         label: t("fillColor"),
-        value: opts.draft.fillColor ?? DEFAULT_LAYER_STYLE.fillColor,
-        onInput: (fillColor) => opts.onChange({ ...opts.draft, fillColor }),
+        value: liveDraft.fillColor ?? DEFAULT_LAYER_STYLE.fillColor,
+        disabled: opts.saving,
+        onInput: (fillColor) => emitChange({ fillColor }),
       }),
       createColorRow({
         layerId: opts.layerId,
         field: "strokeColor",
         label: t("strokeColor"),
-        value: opts.draft.strokeColor ?? DEFAULT_LAYER_STYLE.strokeColor,
-        onInput: (strokeColor) => opts.onChange({ ...opts.draft, strokeColor }),
+        value: liveDraft.strokeColor ?? DEFAULT_LAYER_STYLE.strokeColor,
+        disabled: opts.saving,
+        onInput: (strokeColor) => emitChange({ strokeColor }),
       }),
     );
     panel.append(
@@ -340,9 +440,10 @@ export function renderLayerStyleEditor(opts: LayerStyleEditorRenderOptions): HTM
         min: 0,
         max: 1,
         step: 0.05,
-        value: opts.draft.fillOpacity ?? DEFAULT_LAYER_STYLE.fillOpacity,
+        value: liveDraft.fillOpacity ?? DEFAULT_LAYER_STYLE.fillOpacity,
+        disabled: opts.saving,
         formatValue: formatPct,
-        onInput: (fillOpacity) => opts.onChange({ ...opts.draft, fillOpacity }),
+        onInput: (fillOpacity) => emitChange({ fillOpacity }),
       }),
       createRangeRow({
         layerId: opts.layerId,
@@ -351,9 +452,10 @@ export function renderLayerStyleEditor(opts: LayerStyleEditorRenderOptions): HTM
         min: 0,
         max: 16,
         step: 0.5,
-        value: opts.draft.strokeWidth ?? DEFAULT_LAYER_STYLE.strokeWidth,
+        value: liveDraft.strokeWidth ?? DEFAULT_LAYER_STYLE.strokeWidth,
+        disabled: opts.saving,
         formatValue: formatPx,
-        onInput: (strokeWidth) => opts.onChange({ ...opts.draft, strokeWidth }),
+        onInput: (strokeWidth) => emitChange({ strokeWidth }),
       }),
       createRangeRow({
         layerId: opts.layerId,
@@ -362,9 +464,10 @@ export function renderLayerStyleEditor(opts: LayerStyleEditorRenderOptions): HTM
         min: 0,
         max: 24,
         step: 1,
-        value: opts.draft.circleRadius ?? DEFAULT_LAYER_STYLE.circleRadius,
+        value: liveDraft.circleRadius ?? DEFAULT_LAYER_STYLE.circleRadius,
+        disabled: opts.saving,
         formatValue: formatPx,
-        onInput: (circleRadius) => opts.onChange({ ...opts.draft, circleRadius }),
+        onInput: (circleRadius) => emitChange({ circleRadius }),
       }),
     );
   }

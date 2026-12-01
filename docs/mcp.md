@@ -215,11 +215,16 @@ change or share context with the conversation:
   **Apply style** and **Reset** actions.
 - **Stale-project protection**: before saving, the server re-verifies the
   active session and compares `expected_version` against the current on-disk
-  SHA-256 fingerprint under a per-file write lock. If the file changed
-  externally (for example, via another tool or GeoLibre Desktop), the write is
-  refused with a structured `STALE_PROJECT` conflict containing
-  `currentVersion`, leaving the external edit intact and showing a one-click
-  **Reload project** recovery action in the status bar.
+  SHA-256 fingerprint under an in-process per-file write lock shared with the
+  MCP server's own project-editing tools, and re-checks the version right
+  before atomic replacement. If the file changed externally (for example, via
+  another MCP tool or GeoLibre Desktop), the write is refused with a structured
+  `STALE_PROJECT` conflict containing `currentVersion`, leaving the external
+  edit intact and showing a one-click **Reload project** recovery action in the
+  status bar. External processes such as GeoLibre Desktop do not share the MCP
+  server's in-process lock, so concurrent writes across separate processes are
+  guarded by optimistic SHA-256 version checks (last-writer-wins applies only
+  inside the narrow atomic-replace window).
 - **Credential preservation and redaction**: write-backs reload the project
   from disk, mutate only the requested camera, visibility, or bounded style
   fields, and save atomically via `authoring.save_project`. On-disk credentials

@@ -11,16 +11,18 @@ import base64
 import contextlib
 import hashlib
 import ipaddress
+import os
 import re
 import secrets
 import socket
 import ssl
+import stat
 import threading
 import time
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, BinaryIO, Callable, Iterator
 from urllib.parse import parse_qsl, urlsplit
 
 import anyio
@@ -182,6 +184,63 @@ def _canonical_origin(url: str, *, require_origin: bool = False) -> tuple[str, s
         raise PreviewNetworkError("Invalid or unsafe preview resource URL.") from None
 
 
+def _open_regular_project_file(path: Path, max_bytes: int) -> BinaryIO:
+    """Open an already-resolved project path without following symlinks and verify regular file."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError as exc:
+        raise PreviewNetworkError(f"Project file not found: {path}") from exc
+    except OSError as exc:
+        raise PreviewNetworkError(f"Project file could not be accessed: {path}") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise PreviewNetworkError(f"Project path is not a regular file: {path}")
+        if info.st_size > max_bytes:
+            raise PreviewNetworkError(
+                f"Project file exceeds the {max_bytes // (1024 * 1024)} MB limit."
+            )
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_project_snapshot(path: Path, *, max_bytes: int = 256 * 1024 * 1024) -> tuple[bytes, str]:
+    """Read a project file once from a validated descriptor and return ``(bytes, sha256)``.
+
+    Args:
+        path: Resolved path to the project file.
+        max_bytes: Maximum byte count permitted.
+
+    Returns:
+        Tuple of the exact raw bytes read and their lowercase 64-char SHA-256 hex digest.
+
+    Raises:
+        PreviewNetworkError: If the file cannot be opened safely or exceeds ``max_bytes``.
+    """
+    digest = hashlib.sha256()
+    buf = bytearray()
+    try:
+        with _open_regular_project_file(path, max_bytes) as handle:
+            while True:
+                chunk = handle.read(65536)
+                if not chunk:
+                    break
+                if len(buf) + len(chunk) > max_bytes:
+                    raise PreviewNetworkError(
+                        f"Project file exceeds the {max_bytes // (1024 * 1024)} MB limit."
+                    )
+                buf.extend(chunk)
+                digest.update(chunk)
+    except PreviewNetworkError:
+        raise
+    except OSError as exc:
+        raise PreviewNetworkError(f"Project file could not be read: {path}") from exc
+    return bytes(buf), digest.hexdigest()
+
+
 def compute_file_version(path: Path, *, max_bytes: int = 256 * 1024 * 1024) -> str:
     """Compute a SHA-256 hex fingerprint of a project file on disk.
 
@@ -195,20 +254,10 @@ def compute_file_version(path: Path, *, max_bytes: int = 256 * 1024 * 1024) -> s
     Raises:
         PreviewNetworkError: If the file cannot be read or exceeds ``max_bytes``.
     """
-    if not path.is_file():
-        raise PreviewNetworkError(f"Project file not found: {path}")
-    try:
-        size = path.stat().st_size
-    except OSError as exc:
-        raise PreviewNetworkError(f"Project file could not be accessed: {path}") from exc
-    if size > max_bytes:
-        raise PreviewNetworkError(
-            f"Project file exceeds the {max_bytes // (1024 * 1024)} MB limit."
-        )
     digest = hashlib.sha256()
     seen = 0
     try:
-        with path.open("rb") as handle:
+        with _open_regular_project_file(path, max_bytes) as handle:
             while True:
                 chunk = handle.read(65536)
                 if not chunk:
@@ -239,13 +288,19 @@ class _Session:
     grants: dict[str, _Grant] = field(default_factory=dict)
 
 
+@dataclass
+class _PathLock:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    active: int = 0
+
+
 class PreviewSessions:
     """Bounded preview sessions with an idle timeout, project binding, and origin grants."""
 
     def __init__(self, clock: Any = time.monotonic):
         self._clock = clock
         self._sessions: dict[str, _Session] = {}
-        self._write_locks: dict[Path, threading.Lock] = {}
+        self._write_locks: dict[Path, _PathLock] = {}
         self._lock = threading.RLock()
 
     def _session(self, preview_id: str) -> _Session:
@@ -293,24 +348,21 @@ class PreviewSessions:
         """Serialize version-checked reads and writes to the same project path."""
         key = path.resolve()
         with self._lock:
-            lock = self._write_locks.get(key)
-            if lock is None:
-                # Reclaim uncontended locks for paths no longer referenced by live sessions.
-                active_paths = {
-                    session.project_path
-                    for session in self._sessions.values()
-                    if session.project_path is not None
-                }
-                for stale_path in [
-                    existing
-                    for existing, existing_lock in self._write_locks.items()
-                    if existing not in active_paths and not existing_lock.locked()
-                ]:
-                    del self._write_locks[stale_path]
-                lock = threading.Lock()
-                self._write_locks[key] = lock
-        with lock:
-            yield
+            entry = self._write_locks.get(key)
+            if entry is None:
+                entry = _PathLock()
+                self._write_locks[key] = entry
+            entry.active += 1
+        try:
+            with entry.lock:
+                yield
+        finally:
+            with self._lock:
+                entry.active -= 1
+                if entry.active == 0 and self._write_locks.get(key) is entry:
+                    in_use = any(session.project_path == key for session in self._sessions.values())
+                    if not in_use:
+                        del self._write_locks[key]
 
     def approve(self, preview_id: str, origin_url: str) -> dict[str, Any]:
         origin, _, _ = _canonical_origin(origin_url, require_origin=True)

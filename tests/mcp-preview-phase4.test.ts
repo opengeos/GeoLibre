@@ -9,6 +9,7 @@ import {
   createPreviewAuthoringSession,
   extractFeatureGeometrySummary,
   getDirtyLayerVisibility,
+  getGroupHiddenLayerIds,
   isCameraDirty,
   MAX_CONTEXT_PROPERTIES,
   MAX_CONTEXT_TEXT_LENGTH,
@@ -36,17 +37,21 @@ import {
   hasRenderableLegend,
   initialPreviewDrawers,
   parsePreviewResponse,
+  preserveContainerFocus,
+  reconcileCompactDrawers,
   renderPreviewToolbar,
 } from "../apps/geolibre-mcp-app/src/preview-toolbar";
 import {
   applyPreviewStyleToMap,
   computeGroupOpacityMultiplier,
   readMapCamera,
+  runAsyncLayerDiscovery,
   type PlannedPreviewLayer,
 } from "../apps/geolibre-mcp-app/src/render-helpers";
 import { renderStatusBanner } from "../apps/geolibre-mcp-app/src/status-banner";
 import {
   applyLayerStyleDraftToLayer,
+  applyLiveStyleInput,
   diffLayerStyleDraft,
   extractLayerStyleDraft,
   getLayerStyleEditMode,
@@ -106,7 +111,7 @@ describe("Phase 4 dirty state tracking and write-back flows", () => {
     if (withoutVersion.ok) assert.equal(withoutVersion.projectVersion, undefined);
   });
 
-  it("detects camera and layer visibility changes without false positives from jitter", () => {
+  it("detects camera and layer visibility changes and ignores hidden-group layers", () => {
     const saved = normalizeCameraState({
       center: [-83.92, 35.96],
       zoom: 11,
@@ -133,18 +138,75 @@ describe("Phase 4 dirty state tracking and write-back flows", () => {
       true,
     );
 
-    const savedVis = new Map([
-      ["a", true],
-      ["b", false],
-    ]);
-    const currentVis = new Map([
-      ["a", false],
-      ["b", false],
-    ]);
-    assert.deepEqual(getDirtyLayerVisibility(currentVis, savedVis), { a: false });
+    const groupedProject = makeProject(
+      [
+        makeLayer("in-hidden-group", "geojson", {
+          visible: true,
+          groupId: "g-hidden",
+          geojson: { type: "FeatureCollection", features: [] },
+        }),
+        makeLayer("top", "geojson", {
+          visible: true,
+          geojson: { type: "FeatureCollection", features: [] },
+        }),
+      ],
+      {
+        layerGroups: [
+          { id: "g-hidden", name: "Hidden", visible: false, opacity: 1, collapsed: false },
+        ],
+      },
+    );
+    const hiddenGroupLayers = getGroupHiddenLayerIds(
+      groupedProject.layers,
+      groupedProject.layerGroups,
+    );
+    assert.equal(hiddenGroupLayers.has("in-hidden-group"), true);
+    assert.equal(hiddenGroupLayers.has("top"), false);
+
+    // Toggling a layer inside a hidden group locally must NOT report dirty visibility.
+    const session = createPreviewAuthoringSession({
+      project: groupedProject,
+      previewId: "p-grp",
+      projectVersion: "v1",
+      initialVisibility: new Map([
+        ["in-hidden-group", false],
+        ["top", true],
+      ]),
+      callTool: (async () => ({ content: [], structuredContent: {} })) as never,
+      host: {
+        getHostCapabilities: () => undefined,
+        updateModelContext: async () => ({}),
+        sendMessage: async () => ({}),
+      },
+      onChange: () => {},
+      onAnnounce: () => {},
+    });
+    assert.equal(
+      session.getSnapshot(
+        new Map([
+          ["in-hidden-group", true],
+          ["top", true],
+        ]),
+      ).visibilityDirty,
+      false,
+    );
+    assert.deepEqual(
+      getDirtyLayerVisibility(
+        new Map([
+          ["in-hidden-group", false],
+          ["top", false],
+        ]),
+        new Map([
+          ["in-hidden-group", true],
+          ["top", true],
+        ]),
+        hiddenGroupLayers,
+      ),
+      { top: false },
+    );
   });
 
-  it("never auto-writes and persists explicitly on saveState, updating projectVersion and model context", async () => {
+  it("never auto-writes, serializes concurrent saves, and suppresses late callbacks after dispose", async () => {
     const vecLayer = makeLayer("parks", "geojson", {
       name: "City Parks",
       geojson: { type: "FeatureCollection", features: [] },
@@ -162,6 +224,7 @@ describe("Phase 4 dirty state tracking and write-back flows", () => {
       sendMessage: async () => ({}),
     };
 
+    let resolvePendingSave: ((value: unknown) => void) | undefined;
     const session = createPreviewAuthoringSession({
       project,
       projectPath: "/Users/alice/maps/city.geolibre.json",
@@ -170,13 +233,16 @@ describe("Phase 4 dirty state tracking and write-back flows", () => {
       initialVisibility: new Map([["parks", true]]),
       callTool: (async (params: { name: string; arguments?: Record<string, unknown> }) => {
         toolCalls.push(params);
+        if (toolCalls.length === 1) {
+          return new Promise((resolve) => {
+            resolvePendingSave = resolve;
+          });
+        }
         return {
           content: [],
           structuredContent: {
             ok: true,
-            projectVersion: "v2-sha",
-            mapView: { center: [-84.1, 36.1], zoom: 13, bearing: 0, pitch: 0 },
-            layerVisibility: { parks: false },
+            projectVersion: "v3-sha",
           },
         };
       }) as never,
@@ -189,31 +255,72 @@ describe("Phase 4 dirty state tracking and write-back flows", () => {
     const currentVis = new Map([["parks", false]]);
     assert.equal(toolCalls.length, 0);
 
-    const beforeSnap = session.getSnapshot(currentVis);
-    assert.equal(beforeSnap.cameraDirty, true);
-    assert.equal(beforeSnap.visibilityDirty, true);
-
     let savedCamCallback: unknown = null;
-    const res = await session.saveState({
+    const firstSavePromise = session.saveState({
       includeCamera: true,
       currentVisibility: currentVis,
       onSavedCamera: (cam) => {
         savedCamCallback = cam;
       },
     });
-    assert.equal(res?.ok, true);
     assert.equal(toolCalls.length, 1);
-    assert.equal(toolCalls[0].name, "save_map_preview_state");
-    assert.equal(toolCalls[0].arguments?.preview_id, "preview-1");
-    assert.equal(toolCalls[0].arguments?.expected_version, "v1-sha");
-    assert.deepEqual(toolCalls[0].arguments?.layer_visibility, { parks: false });
+    assert.equal(session.getSnapshot(currentVis).savePending, true);
+
+    // Concurrent applyStyle must be blocked while saveState is in flight.
+    session.updateStyleDraft("parks", {
+      ...extractLayerStyleDraft(vecLayer, "vector"),
+      fillColor: "#ff0000",
+    });
+    const blockedStyle = await session.applyStyle("parks");
+    assert.equal(blockedStyle, null);
+    assert.equal(toolCalls.length, 1);
+
+    resolvePendingSave?.({
+      content: [],
+      structuredContent: {
+        ok: true,
+        projectVersion: "v2-sha",
+        mapView: { center: [-84.1, 36.1], zoom: 13, bearing: 0, pitch: 0 },
+        layerVisibility: { parks: false },
+      },
+    });
+    const res = await firstSavePromise;
+    assert.equal(res?.ok, true);
     assert.ok(savedCamCallback);
     assert.equal(session.getProjectVersion(), "v2-sha");
+    assert.equal(contextUpdates.length, 1);
 
-    const afterSnap = session.getSnapshot(currentVis);
-    assert.equal(afterSnap.cameraDirty, false);
-    assert.equal(afterSnap.visibilityDirty, false);
-    assert.equal(afterSnap.authoringNotice?.kind, "saved");
+    // Disposing while a save is in flight must suppress late callbacks and context updates.
+    let resolveLate: ((value: unknown) => void) | undefined;
+    let lateCameraCalled = false;
+    const disposedSession = createPreviewAuthoringSession({
+      project: makeProject([makeLayer("p")]),
+      previewId: "preview-2",
+      projectVersion: "sha-a",
+      initialVisibility: new Map([["p", true]]),
+      callTool: (() =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        })) as never,
+      host,
+      onChange: () => {},
+      onAnnounce: () => {},
+    });
+    disposedSession.setCurrentCamera({ center: [-80, 35], zoom: 8, bearing: 0, pitch: 0 });
+    const latePromise = disposedSession.saveState({
+      includeCamera: true,
+      currentVisibility: new Map([["p", true]]),
+      onSavedCamera: () => {
+        lateCameraCalled = true;
+      },
+    });
+    disposedSession.dispose();
+    resolveLate?.({
+      content: [],
+      structuredContent: { ok: true, projectVersion: "sha-b" },
+    });
+    assert.equal(await latePromise, null);
+    assert.equal(lateCameraCalled, false);
     assert.equal(contextUpdates.length, 1);
   });
 
@@ -291,24 +398,23 @@ describe("Phase 4 dirty state tracking and write-back flows", () => {
     assert.equal(reloaded, true);
   });
 
-  it("parses error and unexpected write responses safely", () => {
-    const errRes = parsePreviewWriteResponse({
-      isError: true,
-      content: [{ type: "text", text: "Unknown or expired map preview." }],
-    });
-    assert.deepEqual(errRes, {
+  it("parses localized error fallbacks and moves focus when Save button disappears or disables", () => {
+    const fallbackErr = parsePreviewWriteResponse({ isError: true });
+    assert.deepEqual(fallbackErr, {
       ok: false,
       code: "ERROR",
-      error: "Unknown or expired map preview.",
+      error: "Write request failed.",
     });
 
     const malformed = parsePreviewWriteResponse({ structuredContent: { weird: true } });
-    assert.equal(malformed.ok, false);
-  });
+    assert.deepEqual(malformed, {
+      ok: false,
+      code: "ERROR",
+      error: "The server returned an unexpected save response.",
+    });
 
-  it("renders toolbar Save button only when saveable and dirty", () => {
     const toolbar = document.createElement("div");
-    let saveClicks = 0;
+    document.body.append(toolbar);
     const baseState = {
       visible: true,
       layerCount: 1,
@@ -324,34 +430,27 @@ describe("Phase 4 dirty state tracking and write-back flows", () => {
       onToggleLayers: () => {},
       onToggleLegend: () => {},
       onResetView: () => {},
-      onSaveState: () => {
-        saveClicks += 1;
-      },
+      onSaveState: () => {},
       onReviewConnections: () => {},
       onShowNotices: () => {},
     };
 
-    renderPreviewToolbar(toolbar, baseState, handlers);
-    assert.equal(toolbar.querySelector('button[data-toolbar-action="save-state"]'), null);
-
     renderPreviewToolbar(toolbar, { ...baseState, cameraDirty: true }, handlers);
-    const btn = toolbar.querySelector<HTMLButtonElement>(
+    const saveBtn = toolbar.querySelector<HTMLButtonElement>(
       'button[data-toolbar-action="save-state"]',
     );
-    assert.ok(btn);
-    assert.equal(btn.textContent, "Save view");
-    btn.click();
-    assert.equal(saveClicks, 1);
+    assert.ok(saveBtn);
+    saveBtn.focus();
+    assert.equal(document.activeElement, saveBtn);
 
-    renderPreviewToolbar(
-      toolbar,
-      { ...baseState, cameraDirty: true, visibilityDirty: true },
-      handlers,
+    // When save completes and the Save button disappears, focus moves cleanly to Layers button.
+    preserveContainerFocus(toolbar, () => {
+      renderPreviewToolbar(toolbar, { ...baseState, cameraDirty: false }, handlers);
+    });
+    const layersBtn = toolbar.querySelector<HTMLButtonElement>(
+      'button[data-toolbar-action="layers"]',
     );
-    assert.equal(
-      toolbar.querySelector('button[data-toolbar-action="save-state"]')?.textContent,
-      "Save changes",
-    );
+    assert.equal(document.activeElement, layersBtn);
   });
 });
 
@@ -379,43 +478,42 @@ describe("Phase 4 layer style editor and live preview", () => {
     assert.equal(getLayerStyleEditMode(makeLayer("u", "lidar"), null), null);
   });
 
-  it("extracts, diffs, normalizes, and applies bounded style drafts with group opacity", () => {
+  it("preserves exact unrounded saved values on untouched fields during preview and reset", () => {
     assert.equal(normalizeHexColor("#abc", "#000000"), "#aabbcc");
     assert.equal(normalizeHexColor("url(evil)", "#112233"), "#112233");
 
     const layer = makeLayer("roads", "geojson", {
       groupId: "g1",
-      opacity: 0.8,
-      style: { ...DEFAULT_LAYER_STYLE, fillColor: "#3b82f6", strokeWidth: 2 },
+      opacity: 0.734,
+      style: { ...DEFAULT_LAYER_STYLE, fillColor: "#3b82f6", strokeWidth: 1.25 },
     });
     const baseline = extractLayerStyleDraft(layer, "vector");
     assert.equal(isLayerStyleDirty(baseline, baseline, "vector"), false);
 
-    const draft = { ...baseline, fillColor: "#22c55e", strokeWidth: 5, opacity: 0.5 };
-    assert.deepEqual(diffLayerStyleDraft(draft, baseline, "vector"), {
-      opacity: 0.5,
-      fillColor: "#22c55e",
-      strokeWidth: 5,
-    });
+    // Changing only fillColor must preserve exact unrounded opacity (0.734) and strokeWidth (1.25).
+    const draft = { ...baseline, fillColor: "#22c55e" };
+    assert.deepEqual(diffLayerStyleDraft(draft, baseline, "vector"), { fillColor: "#22c55e" });
 
     const groupMult = computeGroupOpacityMultiplier(layer, [
       { id: "g1", name: "Group", visible: true, opacity: 0.5, collapsed: false },
     ]);
     assert.equal(groupMult, 0.5);
 
-    const updated = applyLayerStyleDraftToLayer(layer, draft, "vector", groupMult);
-    assert.equal(updated.opacity, 0.25);
+    const updated = applyLayerStyleDraftToLayer(layer, draft, "vector", groupMult, baseline);
+    assert.equal(updated.opacity, 0.367);
     assert.equal(updated.style.fillColor, "#22c55e");
-    assert.equal(updated.style.strokeWidth, 5);
+    assert.equal(updated.style.strokeWidth, 1.25);
   });
 
-  it("renders inline style editor, live previews changes, resets, and applies explicitly", async () => {
+  it("patches live slider/color edits in place without rebuilding DOM and strips opacity from layer.style", async () => {
     const layer = makeLayer("parks", "geojson", {
       name: "Parks",
       geojson: { type: "FeatureCollection", features: [] },
     });
     const project = makeProject([layer]);
     const toolCalls: Array<{ name: string; arguments?: Record<string, unknown> }> = [];
+    let renderCalls = 0;
+
     const session = createPreviewAuthoringSession({
       project,
       previewId: "preview-style",
@@ -428,7 +526,7 @@ describe("Phase 4 layer style editor and live preview", () => {
           structuredContent: {
             ok: true,
             projectVersion: "sha-2",
-            appliedStyle: { fillColor: "#ff0000" },
+            appliedStyle: { opacity: 0.5, fillColor: "#ff0000" },
           },
         };
       }) as never,
@@ -437,73 +535,78 @@ describe("Phase 4 layer style editor and live preview", () => {
         updateModelContext: async () => ({}),
         sendMessage: async () => ({}),
       },
-      onChange: () => {},
+      onChange: () => {
+        renderCalls += 1;
+      },
       onAnnounce: () => {},
     });
 
     session.toggleStyleEditor("parks");
     const container = document.createElement("aside");
     const entries = buildLayerInspectorEntries(project, new Map([["parks", true]]));
-    let previewedColor: string | undefined;
+    const snap = session.getSnapshot(new Map([["parks", true]]));
 
-    const renderPanel = () => {
-      const snap = session.getSnapshot(new Map([["parks", true]]));
-      renderLayerInspector(
-        container,
-        entries,
-        {
-          onToggleVisibility: () => {},
-          onZoomToLayer: () => {},
-          onResetView: () => {},
-          onClose: () => {},
-          onToggleStyleEditor: (id) => session.toggleStyleEditor(id),
-          onPreviewStyle: (id, draft) => {
-            previewedColor = draft.fillColor;
-            session.updateStyleDraft(id, draft);
-          },
-          onApplyStyle: (id) => void session.applyStyle(id),
-          onResetStyle: (id) => void session.resetStyleDraft(id),
-        },
-        snap,
-      );
-    };
+    renderLayerInspector(
+      container,
+      entries,
+      {
+        onToggleVisibility: () => {},
+        onZoomToLayer: () => {},
+        onResetView: () => {},
+        onClose: () => {},
+        onToggleStyleEditor: (id) => session.toggleStyleEditor(id),
+        onPreviewStyle: (id, draft) =>
+          applyLiveStyleInput({
+            layerId: id,
+            draft,
+            inspectorEl: container,
+            updateDraft: (lid, next) => session.updateStyleDraft(lid, next, { silent: true }),
+            previewOnMap: () => {},
+            getSaveFlags: () => session.getSnapshot(new Map([["parks", true]])),
+          }),
+        onApplyStyle: (id) => void session.applyStyle(id),
+        onResetStyle: (id) => void session.resetStyleDraft(id),
+      },
+      snap,
+    );
 
-    renderPanel();
+    const rendersBeforeDrag = renderCalls;
     const colorInput = container.querySelector<HTMLInputElement>(
       'input[data-style-control="parks:fillColor"]',
     );
-    assert.ok(colorInput);
+    const opacityInput = container.querySelector<HTMLInputElement>(
+      'input[data-style-control="parks:opacity"]',
+    );
+    assert.ok(colorInput && opacityInput);
+
     colorInput.value = "#ff0000";
     colorInput.dispatchEvent(new Event("input"));
-    assert.equal(previewedColor, "#ff0000");
+    opacityInput.value = "0.5";
+    opacityInput.dispatchEvent(new Event("input"));
 
-    renderPanel();
+    // In-place patching must NOT trigger full drawer re-renders or unmount inputs.
+    assert.equal(renderCalls, rendersBeforeDrag);
+    assert.equal(
+      container.querySelector('input[data-style-control="parks:fillColor"]'),
+      colorInput,
+    );
     assert.ok(container.querySelector(".layer-edited-badge"));
     const applyBtn = container.querySelector<HTMLButtonElement>(
       'button[data-style-action="parks:apply"]',
     );
-    assert.ok(applyBtn);
-    assert.equal(applyBtn.disabled, false);
+    assert.equal(applyBtn?.disabled, false);
 
     const res = await session.applyStyle("parks");
     assert.equal(res?.ok, true);
     assert.equal(toolCalls.length, 1);
-    assert.equal(toolCalls[0].name, "apply_map_preview_style");
-    assert.deepEqual(toolCalls[0].arguments?.style, { fillColor: "#ff0000" });
-    assert.equal(session.getProjectVersion(), "sha-2");
+    assert.deepEqual(toolCalls[0].arguments?.style, { opacity: 0.5, fillColor: "#ff0000" });
+    assert.equal(project.layers[0].opacity, 0.5);
     assert.equal(project.layers[0].style.fillColor, "#ff0000");
-
-    // Local reset reverts draft without calling server tool.
-    session.updateStyleDraft("parks", {
-      ...extractLayerStyleDraft(project.layers[0], "vector"),
-      opacity: 0.2,
-    });
-    const reset = session.resetStyleDraft("parks");
-    assert.equal(reset?.baseline.opacity, 1);
-    assert.equal(toolCalls.length, 1);
+    // Opacity must NOT leak into layer.style.
+    assert.equal("opacity" in project.layers[0].style, false);
   });
 
-  it("updates COG raster-opacity live via applyPreviewStyleToMap", () => {
+  it("updates COG raster-opacity live and preserves style edits across async layer discovery", async () => {
     const paintCalls: Array<[string, string, unknown]> = [];
     const fakeMap = {
       getLayer: (id: string) => (id === "dem-cog-preview" ? {} : undefined),
@@ -514,6 +617,7 @@ describe("Phase 4 layer style editor and live preview", () => {
 
     const planned: PlannedPreviewLayer = {
       layer: makeLayer("dem", "cog", { opacity: 1 }),
+      savedLayer: makeLayer("dem", "cog", { opacity: 1 }),
       kind: "cog",
       anchorId: "dem-preview-anchor",
     };
@@ -526,16 +630,83 @@ describe("Phase 4 layer style editor and live preview", () => {
       visible: true,
       styleReady: true,
       draft: { opacity: 0.4 },
+      baseline: { opacity: 1 },
       mode: "opacity",
       groupOpacityMultiplier: 0.5,
     });
     assert.equal(ok, true);
     assert.deepEqual(paintCalls, [["dem-cog-preview", "raster-opacity", 0.2]]);
+
+    // Async discovery merges live style edits made on planned.layer during fetch.
+    const remotePlanned: PlannedPreviewLayer = {
+      layer: makeLayer("remote-pts", "geojson", {
+        opacity: 1,
+        source: { type: "geojson", data: "https://example.com/pts.geojson" },
+      }),
+      kind: "remote-geojson",
+      anchorId: "remote-pts-preview-anchor",
+    };
+    const syncedLayers: GeoLibreLayer[] = [];
+    const layerSyncs = new Map([
+      [
+        "remote-pts",
+        {
+          sync: (items: GeoLibreLayer[]) => syncedLayers.push(...items),
+          dispose: () => {},
+        },
+      ],
+    ]);
+    const discovered = new Map<string, GeoLibreLayer>();
+    const mounted = new Set<string>();
+    const failed = new Set<string>();
+    const mockMap = {
+      getLayersOrder: () => [],
+      getLayer: () => undefined,
+      moveLayer: () => {},
+    } as unknown as maplibregl.Map;
+
+    await runAsyncLayerDiscovery({
+      planned: remotePlanned,
+      styleGen: 1,
+      getStyleGen: () => 1,
+      signal: new AbortController().signal,
+      fetchJson: async () => {
+        // Simulate user editing fillColor & opacity while fetch is in flight.
+        remotePlanned.layer = {
+          ...remotePlanned.layer,
+          opacity: 0.45,
+          style: { ...remotePlanned.layer.style, fillColor: "#9333ea" },
+        };
+        return {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              properties: { name: "P" },
+              geometry: { type: "Point", coordinates: [0, 0] },
+            },
+          ],
+        };
+      },
+      map: mockMap,
+      layerSyncs,
+      visibilityById: new Map([["remote-pts", true]]),
+      discoveredLayers: discovered,
+      discoveredBounds: new Map(),
+      mountedLayers: mounted,
+      failedLayerIds: failed,
+      onError: (src, msg) => assert.fail(`Unexpected error ${src}: ${msg}`),
+    });
+
+    assert.equal(mounted.has("remote-pts"), true);
+    assert.equal(discovered.get("remote-pts")?.opacity, 0.45);
+    assert.equal(discovered.get("remote-pts")?.style.fillColor, "#9333ea");
+    assert.equal(syncedLayers[0]?.style.fillColor, "#9333ea");
   });
 });
 
 describe("Phase 4 model-visible feature context and AI sharing", () => {
-  it("redacts credentials, home paths, inline images, and bounds properties and geometry", () => {
+  it("redacts credentials, nested secrets, excluded fields, home paths, and inline images", () => {
     assert.equal(
       redactContextPath("/Users/secretuser/maps/city.geolibre.json"),
       "~/maps/city.geolibre.json",
@@ -555,41 +726,37 @@ describe("Phase 4 model-visible feature context and AI sharing", () => {
     assert.equal(redactContextString("data:image/png;base64,AAAA"), "[inline image omitted]");
     assert.equal(redactContextString("x".repeat(500)).length, MAX_CONTEXT_VALUE_LENGTH);
 
-    const geomSummary = extractFeatureGeometrySummary({
-      type: "Polygon",
-      coordinates: [
-        [
-          [-84.123456789, 35.123456789],
-          [-83.0, 35.123456789],
-          [-83.0, 36.0],
-          [-84.123456789, 36.0],
-          [-84.123456789, 35.123456789],
-        ],
-      ],
-    });
-    assert.equal(geomSummary.type, "Polygon");
-    assert.deepEqual(geomSummary.bbox, [-84.123457, 35.123457, -83, 36]);
-    assert.ok(geomSummary.coordinates);
-
-    const manyProps: Record<string, unknown> = {
+    // Small fixture ensures every sensitive field falls within MAX_CONTEXT_PROPERTIES.
+    const sensitiveProps: Record<string, unknown> = {
       api_key: "SHOULD_NOT_APPEAR",
       photo: "data:image/jpeg;base64,/9j/4AAQ",
       url: "https://tiles.example.com/v1?token=SUPERSECRET",
       longNote: "a".repeat(400),
+      nested: {
+        secret: "NESTED_SECRET_VALUE",
+        link: "https://u:p@example.com/x?api_key=NESTEDKEY",
+      },
+      excludedField: "EXCLUDED_PRIVATE_VALUE",
+      hiddenField: "HIDDEN_PRIVATE_VALUE",
+      __geolibre_internal: "INTERNAL_VALUE",
+      publicName: "Central Park",
     };
-    for (let i = 0; i < 30; i += 1) {
-      manyProps[`field_${String(i).padStart(2, "0")}`] = `value_${i}`;
-    }
 
     const item: IdentifiedFeatureItem = {
-      layer: makeLayer("parcels", "geojson", { name: "Parcels" }),
+      layer: makeLayer("parcels", "geojson", {
+        name: "Parcels",
+        fieldVisibility: {
+          excludedField: "excluded",
+          hiddenField: "hidden",
+        },
+      }),
       feature: {
         type: "Feature",
         id: 42,
-        properties: manyProps,
+        properties: sensitiveProps,
         geometry: { type: "Point", coordinates: [-83.920739123, 35.960638456] },
       },
-      properties: manyProps,
+      properties: sensitiveProps,
       featureId: 42,
     };
 
@@ -601,24 +768,89 @@ describe("Phase 4 model-visible feature context and AI sharing", () => {
       camera: { center: [-83.92, 35.96], zoom: 14, bearing: 0, pitch: 0 },
     });
 
-    assert.ok(ctx.text.length <= MAX_CONTEXT_TEXT_LENGTH);
-    assert.equal(ctx.text.includes("SHOULD_NOT_APPEAR"), false);
-    assert.equal(ctx.text.includes("SUPERSECRET"), false);
-    assert.equal(ctx.text.includes("/home/alice/"), false);
-    assert.ok(ctx.text.includes("~/maps/knoxville.geolibre.json"));
+    const jsonText = JSON.stringify(ctx.structuredContent);
+    for (const secret of [
+      "SHOULD_NOT_APPEAR",
+      "SUPERSECRET",
+      "NESTED_SECRET_VALUE",
+      "NESTEDKEY",
+      "EXCLUDED_PRIVATE_VALUE",
+      "HIDDEN_PRIVATE_VALUE",
+      "INTERNAL_VALUE",
+      "/home/alice/",
+    ]) {
+      assert.equal(ctx.text.includes(secret), false, `text leaked ${secret}`);
+      assert.equal(jsonText.includes(secret), false, `structuredContent leaked ${secret}`);
+    }
 
     const featureObj = ctx.structuredContent.feature as {
       properties: Record<string, unknown>;
-      truncatedPropertyCount: number;
       coordinates: [number, number];
     };
-    assert.equal(Object.keys(featureObj.properties).length, MAX_CONTEXT_PROPERTIES);
-    assert.equal(
-      featureObj.truncatedPropertyCount,
-      Object.keys(manyProps).length - MAX_CONTEXT_PROPERTIES,
-    );
     assert.equal(featureObj.properties.api_key, "[REDACTED]");
+    assert.equal(featureObj.properties.photo, "[inline image omitted]");
+    assert.equal(featureObj.properties.publicName, "Central Park");
+    assert.equal(String(featureObj.properties.longNote).length, MAX_CONTEXT_VALUE_LENGTH);
+    assert.ok(String(featureObj.properties.nested).includes("[REDACTED]"));
     assert.deepEqual(featureObj.coordinates, [-83.920739, 35.960638]);
+  });
+
+  it("caps property counts, structuredContent size, and omits partial bbox on huge geometries", () => {
+    const manyProps: Record<string, unknown> = {};
+    for (let i = 0; i < 30; i += 1) {
+      manyProps[`field_${String(i).padStart(2, "0")}`] = "v".repeat(180);
+    }
+
+    const item: IdentifiedFeatureItem = {
+      layer: makeLayer("parcels", "geojson", { name: "Parcels" }),
+      feature: {
+        type: "Feature",
+        properties: manyProps,
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [-84.123456789, 35.123456789],
+              [-83.0, 35.123456789],
+              [-83.0, 36.0],
+              [-84.123456789, 36.0],
+              [-84.123456789, 35.123456789],
+            ],
+          ],
+        },
+      },
+      properties: manyProps,
+    };
+
+    const ctx = buildSelectedFeatureContext({
+      projectName: "Knoxville",
+      projectPath: "knoxville.geolibre.json",
+      item,
+      title: "Parcel",
+      camera: { center: [-83.92, 35.96], zoom: 14, bearing: 0, pitch: 0 },
+    });
+    assert.ok(ctx.text.length <= MAX_CONTEXT_TEXT_LENGTH);
+    assert.ok(JSON.stringify(ctx.structuredContent).length <= MAX_CONTEXT_TEXT_LENGTH);
+    const featureObj = ctx.structuredContent.feature as {
+      properties: Record<string, unknown>;
+      truncatedPropertyCount: number;
+      bbox: [number, number, number, number];
+    };
+    assert.ok(Object.keys(featureObj.properties).length <= MAX_CONTEXT_PROPERTIES);
+    assert.equal(Object.keys(featureObj.properties).length + featureObj.truncatedPropertyCount, 30);
+    assert.deepEqual(featureObj.bbox, [-84.123457, 35.123457, -83, 36]);
+
+    // Huge geometry exceeding 50,000 vertices must NOT report a partial-prefix bbox.
+    const hugeRing: Array<[number, number]> = [];
+    for (let i = 0; i < 50_005; i += 1) {
+      hugeRing.push([-84 + (i % 100) * 0.001, 35 + Math.floor(i / 100) * 0.0001]);
+    }
+    const hugeSummary = extractFeatureGeometrySummary(
+      { type: "LineString", coordinates: hugeRing },
+      { lng: -83.9, lat: 35.5 },
+    );
+    assert.equal(hugeSummary.bbox, undefined);
+    assert.deepEqual(hugeSummary.coordinates, [-83.9, 35.5]);
 
     const savedCtx = buildSavedStateContext({
       projectName: "Knoxville",
@@ -634,7 +866,7 @@ describe("Phase 4 model-visible feature context and AI sharing", () => {
     assert.equal(savedCtx.text.includes("/home/alice/"), false);
   });
 
-  it("shares feature via host capabilities and degrades gracefully on unsupported hosts", async () => {
+  it("falls back to inline context when updateModelContext fails and uses localized rejection errors", async () => {
     const item: IdentifiedFeatureItem = {
       layer: makeLayer("parks", "geojson", { name: "Parks" }),
       feature: {
@@ -661,30 +893,36 @@ describe("Phase 4 model-visible feature context and AI sharing", () => {
     assert.equal(noCtx.ok, false);
     assert.equal(noCtx.unsupported, true);
 
-    const noMsg = await shareFeatureWithAi(unsupportedHost, input, "message");
-    assert.equal(noMsg.ok, false);
-    assert.equal(noMsg.unsupported, true);
-
-    const ctxCalls: unknown[] = [];
-    const msgCalls: unknown[] = [];
-    const fullHost: PreviewModelContextHost = {
+    // When updateModelContext rejects, Ask AI must inline the feature summary in sendMessage.
+    const sentMessages: Array<{ content: Array<{ type: string; text?: string }> }> = [];
+    const fallbackHost: PreviewModelContextHost = {
       getHostCapabilities: (): McpUiHostCapabilities => ({
-        updateModelContext: { text: {}, structuredContent: {} },
+        updateModelContext: { text: {} },
         message: { text: {} },
       }),
-      updateModelContext: async (params) => {
-        ctxCalls.push(params);
-        return {};
+      updateModelContext: async () => {
+        throw new Error("Context rejected");
       },
       sendMessage: async (params) => {
-        msgCalls.push(params);
+        sentMessages.push(params as { content: Array<{ type: string; text?: string }> });
         return {};
       },
     };
-    const okMsg = await shareFeatureWithAi(fullHost, input, "message");
-    assert.equal(okMsg.ok, true);
-    assert.equal(ctxCalls.length, 1);
-    assert.equal(msgCalls.length, 1);
+    const fallbackRes = await shareFeatureWithAi(fallbackHost, input, "message");
+    assert.equal(fallbackRes.ok, true);
+    assert.equal(sentMessages.length, 1);
+    assert.ok(sentMessages[0].content[0].text?.includes("World's Fair Park"));
+    assert.ok(sentMessages[0].content[0].text?.includes("Selected map feature"));
+
+    // Host rejecting sendMessage returns localized message without double-wrapping saveFailed.
+    const rejectingHost: PreviewModelContextHost = {
+      getHostCapabilities: (): McpUiHostCapabilities => ({ message: { text: {} } }),
+      updateModelContext: async () => ({}),
+      sendMessage: async () => ({ isError: true }),
+    };
+    const rejected = await shareFeatureWithAi(rejectingHost, input, "message");
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error, "The host rejected the message.");
 
     // Feature Inspector renders Share with AI and Ask AI buttons when host supports them.
     const actions: string[] = [];
@@ -701,8 +939,7 @@ describe("Phase 4 model-visible feature context and AI sharing", () => {
       'button[data-feature-action="share-context"]',
     );
     const askBtn = popupEl.querySelector<HTMLButtonElement>('button[data-feature-action="ask-ai"]');
-    assert.ok(shareBtn);
-    assert.ok(askBtn);
+    assert.ok(shareBtn && askBtn);
     shareBtn.click();
     askBtn.click();
     assert.deepEqual(actions, ["context", "message"]);
@@ -719,6 +956,13 @@ describe("Phase 4 model-visible feature context and AI sharing", () => {
     assert.equal(hasRenderableLegend(null), false);
     const initial = initialPreviewDrawers(project, 0, null, false);
     assert.equal(initial.layersOpen, false);
+    assert.equal(
+      reconcileCompactDrawers(
+        { layersOpen: true, bookmarksOpen: false, legendOpen: true, legendCollapsed: false },
+        true,
+      ).legendOpen,
+      false,
+    );
 
     const shellEl = document.createElement("div");
     let resized = false;

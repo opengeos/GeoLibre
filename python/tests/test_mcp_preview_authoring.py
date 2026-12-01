@@ -7,19 +7,27 @@ Covers session-bound project write-backs, SHA-256 optimistic concurrency
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
+import threading
 from pathlib import Path
 
 import pytest
-
-from geolibre.mcp.network import PreviewNetworkError, PreviewSessions, compute_file_version
-from geolibre.mcp.workspace import Workspace
 
 mcp = pytest.importorskip("mcp", reason="the mcp SDK is an optional extra")
 
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
+import geolibre.authoring as authoring_module  # noqa: E402
+from geolibre.mcp.network import (  # noqa: E402
+    PreviewNetworkError,
+    PreviewSessions,
+    compute_file_version,
+    read_project_snapshot,
+)
 from geolibre.mcp.server import build_server  # noqa: E402
+from geolibre.mcp.workspace import Workspace  # noqa: E402
 
 POLYGON_FC = {
     "type": "FeatureCollection",
@@ -103,7 +111,8 @@ def test_phase4_write_tools_are_app_only_and_never_accept_path(server):
 
 def test_get_map_preview_returns_sha256_project_version(server, project_with_layers):
     preview = call(server, "get_map_preview", path=project_with_layers["path"])
-    expected_sha = compute_file_version(project_with_layers["file"])
+    raw_bytes, expected_sha = read_project_snapshot(project_with_layers["file"])
+    assert expected_sha == hashlib.sha256(raw_bytes).hexdigest()
     assert preview["projectVersion"] == expected_sha
     assert len(preview["projectVersion"]) == 64
 
@@ -137,8 +146,12 @@ def test_save_map_preview_state_updates_camera_visibility_and_preserves_credenti
     on_disk = json.loads(project_with_layers["file"].read_text(encoding="utf-8"))
     assert on_disk["mapView"]["center"] == [-83.92, 35.96]
     assert on_disk["mapView"]["zoom"] == 13.5
-    vec_layer = next(l for l in on_disk["layers"] if l["id"] == project_with_layers["vector_id"])
-    wms_layer = next(l for l in on_disk["layers"] if l["id"] == project_with_layers["wms_id"])
+    vec_layer = next(
+        layer for layer in on_disk["layers"] if layer["id"] == project_with_layers["vector_id"]
+    )
+    wms_layer = next(
+        layer for layer in on_disk["layers"] if layer["id"] == project_with_layers["wms_id"]
+    )
     assert vec_layer["visible"] is False
     assert "TOPSECRET999" in json.dumps(wms_layer)
 
@@ -169,7 +182,7 @@ def test_apply_map_preview_style_updates_vector_and_raster_and_preserves_credent
             "opacity": 0.75,
             "fillColor": "#ef4444",
             "fillOpacity": 0.5,
-            "strokeColor": "#7f1d1d",
+            "strokeColor": "rgba(127, 29, 29, 0.8)",
             "strokeWidth": 3.5,
             "strokeOpacity": 0.9,
             "circleRadius": 8,
@@ -194,14 +207,161 @@ def test_apply_map_preview_style_updates_vector_and_raster_and_preserves_credent
     assert "TOPSECRET999" not in json.dumps(wms_res)
 
     on_disk = json.loads(project_with_layers["file"].read_text(encoding="utf-8"))
-    vec_layer = next(l for l in on_disk["layers"] if l["id"] == project_with_layers["vector_id"])
-    wms_layer = next(l for l in on_disk["layers"] if l["id"] == project_with_layers["wms_id"])
+    vec_layer = next(
+        layer for layer in on_disk["layers"] if layer["id"] == project_with_layers["vector_id"]
+    )
+    wms_layer = next(
+        layer for layer in on_disk["layers"] if layer["id"] == project_with_layers["wms_id"]
+    )
     assert vec_layer["opacity"] == 0.75
     assert vec_layer["style"]["fillColor"] == "#ef4444"
+    assert vec_layer["style"]["strokeColor"] == "rgba(127, 29, 29, 0.8)"
     assert vec_layer["style"]["strokeWidth"] == 3.5
     assert vec_layer["style"]["circleRadius"] == 8
     assert wms_layer["opacity"] == 0.4
     assert "TOPSECRET999" in json.dumps(wms_layer)
+
+
+def test_apply_map_preview_style_matches_pmtiles_and_arcgis_render_kinds(server, tmp_path: Path):
+    path = "mixed-kinds.geolibre.json"
+    file = tmp_path / path
+    project = {
+        "version": "0.2.0",
+        "name": "Mixed Kinds",
+        "mapView": {"center": [0, 0], "zoom": 2, "bearing": 0, "pitch": 0},
+        "basemapStyleUrl": "https://tiles.openfreemap.org/styles/liberty",
+        "layers": [
+            {
+                "id": "pm-raster",
+                "name": "Raster PMTiles",
+                "type": "pmtiles",
+                "visible": True,
+                "opacity": 1,
+                "source": {"type": "raster", "url": "https://example.com/r.pmtiles"},
+                "style": {},
+                "metadata": {"pmtilesType": "raster"},
+            },
+            {
+                "id": "pm-vector",
+                "name": "Vector PMTiles",
+                "type": "pmtiles",
+                "visible": True,
+                "opacity": 1,
+                "source": {"type": "vector", "url": "https://example.com/v.pmtiles"},
+                "style": {},
+                "metadata": {},
+            },
+            {
+                "id": "ag-raster",
+                "name": "ArcGIS MapServer",
+                "type": "arcgis",
+                "visible": True,
+                "opacity": 1,
+                "source": {"type": "raster", "url": "https://example.com/rest/services/MapServer"},
+                "style": {},
+                "metadata": {"arcgisLayerType": "map-service"},
+            },
+            {
+                "id": "ag-vt",
+                "name": "ArcGIS VectorTileServer",
+                "type": "arcgis",
+                "visible": True,
+                "opacity": 1,
+                "source": {
+                    "url": "https://example.com/rest/services/VectorTileServer",
+                    "arcgisSources": {},
+                    "arcgisLayers": [],
+                },
+                "style": {},
+                "metadata": {"arcgisLayerType": "vector-tile"},
+            },
+            {
+                "id": "ag-feature",
+                "name": "ArcGIS FeatureServer",
+                "type": "arcgis",
+                "visible": True,
+                "opacity": 1,
+                "source": {
+                    "type": "geojson",
+                    "arcgisQueryUrl": "https://example.com/rest/services/FeatureServer/0",
+                },
+                "style": {},
+                "metadata": {"arcgisLayerType": "feature"},
+            },
+        ],
+    }
+    file.write_text(json.dumps(project), encoding="utf-8")
+
+    preview = call(server, "get_map_preview", path=path)
+    pid = preview["previewId"]
+    ver = preview["projectVersion"]
+
+    # Raster PMTiles and raster ArcGIS reject vector-only keys but allow opacity.
+    assert "supports only opacity" in call_error(
+        server,
+        "apply_map_preview_style",
+        preview_id=pid,
+        expected_version=ver,
+        layer_id="pm-raster",
+        style={"fillColor": "#ff0000"},
+    )
+    assert "supports only opacity" in call_error(
+        server,
+        "apply_map_preview_style",
+        preview_id=pid,
+        expected_version=ver,
+        layer_id="ag-raster",
+        style={"strokeWidth": 4},
+    )
+    # Baked ArcGIS VectorTileServer rejects preview styling entirely.
+    assert "does not support preview styling" in call_error(
+        server,
+        "apply_map_preview_style",
+        preview_id=pid,
+        expected_version=ver,
+        layer_id="ag-vt",
+        style={"opacity": 0.5},
+    )
+
+    res1 = call(
+        server,
+        "apply_map_preview_style",
+        preview_id=pid,
+        expected_version=ver,
+        layer_id="pm-raster",
+        style={"opacity": 0.6},
+    )
+    assert res1["ok"] is True
+
+    res2 = call(
+        server,
+        "apply_map_preview_style",
+        preview_id=pid,
+        expected_version=res1["projectVersion"],
+        layer_id="ag-raster",
+        style={"opacity": 0.5},
+    )
+    assert res2["ok"] is True
+
+    res3 = call(
+        server,
+        "apply_map_preview_style",
+        preview_id=pid,
+        expected_version=res2["projectVersion"],
+        layer_id="pm-vector",
+        style={"fillColor": "#22c55e"},
+    )
+    assert res3["ok"] is True
+
+    res4 = call(
+        server,
+        "apply_map_preview_style",
+        preview_id=pid,
+        expected_version=res3["projectVersion"],
+        layer_id="ag-feature",
+        style={"fillColor": "hsl(120, 50%, 40%)"},
+    )
+    assert res4["ok"] is True
 
 
 def test_stale_project_conflict_prevents_overwrite(server, project_with_layers):
@@ -243,8 +403,8 @@ def test_stale_project_conflict_prevents_overwrite(server, project_with_layers):
     assert on_disk["mapView"]["zoom"] == 5
 
 
-def test_session_authorization_rejects_unknown_closed_expired_and_unbound(
-    server, project_with_layers
+def test_session_authorization_and_lock_refcount_and_symlink_guard(
+    server, project_with_layers, tmp_path: Path
 ):
     preview = call(server, "get_map_preview", path=project_with_layers["path"])
 
@@ -266,7 +426,7 @@ def test_session_authorization_rejects_unknown_closed_expired_and_unbound(
         style={"opacity": 0.5},
     )
 
-    # Unit-test PreviewSessions expiry and unbound session directly with a deterministic clock.
+    # Deterministic clock check for unbound and expired sessions.
     now = [100.0]
     sessions = PreviewSessions(clock=lambda: now[0])
     unbound_id = sessions.create()
@@ -279,8 +439,35 @@ def test_session_authorization_rejects_unknown_closed_expired_and_unbound(
     with pytest.raises(PreviewNetworkError, match="Unknown or expired"):
         sessions.authorize_project_write(bound_id)
 
+    # Contended write lock must serialize threads and clean up only once refcount hits 0.
+    order: list[str] = []
+    entered = threading.Event()
 
-def test_write_back_validation_rejects_malicious_and_invalid_inputs(server, project_with_layers):
+    def _worker() -> None:
+        with sessions.project_write_lock(project_with_layers["file"]):
+            order.append("worker")
+
+    with sessions.project_write_lock(project_with_layers["file"]):
+        order.append("main-start")
+        thread = threading.Thread(target=_worker)
+        thread.start()
+        entered.wait(0.05)
+        order.append("main-end")
+    thread.join(timeout=5)
+    assert order == ["main-start", "main-end", "worker"]
+    assert project_with_layers["file"].resolve() not in sessions._write_locks
+
+    # Symlink open guard when O_NOFOLLOW is supported on the OS.
+    if hasattr(os, "O_NOFOLLOW"):
+        link = tmp_path / "symlink.geolibre.json"
+        link.symlink_to(project_with_layers["file"])
+        with pytest.raises(PreviewNetworkError):
+            read_project_snapshot(link)
+
+
+def test_write_back_validation_rejects_malicious_malformed_and_overflow_inputs(
+    server, project_with_layers, monkeypatch
+):
     preview = call(server, "get_map_preview", path=project_with_layers["path"])
     pid = preview["previewId"]
     ver = preview["projectVersion"]
@@ -292,7 +479,7 @@ def test_write_back_validation_rejects_malicious_and_invalid_inputs(server, proj
         server, "save_map_preview_state", preview_id=pid, expected_version=ver
     )
 
-    # Reject unknown map_view keys and out-of-range / non-finite / bool values.
+    # Reject unknown map_view keys, out-of-range, bool, and huge integer overflow.
     assert "Unsupported map_view keys" in call_error(
         server,
         "save_map_preview_state",
@@ -321,6 +508,13 @@ def test_write_back_validation_rejects_malicious_and_invalid_inputs(server, proj
         expected_version=ver,
         map_view={"zoom": True},
     )
+    assert "finite number" in call_error(
+        server,
+        "save_map_preview_state",
+        preview_id=pid,
+        expected_version=ver,
+        map_view={"zoom": 10**400},
+    )
 
     # Reject unknown layer id or display name alias in layer_visibility.
     assert "Unknown layer id" in call_error(
@@ -331,7 +525,7 @@ def test_write_back_validation_rejects_malicious_and_invalid_inputs(server, proj
         layer_visibility={"Districts": False},
     )
 
-    # Reject URL injection or arbitrary source mutation in style.
+    # Reject URL injection, malformed rgb()/hsl(), and out-of-range values in style.
     assert "Unsupported preview style keys" in call_error(
         server,
         "apply_map_preview_style",
@@ -340,14 +534,15 @@ def test_write_back_validation_rejects_malicious_and_invalid_inputs(server, proj
         layer_id=vec_id,
         style={"url": "https://evil.example/data.geojson"},
     )
-    assert "valid hex, rgb(), or hsl()" in call_error(
-        server,
-        "apply_map_preview_style",
-        preview_id=pid,
-        expected_version=ver,
-        layer_id=vec_id,
-        style={"fillColor": "url(https://evil.example/x.png)"},
-    )
+    for bad_color in ("url(https://evil.example/x.png)", "rgb(1)", "rgb(1, 2)", "hsl(10)"):
+        assert "valid hex, rgb(), or hsl()" in call_error(
+            server,
+            "apply_map_preview_style",
+            preview_id=pid,
+            expected_version=ver,
+            layer_id=vec_id,
+            style={"fillColor": bad_color},
+        )
     assert "between 0.0 and 1.0" in call_error(
         server,
         "apply_map_preview_style",
@@ -376,3 +571,16 @@ def test_write_back_validation_rejects_malicious_and_invalid_inputs(server, proj
         layer_id="Districts",
         style={"opacity": 0.5},
     )
+
+    # Enforce MAX_PROJECT_BYTES before replacing the file on disk.
+    before_bytes = project_with_layers["file"].read_bytes()
+    monkeypatch.setattr(authoring_module, "MAX_PROJECT_BYTES", len(before_bytes) + 1)
+    assert "limit" in call_error(
+        server,
+        "apply_map_preview_style",
+        preview_id=pid,
+        expected_version=ver,
+        layer_id=vec_id,
+        style={"fillColor": "#112233", "strokeColor": "#445566", "strokeWidth": 12.5},
+    )
+    assert project_with_layers["file"].read_bytes() == before_bytes

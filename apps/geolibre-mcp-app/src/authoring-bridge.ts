@@ -1,4 +1,9 @@
-import type { GeoLibreProject } from "@geolibre/core";
+import {
+  visiblePopupFields,
+  type GeoLibreLayer,
+  type GeoLibreProject,
+  type LayerGroup,
+} from "@geolibre/core";
 import type { App, McpUiHostCapabilities } from "@modelcontextprotocol/ext-apps";
 import type { Geometry, Position } from "geojson";
 import { z } from "zod";
@@ -162,13 +167,41 @@ export function isCameraDirty(current: PreviewCameraState, saved: PreviewCameraS
   );
 }
 
+/** Return ids of layers hidden by any ancestor group (`group.visible === false`). */
+export function getGroupHiddenLayerIds(
+  layers: readonly Pick<GeoLibreLayer, "id" | "groupId">[],
+  groups: readonly LayerGroup[] | undefined,
+): Set<string> {
+  const hidden = new Set<string>();
+  if (!groups || groups.length === 0) return hidden;
+  const byId = new Map(groups.map((group) => [group.id, group] as const));
+  for (const layer of layers) {
+    if (!layer.groupId) continue;
+    const visited = new Set<string>();
+    let currentId: string | undefined = layer.groupId;
+    while (currentId && !visited.has(currentId)) {
+      visited.add(currentId);
+      const group = byId.get(currentId);
+      if (!group) break;
+      if (group.visible === false) {
+        hidden.add(layer.id);
+        break;
+      }
+      currentId = group.parentId;
+    }
+  }
+  return hidden;
+}
+
 /** Collect only layer ids whose current visibility differs from the saved baseline. */
 export function getDirtyLayerVisibility(
   current: ReadonlyMap<string, boolean>,
   saved: ReadonlyMap<string, boolean>,
+  excludedIds?: ReadonlySet<string>,
 ): Record<string, boolean> {
   const dirty: Record<string, boolean> = {};
   for (const [layerId, savedVisible] of saved.entries()) {
+    if (excludedIds?.has(layerId)) continue;
     const currentVisible = current.get(layerId);
     if (typeof currentVisible === "boolean" && currentVisible !== savedVisible) {
       dirty[layerId] = currentVisible;
@@ -185,7 +218,7 @@ export function parsePreviewWriteResponse(data: {
 }): PreviewWriteResult {
   if (data.isError) {
     const message =
-      data.content?.find((item) => item.type === "text")?.text ?? "Write request failed.";
+      data.content?.find((item) => item.type === "text")?.text ?? tStatus("writeRequestFailed");
     return { ok: false, code: "ERROR", error: message };
   }
   const conflict = writeConflictSchema.safeParse(data.structuredContent);
@@ -210,7 +243,7 @@ export function parsePreviewWriteResponse(data: {
   return {
     ok: false,
     code: "ERROR",
-    error: "The server returned an unexpected save response.",
+    error: tStatus("unexpectedSaveResponse"),
   };
 }
 
@@ -380,10 +413,14 @@ export function extractFeatureGeometrySummary(
   let east = -Infinity;
   let north = -Infinity;
   let count = 0;
+  let truncated = false;
 
   const visitPosition = (pos: Position): void => {
-    if (count >= MAX_GEOMETRY_POINTS_SCANNED) return;
     if (pos.length < 2 || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) return;
+    if (count >= MAX_GEOMETRY_POINTS_SCANNED) {
+      truncated = true;
+      return;
+    }
     count += 1;
     if (pos[0] < west) west = pos[0];
     if (pos[0] > east) east = pos[0];
@@ -392,7 +429,7 @@ export function extractFeatureGeometrySummary(
   };
 
   const visitCoords = (coords: unknown): void => {
-    if (count >= MAX_GEOMETRY_POINTS_SCANNED || !Array.isArray(coords) || coords.length === 0) {
+    if (truncated || !Array.isArray(coords) || coords.length === 0) {
       return;
     }
     if (typeof coords[0] === "number") {
@@ -400,15 +437,18 @@ export function extractFeatureGeometrySummary(
       return;
     }
     for (const child of coords) {
-      if (count >= MAX_GEOMETRY_POINTS_SCANNED) break;
+      if (truncated) break;
       visitCoords(child);
     }
   };
 
   const visitGeometry = (geom: Geometry): void => {
-    if (count >= MAX_GEOMETRY_POINTS_SCANNED) return;
+    if (truncated) return;
     if (geom.type === "GeometryCollection") {
-      for (const child of geom.geometries) visitGeometry(child);
+      for (const child of geom.geometries) {
+        if (truncated) break;
+        visitGeometry(child);
+      }
       return;
     }
     visitCoords(geom.coordinates);
@@ -417,6 +457,13 @@ export function extractFeatureGeometrySummary(
   visitGeometry(geometry);
 
   if (count === 0) {
+    return {
+      type: geometry.type,
+      ...(fallbackPoint ? { coordinates: fallbackPoint } : {}),
+    };
+  }
+
+  if (truncated) {
     return {
       type: geometry.type,
       ...(fallbackPoint ? { coordinates: fallbackPoint } : {}),
@@ -440,16 +487,74 @@ export function extractFeatureGeometrySummary(
   };
 }
 
+const MAX_NESTED_DEPTH = 3;
+const MAX_NESTED_ENTRIES = 12;
+const MAX_CONTEXT_KEY_LENGTH = 80;
+const MAX_CONTEXT_ID_LENGTH = 100;
+
+function sanitizeNestedValue(
+  value: unknown,
+  depth: number,
+  budget: { remaining: number },
+): unknown {
+  if (budget.remaining <= 0) return "[truncated]";
+  if (value === null || value === undefined) return null;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    const clean = redactContextString(value, Math.min(MAX_CONTEXT_VALUE_LENGTH, budget.remaining));
+    budget.remaining = Math.max(0, budget.remaining - clean.length);
+    return clean;
+  }
+  if (depth >= MAX_NESTED_DEPTH) return "[truncated]";
+  if (Array.isArray(value)) {
+    const limit = Math.min(value.length, MAX_NESTED_ENTRIES);
+    const out: unknown[] = [];
+    for (let i = 0; i < limit && budget.remaining > 0; i += 1) {
+      out.push(sanitizeNestedValue(value[i], depth + 1, budget));
+    }
+    if (value.length > limit) out.push(`…(+${value.length - limit})`);
+    return out;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort((a, b) => a.localeCompare(b));
+    const limit = Math.min(keys.length, MAX_NESTED_ENTRIES);
+    const out: Record<string, unknown> = {};
+    for (let i = 0; i < limit && budget.remaining > 0; i += 1) {
+      const rawKey = keys[i];
+      const safeKey = redactContextString(rawKey, MAX_CONTEXT_KEY_LENGTH);
+      if (CREDENTIAL_PARAM_RE.test(rawKey)) {
+        out[safeKey] = "[REDACTED]";
+        budget.remaining = Math.max(0, budget.remaining - safeKey.length - 12);
+      } else {
+        budget.remaining = Math.max(0, budget.remaining - safeKey.length - 4);
+        out[safeKey] = sanitizeNestedValue(record[rawKey], depth + 1, budget);
+      }
+    }
+    if (keys.length > limit) out["…"] = `+${keys.length - limit} keys`;
+    return out;
+  }
+  return "[unserializable]";
+}
+
 function sanitizeContextPropertyValue(value: unknown): string | number | boolean | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value === "string") return redactContextString(value);
   try {
-    return redactContextString(JSON.stringify(value));
+    const sanitized = sanitizeNestedValue(value, 0, { remaining: MAX_CONTEXT_VALUE_LENGTH * 2 });
+    return redactContextString(JSON.stringify(sanitized));
   } catch {
     return "[unserializable]";
   }
+}
+
+function sanitizeFeatureId(id: string | number | undefined): string | number | undefined {
+  if (id === undefined || id === null) return undefined;
+  if (typeof id === "number") return Number.isFinite(id) ? id : undefined;
+  return redactContextString(String(id), MAX_CONTEXT_ID_LENGTH);
 }
 
 /** Build a deterministic, bounded, credential-redacted context payload for a selected feature. */
@@ -460,20 +565,39 @@ export function buildSelectedFeatureContext(
   const projectName = redactContextString(input.projectName ?? "", 120);
   const camera = normalizeCameraState(input.camera);
   const geom = extractFeatureGeometrySummary(input.item.feature.geometry, input.clickLngLat);
+  const safeLayerId = redactContextString(input.item.layer.id, MAX_CONTEXT_ID_LENGTH);
+  const safeLayerName = redactContextString(input.item.layer.name, 120);
+  const safeTitle = redactContextString(input.title, 140);
+  const safeFeatureId = sanitizeFeatureId(input.item.featureId);
 
   const rawProps = input.item.properties ?? {};
-  const sortedKeys = Object.keys(rawProps).sort((a, b) => a.localeCompare(b));
-  const boundedKeys = sortedKeys.slice(0, MAX_CONTEXT_PROPERTIES);
-  const truncatedPropertyCount = Math.max(0, sortedKeys.length - boundedKeys.length);
+  // Respect layer fieldVisibility (hidden/excluded) and internal popup fields.
+  const visibleKeys = visiblePopupFields(rawProps, input.item.layer.fieldVisibility).sort((a, b) =>
+    a.localeCompare(b),
+  );
+  const boundedKeys = visibleKeys.slice(0, MAX_CONTEXT_PROPERTIES);
+  let truncatedPropertyCount = Math.max(0, visibleKeys.length - boundedKeys.length);
 
   const properties: Record<string, string | number | boolean | null> = {};
-  for (const key of boundedKeys) {
-    if (CREDENTIAL_PARAM_RE.test(key)) {
-      properties[key] = "[REDACTED]";
-      continue;
-    }
-    properties[key] = sanitizeContextPropertyValue(rawProps[key]);
+  const includedPairs: Array<[string, string | number | boolean | null]> = [];
+  for (const rawKey of boundedKeys) {
+    const safeKey = redactContextString(rawKey, MAX_CONTEXT_KEY_LENGTH);
+    const val = CREDENTIAL_PARAM_RE.test(rawKey)
+      ? "[REDACTED]"
+      : sanitizeContextPropertyValue(rawProps[rawKey]);
+    properties[safeKey] = val;
+    includedPairs.push([safeKey, val]);
   }
+
+  const featureNode: Record<string, unknown> = {
+    ...(safeFeatureId !== undefined ? { id: safeFeatureId } : {}),
+    title: safeTitle,
+    geometryType: geom.type,
+    ...(geom.coordinates ? { coordinates: geom.coordinates } : {}),
+    ...(geom.bbox ? { bbox: geom.bbox } : {}),
+    properties,
+    truncatedPropertyCount,
+  };
 
   const structuredContent: Record<string, unknown> = {
     kind: "geolibre.selected_feature",
@@ -482,34 +606,35 @@ export function buildSelectedFeatureContext(
       ...(projectPath ? { path: projectPath } : {}),
     },
     layer: {
-      id: input.item.layer.id,
-      name: redactContextString(input.item.layer.name, 120),
+      id: safeLayerId,
+      name: safeLayerName,
       type: input.item.layer.type,
     },
-    feature: {
-      ...(input.item.featureId !== undefined && input.item.featureId !== null
-        ? { id: input.item.featureId }
-        : {}),
-      title: redactContextString(input.title, 140),
-      geometryType: geom.type,
-      ...(geom.coordinates ? { coordinates: geom.coordinates } : {}),
-      ...(geom.bbox ? { bbox: geom.bbox } : {}),
-      properties,
-      truncatedPropertyCount,
-    },
+    feature: featureNode,
     camera,
   };
+
+  // Enforce total serialized structuredContent size budget by trimming tail properties.
+  while (
+    includedPairs.length > 0 &&
+    JSON.stringify(structuredContent).length > MAX_CONTEXT_TEXT_LENGTH
+  ) {
+    const dropped = includedPairs.pop();
+    if (dropped) {
+      delete properties[dropped[0]];
+      truncatedPropertyCount += 1;
+      featureNode.truncatedPropertyCount = truncatedPropertyCount;
+    }
+  }
 
   const lines: string[] = ["Selected map feature from GeoLibre preview:"];
   if (projectName || projectPath) {
     const label = [projectName, projectPath ? `(${projectPath})` : ""].filter(Boolean).join(" ");
     lines.push(`- Project: ${label}`);
   }
-  lines.push(
-    `- Layer: ${redactContextString(input.item.layer.name, 120)} (id: ${input.item.layer.id}, type: ${input.item.layer.type})`,
-  );
-  if (input.item.featureId !== undefined && input.item.featureId !== null) {
-    lines.push(`- Feature ID: ${String(input.item.featureId)}`);
+  lines.push(`- Layer: ${safeLayerName} (id: ${safeLayerId}, type: ${input.item.layer.type})`);
+  if (safeFeatureId !== undefined) {
+    lines.push(`- Feature ID: ${String(safeFeatureId)}`);
   }
   lines.push(`- Geometry: ${geom.type}`);
   if (geom.coordinates) {
@@ -521,10 +646,10 @@ export function buildSelectedFeatureContext(
   lines.push(
     `- Camera: center [${camera.center[0]}, ${camera.center[1]}], zoom ${camera.zoom}, bearing ${camera.bearing}, pitch ${camera.pitch}`,
   );
-  if (boundedKeys.length > 0) {
+  if (includedPairs.length > 0) {
     lines.push("- Properties:");
-    for (const key of boundedKeys) {
-      lines.push(`  - ${key}: ${String(properties[key])}`);
+    for (const [key, value] of includedPairs) {
+      lines.push(`  - ${key}: ${String(value)}`);
     }
     if (truncatedPropertyCount > 0) {
       lines.push(`  - (${truncatedPropertyCount} additional properties omitted)`);
@@ -635,15 +760,17 @@ export async function shareFeatureWithAi(
     return { ok: false, unsupported: true };
   }
 
+  let contextUpdated = false;
   if (caps.updateModelContext) {
-    await syncModelContext(host, payload);
+    const ctxOutcome = await syncModelContext(host, payload);
+    contextUpdated = ctxOutcome.ok;
   }
 
   const prompt = tFeature("askAiPrompt", {
     title: redactContextString(input.title, 100),
     layer: redactContextString(input.item.layer.name, 100),
   });
-  const messageText = caps.updateModelContext ? prompt : `${prompt}\n\n${payload.text}`;
+  const messageText = contextUpdated ? prompt : `${prompt}\n\n${payload.text}`;
 
   try {
     const result = await host.sendMessage({
@@ -651,7 +778,7 @@ export async function shareFeatureWithAi(
       content: [{ type: "text", text: messageText }],
     });
     if (result?.isError) {
-      return { ok: false, error: tStatus("saveFailed", { message: "Host rejected message." }) };
+      return { ok: false, error: tFeature("hostRejectedMessage") };
     }
     return { ok: true };
   } catch (error) {
@@ -684,7 +811,11 @@ export interface PreviewAuthoringSession {
   getSnapshot(currentVisibility?: ReadonlyMap<string, boolean>): PreviewAuthoringSnapshot;
   setCurrentCamera(camera: PreviewCameraState): void;
   toggleStyleEditor(layerId: string): void;
-  updateStyleDraft(layerId: string, draft: LayerStyleDraft): LayerStyleEditMode;
+  updateStyleDraft(
+    layerId: string,
+    draft: LayerStyleDraft,
+    options?: { silent?: boolean },
+  ): { mode: Exclude<LayerStyleEditMode, null>; baseline: LayerStyleDraft; dirty: boolean } | null;
   resetStyleDraft(layerId: string): {
     baseline: LayerStyleDraft;
     mode: Exclude<LayerStyleEditMode, null>;
@@ -695,7 +826,10 @@ export interface PreviewAuthoringSession {
     currentVisibility: ReadonlyMap<string, boolean>;
     onSavedCamera?(camera: PreviewCameraState): void;
   }): Promise<PreviewWriteResult | null>;
-  applyStyle(layerId: string): Promise<PreviewWriteResult | null>;
+  applyStyle(
+    layerId: string,
+    onCommittedStyle?: (layerId: string, updatedLayer: GeoLibreLayer) => void,
+  ): Promise<PreviewWriteResult | null>;
   shareFeature(
     item: IdentifiedFeatureItem,
     title: string,
@@ -704,6 +838,7 @@ export interface PreviewAuthoringSession {
     camera: PreviewCameraState,
   ): Promise<boolean>;
   dismissNotice(): void;
+  dispose(): void;
   getProjectVersion(): string | undefined;
 }
 
@@ -720,10 +855,18 @@ export function createPreviewAuthoringSession(options: {
   onAnnounce(message: string): void;
 }): PreviewAuthoringSession {
   const { project, projectPath, previewId, callTool, host, onChange, onAnnounce } = options;
+  let active = true;
   let projectVersion = options.projectVersion;
   let savedCamera = projectBaselineCamera(project);
   let currentCamera = savedCamera;
+  const groupHiddenLayerIds = getGroupHiddenLayerIds(project.layers, project.layerGroups);
+  // Seed saved visibility from each layer's persisted `visible` flag (falling back to
+  // `initialVisibility` only for layers absent from raw `project.layers`), and exclude
+  // layers under hidden groups so toggling them locally never offers a no-op save.
   const savedVisibility = new Map<string, boolean>(options.initialVisibility);
+  for (const layer of project.layers) {
+    savedVisibility.set(layer.id, layer.visible);
+  }
   const styleModes = new Map<string, Exclude<LayerStyleEditMode, null>>();
   const styleBaselines = new Map<string, LayerStyleDraft>();
   const styleDrafts = new Map<string, LayerStyleDraft>();
@@ -745,13 +888,13 @@ export function createPreviewAuthoringSession(options: {
   return {
     getSnapshot(currentVisibility) {
       const dirtyVis = currentVisibility
-        ? getDirtyLayerVisibility(currentVisibility, savedVisibility)
+        ? getDirtyLayerVisibility(currentVisibility, savedVisibility, groupHiddenLayerIds)
         : {};
       return {
         canSave: Boolean(projectVersion),
         cameraDirty: isCameraDirty(currentCamera, savedCamera),
         visibilityDirty: Object.keys(dirtyVis).length > 0,
-        savePending,
+        savePending: savePending || Boolean(styleSavePendingLayerId),
         expandedStyleLayerId,
         styleDrafts,
         styleBaselines,
@@ -766,19 +909,24 @@ export function createPreviewAuthoringSession(options: {
     },
 
     toggleStyleEditor(layerId) {
+      if (!active) return;
       expandedStyleLayerId = expandedStyleLayerId === layerId ? null : layerId;
       onChange();
     },
 
-    updateStyleDraft(layerId, draft) {
-      const mode = styleModes.get(layerId) ?? null;
-      if (!mode) return null;
+    updateStyleDraft(layerId, draft, updateOpts) {
+      if (!active) return null;
+      const mode = styleModes.get(layerId);
+      const baseline = styleBaselines.get(layerId);
+      if (!mode || !baseline) return null;
       styleDrafts.set(layerId, draft);
-      onChange();
-      return mode;
+      const dirty = Object.keys(diffLayerStyleDraft(draft, baseline, mode)).length > 0;
+      if (!updateOpts?.silent) onChange();
+      return { mode, baseline, dirty };
     },
 
     resetStyleDraft(layerId) {
+      if (!active) return null;
       const mode = styleModes.get(layerId);
       const baseline = styleBaselines.get(layerId);
       const layer = project.layers.find((candidate) => candidate.id === layerId);
@@ -790,9 +938,13 @@ export function createPreviewAuthoringSession(options: {
     },
 
     async saveState({ includeCamera, currentVisibility, onSavedCamera }) {
-      if (!projectVersion || savePending) return null;
+      if (!active || !projectVersion || savePending || styleSavePendingLayerId) return null;
       const cameraDirty = includeCamera && isCameraDirty(currentCamera, savedCamera);
-      const dirtyVisibility = getDirtyLayerVisibility(currentVisibility, savedVisibility);
+      const dirtyVisibility = getDirtyLayerVisibility(
+        currentVisibility,
+        savedVisibility,
+        groupHiddenLayerIds,
+      );
       const visibilityKeys = Object.keys(dirtyVisibility);
       if (!cameraDirty && visibilityKeys.length === 0) return null;
 
@@ -808,6 +960,7 @@ export function createPreviewAuthoringSession(options: {
         ...(visibilityKeys.length > 0 ? { layerVisibility: dirtyVisibility } : {}),
       });
       savePending = false;
+      if (!active) return null;
 
       if (result.ok) {
         projectVersion = result.projectVersion;
@@ -859,8 +1012,8 @@ export function createPreviewAuthoringSession(options: {
       return result;
     },
 
-    async applyStyle(layerId) {
-      if (!projectVersion || styleSavePendingLayerId) return null;
+    async applyStyle(layerId, onCommittedStyle) {
+      if (!active || !projectVersion || savePending || styleSavePendingLayerId) return null;
       const mode = styleModes.get(layerId);
       const baseline = styleBaselines.get(layerId);
       const draft = styleDrafts.get(layerId);
@@ -880,14 +1033,21 @@ export function createPreviewAuthoringSession(options: {
         style: patch,
       });
       styleSavePendingLayerId = null;
+      if (!active) return null;
 
       if (result.ok) {
         projectVersion = result.projectVersion;
         staleConflict = undefined;
-        if (typeof patch.opacity === "number") layer.opacity = patch.opacity;
-        layer.style = { ...layer.style, ...patch };
+        const { opacity: nextOpacity, ...stylePatch } = patch;
+        if (typeof nextOpacity === "number") layer.opacity = nextOpacity;
+        if (Object.keys(stylePatch).length > 0) {
+          layer.style = { ...layer.style, ...stylePatch };
+        }
         styleBaselines.set(layerId, extractLayerStyleDraft(layer, mode));
-        styleDrafts.delete(layerId);
+        if (styleDrafts.get(layerId) === draft) {
+          styleDrafts.delete(layerId);
+        }
+        onCommittedStyle?.(layerId, layer);
         authoringNotice = { kind: "saved", message: tStatus("savedStyle", { name: layer.name }) };
         onAnnounce(tLayers("announcedStyleApplied", { name: layer.name }));
         onChange();
@@ -919,6 +1079,7 @@ export function createPreviewAuthoringSession(options: {
     },
 
     async shareFeature(item, title, mode, clickLngLat, camera) {
+      if (!active) return false;
       const outcome = await shareFeatureWithAi(
         host,
         {
@@ -931,6 +1092,7 @@ export function createPreviewAuthoringSession(options: {
         },
         mode,
       );
+      if (!active) return false;
       if (!outcome.ok) {
         authoringNotice = {
           kind: "error",
@@ -945,8 +1107,13 @@ export function createPreviewAuthoringSession(options: {
     },
 
     dismissNotice() {
+      if (!active) return;
       authoringNotice = null;
       onChange();
+    },
+
+    dispose() {
+      active = false;
     },
 
     getProjectVersion() {

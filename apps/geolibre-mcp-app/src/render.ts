@@ -43,6 +43,7 @@ import {
   runAsyncLayerDiscovery,
   safeErrorMessage,
   syncAnchoredLayer,
+  updateLayerVisibilityOnMap,
   type PlannedPreviewLayer,
   type PreviewMapError,
 } from "./render-helpers";
@@ -79,7 +80,9 @@ export interface PreviewMapController {
     layerId: string,
     draft: LayerStyleDraft,
     mode: Exclude<LayerStyleEditMode, null>,
+    baseline?: LayerStyleDraft,
   ): boolean;
+  commitLayerStyle(layerId: string, layer: GeoLibreLayer): void;
   zoomToLayer(layerId: string): boolean;
   resetView(): void;
   setSavedMapView(view: PreviewCameraState): void;
@@ -173,48 +176,41 @@ export function renderProject(
     });
   };
 
+  const sharedAsyncDeps = (planned: PlannedPreviewLayer, styleGen: number) => ({
+    planned,
+    styleGen,
+    getStyleGen: () => styleGeneration,
+    signal: lifecycle.signal,
+    map,
+    visibilityById,
+    discoveredBounds,
+    mountedLayers,
+    failedLayerIds,
+    onNotice: options.onNotice,
+    onStateChange: options.onStateChange,
+    onError: options.onError,
+  });
+
   const addCogLayer = (planned: PlannedPreviewLayer, styleGen: number): void =>
     runTrackedAsync(planned.layer.id, () =>
       runAsyncCogLoad({
-        planned,
-        styleGen,
-        getStyleGen: () => styleGeneration,
-        signal: lifecycle.signal,
+        ...sharedAsyncDeps(planned, styleGen),
         fetchRange: options.fetchRange,
-        map,
         cogProtocol: COG_PROTOCOL,
         nextCogSeq: () => (cogImageSequence += 1),
         cogImages,
         ownCogUrls,
         cogUrlByLayer,
-        visibilityById,
-        discoveredBounds,
-        mountedLayers,
-        failedLayerIds,
-        onNotice: options.onNotice,
-        onStateChange: options.onStateChange,
-        onError: options.onError,
       }),
     );
 
   const loadDiscoveredLayer = (planned: PlannedPreviewLayer, styleGen: number): void =>
     runTrackedAsync(planned.layer.id, () =>
       runAsyncLayerDiscovery({
-        planned,
-        styleGen,
-        getStyleGen: () => styleGeneration,
-        signal: lifecycle.signal,
+        ...sharedAsyncDeps(planned, styleGen),
         fetchJson: options.fetchJson,
-        map,
         layerSyncs,
-        visibilityById,
         discoveredLayers,
-        discoveredBounds,
-        mountedLayers,
-        failedLayerIds,
-        onNotice: options.onNotice,
-        onStateChange: options.onStateChange,
-        onError: options.onError,
       }),
     );
 
@@ -308,6 +304,13 @@ export function renderProject(
     if (!popup.isOpen()) popup.addTo(map);
   };
 
+  const closePopup = (): boolean => {
+    if (!activeIdentify) return false;
+    activeIdentify = null;
+    popup.remove();
+    return true;
+  };
+
   popup.on("close", () => {
     activeIdentify = null;
   });
@@ -350,28 +353,22 @@ export function renderProject(
     visibilityById.set(layerId, visible);
 
     if (styleReady) {
-      if (planned.kind === "cog") {
-        const cogLayerId = `${layerId}-cog-preview`;
-        if (map.getLayer(cogLayerId)) {
-          map.setLayoutProperty(cogLayerId, "visibility", visible ? "visible" : "none");
-        } else if (visible) {
-          mountLayer(planned);
-        }
-      } else if (mountedLayers.has(layerId)) {
-        const target = discoveredLayers.get(layerId) ?? planned.layer;
-        syncAnchoredLayer(map, layerSyncs, target, visible, planned.anchorId);
-      } else if (visible) {
-        mountLayer(planned);
-      }
+      updateLayerVisibilityOnMap({
+        map,
+        planned,
+        visible,
+        mountedLayers,
+        discoveredLayers,
+        layerSyncs,
+        mountLayer,
+      });
     }
 
     if (!visible && activeIdentify) {
       const remaining = filterIdentifyItemsAfterHide(activeIdentify.items, layerId);
       if (remaining) {
-        if (remaining.length === 0) {
-          activeIdentify = null;
-          popup.remove();
-        } else {
+        if (remaining.length === 0) closePopup();
+        else {
           activeIdentify = { ...activeIdentify, items: remaining };
           renderIdentifyPopup();
         }
@@ -448,17 +445,10 @@ export function renderProject(
     return false;
   };
 
-  const closePopup = (): boolean => {
-    if (!activeIdentify) return false;
-    activeIdentify = null;
-    popup.remove();
-    return true;
-  };
-
   return {
     map,
     setLayerVisible,
-    previewLayerStyle(layerId, draft, mode) {
+    previewLayerStyle(layerId, draft, mode, baseline) {
       const planned = plannedById.get(layerId);
       if (!planned) return false;
       return applyPreviewStyleToMap({
@@ -470,9 +460,19 @@ export function renderProject(
         visible: visibilityById.get(layerId) === true,
         styleReady,
         draft,
+        baseline,
         mode,
         groupOpacityMultiplier: computeGroupOpacityMultiplier(planned.layer, project.layerGroups),
       });
+    },
+    commitLayerStyle(layerId, saved) {
+      const planned = plannedById.get(layerId);
+      if (planned)
+        planned.savedLayer = {
+          ...planned.layer,
+          opacity: saved.opacity,
+          style: { ...saved.style },
+        };
     },
     zoomToLayer,
     resetView: () => resetMapCamera(map, savedMapView),

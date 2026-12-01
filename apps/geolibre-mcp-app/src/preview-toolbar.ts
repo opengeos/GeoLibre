@@ -325,7 +325,24 @@ export function preserveContainerFocus(container: HTMLElement, render: () => voi
   }
   render();
   if (selector) {
-    container.querySelector<HTMLElement>(selector)?.focus();
+    const target = container.querySelector<HTMLElement>(selector);
+    const isDisabled =
+      target instanceof HTMLButtonElement || target instanceof HTMLInputElement
+        ? target.disabled
+        : false;
+    if (target && !isDisabled) {
+      target.focus();
+      return;
+    }
+    const fallback =
+      container.querySelector<HTMLButtonElement>(
+        'button[data-toolbar-action="layers"]:not(:disabled)',
+      ) ??
+      container.querySelector<HTMLButtonElement>(
+        'button[data-toolbar-action="reset-view"]:not(:disabled)',
+      ) ??
+      container.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    fallback?.focus();
   }
 }
 
@@ -694,6 +711,101 @@ export function applyPreviewHostContext(
     deps.shellEl.style.height = `${height}px`;
     deps.onResize();
   }
+}
+
+/** Collapse the Legend drawer if compact layout would otherwise overlap it with another drawer. */
+export function reconcileCompactDrawers(
+  drawers: PreviewDrawerState,
+  compact: boolean,
+): PreviewDrawerState {
+  if (compact && (drawers.layersOpen || drawers.bookmarksOpen) && drawers.legendOpen) {
+    return { ...drawers, legendOpen: false };
+  }
+  return drawers;
+}
+
+/** Build the toolbar render state from the current preview shell fields. */
+export function buildPreviewToolbarState(params: {
+  visible: boolean;
+  layerCount: number;
+  drawers: PreviewDrawerState;
+  hasLegend: boolean;
+  bookmarkCount: number;
+  blockedOriginCount: number;
+  dismissedNoticeCount: number;
+  compact: boolean;
+  authoring?: {
+    canSave?: boolean;
+    cameraDirty?: boolean;
+    visibilityDirty?: boolean;
+    savePending?: boolean;
+  };
+}): PreviewToolbarState {
+  return {
+    visible: params.visible,
+    layerCount: params.layerCount,
+    layersOpen: params.drawers.layersOpen,
+    hasLegend: params.hasLegend,
+    legendOpen: params.drawers.legendOpen,
+    bookmarkCount: params.bookmarkCount,
+    bookmarksOpen: params.drawers.bookmarksOpen,
+    blockedOriginCount: params.blockedOriginCount,
+    dismissedNoticeCount: params.dismissedNoticeCount,
+    compact: params.compact,
+    ...params.authoring,
+  };
+}
+
+/** Map the preview failures map into status banner entries. */
+export function formatPreviewFailureEntries(
+  failures: ReadonlyMap<string, { count: number; message: string }>,
+): Array<{ source: string; message: string; count: number }> {
+  return [...failures].map(([source, { count, message }]) => ({ source, message, count }));
+}
+
+/** Focus the status details toggle button if present. */
+export function focusStatusDetailsToggle(statusEl: HTMLElement): void {
+  statusEl.querySelector<HTMLButtonElement>('button[data-status-action="toggle-details"]')?.focus();
+}
+
+/** Focus the connections button if present in toolbar, otherwise the layers button. */
+export function focusToolbarAfterReview(toolbarEl: HTMLElement): void {
+  const hasConn = Boolean(toolbarEl.querySelector('button[data-toolbar-action="connections"]'));
+  focusToolbarButton(toolbarEl, hasConn ? "connections" : "layers");
+}
+
+/** Update the viewport compactness data attribute and return the new compact flag. */
+export function syncViewportCompactness(shellEl: HTMLElement): boolean {
+  const rect = shellEl.getBoundingClientRect();
+  const compact = isCompactViewport(
+    rect.width || window.innerWidth,
+    rect.height || window.innerHeight,
+  );
+  shellEl.dataset.compact = compact ? "true" : "false";
+  return compact;
+}
+
+/** Announce a status summary only when it changes, returning the updated last value. */
+export function syncStatusAnnouncement(
+  summary: string,
+  previous: string,
+  announce: (message: string) => void,
+): string {
+  if (summary && summary !== previous) {
+    announce(summary);
+    return summary;
+  }
+  return summary ? previous : "";
+}
+
+/** Increment or insert one source failure entry in the preview failure map. */
+export function recordPreviewFailure(
+  failures: Map<string, { count: number; message: string }>,
+  source: string,
+  message: string,
+): void {
+  const previous = failures.get(source);
+  failures.set(source, { count: (previous?.count ?? 0) + 1, message });
 }
 
 /** Create a clean closed drawer state. */

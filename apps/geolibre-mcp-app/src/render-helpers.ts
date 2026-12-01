@@ -53,6 +53,8 @@ export type PreviewMapError = maplibregl.ErrorEvent & {
 
 export interface PlannedPreviewLayer {
   layer: GeoLibreLayer;
+  /** Exact saved baseline layer (unrounded style/opacity), updated only on persisted style commit. */
+  savedLayer?: GeoLibreLayer;
   kind: PreviewRenderKind;
   anchorId: string;
 }
@@ -131,8 +133,10 @@ export function planPreviewLayers(layers: readonly GeoLibreLayer[]): {
     visibilityById.set(layer.id, layer.visible);
     const { kind } = classifyPreviewLayer(layer);
     if (!kind) continue;
+    const normalized = normalizePreviewLayer(layer, kind);
     const planned: PlannedPreviewLayer = {
-      layer: normalizePreviewLayer(layer, kind),
+      layer: normalized,
+      savedLayer: normalized,
       kind,
       anchorId: `${layer.id}-preview-anchor`,
     };
@@ -401,6 +405,33 @@ export function applyBookmarkLayerVisibility(
   }
 }
 
+/** Apply a single layer visibility toggle onto a ready MapLibre preview map. */
+export function updateLayerVisibilityOnMap(params: {
+  map: maplibregl.Map;
+  planned: PlannedPreviewLayer;
+  visible: boolean;
+  mountedLayers: ReadonlySet<string>;
+  discoveredLayers: ReadonlyMap<string, GeoLibreLayer>;
+  layerSyncs: Map<string, LayerSync>;
+  mountLayer(planned: PlannedPreviewLayer): void;
+}): void {
+  const { map, planned, visible, mountedLayers, discoveredLayers, layerSyncs, mountLayer } = params;
+  const layerId = planned.layer.id;
+  if (planned.kind === "cog") {
+    const cogLayerId = `${layerId}-cog-preview`;
+    if (map.getLayer(cogLayerId)) {
+      map.setLayoutProperty(cogLayerId, "visibility", visible ? "visible" : "none");
+    } else if (visible) {
+      mountLayer(planned);
+    }
+  } else if (mountedLayers.has(layerId)) {
+    const target = discoveredLayers.get(layerId) ?? planned.layer;
+    syncAnchoredLayer(map, layerSyncs, target, visible, planned.anchorId);
+  } else if (visible) {
+    mountLayer(planned);
+  }
+}
+
 /** Drop identified items from a newly hidden layer, returning null when none remain. */
 export function filterIdentifyItemsAfterHide<T extends { layer: { id: string } }>(
   items: readonly T[],
@@ -442,26 +473,30 @@ export function applyPreviewStyleToMap(params: {
   visible: boolean;
   styleReady: boolean;
   draft: LayerStyleDraft;
+  baseline?: LayerStyleDraft;
   mode: Exclude<LayerStyleEditMode, null>;
   groupOpacityMultiplier: number;
 }): boolean {
   const { map, planned, discoveredLayers, layerSyncs, mountedLayers, visible, styleReady } = params;
+  // Always apply changed draft fields over the exact saved baseline layer so untouched
+  // fields never lose precision to slider step rounding, and Reset restores exact values.
+  const basePlanned = planned.savedLayer ?? planned.layer;
   const updatedPlanned = applyLayerStyleDraftToLayer(
-    planned.layer,
+    basePlanned,
     params.draft,
     params.mode,
     params.groupOpacityMultiplier,
+    params.baseline,
   );
   planned.layer = updatedPlanned;
 
   const discovered = discoveredLayers.get(planned.layer.id);
   const target = discovered
-    ? applyLayerStyleDraftToLayer(
-        discovered,
-        params.draft,
-        params.mode,
-        params.groupOpacityMultiplier,
-      )
+    ? {
+        ...discovered,
+        opacity: updatedPlanned.opacity,
+        style: { ...discovered.style, ...updatedPlanned.style },
+      }
     : updatedPlanned;
   if (discovered) discoveredLayers.set(planned.layer.id, target);
 
@@ -501,45 +536,49 @@ export async function runAsyncCogLoad(deps: {
   onError(source: string, message: string): void;
 }): Promise<void> {
   const { planned, styleGen, signal, map } = deps;
-  const { layer, anchorId } = planned;
+  const { anchorId } = planned;
+  const layerId = planned.layer.id;
   const stale = (): boolean => signal.aborted || styleGen !== deps.getStyleGen();
   try {
-    const image = await loadCogPreview(layer, deps.fetchRange, signal);
+    const image = await loadCogPreview(planned.layer, deps.fetchRange, signal);
     if (stale()) return;
     if (image.unknownColormap) {
-      deps.onNotice?.(t("unknownColormap", { name: layer.name, colormap: image.unknownColormap }));
+      deps.onNotice?.(
+        t("unknownColormap", { name: planned.layer.name, colormap: image.unknownColormap }),
+      );
     }
     const bounds = boundsFromCorners(image.corners);
     if (bounds) {
-      deps.discoveredBounds.set(layer.id, bounds);
+      deps.discoveredBounds.set(layerId, bounds);
       deps.onStateChange?.();
     }
     const png = await encodeRgbaPng(image.rgba, image.width, image.height);
     if (stale()) return;
     const url = `${deps.cogProtocol}://${deps.nextCogSeq()}`;
-    const previousUrl = deps.cogUrlByLayer.get(layer.id);
+    const previousUrl = deps.cogUrlByLayer.get(layerId);
     deps.cogImages.set(url, png);
     deps.ownCogUrls.add(url);
+    // Read the live planned.layer right before mount so opacity edits made during load apply.
     attachCogPreviewLayer(
       map,
-      layer,
+      planned.layer,
       url,
       image.corners,
-      deps.visibilityById.get(layer.id) !== false,
+      deps.visibilityById.get(layerId) !== false,
       anchorId,
     );
     if (previousUrl) {
       deps.cogImages.delete(previousUrl);
       deps.ownCogUrls.delete(previousUrl);
     }
-    deps.cogUrlByLayer.set(layer.id, url);
-    deps.mountedLayers.add(layer.id);
+    deps.cogUrlByLayer.set(layerId, url);
+    deps.mountedLayers.add(layerId);
     deps.onStateChange?.();
   } catch (error) {
     if (stale()) return;
-    deps.failedLayerIds.add(layer.id);
+    deps.failedLayerIds.add(layerId);
     deps.onError(
-      layer.name,
+      planned.layer.name,
       safeErrorMessage(error instanceof Error ? error.message : String(error)),
     );
   }
@@ -564,7 +603,8 @@ export async function runAsyncLayerDiscovery(deps: {
   onError(source: string, message: string): void;
 }): Promise<void> {
   const { planned, styleGen, signal, map } = deps;
-  const { layer, anchorId } = planned;
+  const { anchorId } = planned;
+  const layerId = planned.layer.id;
   const stale = (): boolean => signal.aborted || styleGen !== deps.getStyleGen();
   try {
     signal.throwIfAborted();
@@ -574,18 +614,24 @@ export async function runAsyncLayerDiscovery(deps: {
     });
     if (stale()) return;
     if (notice) deps.onNotice?.(notice);
-    const isVisible = deps.visibilityById.get(layer.id) !== false;
-    syncAnchoredLayer(map, deps.layerSyncs, resolved, isVisible, anchorId, extraLayerIds);
-    deps.discoveredLayers.set(layer.id, resolved);
-    deps.mountedLayers.add(layer.id);
-    const bounds = getPreviewLayerBounds(resolved);
-    if (bounds) deps.discoveredBounds.set(layer.id, bounds);
+    // Preserve any live opacity/style edits made on planned.layer while async discovery ran.
+    const mergedResolved: GeoLibreLayer = {
+      ...resolved,
+      opacity: planned.layer.opacity,
+      style: { ...resolved.style, ...planned.layer.style },
+    };
+    const isVisible = deps.visibilityById.get(layerId) !== false;
+    syncAnchoredLayer(map, deps.layerSyncs, mergedResolved, isVisible, anchorId, extraLayerIds);
+    deps.discoveredLayers.set(layerId, mergedResolved);
+    deps.mountedLayers.add(layerId);
+    const bounds = getPreviewLayerBounds(mergedResolved);
+    if (bounds) deps.discoveredBounds.set(layerId, bounds);
     deps.onStateChange?.();
   } catch (error) {
     if (stale()) return;
-    deps.failedLayerIds.add(layer.id);
+    deps.failedLayerIds.add(layerId);
     deps.onError(
-      layer.name,
+      planned.layer.name,
       safeErrorMessage(error instanceof Error ? error.message : String(error)),
     );
   }

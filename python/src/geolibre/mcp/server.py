@@ -20,6 +20,7 @@ import base64
 import contextlib
 import copy
 import functools
+import hashlib
 import inspect
 import math
 import os
@@ -38,7 +39,7 @@ from .. import project as _project
 from ..geolibre import render_project_html
 from ..legends import builtin_legend_names
 from . import live
-from .network import PreviewSessions, compute_file_version, fetch_resource
+from .network import PreviewSessions, compute_file_version, fetch_resource, read_project_snapshot
 from .workspace import (
     EXPORT_SUFFIXES,
     IMAGE_SUFFIXES,
@@ -137,16 +138,7 @@ def _require_previewable(file: Path, project: dict[str, Any]) -> None:
 
 _PREVIEW_MAP_VIEW_KEYS = frozenset({"center", "zoom", "bearing", "pitch"})
 _PREVIEW_VECTOR_STYLE_TYPES = frozenset(
-    {
-        "geojson",
-        "vector-tiles",
-        "pmtiles",
-        "flatgeobuf",
-        "geoparquet",
-        "vector-file",
-        "duckdb-query",
-        "arcgis",
-    }
+    {"geojson", "vector-tiles", "flatgeobuf", "geoparquet", "vector-file", "duckdb-query"}
 )
 _PREVIEW_RASTER_STYLE_TYPES = frozenset({"raster", "xyz", "wms", "wmts", "cog", "image"})
 _PREVIEW_VECTOR_ONLY_STYLE_KEYS = frozenset(
@@ -156,10 +148,90 @@ _PREVIEW_ALLOWED_STYLE_KEYS = frozenset({"opacity", *_PREVIEW_VECTOR_ONLY_STYLE_
 _PREVIEW_HEX_COLOR_RE = re.compile(
     r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
 )
-_PREVIEW_FUNC_COLOR_RE = re.compile(
-    r"^(?:rgb|rgba|hsl|hsla)\(\s*[0-9.%+\-,\s/]+\)$",
+_COLOR_NUM = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_COLOR_CHAN = rf"{_COLOR_NUM}%?"
+_COLOR_ALPHA = rf"(?:{_COLOR_NUM}%?)"
+_PREVIEW_RGB_COMMA_RE = re.compile(
+    rf"^rgba?\(\s*{_COLOR_CHAN}\s*,\s*{_COLOR_CHAN}\s*,\s*{_COLOR_CHAN}"
+    rf"(?:\s*,\s*{_COLOR_ALPHA})?\s*\)$",
     re.IGNORECASE,
 )
+_PREVIEW_RGB_SPACE_RE = re.compile(
+    rf"^rgba?\(\s*{_COLOR_CHAN}\s+{_COLOR_CHAN}\s+{_COLOR_CHAN}"
+    rf"(?:\s*/\s*{_COLOR_ALPHA})?\s*\)$",
+    re.IGNORECASE,
+)
+_PREVIEW_HSL_COMMA_RE = re.compile(
+    rf"^hsla?\(\s*[+-]?{_COLOR_NUM}(?:deg|rad|grad|turn)?\s*,\s*{_COLOR_NUM}%"
+    rf"\s*,\s*{_COLOR_NUM}%(?:\s*,\s*{_COLOR_ALPHA})?\s*\)$",
+    re.IGNORECASE,
+)
+_PREVIEW_HSL_SPACE_RE = re.compile(
+    rf"^hsla?\(\s*[+-]?{_COLOR_NUM}(?:deg|rad|grad|turn)?\s+{_COLOR_NUM}%"
+    rf"\s+{_COLOR_NUM}%(?:\s*/\s*{_COLOR_ALPHA})?\s*\)$",
+    re.IGNORECASE,
+)
+_ARCGIS_VECTOR_TILE_RE = re.compile(r"/VectorTileServer(?:/|$)", re.IGNORECASE)
+_ARCGIS_FEATURE_LAYER_RE = re.compile(
+    r"/(?:FeatureServer|MapServer)/\d+(?:/query)?/?$",
+    re.IGNORECASE,
+)
+_ARCGIS_RASTER_SERVICE_RE = re.compile(r"/(?:MapServer|ImageServer)(?:/|$)", re.IGNORECASE)
+
+
+class _StaleProjectConflict(Exception):
+    """Internal sentinel raised when on-disk SHA-256 changes before atomic replace."""
+
+    def __init__(self, current_version: str):
+        self.current_version = current_version
+
+
+def _preview_style_mode(layer: dict[str, Any]) -> str | None:
+    """Match the preview UI's supported style editing mode for one layer."""
+    layer_type = str(layer.get("type", ""))
+    source = layer.get("source") if isinstance(layer.get("source"), dict) else {}
+    metadata = layer.get("metadata") if isinstance(layer.get("metadata"), dict) else {}
+
+    if layer_type == "pmtiles":
+        if source.get("type") == "raster" or metadata.get("pmtilesType") == "raster":
+            return "opacity"
+        return "vector"
+
+    if layer_type == "arcgis":
+        arcgis_type = str(metadata.get("arcgisLayerType", "")).lower()
+        source_kind = str(metadata.get("sourceKind", "")).lower()
+        url = str(source.get("arcgisQueryUrl") or source.get("url") or "")
+        if (
+            arcgis_type == "vector-tile"
+            or source_kind == "arcgis-vector-tile"
+            or source.get("arcgisSources") is not None
+            or source.get("arcgisLayers") is not None
+            or _ARCGIS_VECTOR_TILE_RE.search(url)
+        ):
+            return None
+        if (
+            isinstance(source.get("arcgisQueryUrl"), str)
+            and source["arcgisQueryUrl"].strip()
+            or arcgis_type == "feature"
+            or source_kind == "arcgis-feature"
+            or source.get("type") == "geojson"
+            or _ARCGIS_FEATURE_LAYER_RE.search(url)
+        ):
+            return "vector"
+        if (
+            arcgis_type in {"map-service", "image-service", "map-image", "tile"}
+            or source_kind in {"arcgis-map", "arcgis-image", "arcgis-raster"}
+            or source.get("type") == "raster"
+            or _ARCGIS_RASTER_SERVICE_RE.search(url)
+        ):
+            return "opacity"
+        return None
+
+    if layer_type in _PREVIEW_RASTER_STYLE_TYPES:
+        return "opacity"
+    if layer_type in _PREVIEW_VECTOR_STYLE_TYPES:
+        return "vector"
+    return None
 
 
 def _validate_expected_version(expected_version: Any) -> str:
@@ -175,7 +247,10 @@ def _validate_expected_version(expected_version: Any) -> str:
 def _validate_preview_number(value: Any, field: str, minimum: float, maximum: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{field} must be a finite number.")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{field} must be a finite number.") from exc
     if not math.isfinite(number):
         raise ValueError(f"{field} must be a finite number.")
     if number < minimum or number > maximum:
@@ -193,7 +268,16 @@ def _validate_preview_color(value: Any, field: str) -> str:
         or any(ord(char) < 0x20 or ord(char) >= 0x7F for char in trimmed)
     ):
         raise ValueError(f"{field} must be a valid hex, rgb(), or hsl() color.")
-    if not (_PREVIEW_HEX_COLOR_RE.fullmatch(trimmed) or _PREVIEW_FUNC_COLOR_RE.fullmatch(trimmed)):
+    if not any(
+        pattern.fullmatch(trimmed)
+        for pattern in (
+            _PREVIEW_HEX_COLOR_RE,
+            _PREVIEW_RGB_COMMA_RE,
+            _PREVIEW_RGB_SPACE_RE,
+            _PREVIEW_HSL_COMMA_RE,
+            _PREVIEW_HSL_SPACE_RE,
+        )
+    ):
         raise ValueError(f"{field} must be a valid hex, rgb(), or hsl() color.")
     return trimmed
 
@@ -245,18 +329,19 @@ def _find_layer_by_exact_id(project: dict[str, Any], layer_id: Any) -> dict[str,
     raise ValueError(f"Unknown layer id: {layer_id!r}.")
 
 
-def _validate_preview_style(style: Any, layer_type: str) -> tuple[float | None, dict[str, Any]]:
+def _validate_preview_style(
+    style: Any, layer: dict[str, Any]
+) -> tuple[float | None, dict[str, Any]]:
     if not isinstance(style, dict) or not style:
         raise ValueError("style must be a non-empty object.")
     unknown = sorted(set(style) - _PREVIEW_ALLOWED_STYLE_KEYS)
     if unknown:
         raise ValueError(f"Unsupported preview style keys: {', '.join(unknown)}.")
-    if (
-        layer_type not in _PREVIEW_VECTOR_STYLE_TYPES
-        and layer_type not in _PREVIEW_RASTER_STYLE_TYPES
-    ):
+    layer_type = str(layer.get("type", ""))
+    mode = _preview_style_mode(layer)
+    if mode is None:
         raise ValueError(f"Layer type {layer_type!r} does not support preview styling.")
-    if layer_type not in _PREVIEW_VECTOR_STYLE_TYPES:
+    if mode == "opacity":
         vector_keys = sorted(set(style) & _PREVIEW_VECTOR_ONLY_STYLE_KEYS)
         if vector_keys:
             raise ValueError(
@@ -460,12 +545,13 @@ def build_server(workspace: Workspace) -> MCPServer:
         file that happens to sit inside a root.
         """
         file = workspace.resolve_output(path, suffixes=PROJECT_SUFFIXES, overwrite=True)
-        if not file.is_file():
-            raise WorkspaceError(f"File not found: {file}")
-        project = authoring.load_project(file)
-        _require_project(file, project)
-        yield file, project
-        authoring.save_project(file, project)
+        with preview_sessions.project_write_lock(file):
+            if not file.is_file():
+                raise WorkspaceError(f"File not found: {file}")
+            project = authoring.load_project(file)
+            _require_project(file, project)
+            yield file, project
+            authoring.save_project(file, project)
 
     def load_geojson(data: Any) -> tuple[dict[str, Any], str | None]:
         """Coerce a GeoJSON input to a FeatureCollection and its source URL.
@@ -531,23 +617,24 @@ def build_server(workspace: Workspace) -> MCPServer:
         # destroy an unrelated config. A file that cannot be read as a project
         # at all — malformed, not an object, oversized — is the case to refuse
         # hardest, not the one where the check falls away.
-        if file.exists():
-            try:
-                existing = authoring.load_project(file)
-            except ValueError as exc:
-                raise WorkspaceError(
-                    f"{file} exists and could not be read as a GeoLibre project ({exc}). "
-                    "Refusing to overwrite it; delete it first if it is not wanted."
-                ) from exc
-            _require_project(file, existing)
-        project = _project.build_empty_project(name, center=center)
-        if zoom is not None:
-            # Through set_view so the initial zoom is clamped to [0, 24] exactly
-            # as a later set_view call would clamp it.
-            authoring.set_view(project, zoom=zoom)
-        if basemap:
-            authoring.set_basemap(project, basemap)
-        authoring.save_project(file, project)
+        with preview_sessions.project_write_lock(file):
+            if file.exists():
+                try:
+                    existing = authoring.load_project(file)
+                except ValueError as exc:
+                    raise WorkspaceError(
+                        f"{file} exists and could not be read as a GeoLibre project ({exc}). "
+                        "Refusing to overwrite it; delete it first if it is not wanted."
+                    ) from exc
+                _require_project(file, existing)
+            project = _project.build_empty_project(name, center=center)
+            if zoom is not None:
+                # Through set_view so the initial zoom is clamped to [0, 24] exactly
+                # as a later set_view call would clamp it.
+                authoring.set_view(project, zoom=zoom)
+            if basemap:
+                authoring.set_basemap(project, basemap)
+            authoring.save_project(file, project)
         return _summarize(file, project, mapView=project["mapView"])
 
     @tool()
@@ -2838,14 +2925,25 @@ def build_server(workspace: Workspace) -> MCPServer:
         """
         file = workspace.resolve(path, must_exist=True)
         with preview_sessions.project_write_lock(file):
-            version = compute_file_version(file)
-            project = authoring.load_project(file)
+            raw_bytes, version = read_project_snapshot(file, max_bytes=authoring.MAX_PROJECT_BYTES)
+            project = authoring.parse_project_bytes(raw_bytes, file)
             _require_previewable(file, project)
         return {
             "path": str(file),
             "project": _project.redact_credentials(project, strip_non_exportable=False),
             "previewId": preview_sessions.create(project_path=file),
             "projectVersion": version,
+        }
+
+    def _stale_conflict_response(current_version: str) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "code": "STALE_PROJECT",
+            "currentVersion": current_version,
+            "error": (
+                "The project file changed on disk since this preview opened. "
+                "Reload the preview before saving."
+            ),
         }
 
     def _preview_write_transaction(
@@ -2863,25 +2961,29 @@ def build_server(workspace: Workspace) -> MCPServer:
             # Re-verify session inside the write lock so a closed/expired session cannot race.
             if preview_sessions.authorize_project_write(preview_id) != file:
                 raise WorkspaceError("The preview session is no longer bound to this project.")
-            if not file.is_file():
-                raise WorkspaceError(f"File not found: {file}")
-            current_version = compute_file_version(file)
+            raw_bytes, current_version = read_project_snapshot(
+                file, max_bytes=authoring.MAX_PROJECT_BYTES
+            )
             if not secrets.compare_digest(current_version, version):
-                return {
-                    "ok": False,
-                    "code": "STALE_PROJECT",
-                    "currentVersion": current_version,
-                    "error": (
-                        "The project file changed on disk since this preview opened. "
-                        "Reload the preview before saving."
-                    ),
-                }
-            project = authoring.load_project(file)
+                return _stale_conflict_response(current_version)
+            project = authoring.parse_project_bytes(raw_bytes, file)
             _require_project(file, project)
             _require_previewable(file, project)
             details = mutate(project)
-            authoring.save_project(file, project)
-            new_version = compute_file_version(file)
+            payload = authoring.serialize_project_bytes(
+                project, max_bytes=authoring.MAX_PROJECT_BYTES
+            )
+
+            def _recheck_before_replace() -> None:
+                latest_version = compute_file_version(file, max_bytes=authoring.MAX_PROJECT_BYTES)
+                if not secrets.compare_digest(latest_version, version):
+                    raise _StaleProjectConflict(latest_version)
+
+            try:
+                authoring.save_project_bytes(file, payload, before_replace=_recheck_before_replace)
+            except _StaleProjectConflict as conflict:
+                return _stale_conflict_response(conflict.current_version)
+            new_version = hashlib.sha256(payload).hexdigest()
         return {
             "ok": True,
             "projectVersion": new_version,
@@ -2962,8 +3064,7 @@ def build_server(workspace: Workspace) -> MCPServer:
 
         def _apply(project: dict[str, Any]) -> dict[str, Any]:
             layer = _find_layer_by_exact_id(project, layer_id)
-            layer_type = str(layer.get("type", ""))
-            opacity, style_patch = _validate_preview_style(style, layer_type)
+            opacity, style_patch = _validate_preview_style(style, layer)
             if opacity is not None:
                 authoring.update_layer(project, layer_id, opacity=opacity)
             if style_patch:

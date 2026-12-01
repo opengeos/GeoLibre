@@ -210,6 +210,7 @@
       "askAi": "Ask AI",
       "askAiPrompt": "Tell me about the selected feature “{{title}}” in layer “{{layer}}”.",
       "shareUnsupported": "This host does not accept context updates from map previews.",
+      "hostRejectedMessage": "The host rejected the message.",
       "shareFailed": "Could not share feature context: {{message}}",
       "announcedShared": "Shared feature “{{title}}” from {{layer}} with the AI.",
       "announcedAsked": "Sent feature “{{title}}” from {{layer}} to the AI.",
@@ -241,6 +242,8 @@
       "savedCameraAndVisibility": "Saved map view and layer visibility to project.",
       "savedStyle": "Saved style changes for “{{name}}”.",
       "saveFailed": "Could not save changes: {{message}}",
+      "writeRequestFailed": "Write request failed.",
+      "unexpectedSaveResponse": "The server returned an unexpected save response.",
       "announcedAllowed": "Blocked connections allowed. Reloading map resources.",
       "announcedKeptBlocked": "External connections remain blocked."
     },
