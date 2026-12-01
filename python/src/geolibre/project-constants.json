@@ -144,6 +144,7 @@
       "terrainEnabled": false,
       "coordinateFormat": "dd",
       "zoomToNewLayers": true,
+      "offscreenFeatureArrows": false,
       "mapboxStyleUrl": "mapbox://styles/mapbox/standard",
       "arcgisBasemap": "arcgis/streets",
       "cesiumBasemap": "bing-aerial"

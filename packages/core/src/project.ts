@@ -1675,6 +1675,15 @@ function normalizeProjectPreferences(preferences: unknown): ProjectPreferences {
         (map as Partial<ProjectPreferences["map"]>).zoomToNewLayers,
         DEFAULT_PROJECT_PREFERENCES.map.zoomToNewLayers,
       ),
+      // Older projects omit this field and keep off-screen feature arrows off (#3456).
+      offscreenFeatureArrows: normalizeBoolean(
+        (map as Partial<ProjectPreferences["map"]>).offscreenFeatureArrows,
+        DEFAULT_PROJECT_PREFERENCES.map.offscreenFeatureArrows,
+      ),
+      offscreenFeatureRelationField:
+        normalizeString(
+          (map as Partial<ProjectPreferences["map"]>).offscreenFeatureRelationField,
+        )?.trim() || undefined,
     },
     environmentVariables: Array.isArray(candidate.environmentVariables)
       ? candidate.environmentVariables

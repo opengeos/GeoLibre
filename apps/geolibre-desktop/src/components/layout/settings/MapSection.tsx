@@ -8,6 +8,7 @@ import {
   normalizeArcgisWkid,
   normalizeMapCrs,
   parseMapCrsEpsgCode,
+  useAppStore,
   type MapCrsPreset,
   type MapPreferences,
   type MapProjection,
@@ -16,7 +17,7 @@ import {
 import { resolveMapCrs, type MapEngine } from "@geolibre/map";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Crosshair, RotateCcw, TriangleAlert } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   COORDINATE_FORMATS,
@@ -25,6 +26,7 @@ import {
   normalizeCoordinateFormat,
   parseEpsgCodeInput,
 } from "../../../lib/coordinate-format";
+import { collectLayerRelationFields } from "../../../lib/offscreen-indicators";
 import { CrsPickerInput } from "../../processing/CrsPickerInput";
 import { roundCoordinate } from "./settings-draft";
 import { useSettingsDraft } from "./SettingsDraftContext";
@@ -59,6 +61,16 @@ interface MapSectionProps {
 export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps) {
   const { t } = useTranslation();
   const { draftPreferences, setDraftPreferences, setError } = useSettingsDraft();
+  const activeLayerFeatures = useAppStore((s) => {
+    const layer = s.selectedLayerId
+      ? s.layers.find((candidate) => candidate.id === s.selectedLayerId)
+      : s.layers.find((candidate) => Boolean(candidate.geojson?.features?.length));
+    return layer?.geojson?.features;
+  });
+  const suggestedRelationFields = useMemo(
+    () => (activeLayerFeatures ? collectLayerRelationFields(activeLayerFeatures) : []),
+    [activeLayerFeatures],
+  );
   const coordinateFormat = normalizeCoordinateFormat(draftPreferences.map.coordinateFormat);
   const coordinateEpsgCode = normalizeCoordinateEpsgCode(draftPreferences.map.coordinateEpsgCode);
   // The EPSG field's own text, so a half-typed or cleared code stays editable;
@@ -199,11 +211,12 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
   };
 
   const resetMapPreferences = () => {
-    // The defaults carry no `arcgisWkid` or `mapCrs`, so clear them explicitly.
+    // The defaults carry no `arcgisWkid`, `mapCrs`, or relation field, so clear them explicitly.
     updateMapPreferences({
       ...DEFAULT_PROJECT_PREFERENCES.map,
       arcgisWkid: undefined,
       mapCrs: undefined,
+      offscreenFeatureRelationField: undefined,
     });
     setCustomWkid(false);
     setWkidText("");
@@ -364,6 +377,56 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
         <p className="ps-6 text-xs text-muted-foreground">
           {t("settings.map.zoomToNewLayersHint")}
         </p>
+      </div>
+      <div className="space-y-2">
+        <div className="space-y-1">
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              className="h-4 w-4"
+              type="checkbox"
+              checked={draftPreferences.map.offscreenFeatureArrows}
+              onChange={(event) =>
+                updateMapPreferences({
+                  offscreenFeatureArrows: event.target.checked,
+                })
+              }
+            />
+            {t("settings.map.offscreenFeatureArrows")}
+          </label>
+          <p className="ps-6 text-xs text-muted-foreground">
+            {t("settings.map.offscreenFeatureArrowsHint")}
+          </p>
+        </div>
+        {draftPreferences.map.offscreenFeatureArrows ? (
+          <div className="space-y-1.5 ps-6">
+            <Label htmlFor="settings-offscreen-relation-field">
+              {t("settings.map.offscreenFeatureRelationField")}
+            </Label>
+            <Input
+              id="settings-offscreen-relation-field"
+              list="settings-offscreen-relation-fields"
+              placeholder={t("settings.map.offscreenFeatureRelationFieldPlaceholder")}
+              value={draftPreferences.map.offscreenFeatureRelationField ?? ""}
+              onChange={(event) =>
+                updateMapPreferences({
+                  offscreenFeatureRelationField: event.target.value || undefined,
+                })
+              }
+            />
+            {suggestedRelationFields.length > 0 ? (
+              <datalist id="settings-offscreen-relation-fields">
+                {suggestedRelationFields.map((field) => (
+                  <option key={field} value={field}>
+                    {field}
+                  </option>
+                ))}
+              </datalist>
+            ) : null}
+            <p className="text-xs text-muted-foreground">
+              {t("settings.map.offscreenFeatureRelationFieldHint")}
+            </p>
+          </div>
+        ) : null}
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="settings-ellipsoid">{t("settings.map.ellipsoid")}</Label>

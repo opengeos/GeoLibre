@@ -56,6 +56,7 @@ import {
   useReplaceStylePanelId,
 } from "../../hooks/useRightPanels";
 import { BoundsRestrictionIndicator } from "./BoundsRestrictionIndicator";
+import { OffscreenFeatureArrows } from "../map/OffscreenFeatureArrows";
 import { CollaborationStatusBadge } from "./CollaborationStatusBadge";
 import { CollaborateDialog } from "./CollaborateDialog";
 import { useCollaboration } from "../../hooks/useCollaboration";
@@ -844,6 +845,10 @@ export function DesktopShell({
                     mapReadyGeneration={mapReadyGeneration}
                   />
                   <BoundsRestrictionIndicator />
+                  <OffscreenFeatureArrows
+                    mapControllerRef={mapControllerRef}
+                    mapReadyGeneration={mapReadyGeneration}
+                  />
                   <QuickAnalysisBanner />
                   <NetcdfProfileWindow />
                   <AlongTrackProfileWindow mapControllerRef={mapControllerRef} />

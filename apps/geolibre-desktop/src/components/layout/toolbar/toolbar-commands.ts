@@ -1,4 +1,4 @@
-import type { AppState } from "@geolibre/core";
+import { useAppStore, type AppState } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { GeoLibrePlugin } from "@geolibre/plugins";
 import type { TFunction } from "i18next";
@@ -887,6 +887,23 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       keywords: "color colour vision deficiency blindness simulate accessibility cvd",
       icon: EyeOff,
       run: () => useCvdPreviewStore.getState().setMode(null),
+    },
+    {
+      id: "view.offscreen-feature-arrows",
+      title: t("toolbar.command.toggleOffscreenFeatureArrows"),
+      group: t("toolbar.commandGroup.view"),
+      keywords: "offscreen off-screen arrows indicators selection edge features jump",
+      icon: Compass,
+      run: () => {
+        const { preferences, setPreferences } = useAppStore.getState();
+        setPreferences({
+          ...preferences,
+          map: {
+            ...preferences.map,
+            offscreenFeatureArrows: !preferences.map.offscreenFeatureArrows,
+          },
+        });
+      },
     },
     // Help
     {

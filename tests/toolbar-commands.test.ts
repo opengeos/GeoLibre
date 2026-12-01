@@ -224,6 +224,7 @@ const FULL_REGISTRY_IDS = [
   "view.color-vision.tritanopia",
   "view.color-vision.achromatopsia",
   "view.color-vision.off",
+  "view.offscreen-feature-arrows",
   "help.shortcuts",
   "help.website",
   "help.github",
