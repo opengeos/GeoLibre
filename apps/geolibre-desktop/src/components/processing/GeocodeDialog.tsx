@@ -133,7 +133,9 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
     );
   }, [structuredFieldsKey, requiresStructured, csv]);
 
-  const hasMappedStructuredField = structuredFields.some((field) => Boolean(fieldMapping[field]));
+  const hasMappedStructuredField = structuredFields.some(
+    (field) => Object.hasOwn(fieldMapping, field) && Boolean(fieldMapping[field]),
+  );
   const cap = rowCap(config.forwardEndpoint);
   // Count only rows that will actually be geocoded (non-empty address), so the
   // cap warning matches the requests sent rather than the raw CSV row count.

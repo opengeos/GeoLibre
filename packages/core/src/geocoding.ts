@@ -1702,9 +1702,9 @@ export function csvRowsToStructuredGeocodeRequests(
     const structuredFields: Record<string, string> = {};
     const parts: string[] = [];
     for (const field of locatorFields) {
-      const column = columnByField[field];
+      const column = Object.hasOwn(columnByField, field) ? columnByField[field] : "";
       if (!column) continue;
-      const value = (row[column] ?? "").trim();
+      const value = (Object.hasOwn(row, column) ? row[column] : "").trim();
       if (!value) continue;
       structuredFields[field] = value;
       parts.push(value);

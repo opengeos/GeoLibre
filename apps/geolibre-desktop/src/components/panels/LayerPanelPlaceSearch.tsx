@@ -611,6 +611,7 @@ export function LayerPanelPlaceSearch({
           fields={structuredFields}
           config={geocoderConfig}
           maxResults={MAX_RESULTS}
+          toggleRef={structuredToggleRef}
           onSelectMatch={(match) => handleSelect({ kind: "place", match })}
           onClose={() => {
             setStructuredOpen(false);

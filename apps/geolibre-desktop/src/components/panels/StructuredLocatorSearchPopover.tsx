@@ -1,7 +1,15 @@
 import { type GeocodeMatch, type GeocoderConfig, geocodeForward } from "@geolibre/core";
 import { Button, Input, Label } from "@geolibre/ui";
 import { Loader2, MapPin, Search, X } from "lucide-react";
-import { type ReactElement, useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactElement,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 type SearchStatus = "idle" | "loading" | "error" | "empty";
@@ -11,6 +19,7 @@ interface StructuredLocatorSearchPopoverProps {
   fields: readonly string[];
   config: GeocoderConfig;
   maxResults: number;
+  toggleRef?: RefObject<HTMLButtonElement | null>;
   onSelectMatch: (match: GeocodeMatch) => void;
   onClose: () => void;
 }
@@ -29,6 +38,7 @@ export function StructuredLocatorSearchPopover({
   fields,
   config,
   maxResults,
+  toggleRef,
   onSelectMatch,
   onClose,
 }: StructuredLocatorSearchPopoverProps): ReactElement {
@@ -40,14 +50,18 @@ export function StructuredLocatorSearchPopover({
   const abortRef = useRef<AbortController | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const toggleRefRef = useRef(toggleRef);
+  toggleRefRef.current = toggleRef;
   const fieldsKey = `${config.locator?.id ?? ""}:${fields.join(",")}`;
 
   const hasValues = fields.some((field) => Boolean(readOwnField(values, field).trim()));
 
   const dismiss = useCallback(() => {
     abortRef.current?.abort();
-    onClose();
-  }, [onClose]);
+    onCloseRef.current();
+  }, []);
 
   useEffect(() => {
     abortRef.current?.abort();
@@ -56,12 +70,16 @@ export function StructuredLocatorSearchPopover({
     setStatus("idle");
   }, [fieldsKey]);
 
-  // Move focus into the first input when opened, and dismiss on outside click
-  // or Escape just like the main place-search dropdown.
+  // Move focus into the first input once when opened, and dismiss on outside
+  // click (excluding the toggle button so clicking it closes cleanly instead
+  // of closing on mousedown and reopening on click) or Escape.
   useEffect(() => {
     firstInputRef.current?.focus();
     const handlePointerDown = (event: MouseEvent) => {
-      if (!popoverRef.current?.contains(event.target as Node)) dismiss();
+      const target = event.target as Node | null;
+      if (popoverRef.current?.contains(target)) return;
+      if (toggleRefRef.current?.current?.contains(target)) return;
+      dismiss();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
