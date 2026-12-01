@@ -225,53 +225,32 @@ interface PositionedAircraft {
   current: [longitude: number, latitude: number, altitude: number];
 }
 
-function selectModelAircraftIdsFromPositions(
-  entries: readonly PositionedAircraft[],
-  mode: AircraftModelMode,
-  bounds: [number, number, number, number] | null,
-): Set<string> {
-  if (mode === "off" || entries.length === 0) return new Set();
-  const limit = mode === "proximity" ? AIRCRAFT_MODEL_PROXIMITY_LIMIT : AIRCRAFT_MODEL_ALL_LIMIT;
-  if (entries.length <= limit) return new Set(entries.map((entry) => entry.aircraft.id));
-  const [centerLon, centerLat] = viewportCenter(bounds);
-  return new Set(
-    entries
-      .map((entry) => ({
-        id: entry.aircraft.id,
-        score: greatCircleDistanceScore(entry.current[0], entry.current[1], centerLon, centerLat),
-      }))
-      .sort((a, b) => a.score - b.score)
-      .slice(0, limit)
-      .map((entry) => entry.id),
-  );
-}
-
 /**
- * Choose which aircraft render as 3D models in this snapshot.
+ * Choose which aircraft IDs render as 3D models in this snapshot, ranked by
+ * great-circle distance from the viewport center.
  *
  * In `proximity` mode, the nearest {@link AIRCRAFT_MODEL_PROXIMITY_LIMIT}
- * aircraft to the viewport center (by great-circle distance) get 3D models; in
- * `all` mode, up to {@link AIRCRAFT_MODEL_ALL_LIMIT} aircraft get 3D models
- * (prioritized nearest to the viewport center to keep GPU draw calls bounded
- * on global snapshots). When `now` is provided, aircraft are ranked by their
- * age-advanced rendered positions.
+ * aircraft get 3D models; in `all` mode, up to {@link AIRCRAFT_MODEL_ALL_LIMIT}
+ * aircraft get 3D models (prioritized nearest to the viewport center to keep
+ * GPU draw calls bounded on global snapshots).
  */
-export function selectModelAircraftIds(
-  observations: readonly AircraftObservation[],
+export function selectNearestAircraftIds(
+  items: ReadonlyArray<{ id: string; longitude: number; latitude: number }>,
   mode: AircraftModelMode,
   bounds: [number, number, number, number] | null,
-  now?: Date,
-): Set<string> {
-  const entries: PositionedAircraft[] = observations.map((aircraft) => {
-    const ageSeconds = now
-      ? Math.max(0, Math.min(120, (now.getTime() - aircraft.observedAtMs) / 1000))
-      : 0;
-    const current: [number, number, number] = now
-      ? predictAircraftPosition(aircraft, ageSeconds)
-      : [aircraft.longitude, aircraft.latitude, aircraft.altitudeM];
-    return { aircraft, ageSeconds, current };
-  });
-  return selectModelAircraftIdsFromPositions(entries, mode, bounds);
+): string[] {
+  if (mode === "off" || items.length === 0) return [];
+  const limit = mode === "proximity" ? AIRCRAFT_MODEL_PROXIMITY_LIMIT : AIRCRAFT_MODEL_ALL_LIMIT;
+  if (items.length <= limit) return items.map((item) => item.id);
+  const [centerLon, centerLat] = viewportCenter(bounds);
+  return items
+    .map((item) => ({
+      id: item.id,
+      score: greatCircleDistanceScore(item.longitude, item.latitude, centerLon, centerLat),
+    }))
+    .sort((a, b) => a.score - b.score || a.id.localeCompare(b.id))
+    .slice(0, limit)
+    .map((entry) => entry.id);
 }
 
 export function aircraftToCzml(
@@ -295,10 +274,16 @@ export function aircraftToCzml(
       current: predictAircraftPosition(aircraft, ageSeconds),
     };
   });
-  const modelIds = selectModelAircraftIdsFromPositions(
-    positioned,
-    options.modelMode ?? "off",
-    options.bounds ?? null,
+  const modelIds = new Set(
+    selectNearestAircraftIds(
+      positioned.map((entry) => ({
+        id: entry.aircraft.id,
+        longitude: entry.current[0],
+        latitude: entry.current[1],
+      })),
+      options.modelMode ?? "off",
+      options.bounds ?? null,
+    ),
   );
   const modelUri = modelIds.size > 0 ? getAircraftModelUri() : null;
   const packets: CzmlPacket[] = [

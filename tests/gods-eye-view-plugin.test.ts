@@ -1289,6 +1289,94 @@ describe("God's Eye View feed options", () => {
       console.warn = originalWarn;
     }
   });
+
+  it("updates proximity 3D models on sub-degree pans that change the nearest-40 set", async () => {
+    const originalFetch = globalThis.fetch;
+    let openSkyCalls = 0;
+    const nowSec = Date.now() / 1000;
+    // 39 stationary aircraft at lon=0.2, aircraft A at lon=0, aircraft B at lon=0.4.
+    const openSkyStates = [
+      ...Array.from({ length: 39 }, (_, index) => [
+        (0x600000 + index).toString(16),
+        `MID${index}`,
+        "US",
+        null,
+        nowSec,
+        0.2,
+        0,
+        10_000,
+        false,
+        0,
+        90,
+        0,
+        null,
+        10_000,
+      ]),
+      ["6000aa", "WESTA", "US", null, nowSec, 0, 0, 10_000, false, 0, 90, 0, null, 10_000],
+      ["6000bb", "EASTB", "US", null, nowSec, 0.4, 0, 10_000, false, 0, 90, 0, null, 10_000],
+    ];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("opensky/states")) {
+        openSkyCalls += 1;
+        return new Response(JSON.stringify({ time: nowSec, states: openSkyStates }), {
+          status: 200,
+        });
+      }
+      if (url.includes("adsbdb/aircraft")) {
+        return new Response(JSON.stringify({ response: { aircraft: null } }), { status: 200 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }) as typeof fetch;
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    const globe = makeGlobe();
+    try {
+      useAppStore.setState({ layers: [] });
+      // Center at lon=0 -> A (0.0) is in nearest 40, B (0.4) is excluded.
+      globe.setViewBounds([-1, -1, 1, 1]);
+      godsEyeViewPlugin.applyProjectState?.(globe.app, {
+        earthquakes: false,
+        satellites: false,
+        flights: true,
+        options: { flights: { models: "proximity" } },
+      });
+      godsEyeViewPlugin.activate?.(globe.app);
+      for (let i = 0; i < 8; i++) await flush();
+
+      const packets = () => {
+        const layer = useAppStore
+          .getState()
+          .layers.find((l) => l.metadata?.[GODS_EYE_VIEW_FLIGHTS_FLAG] === true);
+        return ((layer?.source?.czmlData as Array<Record<string, unknown>>) ?? []).slice(1);
+      };
+      assert.equal(openSkyCalls, 1);
+      assert.ok("model" in (packets().find((p) => p.id === "opensky-6000aa") ?? {}));
+      assert.ok("point" in (packets().find((p) => p.id === "opensky-6000bb") ?? {}));
+
+      // Pan center by 0.4 deg to lon=0.4 (still rounds to 0 under whole-degree buckets).
+      globe.setViewBounds([-0.6, -1, 1.4, 1]);
+      globe.fireMoveEnd();
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      for (let i = 0; i < 6; i++) await flush();
+
+      assert.equal(openSkyCalls, 1, "sub-degree proximity pan reuses cached observations");
+      assert.ok(
+        "model" in (packets().find((p) => p.id === "opensky-6000bb") ?? {}),
+        "aircraft B promoted to 3D model after sub-degree pan",
+      );
+      assert.ok(
+        "point" in (packets().find((p) => p.id === "opensky-6000aa") ?? {}),
+        "aircraft A demoted to point after sub-degree pan",
+      );
+    } finally {
+      godsEyeViewPlugin.deactivate?.(globe.app);
+      godsEyeViewPlugin.applyProjectState?.(globe.app, {});
+      useAppStore.setState({ layers: [] });
+      globalThis.fetch = originalFetch;
+      console.warn = originalWarn;
+    }
+  });
 });
 
 describe("God's Eye View reattach", () => {

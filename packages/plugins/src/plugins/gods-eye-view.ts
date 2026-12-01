@@ -40,9 +40,11 @@ import {
 import { OVERPASS_REQUEST_TIMEOUT_MS } from "./osm-downloader-api";
 import {
   AIRCRAFT_MODEL_ALL_LIMIT,
+  AIRCRAFT_MODEL_PROXIMITY_LIMIT,
   type AircraftModelMode,
   fetchMilitaryFlightsCzml,
   fetchOpenSkyCzml,
+  selectNearestAircraftIds,
   viewportCenter,
 } from "./gods-eye-view-aircraft-feeds";
 import {
@@ -685,15 +687,29 @@ function aircraftViewportKey(
 ): string {
   const mode = aircraftModelMode(feed);
   if (mode === "off" || !bounds) return mode;
-  // In `all` mode, every aircraft already receives a 3D model when the snapshot
-  // fits within the cap, so panning does not change which entities get models
-  // and should not trigger pan redraws or post-cache-TTL refetches.
-  const count = ownedLayer(feed)?.geojson?.features.length;
-  if (mode === "all" && count !== undefined && count <= AIRCRAFT_MODEL_ALL_LIMIT) {
-    return mode;
+  const features = ownedLayer(feed)?.geojson?.features;
+  if (!features) {
+    const [centerLon, centerLat] = viewportCenter(bounds);
+    return `${mode}:${Math.round(centerLon)},${Math.round(centerLat)}`;
   }
-  const [centerLon, centerLat] = viewportCenter(bounds);
-  return `${mode}:${Math.round(centerLon)},${Math.round(centerLat)}`;
+  const limit = mode === "proximity" ? AIRCRAFT_MODEL_PROXIMITY_LIMIT : AIRCRAFT_MODEL_ALL_LIMIT;
+  // When every aircraft in the snapshot fits within the mode's model cap,
+  // panning cannot change which entities receive 3D models.
+  if (features.length <= limit) return mode;
+  // Key directly on the sorted set of nearest aircraft IDs so sub-degree pans
+  // that change the selected 3D-model set always trigger a redraw, while pans
+  // that keep the exact same selection skip unnecessary rebuilds.
+  const points: Array<{ id: string; longitude: number; latitude: number }> = [];
+  for (const feature of features) {
+    if (feature.geometry.type !== "Point") continue;
+    const id = feature.id === undefined ? null : String(feature.id);
+    const [longitude, latitude] = feature.geometry.coordinates;
+    if (id && Number.isFinite(longitude) && Number.isFinite(latitude)) {
+      points.push({ id, longitude, latitude });
+    }
+  }
+  const selectedIds = selectNearestAircraftIds(points, mode, bounds).sort();
+  return `${mode}:${selectedIds.join(",")}`;
 }
 
 function feedName(feed: FeedId): string {
