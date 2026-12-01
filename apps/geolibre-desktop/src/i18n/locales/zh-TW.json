@@ -48,9 +48,9 @@
       "affineUnsupported": "此預覽無法放置經過旋轉、傾斜或翻轉的 COG；請在 GeoLibre 中開啟。",
       "noCrs": "此 COG 未宣告座標參考系，因此預覽無法放置它。",
       "unsupportedCrs": "此 COG 使用 EPSG:{{crs}}；此預覽僅能放置 EPSG:4326 和 EPSG:3857 柵格。",
-      "overviewTooLarge": "此 COG 沒有足夠小的概檢視可供預覽；請新增概檢視或在 GeoLibre 中開啟。",
+      "overviewTooLarge": "此 COG 沒有足夠小的概覽可供預覽；請新增概覽或在 GeoLibre 中開啟。",
       "noMatchingMask": "此 COG 沒有與當前預覽級別匹配的透明度掩膜。",
-      "maskTooLarge": "此 COG 的透明度掩膜過大，無法在此預覽中解碼；請新增掩膜概檢視或在 GeoLibre 中開啟。"
+      "maskTooLarge": "此 COG 的透明度掩膜過大，無法在此預覽中解碼；請新增掩膜概覽或在 GeoLibre 中開啟。"
     },
     "pmtiles": {
       "unsupportedTiles": "預覽不支援此 PMTiles 瓦片格式。",
@@ -559,7 +559,7 @@
     "errors": {
       "postgisNoConnection": "此表沒有可用的 PostgreSQL 連線。請在“新增資料 > PostgreSQL”中重新連線，然後再次同步。",
       "arcgisLayerClosed": "請開啟包含此 ArcGIS 圖層的專案，以同步其排隊的編輯。專案開啟後會自動同步。",
-      "arcgisTargetMismatch": "此圖層現在指向的 ArcGIS 服務與排隊的編輯不同，因此這些編輯未被髮送。請放棄它們，或將圖層指回原始服務。",
+      "arcgisTargetMismatch": "此圖層現在指向的 ArcGIS 服務與排隊的編輯不同，因此這些編輯未被發送。請放棄它們，或將圖層指回原始服務。",
       "geolensNotConnected": "請在 GeoLens 面板中使用 API 金鑰連線到此 GeoLens 伺服器，以同步其排隊的編輯。",
       "geopackageUnreachable": "無法訪問該 GeoPackage（其驅動器或網路共享是否已連線？）。恢復後編輯會自動同步。",
       "geopackageNoRowIds": "無法讀取該 GeoPackage 的行 ID，因此無法將其編輯與行安全地匹配。",
@@ -640,7 +640,7 @@
   },
   "creationTemplatePrompt": {
     "title": "選擇要素模板",
-    "description": "{{layer}} 為新要素髮布了多個模板。您在此編輯會話中繪製的要素將基於您選擇的模板建立。",
+    "description": "{{layer}} 為新要素發布了多個模板。您在此編輯會話中繪製的要素將基於您選擇的模板建立。",
     "groupLabel": "要素模板",
     "defaultsOnly": "不使用模板",
     "defaultsOnlyDescription": "僅基於圖層的子類型和欄位預設值建立新要素。",
@@ -2007,7 +2007,7 @@
   },
   "fieldCollection": {
     "title": "野外採集",
-    "description": "根據自定義表單採集點、線或面觀測資料。透過 GPS 或點選地圖放置點，並逐個頂點繪製線和麵。",
+    "description": "根據自定義表單採集點、線或面觀測資料。透過 GPS 或點選地圖放置點，並逐個頂點繪製線和面。",
     "captureDescription": "透過 GPS 或在地圖上採集位置，然後填寫表單以儲存。",
     "captureReviewDescription": "檢視已採集的位置，填寫表單，並將其儲存到圖層。",
     "reopen": "開啟野外採集",
@@ -4512,7 +4512,7 @@
       "vectorToPmtilesOutputLabel": "輸出 PMTiles 檔案",
       "rasterToPmtilesInputLabel": "輸入柵格檔案",
       "rasterToPmtilesOutputLabel": "輸出 PMTiles 檔案",
-      "rasterToCogDesc": "將柵格資料集轉換為有效且壓縮的雲最佳化 GeoTIFF，帶有內部分塊和金字塔概檢視。",
+      "rasterToCogDesc": "將柵格資料集轉換為有效且壓縮的雲最佳化 GeoTIFF，帶有內部分塊和金字塔概覽。",
       "rasterToCogInputLabel": "輸入柵格檔案",
       "rasterToCogOutputLabel": "輸出 COG 檔案",
       "outputFileName": "輸出檔名",
@@ -4967,7 +4967,7 @@
         "constraint": "約束表示式不受支援，已被省略。",
         "relation": "無法讀取下拉式清單關聯的表，因此該欄位為普通文字方塊。",
         "relation-empty": "下拉式清單關聯的表沒有可列出的值，因此該欄位為普通文字方塊。",
-        "relation-too-large": "下拉式清單關聯的錶行數過多，無法列出，因此該欄位為普通文字方塊。",
+        "relation-too-large": "下拉式清單關聯的表行數過多，無法列出，因此該欄位為普通文字方塊。",
         "relation-multi": "下拉式清單允許多選，而多選不受支援，因此該欄位為普通文字方塊。"
       },
       "openProjectFromUrlDesc": "載入 `.geolibre.json` 專案並將其新增到最近專案。",
@@ -5042,7 +5042,7 @@
       "directionsNoticeTitle": "路線功能使用公共路由伺服器",
       "directionsNoticeDesc": "開啟路線功能會將您放置的途經點發送到公共 OSRM 演示伺服器 (router.project-osrm.org) 以計算路線——這些請求會將您的座標傳送到裝置之外。該演示伺服器有速率限制，且僅支援駕車路線。",
       "reverseGeocode": "反向地理編碼",
-      "reverseGeocodeTooltip": "點選地圖以查詢地址。點選處的座標會被髮送到已配置的地理編碼提供方（預設為公共 Nominatim 服務；可在「設定 → 地理編碼」中更改）。",
+      "reverseGeocodeTooltip": "點選地圖以查詢地址。點選處的座標會被發送到已配置的地理編碼提供方（預設為公共 Nominatim 服務；可在「設定 → 地理編碼」中更改）。",
       "reverseGeocodeNoticeTitle": "反向地理編碼使用外部服務",
       "reverseGeocodeNoticeDesc": "開啟反向地理編碼會將您點選的每個點的座標傳送到已配置的地理編碼提供方（預設為公共 Nominatim 服務）以解析地址——這些請求會將您的座標傳送到裝置之外。您可以在「設定 → 地理編碼」中選擇其他提供方。",
       "networkNoticeTitle": "網路分析使用外部路由伺服器",
@@ -5057,7 +5057,7 @@
       "largeOsmPbfDesc": "此檔案約為 {{sizeMb}} MB。解析它會將每個要素轉換為記憶體中的 GeoJSON，這可能很慢，並且在瀏覽器中可能佔用大量記憶體。是否繼續？",
       "largeVectorDesc": "{{name}} 約有 {{count}} 個要素。載入它會將每個要素轉換為記憶體中的 GeoJSON，可能會使應用變慢或凍結。是否繼續？",
       "addOsmPbfLayerTitle": "新增 OSM PBF 圖層",
-      "addOsmPbfLayerDesc": "載入 OpenStreetMap .osm.pbf 檔案。它會在您的瀏覽器中解析，並拆分為獨立的點、線和麵圖層。",
+      "addOsmPbfLayerDesc": "載入 OpenStreetMap .osm.pbf 檔案。它會在您的瀏覽器中解析，並拆分為獨立的點、線和面圖層。",
       "urlLabel": "URL",
       "osmPbfUrlPlaceholder": "https://example.com/region.osm.pbf",
       "osmPbfSampleLabel": "拉斯維加斯",
@@ -6704,7 +6704,7 @@
       "saved": "已將標註儲存為專案圖層。",
       "layerName": "彙報標註 · {{chapter}}",
       "temporary": "標註臨時儲存在本章；退出演示前請按需儲存為成果圖層。",
-      "measurementHint": "距離和麵積按球面計算，不包含地形高差。",
+      "measurementHint": "距離和面積按球面計算，不包含地形高差。",
       "unavailable": "當前檢視無法繪製標註。"
     }
   },
@@ -6714,7 +6714,7 @@
     "heading": "網路",
     "run": "執行",
     "outputPlaceholder": "輸出將顯示在此處。",
-    "endpointNotice": "點座標會被髮送到路由伺服器（{{endpoint}}）。預設使用共享的公共 Valhalla 伺服器（FOSSGIS），有速率限制。如需大量使用，請在上方「路由伺服器 (Valhalla)」欄位中輸入您自己伺服器的 URL。",
+    "endpointNotice": "點座標會被發送到路由伺服器（{{endpoint}}）。預設使用共享的公共 Valhalla 伺服器（FOSSGIS），有速率限制。如需大量使用，請在上方「路由伺服器 (Valhalla)」欄位中輸入您自己伺服器的 URL。",
     "localNotice": "此工具在您的瀏覽器中對所選線圖層執行。不會向任何路徑伺服器傳送資料。",
     "consentRequired": "此工具會將點座標傳送到路徑伺服器。請先從“處理”選單開啟它，檢視並接受路徑通知。",
     "styleFailed": "無法為“{{name}}”設定樣式：{{reason}}",
@@ -8194,7 +8194,7 @@
         },
         "dynamic-segmentation": {
           "name": "動態分段",
-          "description": "將包含路線 ID 和測量值的事件錶轉換為要素：線事件（起止測量值）成為路線分段，點事件（單個測量值）成為點",
+          "description": "將包含路線 ID 和測量值的事件表轉換為要素：線事件（起止測量值）成為路線分段，點事件（單個測量值）成為點",
           "params": {
             "routes": {
               "label": "路線圖層"
@@ -9219,7 +9219,7 @@
         },
         "sar-db": {
           "name": "線性 / dB 轉換",
-          "description": "線上性單位與分貝之間轉換 SAR 後向散射（功率用 10 log10，振幅用 20 log10）。將線性單位轉換為 dB 時，小於或等於零的值沒有 dB 值，將變為 NoData。",
+          "description": "在線性單位與分貝之間轉換 SAR 後向散射（功率用 10 log10，振幅用 20 log10）。將線性單位轉換為 dB 時，小於或等於零的值沒有 dB 值，將變為 NoData。",
           "params": {
             "direction": {
               "label": "方向",
@@ -9239,7 +9239,7 @@
         },
         "speckle-filter": {
           "name": "斑點濾波",
-          "description": "使用 Lee 濾波或保邊的精製 Lee 濾波來降低 SAR 斑點噪聲。濾波線上性功率上進行；dB 輸入會先轉換，濾波後再轉換回去。",
+          "description": "使用 Lee 濾波或保邊的精製 Lee 濾波來降低 SAR 斑點噪聲。濾波在線性功率上進行；dB 輸入會先轉換，濾波後再轉換回去。",
           "params": {
             "method": {
               "label": "濾波器",
@@ -9781,9 +9781,9 @@
       "image": "整幅影像",
       "view": "當前地圖檢視",
       "full": "以全解析度讀取 {{width}} × {{height}} 畫素（{{size}} {{unit}}）。",
-      "overview": "從概檢視讀取 {{width}} × {{height}} 畫素，每畫素 {{size}} {{unit}}：全解析度下該影像超過 {{max}} 畫素的上限。分割當前地圖檢視可獲得全解析度。",
-      "overviewView": "從概檢視讀取 {{width}} × {{height}} 畫素，每畫素 {{size}} {{unit}}：全解析度下此檢視超過 {{max}} 畫素的上限。放大可獲得全解析度。",
-      "tooLarge": "即使是最粗的概檢視也有 {{width}} × {{height}} 畫素，超過 {{max}} 畫素的上限。請放大並分割當前地圖檢視，或裁剪影像。",
+      "overview": "從概覽讀取 {{width}} × {{height}} 畫素，每畫素 {{size}} {{unit}}：全解析度下該影像超過 {{max}} 畫素的上限。分割當前地圖檢視可獲得全解析度。",
+      "overviewView": "從概覽讀取 {{width}} × {{height}} 畫素，每畫素 {{size}} {{unit}}：全解析度下此檢視超過 {{max}} 畫素的上限。放大可獲得全解析度。",
+      "tooLarge": "即使是最粗的概覽也有 {{width}} × {{height}} 畫素，超過 {{max}} 畫素的上限。請放大並分割當前地圖檢視，或裁剪影像。",
       "outside": "當前地圖檢視與此影像不重疊。",
       "noCrs": "無法識別此影像的座標系，因此只能分割整幅影像。"
     },
@@ -10085,7 +10085,7 @@
         "readImage": "無法讀取影像。",
         "onImage": "{{name}}：{{message}}",
         "changed": "應用期間影像被重新分割，因此執行已停止。",
-        "tooLarge": "即使在最粗的概檢視下，該影像仍超過畫素上限。請先進行裁剪。"
+        "tooLarge": "即使在最粗的概覽下，該影像仍超過畫素上限。請先進行裁剪。"
       },
       "levelOneOnly": "應用到其他影像時使用層級 1：請在「層級」中切換到該層級。",
       "inheritUnsupported": "繼承的類別來自上一層級，而其他影像沒有該層級：請使用隨機森林或規則進行分類以應用工作流。",
@@ -10097,7 +10097,7 @@
       "image": "影像",
       "imageSize": "{{width}} × {{height}} 畫素，波段 {{bands}}",
       "area": "橫向畫素 {{x0}} 至 {{x1}}，縱向畫素 {{y0}} 至 {{y1}}，全解析度（每畫素 {{size}}）",
-      "areaOverview": "橫向畫素 {{x0}} 至 {{x1}}，縱向畫素 {{y0}} 至 {{y1}}（全解析度格網），讀取自概檢視 {{level}}（每畫素 {{size}}）",
+      "areaOverview": "橫向畫素 {{x0}} 至 {{x1}}，縱向畫素 {{y0}} 至 {{y1}}（全解析度格網），讀取自概覽 {{level}}（每畫素 {{size}}）",
       "env": "geolibre-wasm {{engine}}，GeoLibre {{app}}",
       "labelsPending": "標籤柵格未載入；當某個步驟需要時，會根據這些設定重新構建。",
       "splits": "保留拆分",
@@ -11631,9 +11631,9 @@
     "cogConvertRemoteConfirm": "「{{name}}」是普通（條帶式）GeoTIFF，無法直接顯示。要顯示它，需要下載整個檔案並在瀏覽器中將其轉換為雲最佳化 GeoTIFF，對於大檔案而言這可能會很慢且佔用大量記憶體。是否繼續？",
     "cogConvertLargeConfirm": "「{{name}}」是一個 {{width}}×{{height}} 的大型 GeoTIFF，並非雲最佳化 GeoTIFF。在瀏覽器中轉換它可能會很慢且佔用大量記憶體。是否仍要轉換並載入？",
     "cogConvertTooLarge": "「{{name}}」過大，無法在瀏覽器中安全轉換。請使用 gdal_translate 或 rio cogeo 將其轉換為雲最佳化 GeoTIFF，然後載入轉換結果。",
-    "overviewlessNotice": "“{{name}}”沒有概檢視，因此只有放大時才會顯示。",
+    "overviewlessNotice": "“{{name}}”沒有概覽，因此只有放大時才會顯示。",
     "overviewlessConvertHint": "將其轉換為雲最佳化 GeoTIFF，即可在每個縮放級別下檢視。",
-    "overviewlessGdalHint": "若要在每個縮放級別下檢視，請使用 gdaladdo 新增概檢視，或使用 gdal_translate -of COG 將其轉換為雲最佳化 GeoTIFF，然後載入結果。",
+    "overviewlessGdalHint": "若要在每個縮放級別下檢視，請使用 gdaladdo 新增概覽，或使用 gdal_translate -of COG 將其轉換為雲最佳化 GeoTIFF，然後載入結果。",
     "overviewlessConvertAction": "轉換為 COG",
     "cogConvertFailed": "無法將「{{name}}」轉換為雲最佳化 GeoTIFF。請嘗試使用 gdal_translate 或 rio cogeo 進行轉換，然後載入結果。",
     "rasterDownloadFailed": "無法下載「{{name}}」。伺服器可能回應緩慢、無法存取或阻止跨域請求，或者檔案可能過大而無法儲存在記憶體中。請檢查 URL 並重試。",
@@ -12327,7 +12327,7 @@
       "aefLayerName": "AlphaEarth {{year}}（{{bands}}）",
       "visualized": "已新增 {{name}}。",
       "visualizedCog": "已將 {{name}} 新增為 COG 圖層。",
-      "overviewNote": "由 1/{{factor}} 概檢視渲染；搜尋更小的區域可獲得完整的 10 m 細節。",
+      "overviewNote": "由 1/{{factor}} 概覽渲染；搜尋更小的區域可獲得完整的 10 m 細節。",
       "downloadTooLarge": "裁剪結果將為 {{size}}，上限為 {{limit}}。請繪製更小的框。",
       "downloadingBands": "正在讀取波段 {{done}} / {{total}}…",
       "saveCancelled": "已取消儲存。",
@@ -13218,14 +13218,14 @@
       "fieldCollection": "外業採集…",
       "gpsTracking": "GPS 跟蹤…",
       "geoEditor": "繪製和編輯幾何",
-      "measure": "測量距離和麵積",
+      "measure": "測量距離和面積",
       "offlineBasemap": "離線底圖…",
       "addComment": "新增地圖評論",
       "keepScreenAwake": "保持螢幕常亮"
     },
     "more": {
       "project": "專案",
-      "tools": "工具和麵板",
+      "tools": "工具和面板",
       "app": "應用",
       "newProject": "新建專案…",
       "openFile": "開啟專案檔案…",

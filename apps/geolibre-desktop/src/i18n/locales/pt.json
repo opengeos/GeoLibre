@@ -2857,7 +2857,7 @@
       "intervalDegrees": "Intervalo (graus, 0 = automático)",
       "intervalMeters": "Intervalo (metros, 0 = automático)",
       "mgrsSingleSquare": "A grade MGRS exige um quadrado de 100 km.",
-      "mgrsPrecision": "Os rótulos MGRS usam precisão de quilômetro. Intervalos fixos positivos são arredondados para quilômetros inteiros.",
+      "mgrsPrecision": "Os rótulos MGRS usam precisão de quilômetro. Intervalos fixos positivos são arredondados para cima para quilômetros inteiros.",
       "denseInterval": "O intervalo solicitado é pequeno demais para esta grade. Usando um intervalo de {{interval}}.",
       "fontSize": "Tamanho do rótulo (pt)",
       "lines": "Desenhar linhas de grade sobre o mapa",

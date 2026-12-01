@@ -1472,7 +1472,7 @@
       "geometryColumn": "Cột hình học",
       "tableReadOnly": "{{table}} (chỉ đọc: không có khóa chính)",
       "errorSelectTable": "Chọn một bảng để tải.",
-      "errorRuntimeMissing": "Máy chủ xử lý chưa cài đặt thời gian chạy PostGIS (psycopg). Cài đặt thêm 'postgis' máy chủ địa lý để tải các lớp có thể chỉnh sửa.",
+      "errorRuntimeMissing": "Máy chủ xử lý chưa cài đặt thời gian chạy PostGIS (psycopg). Hãy cài đặt extra 'postgis' của geolibre-server để tải các lớp có thể chỉnh sửa.",
       "savedView": "Khung nhìn đã lưu (do máy chủ thực thi)",
       "savedViewNone": "Không có (toàn bộ bảng)",
       "savedViewRequiredUnavailable": "Bảng này yêu cầu một khung nhìn đã lưu do máy chủ cấu hình, nhưng chưa có khung nhìn nào được cấu hình cho nó.",

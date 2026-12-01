@@ -559,7 +559,7 @@
     "errors": {
       "postgisNoConnection": "此表沒有可用的 PostgreSQL 連接。請在“添加數據 > PostgreSQL”中重新連接，然後再次同步。",
       "arcgisLayerClosed": "請打開包含此 ArcGIS 圖層的項目，以同步其排隊的編輯。項目打開後會自動同步。",
-      "arcgisTargetMismatch": "此圖層現在指向的 ArcGIS 服務與排隊的編輯不同，因此這些編輯未被髮送。請放棄它們，或將圖層指回原始服務。",
+      "arcgisTargetMismatch": "此圖層現在指向的 ArcGIS 服務與排隊的編輯不同，因此這些編輯未被發送。請放棄它們，或將圖層指回原始服務。",
       "geolensNotConnected": "請在 GeoLens 面板中使用 API 密鑰連接到此 GeoLens 服務器，以同步其排隊的編輯。",
       "geopackageUnreachable": "無法訪問該 GeoPackage（其驅動器或網絡共享是否已連接？）。恢復後編輯會自動同步。",
       "geopackageNoRowIds": "無法讀取該 GeoPackage 的行 ID，因此無法將其編輯與行安全地匹配。",
@@ -640,7 +640,7 @@
   },
   "creationTemplatePrompt": {
     "title": "選擇要素模板",
-    "description": "{{layer}} 為新要素髮布了多個模板。您在此編輯會話中繪製的要素將基於您選擇的模板創建。",
+    "description": "{{layer}} 為新要素發布了多個模板。您在此編輯會話中繪製的要素將基於您選擇的模板創建。",
     "groupLabel": "要素模板",
     "defaultsOnly": "不使用模板",
     "defaultsOnlyDescription": "僅基於圖層的子類型和字段默認值創建新要素。",
@@ -2007,7 +2007,7 @@
   },
   "fieldCollection": {
     "title": "野外採集",
-    "description": "根據自定義表單採集點、線或面觀測數據。通過 GPS 或點擊地圖放置點，並逐個頂點繪製線和麪。",
+    "description": "根據自定義表單採集點、線或面觀測數據。通過 GPS 或點擊地圖放置點，並逐個頂點繪製線和面。",
     "captureDescription": "通過 GPS 或在地圖上採集位置，然後填寫表單以保存。",
     "captureReviewDescription": "查看已採集的位置，填寫表單，並將其保存到圖層。",
     "reopen": "打開野外採集",
@@ -4967,7 +4967,7 @@
         "constraint": "約束表達式不受支持，已被省略。",
         "relation": "無法讀取下拉列表關聯的表，因此該字段為普通文本框。",
         "relation-empty": "下拉列表關聯的表沒有可列出的值，因此該字段為普通文本框。",
-        "relation-too-large": "下拉列表關聯的錶行數過多，無法列出，因此該字段為普通文本框。",
+        "relation-too-large": "下拉列表關聯的表行數過多，無法列出，因此該字段為普通文本框。",
         "relation-multi": "下拉列表允許多選，而多選不受支持，因此該字段為普通文本框。"
       },
       "openProjectFromUrlDesc": "加載 `.geolibre.json` 項目並將其添加到最近項目。",
@@ -5042,7 +5042,7 @@
       "directionsNoticeTitle": "路線功能使用公共路由服務器",
       "directionsNoticeDesc": "開啓路線功能會將您放置的途經點發送到公共 OSRM 演示服務器 (router.project-osrm.org) 以計算路線——這些請求會將您的座標發送到設備之外。該演示服務器有速率限制，且僅支持駕車路線。",
       "reverseGeocode": "反向地理編碼",
-      "reverseGeocodeTooltip": "點擊地圖以查詢地址。點擊處的座標會被髮送到已配置的地理編碼提供方（默認為公共 Nominatim 服務；可在「設置 → 地理編碼」中更改）。",
+      "reverseGeocodeTooltip": "點擊地圖以查詢地址。點擊處的座標會被發送到已配置的地理編碼提供方（默認為公共 Nominatim 服務；可在「設置 → 地理編碼」中更改）。",
       "reverseGeocodeNoticeTitle": "反向地理編碼使用外部服務",
       "reverseGeocodeNoticeDesc": "開啓反向地理編碼會將您點擊的每個點的座標發送到已配置的地理編碼提供方（默認為公共 Nominatim 服務）以解析地址——這些請求會將您的座標發送到設備之外。您可以在「設置 → 地理編碼」中選擇其他提供方。",
       "networkNoticeTitle": "網絡分析使用外部路由服務器",
@@ -5057,7 +5057,7 @@
       "largeOsmPbfDesc": "此文件約為 {{sizeMb}} MB。解析它會將每個要素轉換為內存中的 GeoJSON，這可能很慢，並且在瀏覽器中可能佔用大量內存。是否繼續？",
       "largeVectorDesc": "{{name}} 約有 {{count}} 個要素。加載它會將每個要素轉換為內存中的 GeoJSON，可能會使應用變慢或凍結。是否繼續？",
       "addOsmPbfLayerTitle": "添加 OSM PBF 圖層",
-      "addOsmPbfLayerDesc": "加載 OpenStreetMap .osm.pbf 文件。它會在您的瀏覽器中解析，並拆分為獨立的點、線和麪圖層。",
+      "addOsmPbfLayerDesc": "加載 OpenStreetMap .osm.pbf 文件。它會在您的瀏覽器中解析，並拆分為獨立的點、線和面圖層。",
       "urlLabel": "URL",
       "osmPbfUrlPlaceholder": "https://example.com/region.osm.pbf",
       "osmPbfSampleLabel": "拉斯維加斯",
@@ -6704,7 +6704,7 @@
       "saved": "已將標註保存為項目圖層。",
       "layerName": "彙報標註 · {{chapter}}",
       "temporary": "標註臨時保存在本章；退出演示前請按需保存為成果圖層。",
-      "measurementHint": "距離和麪積按球面計算，不包含地形高差。",
+      "measurementHint": "距離和面積按球面計算，不包含地形高差。",
       "unavailable": "當前視圖無法繪製標註。"
     }
   },
@@ -6714,7 +6714,7 @@
     "heading": "網絡",
     "run": "運行",
     "outputPlaceholder": "輸出將顯示在此處。",
-    "endpointNotice": "點座標會被髮送到路由服務器（{{endpoint}}）。默認使用共享的公共 Valhalla 服務器（FOSSGIS），有速率限制。如需大量使用，請在上方「路由服務器 (Valhalla)」字段中輸入您自己服務器的 URL。",
+    "endpointNotice": "點座標會被發送到路由服務器（{{endpoint}}）。默認使用共享的公共 Valhalla 服務器（FOSSGIS），有速率限制。如需大量使用，請在上方「路由服務器 (Valhalla)」字段中輸入您自己服務器的 URL。",
     "localNotice": "此工具在您的瀏覽器中對所選線圖層運行。不會向任何路徑服務器發送數據。",
     "consentRequired": "此工具會將點座標發送到路徑服務器。請先從“處理”菜單打開它，查看並接受路徑通知。",
     "styleFailed": "無法為“{{name}}”設置樣式：{{reason}}",
@@ -8194,7 +8194,7 @@
         },
         "dynamic-segmentation": {
           "name": "動態分段",
-          "description": "將包含路線 ID 和測量值的事件錶轉換為要素：線事件（起止測量值）成為路線分段，點事件（單個測量值）成為點",
+          "description": "將包含路線 ID 和測量值的事件表轉換為要素：線事件（起止測量值）成為路線分段，點事件（單個測量值）成為點",
           "params": {
             "routes": {
               "label": "路線圖層"
@@ -13218,14 +13218,14 @@
       "fieldCollection": "外業採集…",
       "gpsTracking": "GPS 跟蹤…",
       "geoEditor": "繪製和編輯幾何",
-      "measure": "測量距離和麪積",
+      "measure": "測量距離和面積",
       "offlineBasemap": "離線底圖…",
       "addComment": "添加地圖評論",
       "keepScreenAwake": "保持屏幕常亮"
     },
     "more": {
       "project": "項目",
-      "tools": "工具和麪板",
+      "tools": "工具和面板",
       "app": "應用",
       "newProject": "新建項目…",
       "openFile": "打開項目文件…",

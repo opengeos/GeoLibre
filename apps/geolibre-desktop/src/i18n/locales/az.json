@@ -8646,13 +8646,13 @@
               "options": {
                 "allow": "Hər yerdə icazə verilir",
                 "junctions": "Kəsişmələrdə və dalanlarda",
-                "dead-ends": "فقط در بن‌بست‌ها",
-                "never": "هرگز"
+                "dead-ends": "Yalnız dalanlarda",
+                "never": "Heç vaxt"
               }
             },
             "uturnCost": {
-              "label": "هزینهٔ دور برگردان",
-              "description": "برای هر دور برگردان، جایی که مجاز باشد، افزوده می‌شود."
+              "label": "U-dönmənin dəyəri",
+              "description": "İcazə verilən hər U-dönmə üçün əlavə olunur."
             },
             "incidents": {
               "label": "Hadisələr"
@@ -8680,74 +8680,74 @@
           "description": "Obyektlərdən dəyər intervalları daxilində çatıla bilən öz xətt şəbəkənizin hissələri, xətlər və (könüllü olaraq) bufer poliqonları şəklində.",
           "params": {
             "network": {
-              "label": "خطوط شبکه"
+              "label": "Şəbəkə xətləri"
             },
             "costMode": {
-              "label": "هزینهٔ ضلع",
+              "label": "Kənar dəyəri",
               "options": {
-                "length": "طول (متر)",
-                "field": "فیلد هزینه (مجموع برای هر عارضه)",
-                "speed": "فیلد سرعت (km/h، هزینه بر حسب دقیقه)"
+                "length": "Uzunluq (metr)",
+                "field": "Dəyər sahəsi (obyekt üzrə cəmi)",
+                "speed": "Sürət sahəsi (km/saat, dəyər dəqiqə ilə)"
               }
             },
             "costField": {
-              "label": "فیلد هزینه یا سرعت",
-              "description": "برای فیلد هزینه، هزینهٔ عبور از کل عارضه (به‌نسبت طول در آن پخش می‌شود). برای فیلد سرعت، km/h. عوارضی که مقدار آنها ناموجود یا نامعتبر است از شبکه کنار گذاشته می‌شوند."
+              "label": "Dəyər və ya sürət sahəsi",
+              "description": "Dəyər sahəsi üçün bütün obyektin keçilməsinin dəyəri (uzunluğa görə onun üzərində paylanır). Sürət sahəsi üçün km/saat. Dəyəri çatışmayan və ya yararsız olan obyektlər şəbəkədən çıxarılır."
             },
             "directionField": {
-              "label": "فیلد یک‌طرفه (اختیاری)",
-              "description": "yes، true، 1 یا FT: فقط در جهت رقومی‌شده حرکت کنید. -1، reverse یا TF: فقط در خلاف آن. N یا closed: حرکت ممنوع. هر چیز دیگر: دوطرفه."
+              "label": "Birtərəfli hərəkət sahəsi (könüllü)",
+              "description": "yes, true, 1 və ya FT: yalnız rəqəmsallaşdırma istiqamətində hərəkət. -1, reverse və ya TF: yalnız ona əks istiqamətdə. N və ya closed: hərəkət yoxdur. Qalan hər şey: hər iki istiqamətdə."
             },
             "snapTolerance": {
-              "label": "رواداری چسبندگی (m)",
-              "description": "انتهای خطوطی که از این مقدار به خط دیگری نزدیک‌تر باشند به آن متصل می‌شوند. خطوطی که رأس مشترک دارند همیشه متصل‌اند؛ خطوطی که فقط یکدیگر را قطع می‌کنند متصل نیستند."
+              "label": "Yapışma həddi (m)",
+              "description": "Başqa xəttə bundan yaxın olan xətt ucları ona birləşdirilir. Təpə nöqtəsini paylaşan xətlər həmişə bağlıdır; yalnız kəsişən xətlər isə deyil."
             },
             "turns": {
-              "label": "قوانین گردش",
-              "description": "گردش‌ها را با یک جدول گردش، هزینه برای هر گردش به چپ یا راست، یا محدودیت دور برگردان ممنوع یا دارای هزینه کنید. هزینه‌ها بر حسب یکای هزینهٔ ضلع هستند.",
+              "label": "Dönmə qaydaları",
+              "description": "Dönmə cədvəli, sola və ya sağa hər dönmə üçün dəyər və ya U-dönmə limiti ilə dönmələri qadağan edin və ya haqlandırın. Dəyərlər kənar dəyəri vahidindədir.",
               "options": {
-                "none": "هیچ (گردش‌ها رایگان‌اند)",
-                "rules": "محدودیت‌ها و هزینه‌های گردش"
+                "none": "Yoxdur (dönmələr pulsuzdur)",
+                "rules": "Dönmə məhdudiyyətləri və dəyərləri"
               }
             },
             "turnTable": {
-              "label": "جدول گردش (اختیاری)",
-              "description": "یک ردیف برای هر گردش از یک خط شبکه به خط دیگر، که با فیلد شناسهٔ خط تطبیق داده می‌شود. ردیف در هر جا که دو خط به هم می‌رسند اعمال می‌شود."
+              "label": "Dönmə cədvəli (könüllü)",
+              "description": "Bir şəbəkə xəttindən digərinə hər dönmə üçün bir sətir, xətt ID sahəsinə görə uyğunlaşdırılır. Sətir iki xəttin kəsişdiyi hər yerdə tətbiq olunur."
             },
             "networkIdField": {
-              "label": "فیلد شناسهٔ خط شبکه",
-              "description": "ویژگی شبکه‌ای که فیلدهای «از» و «به» جدول گردش به آن ارجاع می‌دهند."
+              "label": "Şəbəkə xəttinin ID sahəsi",
+              "description": "Dönmə cədvəlinin başlanğıc və son sahələrinin istinad etdiyi şəbəkə atributu."
             },
             "turnFromField": {
-              "label": "فیلد خط مبدأ گردش"
+              "label": "Dönmənin başlanğıc xətt sahəsi"
             },
             "turnToField": {
-              "label": "فیلد خط مقصد گردش"
+              "label": "Dönmənin son xətt sahəsi"
             },
             "turnCostField": {
-              "label": "فیلد هزینهٔ گردش (اختیاری)",
-              "description": "هزینه‌ای که به گردش افزوده می‌شود. بدون این فیلد هر ردیف گردش خود را ممنوع می‌کند؛ با آن، مقدار خالی، منفی یا غیرعددی گردش را ممنوع می‌کند."
+              "label": "Dönmə dəyəri sahəsi (könüllü)",
+              "description": "Dönmə üçün əlavə olunan dəyər. Bu sahə olmadan hər sətir öz dönməsini qadağan edir; sahə ilə isə boş, mənfi və ya qeyri-ədədi dəyər dönməni qadağan edir."
             },
             "leftTurnCost": {
-              "label": "هزینهٔ گردش به چپ",
-              "description": "در تقاطع‌های سه خط یا بیشتر، وقتی مسیر بیش از 30 درجه به چپ می‌پیچد افزوده می‌شود."
+              "label": "Sola dönmənin dəyəri",
+              "description": "Marşrut 30 dərəcədən çox sola döndükdə üç və ya daha çox xəttin kəsişmələrində əlavə olunur."
             },
             "rightTurnCost": {
-              "label": "هزینهٔ گردش به راست",
-              "description": "در تقاطع‌های سه خط یا بیشتر، وقتی مسیر بیش از 30 درجه به راست می‌پیچد افزوده می‌شود."
+              "label": "Sağa dönmənin dəyəri",
+              "description": "Marşrut 30 dərəcədən çox sağa döndükdə üç və ya daha çox xəttin kəsişmələrində əlavə olunur."
             },
             "uturns": {
-              "label": "دور برگردان",
+              "label": "U-dönmələr",
               "options": {
-                "allow": "مجاز در همه‌جا",
-                "junctions": "در تقاطع‌ها و بن‌بست‌ها",
-                "dead-ends": "فقط در بن‌بست‌ها",
-                "never": "هرگز"
+                "allow": "Hər yerdə icazə verilir",
+                "junctions": "Kəsişmələrdə və dalanlarda",
+                "dead-ends": "Yalnız dalanlarda",
+                "never": "Heç vaxt"
               }
             },
             "uturnCost": {
-              "label": "هزینهٔ دور برگردان",
-              "description": "برای هر دور برگردان، جایی که مجاز باشد، افزوده می‌شود."
+              "label": "U-dönmənin dəyəri",
+              "description": "İcazə verilən hər U-dönmə üçün əlavə olunur."
             },
             "facilities": {
               "label": "Obyektlər (xidmət məntəqələri)"
