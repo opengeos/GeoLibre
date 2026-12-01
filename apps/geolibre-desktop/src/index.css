@@ -1495,6 +1495,198 @@ body,
 }
 
 /*
+ * Time Slider feature-count histogram and draggable brush window (#3456).
+ * Only expands the dock when bound vector or KML temporal layers supply data;
+ * raster-only stacks keep the stock 66px height and hide the histogram strip.
+ * The axis stays LTR so histogram bars and brush handles stay aligned with
+ * maplibre-gl-time-slider's left-to-right ticks and marker.
+ */
+.maplibregl-time-slider-dock.geolibre-ts-has-histogram {
+  height: 84px;
+}
+
+.maplibregl-time-slider-dock.geolibre-ts-has-histogram .ts-axis-track {
+  direction: ltr;
+}
+
+.maplibregl-time-slider-dock.geolibre-ts-dragging {
+  user-select: none;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-histogram {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-block-end: 21px;
+  inset-inline: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-histogram[hidden],
+.maplibregl-time-slider-dock .geolibre-ts-window-layer[hidden],
+.maplibregl-time-slider-dock .geolibre-ts-window-badge[hidden],
+.maplibregl-time-slider-dock .geolibre-ts-window-toggle[hidden] {
+  display: none;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-histogram-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-histogram-bar {
+  fill: hsl(var(--primary) / 0.28);
+  transition: fill 0.12s ease;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-histogram-bar--current {
+  fill: hsl(var(--primary) / 0.65);
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-histogram-bar--active {
+  fill: hsl(var(--primary) / 0.72);
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-histogram-bar--muted {
+  fill: hsl(var(--muted-foreground) / 0.18);
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-layer {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-block-end: 20px;
+  inset-inline: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-selection {
+  position: absolute;
+  inset-block: 0;
+  min-width: 10px;
+  background: hsl(var(--primary) / 0.16);
+  border-inline-start: 2px solid hsl(var(--primary));
+  border-inline-end: 2px solid hsl(var(--primary));
+  border-block-start: 1px solid hsl(var(--primary) / 0.55);
+  border-radius: 2px;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-selection:active {
+  cursor: grabbing;
+  background: hsl(var(--primary) / 0.24);
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-selection:focus-visible,
+.maplibregl-time-slider-dock .geolibre-ts-window-handle:focus-visible,
+.maplibregl-time-slider-dock .geolibre-ts-window-action:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 1px;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-handle {
+  position: absolute;
+  inset-block: 0;
+  width: 10px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-handle--start {
+  inset-inline-start: -6px;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-handle--end {
+  inset-inline-end: -6px;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-handle::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  width: 4px;
+  height: 16px;
+  border-radius: 2px;
+  background: hsl(var(--primary));
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 1px hsl(var(--background));
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-badge {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: 2px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-block: 1px;
+  padding-inline: 6px 3px;
+  border-radius: 4px;
+  background: hsl(var(--popover) / 0.92);
+  border: 1px solid hsl(var(--border));
+  color: hsl(var(--popover-foreground));
+  font-size: 10px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-xs);
+  pointer-events: auto;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-range {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-action {
+  border: none;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.2;
+  padding-block: 1px;
+  padding-inline: 4px;
+  border-radius: 3px;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-action:hover {
+  background: hsl(var(--accent));
+  color: hsl(var(--accent-foreground));
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-reset {
+  font-size: 13px;
+  font-weight: 600;
+  padding-inline: 3px;
+}
+
+.maplibregl-time-slider-dock .geolibre-ts-window-toggle {
+  width: 28px;
+  height: 24px;
+  padding: 0;
+}
+
+.maplibregl-time-slider-dock.geolibre-ts-window-active .ts-marker {
+  opacity: 0.45;
+}
+
+@media (max-width: 640px) {
+  .maplibregl-time-slider-dock.geolibre-ts-has-histogram {
+    height: auto;
+  }
+
+  .maplibregl-time-slider-dock.geolibre-ts-has-histogram .ts-axis {
+    min-height: 74px;
+  }
+}
+
+/*
  * The Layer Swipe comparison map paints its clipped half at `z-index: 5`
  * (raised in maplibre-gl-swipe 0.9.1 so it sits above the Effects plugin's z-4
  * map canvas). That ties with the control container, which the Effects plugin
