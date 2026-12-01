@@ -21,6 +21,7 @@ let inFlightReconcileGeneration: number | null = null;
 let uiProfilePolicyRevision = 0;
 let lastReconciledDeploymentPolicyRevision: number | null = null;
 const uiProfilePolicyListeners = new Set<() => void>();
+const uiProfilePendingListeners = new Set<() => void>();
 
 /** Monotonic revision incremented after each policy-driven UI profile write. */
 export function getUiProfilePolicyRevision(): number {
@@ -45,9 +46,36 @@ export function subscribeUiProfilePolicyRevision(listener: () => void): () => vo
   };
 }
 
+/** Subscribe to changes in {@link isUiProfileReconcilePending}. */
+export function subscribeUiProfileReconcilePending(listener: () => void): () => void {
+  uiProfilePendingListeners.add(listener);
+  return () => {
+    uiProfilePendingListeners.delete(listener);
+  };
+}
+
+function notifyPendingListeners(): void {
+  for (const listener of uiProfilePendingListeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error("[ui-profile-reconcile] pending listener failed", error);
+    }
+  }
+}
+
+function setInFlightGeneration(next: number | null): void {
+  const wasPending = inFlightReconcileGeneration !== null;
+  inFlightReconcileGeneration = next;
+  const isPending = inFlightReconcileGeneration !== null;
+  if (wasPending !== isPending) {
+    notifyPendingListeners();
+  }
+}
+
 function finishReconcile(generation: number, policyRevision: number): void {
   if (inFlightReconcileGeneration === generation) {
-    inFlightReconcileGeneration = null;
+    setInFlightGeneration(null);
   }
   lastReconciledDeploymentPolicyRevision = policyRevision;
   uiProfilePolicyRevision += 1;
@@ -81,7 +109,7 @@ export async function reconcileUiProfileForActivePolicy(
 ): Promise<void> {
   const generation = ++uiProfileReconcileGeneration;
   const policyRevision = getDeploymentPolicyRevision();
-  inFlightReconcileGeneration = generation;
+  setInFlightGeneration(generation);
   try {
     const userBaseline = readCurrentUserUiProfile();
     const groupPolicy = getGroupDeploymentPolicy();
@@ -156,7 +184,7 @@ export async function reconcileUiProfileForActivePolicy(
     finishReconcile(generation, policyRevision);
   } finally {
     if (inFlightReconcileGeneration === generation) {
-      inFlightReconcileGeneration = null;
+      setInFlightGeneration(null);
     }
   }
 }
@@ -171,5 +199,6 @@ export function resetUiProfileReconcileForTests(): void {
   uiProfilePolicyRevision = 0;
   lastReconciledDeploymentPolicyRevision = null;
   uiProfilePolicyListeners.clear();
+  uiProfilePendingListeners.clear();
   applyGroupPolicyUiProfile(null);
 }

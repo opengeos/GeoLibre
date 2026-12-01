@@ -10,8 +10,14 @@ policies are never merged; ties break deterministically by ascending ``groupId``
 
 Security boundary: group deployment policies govern the client experience
 (plugins, interface, capabilities, data sources, service catalogs, branding,
-and endpoints). They do not authorize access to projects, data, or upstream
-services, and they cannot grant ``plugins.fileAccess``.
+and endpoints) by replacing the client's base ``deployment.json`` policy as a
+complete document (except that ``plugins.fileAccess`` is rejected,
+``sharing.shareUrl`` only permits ``"off"``, and omitting ``capabilities`` keeps
+the base deployment's capabilities). They do not authorize access to projects,
+data, or upstream services. Because a matched group policy can set
+``plugins.registryUrl`` (HTTPS or loopback HTTP) and ``plugins.sideload: true``,
+organization administrators with write access to group policies are trusted to
+control which third-party external plugins members' clients may load.
 """
 
 from __future__ import annotations

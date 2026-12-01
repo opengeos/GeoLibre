@@ -24,6 +24,7 @@ import {
   getBaseDeploymentPolicy,
   getDeploymentPolicy,
   getGroupDeploymentPolicy,
+  readBaseDeploymentEnvValue,
   readDeploymentEnvValue,
   setGroupDeploymentPolicy,
 } from "./deployment-env";
@@ -113,10 +114,14 @@ export function applyDeploymentCapabilities(policy: DeploymentPolicy | null): vo
   useAppStore.getState().setDeploymentCapabilities(ALL_DEPLOYMENT_CAPABILITIES);
 }
 
-/** Resolve the projects server base URL from the base (startup) deployment policy. */
+/**
+ * Resolve the projects server base URL from the base startup deployment policy
+ * and runtime/build env, bypassing any active group policy overlay (so a group
+ * policy with `sharing.shareUrl: "off"` never clears the base projects server
+ * URL used for auth/policy sync).
+ */
 export function resolveBaseShareUrl(): string | null {
-  const baseShareUrl = getBaseDeploymentPolicy()?.sharing?.shareUrl;
-  return baseShareUrl !== undefined ? resolveShareBaseUrl(baseShareUrl) : resolveShareBaseUrl();
+  return resolveShareBaseUrl(readBaseDeploymentEnvValue("VITE_GEOLIBRE_SHARE_URL") ?? "");
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

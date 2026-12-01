@@ -1040,155 +1040,166 @@ async function runEnsureExternalPluginsLoadedWithSettings(
   options?: { force?: boolean; cancelPending?: boolean; beforeScan?: () => void },
 ): Promise<void> {
   options?.beforeScan?.();
-  // Only the user's installed URLs (desktop settings) and the bundled drop-ins
-  // are auto-loaded. Project-supplied URLs are deliberately excluded here so
-  // opening a project never fetches or imports third-party plugin code; they
-  // reach this scan only after the user trusts them, at which point they are in
-  // desktopSettings.pluginManifestUrls (see useProjectPluginTrust / #1062).
-  // The registry's blocklist must be in place before any plugin code loads.
-  await ensurePluginBlocklistLoaded();
-  const bundledManifestUrls = bundledPluginManifestUrls();
-  const policy = getDeploymentPolicy();
-  const additionalPluginDirectories =
-    policy?.plugins?.sideload === false ? [] : desktopSettings.additionalPluginDirectories;
-  const pluginManifestUrls = mergeStringLists(
-    bundledManifestUrls,
-    desktopSettings.pluginManifestUrls,
-  );
-  const registryManifestUrls = await registryManifestUrlsForPolicy(
-    policy,
-    desktopSettings.pluginManifestUrls,
-    bundledManifestUrls,
-  );
-  const eligibleManifestUrls =
-    policy?.plugins?.sideload === false
-      ? pluginManifestUrls.filter(
-          (url) => bundledManifestUrls.includes(url) || registryManifestUrls.includes(url),
-        )
-      : pluginManifestUrls;
-  const loadKey = JSON.stringify({
-    additionalPluginDirectories,
-    configuredPluginDirectories: desktopSettings.additionalPluginDirectories,
-    pluginManifestUrls,
-    eligibleManifestUrls,
-    policy: policy?.plugins,
-  });
-  // `force` re-scans even when the merged settings are unchanged. Installing a
-  // zip writes a new archive into the app-data plugins directory without
-  // touching the settings that make up loadKey, so the cache-key short-circuits
-  // below would otherwise skip loading the freshly installed plugin.
-  if (!options?.force && externalPluginsLoaded && externalPluginsLoadKey === loadKey) {
-    return Promise.resolve();
-  }
-  if (!options?.force && externalPluginsLoadPromise && externalPluginsLoadKey === loadKey) {
-    return externalPluginsLoadPromise;
-  }
-
-  externalPluginLoadIssues = new Map();
-  externalPluginHeldBack = new Map();
-  notifyExternalPluginsListeners();
-  setExternalPluginsLoaded(false);
-  externalPluginsLoadKey = loadKey;
-  // Serialize scans: loadExternalPlugins reads and writes module-level state
-  // (the loaded-plugin map) across awaits, so two in-flight scans could both
-  // pass the dedup check and double-register the same plugin. Waiting for the
-  // previous scan (which never rejects) keeps at most one scan running.
+  // Create and register the abort controller before any async preamble awaits
+  // so a policy change arriving during blocklist or registry fetches aborts
+  // this scan immediately instead of letting it proceed with a stale policy.
   const scanAbort = new AbortController();
   activeExternalPluginsScanAbort = scanAbort;
-  const previousLoad = externalPluginsLoadPromise ?? Promise.resolve();
-  const loadPromise = previousLoad
-    .then(() => {
-      if (scanAbort.signal.aborted) {
-        return {
-          pluginsDirectories: [],
-          pluginSources: [],
-          loadedPluginIds: [],
-          issues: [],
-        };
-      }
-      // Remove uninstalled or no-longer-registry-approved URLs after the
-      // previous scan settles, including forced scans. Keep installed URLs'
-      // integrity pins so temporary denial cannot silently trust changed code.
-      const unloaded = [
-        ...unloadRemovedUrlPlugins(manager, eligibleManifestUrls, app, pluginManifestUrls),
-        ...unloadPolicyDeniedExternalPlugins(manager, policy, app, {
-          bundledManifestUrls,
-          registryManifestUrls,
-        }),
-      ];
-      if (unloaded.length) {
-        console.info(`Unloaded external GeoLibre plugins: ${unloaded.join(", ")}`);
-      }
-      return loadExternalPlugins(
-        manager,
-        additionalPluginDirectories,
-        pluginManifestUrls,
-        // Only manifests fetched from the bundled drop-in URLs may use
-        // activeByDefault (they are baked into the build, hence trusted).
-        {
-          bundledManifestUrls,
-          policy,
-          registryManifestUrls,
-          configuredPluginDirectories: desktopSettings.additionalPluginDirectories,
-          signal: scanAbort.signal,
-        },
-      );
-    })
-    .then((result) => {
-      if (scanAbort.signal.aborted) return;
-      externalPluginLoadIssues = new Map(
-        result.issues.map((issue) => [
-          issue.sourceUrl ?? issue.archiveName,
-          {
-            message: issue.message,
-            ...(issue.policyDenial ? { policyDenial: issue.policyDenial } : {}),
-          },
-        ]),
-      );
-      externalPluginHeldBack = new Map(
-        result.issues.flatMap((issue) =>
-          issue.heldBack && issue.sourceUrl ? [[issue.sourceUrl, issue.heldBack] as const] : [],
-        ),
-      );
-      notifyExternalPluginsListeners();
-      if (result.loadedPluginIds.length) {
-        console.info(
-          `Loaded external GeoLibre plugins from ${result.pluginSources.join(
-            ", ",
-          )}: ${result.loadedPluginIds.join(", ")}`,
-        );
-      }
-      for (const issue of result.issues) {
-        console.warn(`Skipped external plugin archive '${issue.archiveName}': ${issue.message}`);
-      }
-    })
-    .catch((error) => {
-      console.warn("Could not load external GeoLibre plugins.", error);
-    })
-    .finally(() => {
-      if (activeExternalPluginsScanAbort === scanAbort) {
-        activeExternalPluginsScanAbort = null;
-      }
-      // Always release our own promise slot when this scan settles so no
-      // completed promise is left behind, even if aborted or superseded.
-      if (externalPluginsLoadPromise === loadPromise) {
-        externalPluginsLoadPromise = null;
-      }
-      // A settings or policy change can abort this scan or start a newer load
-      // (even under the same loadKey). Never mark plugins ready for an aborted
-      // scan or while a replacement scan is still in flight.
-      if (
-        scanAbort.signal.aborted ||
-        externalPluginsLoadKey !== loadKey ||
-        externalPluginsLoadPromise !== null
-      ) {
-        return;
-      }
-      setExternalPluginsLoaded(true);
+  try {
+    // Only the user's installed URLs (desktop settings) and the bundled drop-ins
+    // are auto-loaded. Project-supplied URLs are deliberately excluded here so
+    // opening a project never fetches or imports third-party plugin code; they
+    // reach this scan only after the user trusts them, at which point they are in
+    // desktopSettings.pluginManifestUrls (see useProjectPluginTrust / #1062).
+    // The registry's blocklist must be in place before any plugin code loads.
+    await ensurePluginBlocklistLoaded();
+    if (scanAbort.signal.aborted) return;
+    const bundledManifestUrls = bundledPluginManifestUrls();
+    const policy = getDeploymentPolicy();
+    const additionalPluginDirectories =
+      policy?.plugins?.sideload === false ? [] : desktopSettings.additionalPluginDirectories;
+    const pluginManifestUrls = mergeStringLists(
+      bundledManifestUrls,
+      desktopSettings.pluginManifestUrls,
+    );
+    const registryManifestUrls = await registryManifestUrlsForPolicy(
+      policy,
+      desktopSettings.pluginManifestUrls,
+      bundledManifestUrls,
+    );
+    if (scanAbort.signal.aborted) return;
+    const eligibleManifestUrls =
+      policy?.plugins?.sideload === false
+        ? pluginManifestUrls.filter(
+            (url) => bundledManifestUrls.includes(url) || registryManifestUrls.includes(url),
+          )
+        : pluginManifestUrls;
+    const loadKey = JSON.stringify({
+      additionalPluginDirectories,
+      configuredPluginDirectories: desktopSettings.additionalPluginDirectories,
+      pluginManifestUrls,
+      eligibleManifestUrls,
+      policy: policy?.plugins,
     });
+    // `force` re-scans even when the merged settings are unchanged. Installing a
+    // zip writes a new archive into the app-data plugins directory without
+    // touching the settings that make up loadKey, so the cache-key short-circuits
+    // below would otherwise skip loading the freshly installed plugin.
+    if (!options?.force && externalPluginsLoaded && externalPluginsLoadKey === loadKey) {
+      return;
+    }
+    if (!options?.force && externalPluginsLoadPromise && externalPluginsLoadKey === loadKey) {
+      return await externalPluginsLoadPromise;
+    }
 
-  externalPluginsLoadPromise = loadPromise;
-  return loadPromise;
+    externalPluginLoadIssues = new Map();
+    externalPluginHeldBack = new Map();
+    notifyExternalPluginsListeners();
+    setExternalPluginsLoaded(false);
+    externalPluginsLoadKey = loadKey;
+    // Serialize scans: loadExternalPlugins reads and writes module-level state
+    // (the loaded-plugin map) across awaits, so two in-flight scans could both
+    // pass the dedup check and double-register the same plugin. Waiting for the
+    // previous scan (which never rejects) keeps at most one scan running.
+    const previousLoad = externalPluginsLoadPromise ?? Promise.resolve();
+    const loadPromise = previousLoad
+      .then(() => {
+        if (scanAbort.signal.aborted) {
+          return {
+            pluginsDirectories: [],
+            pluginSources: [],
+            loadedPluginIds: [],
+            issues: [],
+          };
+        }
+        // Remove uninstalled or no-longer-registry-approved URLs after the
+        // previous scan settles, including forced scans. Keep installed URLs'
+        // integrity pins so temporary denial cannot silently trust changed code.
+        const unloaded = [
+          ...unloadRemovedUrlPlugins(manager, eligibleManifestUrls, app, pluginManifestUrls),
+          ...unloadPolicyDeniedExternalPlugins(manager, policy, app, {
+            bundledManifestUrls,
+            registryManifestUrls,
+          }),
+        ];
+        if (unloaded.length) {
+          console.info(`Unloaded external GeoLibre plugins: ${unloaded.join(", ")}`);
+        }
+        return loadExternalPlugins(
+          manager,
+          additionalPluginDirectories,
+          pluginManifestUrls,
+          // Only manifests fetched from the bundled drop-in URLs may use
+          // activeByDefault (they are baked into the build, hence trusted).
+          {
+            bundledManifestUrls,
+            policy,
+            registryManifestUrls,
+            configuredPluginDirectories: desktopSettings.additionalPluginDirectories,
+            signal: scanAbort.signal,
+          },
+        );
+      })
+      .then((result) => {
+        if (scanAbort.signal.aborted) return;
+        externalPluginLoadIssues = new Map(
+          result.issues.map((issue) => [
+            issue.sourceUrl ?? issue.archiveName,
+            {
+              message: issue.message,
+              ...(issue.policyDenial ? { policyDenial: issue.policyDenial } : {}),
+            },
+          ]),
+        );
+        externalPluginHeldBack = new Map(
+          result.issues.flatMap((issue) =>
+            issue.heldBack && issue.sourceUrl ? [[issue.sourceUrl, issue.heldBack] as const] : [],
+          ),
+        );
+        notifyExternalPluginsListeners();
+        if (result.loadedPluginIds.length) {
+          console.info(
+            `Loaded external GeoLibre plugins from ${result.pluginSources.join(
+              ", ",
+            )}: ${result.loadedPluginIds.join(", ")}`,
+          );
+        }
+        for (const issue of result.issues) {
+          console.warn(`Skipped external plugin archive '${issue.archiveName}': ${issue.message}`);
+        }
+      })
+      .catch((error) => {
+        console.warn("Could not load external GeoLibre plugins.", error);
+      })
+      .finally(() => {
+        if (activeExternalPluginsScanAbort === scanAbort) {
+          activeExternalPluginsScanAbort = null;
+        }
+        // Always release our own promise slot when this scan settles so no
+        // completed promise is left behind, even if aborted or superseded.
+        if (externalPluginsLoadPromise === loadPromise) {
+          externalPluginsLoadPromise = null;
+        }
+        // A settings or policy change can abort this scan or start a newer load
+        // (even under the same loadKey). Never mark plugins ready for an aborted
+        // scan or while a replacement scan is still in flight.
+        if (
+          scanAbort.signal.aborted ||
+          externalPluginsLoadKey !== loadKey ||
+          externalPluginsLoadPromise !== null
+        ) {
+          return;
+        }
+        setExternalPluginsLoaded(true);
+      });
+
+    externalPluginsLoadPromise = loadPromise;
+    await loadPromise;
+  } finally {
+    if (activeExternalPluginsScanAbort === scanAbort) {
+      activeExternalPluginsScanAbort = null;
+    }
+  }
 }
 /**
  * Bind a layer's internal time dimension to the Time Slider: persist the

@@ -68,6 +68,7 @@ import {
   getUiProfilePolicyRevision,
   isUiProfileReconcilePending,
   subscribeUiProfilePolicyRevision,
+  subscribeUiProfileReconcilePending,
 } from "../../lib/ui-profile-reconcile";
 import { IS_MAS_BUILD } from "../../lib/build-flags";
 import { IS_STORE_BUILD } from "../../lib/updates";
@@ -242,12 +243,22 @@ export function SettingsDialog({
   const setPreferences = useAppStore((s) => s.setPreferences);
   const desktopSettings = useDesktopSettingsStore((s) => s.desktopSettings);
   const setDesktopSettings = useDesktopSettingsStore((s) => s.setDesktopSettings);
-  useDeploymentPolicyRevision();
+  const deploymentPolicyRevision = useDeploymentPolicyRevision();
   const uiProfilePolicyRevision = useSyncExternalStore(
     subscribeUiProfilePolicyRevision,
     getUiProfilePolicyRevision,
     getUiProfilePolicyRevision,
   );
+  const uiProfileReconcilePending = useSyncExternalStore(
+    subscribeUiProfileReconcilePending,
+    isUiProfileReconcilePending,
+    isUiProfileReconcilePending,
+  );
+  const lastReconciledDeploymentPolicyRevision = getLastReconciledDeploymentPolicyRevision();
+  const uiProfileEditingSuspended =
+    uiProfileReconcilePending ||
+    (lastReconciledDeploymentPolicyRevision !== null &&
+      lastReconciledDeploymentPolicyRevision !== deploymentPolicyRevision);
   const syncedUiProfilePolicyRevisionRef = useRef<number>(getUiProfilePolicyRevision());
   const syncedDeploymentPolicyRevisionRef = useRef<number>(getDeploymentPolicyRevision());
   // Visibility of the Settings dropdown items under the active UI profile. The
@@ -924,7 +935,7 @@ export function SettingsDialog({
                       // "custom" lights up automatically when the user hand-edits
                       // an item, and is also directly selectable to keep the current
                       // configuration while switching into custom mode.
-                      disabled={desktopSettings.uiProfile.locked}
+                      disabled={desktopSettings.uiProfile.locked || uiProfileEditingSuspended}
                       onSelect={(event: Event) => event.preventDefault()}
                     >
                       {t(`settings.interface.level.${option}`)}
@@ -1061,7 +1072,10 @@ export function SettingsDialog({
                   />
                 ) : null}
                 {effectiveSection === "interface" ? (
-                  <InterfaceSection profilePlugins={profilePlugins} />
+                  <InterfaceSection
+                    profilePlugins={profilePlugins}
+                    reconciling={uiProfileEditingSuspended}
+                  />
                 ) : null}
                 {effectiveSection === "geocoding" ? <GeocodingSection /> : null}
                 {effectiveSection === "ai" ? (

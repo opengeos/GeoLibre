@@ -172,6 +172,32 @@ export function setGroupDeploymentPolicy(policy: DeploymentPolicy | null): void 
   recomputeActivePolicy();
 }
 
+/** The deployment env on `window` overlaid only with the base startup policy (never a group policy). */
+export function readBaseDeploymentEnv(): EnvRecord {
+  const windowEnv =
+    typeof window === "undefined"
+      ? undefined
+      : (window as unknown as { __GEOLIBRE_DEPLOYMENT_ENV__?: EnvRecord })
+          .__GEOLIBRE_DEPLOYMENT_ENV__;
+  const baseOverlay = policyEnvOverlay(basePolicy);
+  if (Object.keys(baseOverlay).length === 0) return windowEnv;
+  return { ...windowEnv, ...baseOverlay };
+}
+
+/**
+ * Read one `VITE_*` variable from the base startup policy, runtime env, and
+ * build env, bypassing any active group policy overlay.
+ */
+export function readBaseDeploymentEnvValue(
+  key: string,
+  buildEnv: EnvRecord = getBuildEnvironment() as EnvRecord,
+): string | undefined {
+  // Pass `{}` when no base env exists so readDeploymentEnvValue does not fall
+  // back to its default `readDeploymentEnv()` parameter (which includes the
+  // active group policy overlay).
+  return readDeploymentEnvValue(key, readBaseDeploymentEnv() ?? {}, buildEnv);
+}
+
 /** The deployment env on `window` with the policy overlaid; undefined if neither exists. */
 export function readDeploymentEnv(): EnvRecord {
   const windowEnv =

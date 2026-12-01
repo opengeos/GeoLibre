@@ -1551,6 +1551,18 @@ Policies are validated strictly against `schema/deployment.schema.json` (version
 - Catalog numeric field values must be finite and, when integral, within the
   JavaScript safe-integer range (`±(2^53 - 1)`).
 
+> **Important (complete policy replacement and plugin trust boundary):** A
+> matched group policy replaces the client's startup `deployment.json` as a
+> complete document rather than merging with it. Any startup IT restrictions
+> (`plugins.blocked`, `plugins.allowed`, `plugins.sideload: false`,
+> `services.builtins: false`, or explicit `capabilities`) must be repeated in
+> every group policy where they should remain in effect (except
+> `plugins.fileAccess`, which is always rejected; `sharing.shareUrl`, which
+> only permits `"off"`; and omitted `capabilities`, which retains the startup
+> list). Setting `plugins.registryUrl` or `plugins.sideload: true` allows
+> third-party plugin code to be fetched and executed in members' clients, so
+> treat group-policy administration as a trusted operator capability.
+
 | Method | Path | Scope | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/organizations/:id/deployment-policies` | `admin:org` or `read:projects` | List all group deployment policies in the organization, ordered by descending `priority`, then ascending `groupId` |

@@ -20,6 +20,7 @@ import {
   reconcileUiProfileForActivePolicy,
   resetUiProfileReconcileForTests,
   subscribeUiProfilePolicyRevision,
+  subscribeUiProfileReconcilePending,
 } from "../apps/geolibre-desktop/src/lib/ui-profile-reconcile";
 import {
   getBaseDeploymentPolicy,
@@ -40,10 +41,12 @@ import {
   createGroupDeploymentPolicyController,
   effectiveGroupPolicyUrl,
   fetchEffectiveGroupPolicy,
+  resolveBaseShareUrl,
   syncRuntimeForActivePolicy,
   type GroupPolicyWarningReason,
 } from "../apps/geolibre-desktop/src/lib/group-deployment-policy";
 import { evaluatePlugin } from "../apps/geolibre-desktop/src/lib/plugin-policy";
+import { resolveShareBaseUrl } from "../apps/geolibre-desktop/src/lib/share-geolibre";
 
 const BASE_POLICY: DeploymentPolicy = {
   version: 1,
@@ -731,10 +734,14 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
     assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.level, "advanced");
   });
 
-  it("notifies uiProfilePolicyRevision subscribers after policy reconciliation finishes", async () => {
+  it("notifies uiProfilePolicyRevision and pending subscribers across policy reconciliation", async () => {
     let notifications = 0;
+    const pendingTransitions: boolean[] = [];
     const unsubscribe = subscribeUiProfilePolicyRevision(() => {
       notifications += 1;
+    });
+    const unsubscribePending = subscribeUiProfileReconcilePending(() => {
+      pendingTransitions.push(isUiProfileReconcilePending());
     });
     try {
       const startRev = getUiProfilePolicyRevision();
@@ -745,7 +752,7 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
       assert.equal(getLastReconciledDeploymentPolicyRevision(), getDeploymentPolicyRevision());
       assert.equal(notifications, 1);
 
-      // Async path (group policy without interface) notifies after applying.
+      // Async path (group policy without interface) notifies pending and then completion.
       setGroupDeploymentPolicy({ version: 1, branding: { appName: "Async Group" } });
       const pendingPromise = reconcileUiProfileForActivePolicy(["viewer-plugin"]);
       assert.equal(isUiProfileReconcilePending(), true);
@@ -754,6 +761,7 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
       assert.equal(getUiProfilePolicyRevision(), startRev + 2);
       assert.equal(getLastReconciledDeploymentPolicyRevision(), getDeploymentPolicyRevision());
       assert.equal(notifications, 2);
+      assert.deepEqual(pendingTransitions.slice(-2), [true, false]);
 
       // Unrelated settings edits must NOT bump uiProfilePolicyRevision.
       const current = useDesktopSettingsStore.getState().desktopSettings;
@@ -765,6 +773,21 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
       assert.equal(notifications, 2);
     } finally {
       unsubscribe();
+      unsubscribePending();
     }
+  });
+
+  it("keeps resolveBaseShareUrl anchored to startup config when group policy sets sharing.shareUrl to off", () => {
+    // Base policy has NO sharing.shareUrl (so runtime/build/default share URL applies).
+    setDeploymentPolicy({ version: 1 });
+    const baseBefore = resolveBaseShareUrl();
+    assert.ok(baseBefore !== null, "expected a non-null base share URL before group policy");
+
+    // Signed-in group policy disables sharing UI with sharing.shareUrl: "off".
+    setGroupDeploymentPolicy({ version: 1, sharing: { shareUrl: "off" } });
+    // Live resolveShareBaseUrl reflects the group policy ("off" -> null),
+    // while resolveBaseShareUrl bypasses the group policy overlay so auth/policy sync stays anchored.
+    assert.equal(resolveShareBaseUrl(), null);
+    assert.equal(resolveBaseShareUrl(), baseBefore);
   });
 });

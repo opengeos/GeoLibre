@@ -388,9 +388,19 @@ Lifecycle on both web and desktop:
 Group deployment policies are client-side experience controls. They do not
 authorize access to underlying data or services, do not replace project
 permissions, and do not change a container's startup-configured nginx route
-enforcement. Organization administrators who set `plugins.registryUrl` control
-which external plugin registry members can install from, which can introduce
-third-party plugin code into members' clients.
+enforcement.
+
+> **Important trust boundary and replacement rules:** Because a matched group
+> policy replaces the startup `deployment.json` as a complete document (rather
+> than merging fields), any startup IT restrictions in `plugins.blocked`,
+> `plugins.allowed`, `plugins.sideload: false`, `services.builtins: false`, or
+> explicit `capabilities` are replaced unless repeated in the group policy
+> (the only exceptions are `plugins.fileAccess`, which is always ignored;
+> `sharing.shareUrl`, where only `"off"` is honoured; and omitted
+> `capabilities`, which keeps the startup list). In addition, organization
+> administrators who configure `plugins.registryUrl` or `plugins.sideload: true`
+> control which third-party plugin code members' clients can fetch and execute,
+> so grant organization-admin policy permissions only to trusted operators.
 
 ## Precedence between sources
 
