@@ -1,9 +1,85 @@
 {
+  "fileDialogs": {
+    "dataImportError": "לא ניתן היה לייבא את הקבצים שנבחרו.",
+    "importedDataCopies_one": "קובץ {{count}} יובא אל GeoLibre.",
+    "importedDataCopies_two": "{{count}} קבצים יובאו אל GeoLibre.",
+    "importedDataCopies_other": "{{count}} קבצים יובאו אל GeoLibre.",
+    "importedDataCopiesDescription": "אלה עותקים מקומיים. יש לייצא נתונים שנערכו לקובץ חדש. המסמך המקורי לא השתנה.",
+    "shareClosed": "גיליון השיתוף נסגר עבור {{fileName}}.",
+    "shareClosedDescription": "אם לא הופיעו יעדי שיתוף, ניתן להוריד את הקובץ ישירות במקום זאת.",
+    "downloadInstead": "הורדה במקום זאת"
+  },
   "mcpPreview": {
+    "content": {
+      "pmtilesUnreadable": "אינה שכבת ארכיון שתצוגה מקדימה זו יכולה לקרוא",
+      "layer": "שכבה \"{{name}}\" ({{kind}}): {{reason}}.",
+      "cogPreview": "שכבה \"{{name}}\" ({{kind}}): מוצגת כתמונת תצוגה מקדימה מוקטנת; זיהוי אינו זמין עבורה.",
+      "arcgisAuthRequired": "דורשת אימות ArcGIS שאינו נתמך בתצוגה מקדימה זו",
+      "arcgisPortalUnsupported": "פריטי פורטל ArcGIS אינם נתמכים בתצוגה מקדימה זו",
+      "arcgisRawTilesUnsupported": "מטמוני תמונות ArcGIS מרוצפים גולמיים דורשים את מנוע התצוגה של ArcGIS",
+      "arcgisFeatureLayerIdRequired": "כתובת FeatureServer של ArcGIS חייבת להפנות לשכבה ספציפית (לדוגמה, /FeatureServer/0)",
+      "arcgisUnsupportedService": "סוג שירות ArcGIS זה אינו נתמך בתצוגה מקדימה זו",
+      "arcgisInvalidStyle": "סגנון אריחי הווקטור של ArcGIS מכיל מקורות שאינם נתמכים או שאינם ציבוריים",
+      "remoteGeoJsonCredentials": "כתובות GeoJSON מרוחקות עם פרטי הזדהות או אסימונים מוטמעים אינן נתמכות בתצוגה מקדימה זו",
+      "desktopLocalSource": "דורשת מקור מקומי בשולחן העבודה",
+      "missingTileSourceUrl": "חסרה כתובת של מקור האריחים",
+      "graticuleFallback": "רשת הקואורדינטות הפעילה ({{gridType}}) מוצגת בתצוגה מקדימה זו כרשת גאוגרפית של קווי רוחב ואורך.",
+      "graticuleLabelsUnavailable": "תוויות רשת הקואורדינטות מוסתרות מפני שסגנון המפה הפעיל אינו מספק גליפים של טקסט.",
+      "graticuleSpacingCoarsened": "מרווח רשת הקואורדינטות הורחב מ-{{requested}}° ל-{{effective}}° כדי לא לחרוג ממגבלת הקווים של התצוגה המקדימה.",
+      "unrenderedPlugins": "חלק מהתוספים הפעילים אינם נטענים בתצוגה מקדימה זו: {{plugins}}.",
+      "unrenderedControls": "חלק מפקדי המפה שהוגדרו אינם מוצגים בתצוגה מקדימה זו: {{controls}}."
+    },
+    "remoteGeoJson": {
+      "noPublicUrl": "לשכבת ה-GeoJSON אין כתובת HTTP(S) ציבורית.",
+      "invalidJson": "תגובת ה-GeoJSON המרוחקת אינה FeatureCollection, Feature או Geometry תקינים של GeoJSON.",
+      "tooManyFeatures": "בשכבת ה-GeoJSON המרוחקת יש יותר מ-{{limit}} ישויות; יש לפתוח את הפרויקט ב-GeoLibre כדי להציגה.",
+      "elevationUnsupported": "שכבת ה-GeoJSON המרוחקת משתמשת בקואורדינטות גובה תלת-ממדיות הדורשות את מנוע התצוגה deck.gl."
+    },
+    "arcgis": {
+      "noPublicUrl": "לשכבת ArcGIS אין כתובת שירות HTTP(S) ציבורית.",
+      "serviceError": "שירות ArcGIS החזיר שגיאה: {{message}}.",
+      "authError": "שירות ArcGIS דורש אימות, שאינו נתמך בתצוגה מקדימה זו.",
+      "invalidMetadata": "המטא-נתונים של שירות ArcGIS אינם תקינים או אינם ניתנים לקריאה.",
+      "invalidStyle": "לא ניתן היה להציג את סגנון אריחי הווקטור של ArcGIS בתצוגה מקדימה זו.",
+      "truncatedFeatures": "שכבה \"{{name}}\": מוצגות {{count}} הישויות הראשונות מ-ArcGIS FeatureServer."
+    },
+    "cog": {
+      "byteRangesOnly": "התצוגה המקדימה של COG קוראת טווחי בייטים בלבד.",
+      "byteBudget": "התצוגה המקדימה של COG נעצרה לאחר בקשה של {{limit}} MiB; יש לפתוח את הפרויקט ב-GeoLibre כדי להציגו.",
+      "noPublicUrl": "לשכבת ה-COG אין כתובת ציבורית.",
+      "affineUnsupported": "תצוגה מקדימה זו אינה יכולה למקם COG מסובב, מוטה או הפוך; יש לפתוח אותו ב-GeoLibre.",
+      "noCrs": "ה-COG אינו מצהיר על מערכת ייחוס קואורדינטות, ולכן התצוגה המקדימה אינה יכולה למקם אותו.",
+      "unsupportedCrs": "ה-COG משתמש ב-EPSG:{{crs}}; תצוגה מקדימה זו ממקמת רק רסטרים ב-EPSG:4326 וב-EPSG:3857.",
+      "overviewTooLarge": "ל-COG אין סקירה קטנה מספיק לתצוגה מקדימה; יש להוסיף סקירות או לפתוח אותו ב-GeoLibre.",
+      "noMatchingMask": "ל-COG אין מסיכת שקיפות תואמת לרמת התצוגה המקדימה הזו.",
+      "maskTooLarge": "מסיכת השקיפות של ה-COG גדולה מכדי לפענח בתצוגה מקדימה זו; יש להוסיף סקירות למסיכה או לפתוח אותו ב-GeoLibre."
+    },
+    "pmtiles": {
+      "unsupportedTiles": "תבנית אריחי PMTiles זו אינה נתמכת בתצוגה המקדימה.",
+      "metadataTooLarge": "המטא-נתונים של PMTiles גדולים מדי לתצוגה מקדימה זו; יש לפתוח את הפרויקט ב-GeoLibre.",
+      "missingLayers": "ארכיון ה-PMTiles אינו מצהיר על שמות שכבות מקור וקטוריות; יש לספק אותם בפרויקט או לפתוח אותו ב-GeoLibre.",
+      "tooManyLayers": "ארכיון ה-PMTiles מצהיר על יותר מדי שכבות מקור לתצוגה מקדימה זו; יש לפתוח אותו ב-GeoLibre.",
+      "invalidLayer": "ארכיון ה-PMTiles מצהיר על שם שכבת מקור שאינו תקין.",
+      "conflictingLayers": "שמות שכבות המקור של PMTiles מתנגשים בתצוגה מקדימה זו; יש לפתוח אותו ב-GeoLibre.",
+      "blockTooLarge": "בלוק נתונים של PMTiles גדול מדי לתצוגה מקדימה זו; יש לפתוח את הפרויקט ב-GeoLibre.",
+      "invalidDirectory": "בארכיון ה-PMTiles יש ספרייה שאינה תקינה.",
+      "directoryTooLarge": "ספריית PMTiles גדולה מדי לתצוגה מקדימה זו; יש לפתוח את הפרויקט ב-GeoLibre.",
+      "unsupportedCompression": "דחיסת PMTiles זו אינה נתמכת בתצוגה המקדימה.",
+      "archiveUnavailable": "ארכיון ה-PMTiles שאושר אינו זמין עוד."
+    },
+    "render": {
+      "canvasFailed": "התצוגה המקדימה לא הצליחה ליצור קנבס עבור תמונת ה-COG.",
+      "encodeFailed": "התצוגה המקדימה לא הצליחה לקודד את תמונת ה-COG.",
+      "imageUnavailable": "תמונת התצוגה המקדימה של ה-COG אינה זמינה עוד.",
+      "unknownColormap": "שכבה \"{{name}}\": מפת הצבעים \"{{colormap}}\" אינה זמינה בתצוגה מקדימה זו, ולכן היא מוצגת בגווני אפור.",
+      "registrationFailed": "לא ניתן היה לרשום את השכבה \"{{name}}\"; שאר השכבות עדיין יוצגו."
+    },
     "networkConsent": {
       "previewLabel": "תצוגה מקדימה של מפת GeoLibre",
       "title": "לאפשר חיבורי מפה?",
       "description": "יש לעיין בשרתים החיצוניים שהמפה הזו צריכה לפני ההתחברות.",
+      "reviewTitle": "לסקור חיבורים חסומים?",
+      "reviewDescription": "שרתים חיצוניים אלה נחסמו מוקדם יותר בתצוגה מקדימה זו. יש לאפשר אותם כדי לטעון מחדש נתוני מפה חסרים.",
       "servers_one": "{{count}} שרת",
       "servers_two": "{{count}} שרתים",
       "servers_other": "{{count}} שרתים",
@@ -12,7 +88,180 @@
       "allowed": "מותר",
       "blocked": "חסום",
       "allowAll": "אפשר הכול",
-      "blockAll": "חסום הכול"
+      "allowBlocked": "אפשר חסומים",
+      "blockAll": "חסום הכול",
+      "keepBlocked": "השאר חסומים",
+      "invalidByteRange": "טווח הבייטים של התצוגה המקדימה אינו תקין.",
+      "unexpectedByteRange": "השרת החזיר טווח בייטים שונה. יש לעדכן את שרת MCP של GeoLibre כדי להציג תצוגה מקדימה של שכבות PMTiles או COG.",
+      "excessRangeBytes": "השרת החזיר יותר בייטים ממה שהתצוגה המקדימה ביקשה.",
+      "invalidJsonResource": "משאב השרת אינו JSON תקין. יש לבדוק את כתובת המשאב הציבורי."
+    },
+    "toolbar": {
+      "landmark": "כלי בדיקת מפה",
+      "mapLandmark": "מפה אינטראקטיבית",
+      "previewLandmark": "תצוגה מקדימה של מפת GeoLibre",
+      "layers": "שכבות",
+      "layersCount": "שכבות ({{count}})",
+      "legend": "מקרא",
+      "bookmarks": "סימניות",
+      "bookmarksCount": "סימניות ({{count}})",
+      "resetView": "איפוס התצוגה",
+      "saveView": "שמירת התצוגה",
+      "saveLayers": "שמירת השכבות",
+      "saveChanges": "שמירת השינויים",
+      "saving": "שומר…",
+      "notices": "הערות",
+      "connections": "חיבורים"
+    },
+    "bookmarks": {
+      "title": "סימניות",
+      "close": "סגירת הסימניות",
+      "empty": "אין סימניות שמורות בפרויקט זה.",
+      "jumpTo": "מעבר לסימנייה {{name}}",
+      "untitled": "סימנייה ללא שם",
+      "zoomLabel": "z{{zoom}}",
+      "announcedJumped": "תצוגת המפה הועברה לסימנייה \"{{name}}\"."
+    },
+    "controls": {
+      "coordinatesRegion": "קואורדינטות המצביע",
+      "coordinatesFormat": "{{lng}}, {{lat}}"
+    },
+    "layers": {
+      "title": "שכבות",
+      "readOnlyHint": "תצוגה מקדימה לקריאה בלבד",
+      "explicitSaveHint": "תצוגה מקדימה בלבד עד לשמירה",
+      "close": "סגירת חלונית השכבות",
+      "empty": "אין שכבות בפרויקט זה.",
+      "toggleVisibility": "החלפת הנראות של {{name}}",
+      "zoomToLayer": "זום אל {{name}}",
+      "noBounds": "התיחום של {{name}} אינו זמין",
+      "unsupported": "לא מוצגת",
+      "unsupportedReason": "לא מוצגת: {{reason}}",
+      "saveVisibility": "שמירת הנראות",
+      "editStyle": "עריכת הסגנון של {{name}}",
+      "unsavedStyleBadge": "נערכה",
+      "styleTitle": "סגנון",
+      "opacity": "אטימות",
+      "fillColor": "צבע מילוי",
+      "fillOpacity": "אטימות המילוי",
+      "strokeColor": "צבע קו המתאר",
+      "strokeWidth": "עובי קו המתאר",
+      "strokeOpacity": "אטימות קו המתאר",
+      "circleRadius": "רדיוס הנקודה",
+      "applyStyle": "החלת הסגנון",
+      "applyingStyle": "מחיל…",
+      "resetStyle": "איפוס",
+      "announcedShown": "השכבה \"{{name}}\" מוצגת.",
+      "announcedHidden": "השכבה \"{{name}}\" מוסתרת.",
+      "announcedZoomed": "בוצע זום לשכבה \"{{name}}\".",
+      "announcedResetView": "תצוגת המפה אופסה למצלמה השמורה.",
+      "announcedStyleApplied": "שינויי הסגנון של השכבה \"{{name}}\" נשמרו.",
+      "announcedStyleReset": "שינויי הסגנון המקומיים של השכבה \"{{name}}\" אופסו.",
+      "types": {
+        "geojson": "GeoJSON",
+        "raster": "רסטר",
+        "xyz": "אריחי XYZ",
+        "wms": "WMS",
+        "wmts": "WMTS",
+        "vector-tiles": "אריחי וקטור",
+        "image": "תמונה",
+        "pmtiles": "PMTiles",
+        "cog": "COG",
+        "mbtiles": "MBTiles",
+        "video": "וידאו",
+        "lidar": "LiDAR",
+        "3d-tiles": "3D Tiles",
+        "zarr": "Zarr",
+        "arcgis": "ArcGIS",
+        "gaussian-splat": "Gaussian splat",
+        "vector-file": "קובץ וקטורי",
+        "duckdb-query": "DuckDB",
+        "deckgl-viz": "deck.gl",
+        "other": "שכבה"
+      }
+    },
+    "legend": {
+      "title": "מקרא",
+      "close": "סגירת חלונית המקרא",
+      "collapse": "כיווץ המקרא",
+      "expand": "הרחבת המקרא",
+      "empty": "אין פריטי מקרא עבור השכבות הגלויות.",
+      "low": "נמוך",
+      "high": "גבוה",
+      "other": "אחר",
+      "colorbarAria": "סרגל צבעים {{label}}, מ-{{min}} עד {{max}}",
+      "colorbarDefaultLabel": "סקאלה רציפה"
+    },
+    "feature": {
+      "regionLabel": "מאפייני הישות",
+      "close": "סגירת חלון הישות",
+      "pager": "{{current}} מתוך {{total}}",
+      "previous": "הישות הקודמת",
+      "next": "הישות הבאה",
+      "noAttributes": "אין מאפיינים",
+      "emptyValue": "null",
+      "emptyString": "(ריק)",
+      "trueValue": "true",
+      "falseValue": "false",
+      "coordinates": "קואורדינטות",
+      "fieldColumn": "שדה",
+      "valueColumn": "ערך",
+      "idLabel": "מזהה",
+      "shareWithAi": "שיתוף עם AI",
+      "sharedWithAi": "שותף",
+      "askAi": "שאל את ה-AI",
+      "askAiPrompt": "ספר לי על הישות שנבחרה \"{{title}}\" בשכבה \"{{layer}}\".",
+      "shareUnsupported": "מארח זה אינו מקבל עדכוני הקשר מתצוגות מקדימות של מפה.",
+      "hostRejectedMessage": "המארח דחה את ההודעה.",
+      "shareFailed": "לא ניתן היה לשתף את הקשר הישות: {{message}}",
+      "announcedShared": "הישות \"{{title}}\" מ-{{layer}} שותפה עם ה-AI.",
+      "announcedAsked": "הישות \"{{title}}\" מ-{{layer}} נשלחה ל-AI.",
+      "announced": "מוצגת ישות {{current}} מתוך {{total}} מ-{{layer}}: {{title}}."
+    },
+    "status": {
+      "regionLabel": "מצב והערות של התצוגה המקדימה",
+      "loadingProject": "טוען פרויקט…",
+      "loadingResources": "טוען משאבי מפה…",
+      "blockedSummary_one": "חיבורים חיצוניים נחסמו (שרת {{count}}).",
+      "blockedSummary_two": "חיבורים חיצוניים נחסמו ({{count}} שרתים).",
+      "blockedSummary_other": "חיבורים חיצוניים נחסמו ({{count}} שרתים).",
+      "reviewConnections": "סקירת חיבורים",
+      "retry": "ניסיון חוזר",
+      "retrying": "מנסה שוב לטעון משאבי מפה שנכשלו…",
+      "failuresSummary_one": "כשל טעינה {{count}}",
+      "failuresSummary_two": "{{count}} כשלי טעינה",
+      "failuresSummary_other": "{{count}} כשלי טעינה",
+      "failureCount_one": "כשל {{count}}",
+      "failureCount_two": "{{count}} כשלים",
+      "failureCount_other": "{{count}} כשלים",
+      "notesSummary_one": "הערת תצוגה מקדימה {{count}}",
+      "notesSummary_two": "{{count}} הערות תצוגה מקדימה",
+      "notesSummary_other": "{{count}} הערות תצוגה מקדימה",
+      "showDetails": "הצגת פרטים",
+      "hideDetails": "הסתרת פרטים",
+      "dismiss": "סגירת ההודעות",
+      "dismissNotice": "סגירה",
+      "reloadProject": "טעינת הפרויקט מחדש",
+      "staleProjectSummary": "הפרויקט השתנה בדיסק. יש לטעון מחדש לפני השמירה.",
+      "savedCamera": "תצוגת המפה נשמרה בפרויקט.",
+      "savedVisibility": "נראות השכבות נשמרה בפרויקט.",
+      "savedCameraAndVisibility": "תצוגת המפה ונראות השכבות נשמרו בפרויקט.",
+      "savedStyle": "שינויי הסגנון של \"{{name}}\" נשמרו.",
+      "saveFailed": "לא ניתן היה לשמור את השינויים: {{message}}",
+      "writeRequestFailed": "בקשת הכתיבה נכשלה.",
+      "unexpectedSaveResponse": "השרת החזיר תגובת שמירה בלתי צפויה.",
+      "announcedAllowed": "החיבורים החסומים אושרו. טוען מחדש משאבי מפה.",
+      "announcedKeptBlocked": "החיבורים החיצוניים נשארים חסומים."
+    },
+    "errors": {
+      "getMapPreviewFailed": "get_map_preview נכשל",
+      "invalidPreviewSession": "השרת החזיר הפעלת תצוגה מקדימה שאינה תקינה. יש לפתוח מחדש את התצוגה המקדימה או לעדכן את שרת MCP של GeoLibre.",
+      "loadPreviewFailed": "לא ניתן היה לטעון את התצוגה המקדימה: {{message}}",
+      "showMapFailed": "show_map נכשל",
+      "invalidProjectSummary": "הכלי החזיר סיכום פרויקט שאינו תקין.",
+      "missingProjectPath": "תוצאת הכלי לא כללה נתיב פרויקט.",
+      "noServerTools": "מארח זה אינו מאפשר לתצוגות מקדימות לקרוא לכלי שרת, ולכן לא ניתן לטעון את נתוני המפה. יש לפתוח תצוגה זו מחדש במארח התומך בכלי שרת.",
+      "hostConnectFailed": "לא ניתן היה להתחבר למארח התצוגה המקדימה: {{message}}"
     }
   },
   "projectHistory": {
@@ -154,6 +403,12 @@
     "noChangelog": "הערות הגרסה אינן זמינות. לפרטים ראה את דף ההורדות.",
     "stepsTitle": "כיצד לעדכן",
     "download": "הורד עדכון",
+    "installSigned": "הורדה והתקנה של העדכון",
+    "installingSigned": "מתקין עדכון…",
+    "installSignedError": "לא ניתן היה להתקין את העדכון החתום באופן אוטומטי.",
+    "noSignedUpdateAvailable": "אין כרגע עדכון חתום זמין.",
+    "confirmInstall": "GeoLibre תוריד את העדכון החתום ותופעל מחדש אוטומטית עם סיום ההתקנה. להמשיך?",
+    "confirmInstallDirty": "יש שינויים בפרויקט שלא נשמרו ויאבדו כאשר GeoLibre תופעל מחדש להתקנת העדכון. להמשיך בכל זאת?",
     "steps": {
       "download": "יש להוריד את קובץ ההתקנה עבור הפלטפורמה שלך מדף ההורדות.",
       "install": "יש להריץ את קובץ ההתקנה. הפרויקטים המקומיים, ההגדרות ומפתחות ה-API שלך יישמרו.",
@@ -268,7 +523,13 @@
     "policySideloadDisabled": "התקנת תוספים שלא מהמרשם מושבתת על ידי מדיניות הפריסה.",
     "policyBlocked": "התוסף „{{pluginId}}” חסום על ידי מדיניות הפריסה.",
     "policyBlocklisted": "התוסף „{{pluginId}}” נחסם על ידי מאגר התוספים: {{reason}}",
-    "policyNotAllowed": "התוסף „{{pluginId}}” אינו מותר לפי מדיניות הפריסה."
+    "policyNotAllowed": "התוסף „{{pluginId}}” אינו מותר לפי מדיניות הפריסה.",
+    "reloadArchiveAria": "טעינה מחדש של {{name}}",
+    "capabilitiesAdvisory": "הוצהר על ידי התוסף עצמו; אינו נאכף.",
+    "reloadedArchive": "התוסף \"{{id}}\" נטען מחדש.",
+    "reloadNotFound": "לא ניתן היה לטעון מחדש את התוסף \"{{pluginId}}\" מהארכיון שלו.",
+    "reloadConflict": "לא ניתן היה לטעון מחדש את התוסף \"{{pluginId}}\" מפני שמקור אחר כבר מספק את המזהה הזה.",
+    "reloadReactivateFailed": "התוסף \"{{pluginId}}\" נטען מחדש אך לא ניתן היה להפעילו שוב."
   },
   "viewState": {
     "panelTitle": "מידע"
@@ -309,6 +570,89 @@
     "autosavePaused": "השמירה האוטומטית מושהית",
     "autosaveUnavailable": "השמירה האוטומטית כבויה",
     "autosaveUnavailableDetail": "השמירה האוטומטית כבויה: הדפדפן הזה חוסם אחסון מקומי (IndexedDB), כפי שעושים חלק מהחלונות הפרטיים, ולכן לא נשמרים היסטוריית פרויקט ושחזור לאחר קריסה. יש לשמור את הפרויקט בדיסק כדי לשמור על העבודה שלך."
+  },
+  "editOutbox": {
+    "status_one": "עריכה {{count}} לסנכרון",
+    "status_two": "{{count}} עריכות לסנכרון",
+    "status_other": "{{count}} עריכות לסנכרון",
+    "statusReview_one": "עריכה {{count}} דורשת סקירה",
+    "statusReview_two": "{{count}} עריכות דורשות סקירה",
+    "statusReview_other": "{{count}} עריכות דורשות סקירה",
+    "statusOffline": "לא מקוון",
+    "statusUnreadable": "העריכות בתור אינן ניתנות לקריאה",
+    "title": "עריכות ממתינות",
+    "description": "עריכות שנשמרו למקורות מרוחקים ממתינות כאן עד שיגיעו למקור. הן שורדות טעינה מחדש והפעלה מחדש, ומסונכרנות אוטומטית עם חזרת החיבור.",
+    "notDurable": "דפדפן זה אינו שומר נתונים בין הפעלות, ולכן עריכות בתור יאבדו אם הדף ייסגר או ייטען מחדש.",
+    "storageUnreadable": "לא ניתן היה לקרוא מאחסון המכשיר עריכות שהועמדו בתור בהפעלה קודמת ({{error}}). הן עדיין מאוחסנות, אך לא ניתן לסנכרן אותן עד שהאחסון יהיה שוב קריא; עריכות חדשות נשמרות להפעלה הנוכחית בלבד.",
+    "errors": {
+      "postgisNoConnection": "אין חיבור PostgreSQL זמין עבור טבלה זו. יש להתחבר מחדש דרך הוספת נתונים ← PostgreSQL, ואז לסנכרן שוב.",
+      "arcgisLayerClosed": "יש לפתוח את הפרויקט שמכיל את שכבת ה-ArcGIS הזו כדי לסנכרן את העריכות שבתור. הן יסתנכרנו מעצמן לאחר הפתיחה.",
+      "arcgisTargetMismatch": "שכבה זו מצביעה כעת על שירות ArcGIS שונה מזה של העריכות שבתור, ולכן הן לא נשלחו. יש להשליך אותן, או להחזיר את השכבה לשירות המקורי.",
+      "geolensNotConnected": "יש להתחבר לשרת GeoLens זה עם מפתח API בחלונית GeoLens כדי לסנכרן את העריכות שבתור.",
+      "geopackageUnreachable": "לא ניתן להגיע ל-GeoPackage (האם הכונן או שיתוף הרשת שלו מחובר?). העריכות יסתנכרנו עם חזרתו.",
+      "geopackageNoRowIds": "לא ניתן היה לקרוא את מזהי השורות של ה-GeoPackage, ולכן לא ניתן להתאים את העריכות לשורות באופן בטוח.",
+      "geopackageEmpty": "השמירה תשאיר את שכבת ה-GeoPackage ללא ישויות, וזה אסור."
+    },
+    "offlineNotice": "אין חיבור לרשת. עריכות בתור יסתנכרנו אוטומטית עם חזרת החיבור.",
+    "empty": "אין עריכות הממתינות לסנכרון.",
+    "counts": "{{inserted}} חדשות, {{updated}} ששונו, {{deleted}} שנמחקו",
+    "backend": {
+      "postgis": "PostGIS",
+      "arcgis": "ArcGIS",
+      "geolens": "GeoLens",
+      "geopackage": "GeoPackage"
+    },
+    "entryStatus": {
+      "pending": "ממתין לסנכרון",
+      "syncing": "מסנכרן…",
+      "conflict": "דורש סקירה",
+      "error": "נכשל"
+    },
+    "nextRetry": "ניסיון חוזר הבא ב-{{time}}",
+    "lastError": "השגיאה האחרונה: {{error}}",
+    "syncNow": "סנכרון עכשיו",
+    "review_one": "סקירת התנגשות {{count}}",
+    "review_two": "סקירת {{count}} התנגשויות",
+    "review_other": "סקירת {{count}} התנגשויות",
+    "discard": "השלכה",
+    "discardConfirm": "להשליך את העריכות שבתור? המקור שומר על הנתונים הנוכחיים שלו.",
+    "conflictsTitle": "סקירת התנגשויות: {{target}}",
+    "conflictsDescription": "ישויות אלה השתנו גם במקור לאחר שטענת אותן. יש לבחור איזו גרסה לשמור עבור כל אחת. ישויות שתוחלט עליהן מאוחר יותר נשארות בתור.",
+    "conflictReason": {
+      "remoteChanged": "השתנתה במקור",
+      "remoteDeleted": "נמחקה במקור"
+    },
+    "feature": "ישות {{key}}",
+    "mineDeleted": "מחקת ישות זו.",
+    "theirsDeleted": "הישות כבר אינה קיימת במקור. שמירת הגרסה שלך תוסיף אותה שוב.",
+    "attribute": "מאפיין",
+    "mine": "שלי",
+    "theirs": "מקור",
+    "geometryDiffers": "הצורה או המיקום שונים.",
+    "keepMine": "שמירת שלי",
+    "keepMineDelete": "למחוק בכל זאת",
+    "keepTheirs": "שמירת המקור",
+    "skip": "להחליט מאוחר יותר",
+    "allMine": "שמירת כל שלי",
+    "allTheirs": "שמירת הכול מהמקור",
+    "apply_one": "החלת בחירה {{count}} וסנכרון",
+    "apply_two": "החלת {{count}} בחירות וסנכרון",
+    "apply_other": "החלת {{count}} בחירות וסנכרון",
+    "back": "חזרה",
+    "save": {
+      "synced": "סונכרן אל {{target}}: {{inserted}} נוספו, {{updated}} עודכנו, {{deleted}} נמחקו.",
+      "conflicts_one": "ישות {{count}} השתנתה גם במקור; יש לסקור אותה תחת עריכות ממתינות בשורת המצב.",
+      "conflicts_two": "{{count}} ישויות השתנו גם במקור; יש לסקור אותן תחת עריכות ממתינות בשורת המצב.",
+      "conflicts_other": "{{count}} ישויות השתנו גם במקור; יש לסקור אותן תחת עריכות ממתינות בשורת המצב.",
+      "queued_one": "לא ניתן להגיע אל {{target}}, ולכן עריכה {{count}} הועמדה בתור ותסונכרן אוטומטית עם חזרתו. {{error}}",
+      "queued_two": "לא ניתן להגיע אל {{target}}, ולכן {{count}} עריכות הועמדו בתור ויסונכרנו אוטומטית עם חזרתו. {{error}}",
+      "queued_other": "לא ניתן להגיע אל {{target}}, ולכן {{count}} עריכות הועמדו בתור ויסונכרנו אוטומטית עם חזרתו. {{error}}",
+      "failed": "לא ניתן היה לסנכרן אל {{target}}. העריכות נשארות בתור תחת עריכות ממתינות בשורת המצב. {{error}}",
+      "busy": "סנכרון אל {{target}} כבר פועל. יש לנסות שוב עם סיומו.",
+      "noChanges": "אין שינויים לשמור אל {{target}}.",
+      "layerGone": "השכבה אינה בפרויקט עוד, ולכן דבר לא נשמר.",
+      "reloaded": "השכבה נטענה מחדש מהטבלה, מפני שהסנכרון האחרון לא הצליח לרענן אותה. יש לבדוק אותה ולשמור שוב."
+    }
   },
   "fileNamePrompt": {
     "title": "שמירת קובץ בשם",
@@ -471,6 +815,10 @@
         "label": "הוסף שכבת GPX",
         "description": "הוסף נקודות ציון, מסלולים ומסלולי GPX כשכבה וקטורית אחת או יותר."
       },
+      "geopdf": {
+        "label": "הוספת שכבת GeoPDF",
+        "description": "הוספת מסגרת המפה של PDF ממוקם גאוגרפית (GeoPDF) כשכבת תמונה, תוך בחירת שכבות ה-PDF שייכללו."
+      },
       "landxml": {
         "label": "הוסף שכבת LandXML",
         "description": "ייבוא משטחי TIN, תוואים אופקיים, מטא-נתונים של חתכי אורך ונקודות מדידה מ-LandXML, עם היטל מחדש ממערכת הקואורדינטות של המקור."
@@ -550,6 +898,10 @@
       "wcs": {
         "label": "שכבת WCS",
         "description": "טעינת תת-קבוצה מספרית של GeoTIFF משירות WCS 1.0.0 / 2.0.1."
+      },
+      "ogcCoverages": {
+        "label": "הוספת OGC API - Coverages",
+        "description": "גילוי אוספי כיסוי וייבוא תת-קבוצה מספרית של GeoTIFF או CoverageJSON."
       }
     },
     "shared": {
@@ -860,6 +1212,22 @@
       "file": "קובץ GPX",
       "urlPlaceholder": "https://example.com/route.gpx",
       "layerTypes": "סוגי שכבות"
+    },
+    "geopdf": {
+      "defaultName": "GeoPDF",
+      "file": "קובץ PDF",
+      "chooseFile": "בחירת PDF…",
+      "noFile": "לא נבחר קובץ",
+      "reading": "קורא את ה-PDF…",
+      "skipped": "ניתן לפתוח רק PDF אחד בכל פעם. לא נפתחו: {{names}}",
+      "hint": "מפת PDF ממוקמת גאוגרפית מ-Avenza Maps, USGS, QGIS, ArcGIS או מפריסת הדפסה של GeoLibre. נוספת רק מסגרת המפה, ללא השוליים או המקרא.",
+      "page": "עמוד",
+      "pageOption": "עמוד {{page}} מתוך {{total}}",
+      "layers": "שכבות PDF לכלול",
+      "errorNoFile": "יש לבחור קודם קובץ PDF.",
+      "errorNotGeoreferenced": "ל-PDF זה אין מיקום גאוגרפי ש-GeoLibre יכולה לקרוא. הוא צריך קואורדינטות של PDF גיאו-מרחבי (ISO 32000) במערכת קואורדינטות נתמכת.",
+      "errorRender": "לא ניתן היה להציג את מסגרת המפה של ה-PDF על המפה.",
+      "errorRead": "לא ניתן היה לקרוא את ה-PDF: {{message}}"
     },
     "landxml": {
       "defaultName": "LandXML",
@@ -1177,6 +1545,13 @@
       "tableReadOnly": "{{table}} (לקריאה בלבד: אין מפתח ראשי)",
       "errorSelectTable": "יש לבחור טבלה לטעינה.",
       "errorRuntimeMissing": "בשרת העיבוד לא מותקנת סביבת ההרצה של PostGIS ‏(psycopg). יש להתקין את התוספת 'postgis' של geolibre-server כדי לטעון שכבות הניתנות לעריכה.",
+      "savedView": "תצוגה שמורה (נאכפת בשרת)",
+      "savedViewNone": "ללא (הטבלה המלאה)",
+      "savedViewRequiredUnavailable": "טבלה זו דורשת תצוגה שמורה שהוגדרה בשרת, אך לא הוגדרה עבורה אף אחת.",
+      "savedViewEnforcedHint": "מסנן זה מאוחסן ונאכף בשרת עבור קריאות וכתיבות המשתמשות בתצוגה זו.",
+      "savedViewDiscoveryPending": "בודק תצוגות שמורות שהוגדרו בשרת עבור הטבלה שנבחרה…",
+      "savedViewDiscoveryError": "לא ניתן היה לטעון תצוגות שמורות שהוגדרו בשרת עבור טבלה זו.",
+      "savedViewRetry": "ניסיון חוזר לחיפוש תצוגה שמורה",
       "statusFound_two": "נמצאו {{count}} מקורות.",
       "statusTablesFound_two": "נמצאו {{count}} טבלאות מרחביות."
     },
@@ -1561,6 +1936,19 @@
         "grid": "כיסוי זה דורש רשת סדירה דו־ממדית נתמכת ותמיכה בשינוי קנה מידה ב־WCS.",
         "crs": "מערכת הקואורדינטות המבוקשת אינה זמינה. ללא הרחבת WCS CRS, נתמכת רק מערכת מקורית מסוג EPSG:4326 או EPSG:3857."
       }
+    },
+    "ogcCoverages": {
+      "subset": "תת-קבוצות צירים נוספות (אופציונלי)",
+      "parameter": "שדות CoverageJSON (אופציונלי)",
+      "hint": "יש להזין תיבה תוחמת ב-CRS84. אם משאירים את השדות ריקים, יובא כל טווח מספרי של CoverageJSON, או שניתן להזין שמות מופרדים בפסיקים. צירים נוספים חייבים להיחתך לערך אחד. ההורדות מוגבלות ל-128 MiB ול-8 מיליון דגימות. השכבות הן צילומי מצב; יש לייצא את ה-GeoTIFF שלהן כדי לשמור את הבייטים.",
+      "errors": {
+        "response": "השירות לא החזיר מסמך כיסוי או GeoTIFF נתמכים.",
+        "grid": "יש לבחור רשת דו-ממדית מספרית וסדירה ב-CRS84, ב-EPSG:4326 או ב-EPSG:3857. יש לחתוך צירים אחרים לערך אחד.",
+        "empty": "לא פורסמו אוספי כיסוי של GeoTIFF או CoverageJSON.",
+        "size": "הכיסוי חורג ממגבלת ההורדה של 128 MiB או מ-8 מיליון דגימות מפוענחות.",
+        "metadata": "קטלוג השירות גדול מכדי לאחזר אותו בבטחה.",
+        "bbox": "יש להזין קואורדינטות מערב, דרום, מזרח וצפון תקינות ב-CRS84. יש לפצל אזורים החוצים את קו התאריך הבינלאומי לבקשות נפרדות."
+      }
     }
   },
   "offline": {
@@ -1832,6 +2220,7 @@
     "trackExported": "המסלול יוצא.",
     "exportCancelled": "הייצוא בוטל.",
     "exportFailed": "לא ניתן היה לייצא את המסלול. נסה שוב.",
+    "checkpointQuotaWarning": "לא ניתן היה לשמור את נקודת הביקורת של מסלול ה-GPS באחסון הדפדפן. יש לייצא את המסלול כדי לא לאבד מיקומים.",
     "capture": "דיגיטציה",
     "capturePoint": "לכוד נקודה",
     "captureLayerName": "נקודות GPS",
@@ -2143,6 +2532,8 @@
     "readinessPluginLabel": "תוסף",
     "readinessReasonCredentialStripped": "משתמש בפרטי הזדהות שמוסרים בעת השיתוף.",
     "readinessReasonAuthRequired": "השירות דחה בקשה ללא פרטי הזדהות.",
+    "readinessReasonBrokerCapReached": "פרטי הזדהות מתווכים אלה הגיעו לתקרת הבקשות החודשית שלהם.",
+    "readinessReasonBrokerUnavailable": "פרטי הזדהות מתווכים אלה פגי תוקף, בוטלו, או שאינם מורשים ממקור זה.",
     "readinessReasonCors": "דפדפן אינו יכול לגשת למארח הזה: הוא אינו שולח כותרות cross-origin, או שאינו זמין.",
     "readinessReasonNotFound": "השירות השיב שלא נמצא, ולכן ייתכן שהקישור פג או הועבר.",
     "readinessReasonLocalFile": "מפנה לקובץ במחשב שלך.",
@@ -2150,6 +2541,9 @@
     "readinessReasonNoSource": "אין לו מקור שנמען יוכל לפתוח.",
     "readinessReasonUnchecked": "לא ניתן היה לבדוק.",
     "readinessAdviceCredential": "הפוך את השירות לציבורי, או בקש מהנמענים לספק פרטי הזדהות משלהם.",
+    "readinessAdviceBrokerCapReached": "יש לרשום פרטי הזדהות עם תקרה חודשית גבוהה יותר בהגדרות ← סביבה, לעדכן את התקרה בשרת השיתוף, או להמתין לאיפוס בחודש הבא.",
+    "readinessAdviceBrokerUnavailable": "יש לרשום פרטי הזדהות חלופיים של מתווך בהגדרות ← סביבה, או לעדכן את המקורות המורשים בשרת השיתוף.",
+    "readinessManageBroker": "הגדרת מתווך פרטי הזדהות",
     "readinessAdviceCors": "הוא עדיין נטען באפליקציית שולחן העבודה, אך לא במציג הדפדפן.",
     "readinessAdviceNotFound": "עדכן או החלף את מקור השכבה הזו לפני השיתוף.",
     "readinessAdviceLocal": "המר אותו למקור מאוחסן, או צפה לכך שהנמענים יראו שכבה ריקה.",
@@ -2267,6 +2661,12 @@
     "exportPng": "ייצא PNG",
     "exportSvg": "ייצוא SVG",
     "exportPdf": "ייצא PDF",
+    "geoPdf": {
+      "georeferenced": "ה-PDF ממוקם גאוגרפית (GeoPDF): יישומי GIS ויישומי מיפוי ניידים קוראים את קואורדינטות המפה שלו.",
+      "notGeoreferenced": "לא ניתן למקם תצוגה זו גאוגרפית, ולכן ל-PDF אין קואורדינטות מפה. יש להסיר את ההטיה, ולבצע זום פנימה או לעבור להטלת מרקטור כשהמפה היא גלובוס. מערכת קואורדינטות מותאמת אישית דורשת קוד EPSG.",
+      "atlas": "כל עמוד ממוקם גאוגרפית (GeoPDF) כאשר התצוגה שלו מאפשרת זאת: ללא הטיה, ושטוחה מספיק בגלובוס.",
+      "otherBody": "מפות של הירח, מאדים וגופים אחרים מיוצאות כקובצי PDF רגילים: קוראי GeoPDF מפרשים את הקואורדינטות כקואורדינטות של כדור הארץ."
+    },
     "titleLabel": "כותרת",
     "titlePlaceholder": "כותרת המפה",
     "subtitleLabel": "כותרת משנה",
@@ -2310,7 +2710,9 @@
       "colorbar": "סרגל צבעים",
       "customLegend": "מקרא מותאם אישית",
       "dataTable": "טבלת מאפיינים",
-      "dataChart": "תרשים"
+      "dataChart": "תרשים",
+      "inset": "מפת סקירה (מפה מוכנסת)",
+      "grid": "רשת קואורדינטות"
     },
     "dataBlocks": {
       "layer": "שכבה",
@@ -2380,6 +2782,9 @@
     "footerTextLabel": "טקסט כותרת תחתונה",
     "footerPlaceholder": "טקסט כותרת תחתונה מותאם אישית",
     "margin": "שוליים",
+    "exportDpi": "רזולוציית ייצוא",
+    "exportDpiOption": "{{dpi}} DPI",
+    "exportDpiPixelPage": "גדלי מסך מיוצאים בגודל הפיקסלים המדויק שלהם.",
     "marginOption": {
       "normal": "רגילים",
       "narrow": "צרים",
@@ -2488,6 +2893,60 @@
       "alongLineHint": "העמודים עוקבים אחר כל קו לפי הסדר; km_start, km_end, segment ו-segments זמינים כאסימוני {atlas.attr:FIELD}.",
       "pages_two": "{{count}} עמודים",
       "exportPdfPages_two": "ייצא PDF ({{count}} עמודים)"
+    },
+    "inset": {
+      "heading": "מפת סקירה",
+      "basemap": "מפת בסיס",
+      "basemapOption": {
+        "positron": "Positron",
+        "liberty": "Liberty",
+        "bright": "Bright",
+        "dark": "Dark",
+        "fiord": "Fiord",
+        "osm": "OpenStreetMap"
+      },
+      "zoomOffset": "התרחקות (רמות)",
+      "extentColor": "צבע התיחום",
+      "needsGeoref": "מפת הסקירה דורשת צילום דו-ממדי שטוח. יש לצלם מחדש בדו-ממד או לכבות את מפת הסקירה כדי לייצא.",
+      "needsLocation": "לצילום זה אין מיקום מפה. יש לצלם את המפה מחדש או לכבות את מפת הסקירה כדי לייצא.",
+      "loading": "טוען מפת סקירה…",
+      "failed": "לא ניתן היה לטעון את מפת הסקירה. יש לבדוק את החיבור ולנסות שוב.",
+      "retry": "ניסיון חוזר למפת הסקירה",
+      "waitForMap": "יש להמתין לטעינת מפת הסקירה, או לכבות אותה לפני הייצוא."
+    },
+    "grid": {
+      "heading": "רשת קואורדינטות",
+      "type": "קואורדינטות",
+      "typeOption": {
+        "dms": "קו רוחב/קו אורך (DMS)",
+        "decimal": "קו רוחב/קו אורך (עשרוני)",
+        "utm": "UTM",
+        "mgrs": "MGRS"
+      },
+      "intervalDegrees": "מרווח (מעלות, 0 = אוטומטי)",
+      "intervalMeters": "מרווח (מטרים, 0 = אוטומטי)",
+      "mgrsSingleSquare": "רשת MGRS דורשת ריבוע אחד של 100 ק\"מ.",
+      "mgrsPrecision": "תוויות MGRS משתמשות בדיוק של קילומטר. מרווחים קבועים חיוביים מעוגלים כלפי מעלה לקילומטרים שלמים.",
+      "denseInterval": "המרווח המבוקש קטן מדי עבור רשת זו. נעשה שימוש במרווח של {{interval}}.",
+      "fontSize": "גודל תווית (pt)",
+      "lines": "ציור קווי רשת על פני המפה",
+      "needsGeoref": "הרשת דורשת צילום דו-ממדי שטוח; היא אינה מצוירת בגלובוס או בתצוגה מוטה."
+    },
+    "arrange": {
+      "toggle": "סידור",
+      "done": "סיום",
+      "reset": "איפוס הפריסה",
+      "hint": "יש לגרור רכיב כדי להזיז אותו; יש לגרור את ידית הפינה שלו כדי לשנות גודל. מקשי החצים מזיזים מעט את הרכיב הממוקד; יש להחזיק Alt עם מקש חץ כדי לשנות את גודלו.",
+      "resizeHandle": "שינוי גודל של {{name}}",
+      "element": {
+        "map": "מסגרת המפה",
+        "inset": "מפת סקירה",
+        "title": "כותרת",
+        "legend": "מקרא",
+        "scaleBar": "סרגל קנה מידה",
+        "northArrow": "חץ צפון",
+        "footer": "כותרת תחתונה"
+      }
     }
   },
   "kml": {
@@ -2497,8 +2956,45 @@
     "dataUrlNoImporter": "לא ניתן היה להוסיף את {{name}} למפה: אין מייבא KML זמין."
   },
   "map": {
+    "dataUrl3dTilesStyleUnsupported": "לא ניתן להחיל סגנון על קבוצת אריחי 3D Tiles.",
     "boundsRestricted": "הגבולות נעולים",
     "boundsRestrictedTooltip": "גבולות המפה מוגבלים. ניתן לשנות זאת בהגדרות.",
+    "offscreenArrows": {
+      "regionLabel": "חיצי ישויות מחוץ למסך",
+      "countBadge": "{{count}}",
+      "selectedAria_one": "מעבר לישות נבחרת {{count}} מחוץ למסך לכיוון {{direction}}",
+      "selectedAria_two": "מעבר ל-{{count}} ישויות נבחרות מחוץ למסך לכיוון {{direction}}",
+      "selectedAria_other": "מעבר ל-{{count}} ישויות נבחרות מחוץ למסך לכיוון {{direction}}",
+      "relatedAria_one": "מעבר לישות קשורה {{count}} מחוץ למסך לכיוון {{direction}}",
+      "relatedAria_two": "מעבר ל-{{count}} ישויות קשורות מחוץ למסך לכיוון {{direction}}",
+      "relatedAria_other": "מעבר ל-{{count}} ישויות קשורות מחוץ למסך לכיוון {{direction}}",
+      "mixedAria_one": "מעבר לישות {{count}} מחוץ למסך ({{selected, number}} נבחרות, {{related, number}} קשורות) לכיוון {{direction}}",
+      "mixedAria_two": "מעבר ל-{{count}} ישויות מחוץ למסך ({{selected, number}} נבחרות, {{related, number}} קשורות) לכיוון {{direction}}",
+      "mixedAria_other": "מעבר ל-{{count}} ישויות מחוץ למסך ({{selected, number}} נבחרות, {{related, number}} קשורות) לכיוון {{direction}}",
+      "direction": {
+        "n": "צפון",
+        "ne": "צפון-מזרח",
+        "e": "מזרח",
+        "se": "דרום-מזרח",
+        "s": "דרום",
+        "sw": "דרום-מערב",
+        "w": "מערב",
+        "nw": "צפון-מערב"
+      }
+    },
+    "compare": {
+      "comparedWith": "בהשוואה ל-{{title}}",
+      "comparedWithPinned": "בהשוואה לישות המוצמדת",
+      "pinnedValue": "מוצמד: {{value}}",
+      "noValue": "(אין)",
+      "identical": "זהה לישות המוצמדת בכל שדה",
+      "moreDifferences_one": "הבדל נוסף {{count}}",
+      "moreDifferences_two": "{{count}} הבדלים נוספים",
+      "moreDifferences_other": "{{count}} הבדלים נוספים",
+      "sameFields_one": "שדה {{count}} זהה",
+      "sameFields_two": "{{count}} שדות זהים",
+      "sameFields_other": "{{count}} שדות זהים"
+    },
     "identifyAll": {
       "title": "תוצאות שזוהו ({{count}})",
       "resultCount_one": "תוצאה {{count}}",
@@ -2637,6 +3133,16 @@
   },
   "basemapExtract": {
     "title": "חילוץ מפת בסיס לא מקוונת",
+    "source": "מקור",
+    "remotePmtiles": "ארכיון PMTiles מרוחק",
+    "localMbtiles": "קובץ MBTiles מקומי",
+    "chooseMbtiles": "בחירת קובץ MBTiles…",
+    "mbtilesHint": "יש לבחור ארכיון מקומי, ואז לבחור אזור וטווח זום. הקובץ המקורי נשאר ללא שינוי.",
+    "mbtilesRenderingHint": "חבילות רסטר הופכות לתמונות של מפת בסיס. סכמות וקטוריות אחרות מתווספות כשכבות.",
+    "mbtilesProgress": "אריחים שהועתקו: {{count}} · {{size}}",
+    "inspectingMbtiles": "קורא מטא-נתונים של MBTiles…",
+    "successMbtiles": "{{count}} אריחים נשמרו בחבילה במכשיר זה.",
+    "addPackageToMap": "הוספת החבילה למפה",
     "url": "כתובת URL של מפת הבסיס",
     "urlPlaceholder": "https://data.source.coop/…/planet.pmtiles",
     "useView": "השתמש בתצוגת המפה",
@@ -2653,6 +3159,10 @@
     "maxZoom": "זום מקסימלי",
     "zoomHint": "רמות הזום חייבות להיות מספרים שלמים עם מינימום ≤ מקסימום (0–30). רמות מעל המקסימום של הארכיון יתעלמו.",
     "errorNoSourceLayers": "לארכיון הווקטורי הזה אין מטא-נתוני שכבות, ולכן לא ניתן להציג אותו. נסה ארכיון אחר.",
+    "errorPackageZoom": "חבילה זו דורשת זום {{zoom}}. יש להגדיל את הזום המרבי של הפרויקט בהגדרות המפה, או לבחור ארכיון עם אריחים ברמות זום נמוכות יותר. המפה תומכת ברמות זום עד 24.",
+    "errorSavedPackageZoom": "\"{{name}}\" נשמרה במכשיר זה, אך היא דורשת זום {{zoom}} כדי להיות מוצגת. יש להגדיל את הזום המרבי של הפרויקט בהגדרות המפה, ואז להחיל אותה מתוך מפות בסיס שמורות. אין לחלץ אותה שוב. המפה תומכת ברמות זום עד 24.",
+    "errorPackageZoomUnsupported": "חבילה זו דורשת זום {{zoom}}, מעל המרבי הנתמך במפה, 24. יש לבחור ארכיון עם אריחים בזום 24 ומטה.",
+    "errorSavedPackageZoomUnsupported": "\"{{name}}\" נשמרה במכשיר זה, אך מפה זו אינה יכולה להציג אריחים החל מזום {{zoom}}. המרבי הנתמך הוא 24. יש לבחור ארכיון עם אריחים בזום 24 ומטה. אין לחזור על החילוץ הזה.",
     "savedTitle": "מפות בסיס שמורות",
     "openFile": "פתח קובץ…",
     "savedEmpty": "אין עדיין מפות בסיס שמורות. חלץ אחת למעלה, או פתח קובץ .pmtiles.",
@@ -2686,7 +3196,18 @@
     "successAddedSaveFailed": "נוסף למפה, אך השמירה לדיסק נכשלה: {{error}}",
     "successBasemapSaved": "נשמר אל {{path}} והוגדר כמפת בסיס.",
     "successBasemapApplied": "הוגדר כמפת בסיס (הקובץ לא נשמר).",
-    "successBasemapSaveFailed": "הוגדר כמפת בסיס, אך השמירה לדיסק נכשלה: {{error}}"
+    "successBasemapSaveFailed": "הוגדר כמפת בסיס, אך השמירה לדיסק נכשלה: {{error}}",
+    "errorNativePackages": "לא ניתן היה לטעון את החבילות הלא מקוונות השמורות. יש לפתוח את מפת הבסיס הלא מקוונת כדי לנסות שוב.",
+    "errorPackageInUse": "יש להסיר שכבות המשתמשות בחבילה זו לפני מחיקתה.",
+    "successCached": "נשמרה במכשיר זה לשימוש לא מקוון ונוספה למפה.",
+    "successCachedApplied": "משתמש בחבילה שנשמרה במכשיר זה.",
+    "confirmDeletePackage": "למחוק את החבילה ממכשיר זה? פרויקטים שמורים המשתמשים בה יאבדו את המפה הלא מקוונת שלהם.",
+    "exportPackage": "ייצוא החבילה…",
+    "unavailablePackage": "חבילה לא מקוונת לא זמינה",
+    "errorUnavailablePackage": "הארכיון או המטא-נתונים שלו פגומים או חסרים.",
+    "unavailablePackages_one": "חבילה לא מקוונת אחת אינה זמינה. יש לפתוח את מפת הבסיס הלא מקוונת כדי לסקור אותה.",
+    "unavailablePackages_two": "{{count}} חבילות לא מקוונות אינן זמינות. יש לפתוח את מפת הבסיס הלא מקוונת כדי לסקור אותן.",
+    "unavailablePackages_other": "{{count}} חבילות לא מקוונות אינן זמינות. יש לפתוח את מפת הבסיס הלא מקוונת כדי לסקור אותן."
   },
   "rasterSubset": {
     "title": "חילוץ תת-קבוצה",
@@ -2802,7 +3323,64 @@
     "viewshedLayerName": "אזור נראות ({{radius}})",
     "viewshedToolName": "אזור נראות",
     "viewshedNoResult": "לא ניתן לחשב אזור נראה במיקום הזה.",
-    "lineOfSightHere": "קו ראייה מכאן"
+    "viewshedCurvature": "שדה ראייה: עקמומיות כדור הארץ ושבירה",
+    "viewshedCurvatureOn": "פועל. יש להקיש כדי לכבות.",
+    "viewshedCurvatureOff": "כבוי. יש להקיש כדי להפעיל.",
+    "lineOfSightHere": "קו ראייה מכאן",
+    "cogoHere": "התחלת מסלול COGO כאן"
+  },
+  "cogo": {
+    "title": "COGO ומעקב",
+    "close": "סגירת COGO ומעקב",
+    "tolerance": "סובלנות הצמדה: {{pixels}} px.",
+    "geometry": "גיאומטריה",
+    "polygon": "מצולע",
+    "line": "קו",
+    "pickStart": "בחירת התחלה",
+    "pickPoint": "הוספת נקודות",
+    "trace": "מעקב",
+    "longWay": "מעקב בדרך הארוכה סביב טבעת",
+    "bearing": "אזימוט",
+    "bearingPlaceholder": "N45°30'E או 135.5",
+    "bearingHelp": "יש להזין אזימוט במעלות (135.5, 135°30') או כיוון רבעוני (S44°30'E). כל קטע מתחיל בקודקוד האחרון.",
+    "distance": "מרחק",
+    "unit": "יחידת מרחק",
+    "units": {
+      "meters": "מ'",
+      "kilometers": "ק\"מ",
+      "feet": "רגל",
+      "usSurveyFeet": "רגל סקר אמריקאית",
+      "miles": "מייל"
+    },
+    "addLeg": "הוספת קטע",
+    "vertices": "קודקודים",
+    "length": "אורך",
+    "lastLeg": "הקטע האחרון",
+    "closing": "קצה סוגר",
+    "meters": "{{value}} מ'",
+    "addToEditor": "הוספה לעורך",
+    "saveLayer": "שמירה כשכבה",
+    "undo": "ביטול הצעד האחרון",
+    "clear": "ניקוי",
+    "layerName": "ישות COGO",
+    "hint": {
+      "start": "יש ללחוץ על המפה כדי למקם את הקודקוד הראשון.",
+      "point": "יש ללחוץ על המפה כדי להוסיף קודקודים.",
+      "traceFrom": "יש ללחוץ על קצה של ישות במקום שבו המעקב מתחיל.",
+      "traceTo": "יש ללחוץ על אותו קצה במקום שבו המעקב מסתיים.",
+      "idle": "ניתן להוסיף קטעים לפי אזימוט ומרחק, להוסיף נקודות, או לעקוב אחר ישות."
+    },
+    "status": {
+      "needStart": "יש למקם קודם קודקוד התחלה.",
+      "badBearing": "יש להזין אזימוט כגון 135.5 או S44°30'E.",
+      "badDistance": "יש להזין מרחק גדול מאפס.",
+      "nothingToTrace": "אין קו או קצה מצולע בטווח סובלנות ההצמדה.",
+      "sameBoundary": "יש ללחוץ על אותו קצה ישות שבו המעקב התחיל.",
+      "tooFewVertices": "יש להוסיף קודם עוד קודקודים: קו דורש 2, מצולע 3.",
+      "editorUnavailable": "עורך הגיאו אינו זמין או עסוק בעריכת שכבה. יש לשמור כשכבה במקום זאת.",
+      "addedToEditor": "נוסף לעורך הגיאו.",
+      "savedLayer": "נשמר כשכבה חדשה."
+    }
   },
   "lineOfSight": {
     "title": "קו ראייה",
@@ -2810,6 +3388,9 @@
     "observerHeight": "גובה הצופה (מ׳)",
     "targetHeight": "גובה המטרה (מ׳)",
     "curvature": "עקמומיות כדור הארץ ושבירה",
+    "refractionCoefficient": "מקדם שבירה",
+    "earthRadius": "רדיוס כדור הארץ (ק\"מ)",
+    "usingValue": "נעשה שימוש ב-{{value, number}} (בטווח המותר).",
     "pickObserver": "לחצו על המפה כדי למקם את הצופה.",
     "pickTarget": "לחצו על המפה כדי למקם את המטרה.",
     "pickAgain": "לחצו על המפה כדי להתחיל קו חדש.",
@@ -2983,7 +3564,8 @@
       "environment": "סביבה",
       "cloudStorage": "אחסון בענן",
       "updates": "עדכונים",
-      "startup": "הפעלה"
+      "startup": "הפעלה",
+      "geoEditor": "GeoEditor"
     },
     "cloudStorage": {
       "title": "חיבורי S3",
@@ -3123,6 +3705,8 @@
       "globeByDefaultHint": "משמש עבור סביבת העבודה ללא שם כשלא סופק פרויקט הפעלה או קישור לפרויקט.",
       "openS3Browser": "פתיחת דפדפן S3 בעת ההפעלה",
       "openS3BrowserHint": "הצג את חלונית דפדפן S3 בכל הפעלה של GeoLibre. היא נשארת פתוחה כשפותחים פרויקט.",
+      "allowLiveMcp": "מתן אפשרות לסוכני AI להפעיל את המפה",
+      "allowLiveMcpHint": "מאפשר לכלים החיים של שרת MCP של GeoLibre לשלוט במפה זו. GeoLibre מאזינה להם בעצמה, ולכן אין צורך במחברת Jupyter או בשרת עיבוד. רק תוכנות במחשב זה שיכולות לקרוא את תיקיית המשתמש שלך יכולות להתחבר.",
       "defaultView": "תצוגת מפה כברירת מחדל",
       "defaultViewHint": "קביעת המרכז והזום עבור סביבת העבודה ללא שם.",
       "longitude": "קו אורך של המרכז",
@@ -3169,6 +3753,11 @@
       "renderWorldCopies": "הצג עותקי עולם",
       "zoomToNewLayers": "זום לשכבות שנוספו לאחרונה",
       "zoomToNewLayersHint": "התאמת המפה לתחום השכבה לאחר הוספת נתונים או הפעלת כלי. כבו כדי לשמור על התצוגה הנוכחית.",
+      "offscreenFeatureArrows": "הצגת חצים לישויות מחוץ למסך",
+      "offscreenFeatureArrowsHint": "הצגת חצי כיוון עם ספירות לאורך שולי המפה המצביעים על ישויות נבחרות מחוץ לתצוגה הנוכחית. לחיצה על חץ מעבירה לישויות אלה.",
+      "offscreenFeatureRelationField": "שדה ישויות קשורות (אופציונלי)",
+      "offscreenFeatureRelationFieldPlaceholder": "לדוגמה owner_id",
+      "offscreenFeatureRelationFieldHint": "הצגת חצים גם לישויות לא נבחרות באותה שכבה שחולקות את ערך השדה הזה עם הבחירה הנוכחית.",
       "ellipsoid": "גרם שמיים",
       "ellipsoidHint": "קובע את הרדיוס המשמש למדידות מרחק, שטח וקנה מידה. יש לבחור מפת בסיס פלנטרית תואמת תחת הוספת נתונים.",
       "scaleUnit": "יחידות סרגל קנה המידה",
@@ -3249,6 +3838,13 @@
       "compactLayerList": "חלונית שכבות דחוסה (הצג פקדי שכבה רק בשכבה שנבחרה)",
       "bottomPanelsUnderMap": "השאר את החלוניות התחתונות מתחת למפה",
       "showAttributePanel": "הצג את חלונית המאפיינים",
+      "touchUi": "ממשק מגע",
+      "touchUiDescription": "שימוש ביעדי מגע גדולים יותר ובפריסת גיליון תחתון לנייד בטלפונים ובטאבלטים.",
+      "touchUiMode": {
+        "auto": "אוטומטי",
+        "touch": "מגע",
+        "desktop": "שולחן עבודה"
+      },
       "urlParamsNote": "פרמטרי פריסה ב-URL עדיין חלים כשהם מופיעים בקישורי צפייה משותפים."
     },
     "appearance": {
@@ -3353,6 +3949,42 @@
       "tokenStorageNote": "נשמר מקומית במכשיר הזה ונשלח רק אל {{shareHost}} לצורך אימות ההעלאות. בגרסת הדפדפן הוא חולק את אותו אחסון דפדפן עם שאר נתוני האתר, לכן יש לבטל אותו ב-{{shareHost}} אם המחשב שלך נפרץ.",
       "tokenStorageNoteKeychain": "מאוחסן במחזיק המפתחות של המערכת ונשלח רק אל {{shareHost}} לצורך אימות ההעלאות. יש לבטל אותו ב-{{shareHost}} אם המחשב שלך נפרץ.",
       "tokenUnavailable": "בפריסה הזו לא מוגדר שרת לשיתוף פרויקטים, ולכן אין צורך באסימון API.",
+      "broker": {
+        "title": "מתווך פרטי הזדהות",
+        "description": "רישום מפתח API במעלה הזרם ב-{{shareHost}} כך שמפות משותפות או מוטמעות יוכלו להפנות לכתובת /broker אטומה במקום לחשוף סודות לצופים.",
+        "addButton": "רישום פרטי הזדהות",
+        "registerButton": "שמירת פרטי הזדהות",
+        "loading": "טוען פרטי הזדהות של המתווך…",
+        "empty": "טרם נרשמו פרטי הזדהות מתווכים.",
+        "signInRequired": "יש להתחבר או להגדיר אסימון שיתוף למעלה כדי לנהל פרטי הזדהות מתווכים.",
+        "unsupported": "{{shareHost}} אינו חושף API של מתווך פרטי הזדהות.",
+        "containerRoutesTitle": "נתיבי מתווך של מכולה באירוח עצמי",
+        "nameLabel": "תווית",
+        "namePlaceholder": "Mapbox Satellite",
+        "upstreamLabel": "כתובת בסיס HTTPS במעלה הזרם",
+        "authTypeLabel": "סוג הזרקת פרטי ההזדהות",
+        "authTypeHeader": "כותרת HTTP",
+        "authTypeQuery": "פרמטר שאילתה",
+        "authNameLabel": "שם הכותרת או הפרמטר",
+        "authPrefixLabel": "קידומת הערך",
+        "secretLabel": "סוד פרטי ההזדהות",
+        "secretPlaceholder": "מאוחסן מוצפן בשרת; לא יוצג שוב",
+        "originsLabel": "מקורות מורשים (מופרדים בפסיקים)",
+        "rateLimitLabel": "בקשות לדקה",
+        "monthlyCapLabel": "תקרת בקשות חודשית",
+        "copyUrl": "העתקת כתובת",
+        "revoke": "ביטול",
+        "loadError": "לא ניתן היה לטעון את פרטי ההזדהות של המתווך.",
+        "createError": "לא ניתן היה לרשום את פרטי ההזדהות של המתווך.",
+        "revokeError": "לא ניתן היה לבטל את פרטי ההזדהות של המתווך.",
+        "usageSummary": "{{month}}: {{used}} / {{cap}} בקשות (מגבלה של {{rate}} לדקה)",
+        "status": {
+          "active": "פעיל",
+          "cap_reached": "התקרה הושגה",
+          "expired": "פג תוקף",
+          "revoked": "בוטל"
+        }
+      },
       "tokenHostInvalid": "כתובת שרת שיתוף הפרויקטים של הפריסה הזו אינה תקינה, ולכן לא ניתן להשתמש באסימון הזה.",
       "tokenPlaceholder": "glb_…",
       "cesiumTokenTitle": "אסימון Cesium Ion",
@@ -3441,7 +4073,9 @@
         "errorService": "השירות דיווח על שגיאה: {{detail}}",
         "errorNetwork": "לא ניתן היה להגיע לשירות. ייתכן שהוא אינו מקוון, או שהוא אינו מתיר בקשות מאפליקציה זו (CORS).",
         "searchField": "שדה חיפוש",
+        "searchFieldStructured": "כל השדות המובנים (טופס)",
         "searchFieldHint": "הקלט המפורסם שתיבת החיפוש, גאוקודינג של כתובות וייבוא כתובות ממלאים. יש לבחור שדה מובנה, כגון מזהה חלקה או נכס, כדי לחפש לפיו. הצעות מוצעות רק עבור השדה החד-שורתי.",
+        "searchFieldStructuredHint": "למאתר זה אין שדה בשורה אחת. יש להשתמש בטופס החיפוש המובנה בחלונית השכבות או למפות עמודות בקידוד כתובות, או לבחור כאן שדה מפורסם אחד לחיפוש בתיבה אחת.",
         "approvalsTitle": "שרתים המורשים לקבל התחברות לפורטל",
         "approvalsDescription": "אושרו במכשיר זה כאשר מאתר נבדק בזמן התחברות וההגדרות נשמרו. ביטול ההרשאה מפסיק את שליחת ההתחברות עד שהמאתר ייבדק וישמר שוב.",
         "approvalEntry": "התחברות {{portalHost}} אל {{locatorHost}}",
@@ -3535,6 +4169,35 @@
         "desktopOnly": "התחברות עם ChatGPT זמינה באפליקציית GeoLibre לשולחן העבודה."
       },
       "profileCount_two": "{{count}} פרופילים"
+    },
+    "geoEditor": {
+      "title": "GeoEditor",
+      "description": "ניתן לבחור שדות נוספים ולהתאים אישית תוויות שדות וסוגים. מאפייני שכבה קיימים נכללים אוטומטית. הגדרות אלה נשמרות עם הפרויקט.",
+      "showAfterDraw": "פתיחת מאפייני הישות לאחר הציור",
+      "snapTolerance": "סובלנות הצמדה (px)",
+      "snapToleranceHelp": "עד כמה קרוב, בפיקסלי מסך, המצביע צריך להיות לקודקוד או לקטע כדי להיצמד אליו. משמש את כלי הציור של העורך ואת COGO ומעקב.",
+      "field": "שדה {{number}}",
+      "name": "שם מאפיין",
+      "label": "תווית תצוגה",
+      "type": "סוג שדה",
+      "geometry": "גיאומטריה",
+      "remove": "הסרת שדה",
+      "add": "הוספת שדה",
+      "namesHelp": "יש להשתמש בשמות מאפיינים ייחודיים ללא מרכאות, קווים נטויים לאחור או תווי בקרה. שמות לא תקינים, כפולים ושמורים מושמטים בעת השמירה.",
+      "types": {
+        "string": "טקסט",
+        "number": "מספר",
+        "boolean": "תיבת סימון",
+        "color": "צבע",
+        "date": "תאריך",
+        "textarea": "טקסט מרובה שורות"
+      },
+      "geometries": {
+        "all": "כל הגיאומטריות",
+        "polygon": "מצולעים",
+        "line": "קווים",
+        "point": "נקודות"
+      }
     }
   },
   "panel": {
@@ -3587,7 +4250,11 @@
         "cctvPreviews": "תמונות מצב במפה",
         "cctvPreviewsAuto": "בעת התקרבות",
         "cctvPreviewsAlways": "תמיד",
-        "cctvPreviewsOff": "כבוי (סמנים בלבד)"
+        "cctvPreviewsOff": "כבוי (סמנים בלבד)",
+        "flightModels": "מודלים תלת-ממדיים",
+        "flightModelsOff": "כבוי (סמנים בלבד)",
+        "flightModelsProximity": "הקרובים ביותר",
+        "flightModelsAll": "הכול"
       },
       "loading": "מעדכן…",
       "updateFailed": "העדכון נכשל",
@@ -3835,6 +4502,9 @@
       "projectOpenUrl": "פתיחת פרויקט מ-URL",
       "projectSave": "שמירת פרויקט",
       "projectSaveAs": "שמירת פרויקט בשם…",
+      "projectSaveLayerEdits": "שמירת עריכות שכבות בקובצי המקור…",
+      "projectExportGeojsonZip": "ייצוא שכבות כ-GeoJSON ZIP…",
+      "projectExportFeatureImages": "ייצוא תמונות ישויות…",
       "projectShare": "שיתוף פרויקט…",
       "projectCollaborate": "שיתוף פעולה…",
       "projectPrint": "הדפסה…",
@@ -3870,6 +4540,7 @@
       "objectDetection": "זיהוי אובייקטים",
       "segmentEverything": "סגמנטציה של הכול",
       "lineOfSight": "קו ראייה",
+      "cogoTrace": "דיגיטיזציה בעזרת COGO ומעקב",
       "toggleControl": "הצג/הסתר פקד {{name}}",
       "toggleAtmosphereEffects": "הצג/הסתר אפקטים אטמוספריים",
       "toggleDirections": "הצג/הסתר הוראות הגעה",
@@ -3895,6 +4566,7 @@
       "switchToDark": "מעבר למצב כהה",
       "colorVisionPreviewMode": "תצוגה מקדימה של ראיית צבעים: {{mode}}",
       "colorVisionPreviewOff": "כיבוי התצוגה המקדימה של ראיית צבעים",
+      "toggleOffscreenFeatureArrows": "החלפת מצב חצי ישויות מחוץ למסך",
       "keyboardShortcuts": "קיצורי מקלדת",
       "website": "אתר אינטרנט",
       "githubRepository": "מאגר GitHub",
@@ -3904,12 +4576,14 @@
       "about": "אודות",
       "togglePlugin": "הצג/הסתר {{name}}",
       "managePlugins": "ניהול תוספים",
-      "styleManager": "מנהל הסגנונות…"
+      "styleManager": "מנהל הסגנונות…",
+      "ogcProcesses": "OGC API - Processes…"
     },
     "layerType": {
       "delimitedText": "שכבת טקסט מופרד",
       "photos": "תמונות עם תיוג גאוגרפי",
       "gpx": "שכבת GPX",
+      "geopdf": "שכבת GeoPDF",
       "landxml": "שכבת LandXML",
       "indoorgml": "שכבת IndoorGML",
       "polyline": "קו שבור מקודד",
@@ -3932,7 +4606,8 @@
       "postgres": "שכבת PostgreSQL",
       "mssql": "שכבת SQL Server",
       "iceberg": "שכבת Apache Iceberg",
-      "wcs": "שכבת WCS"
+      "wcs": "שכבת WCS",
+      "ogcCoverages": "OGC API - Coverages"
     },
     "conversion": {
       "vectorToVector": "וקטור לוקטור",
@@ -3943,6 +4618,7 @@
       "readFeatures": "נקראו {{features}} ישויות מתוך {{name}}",
       "savedFile": "{{name}} נשמר",
       "cancelled": "ההמרה בוטלה.",
+      "errorCancel": "לא ניתן היה לבטל את ההמרה.",
       "saveCanceled": "ההמרה הסתיימה; השמירה בוטלה.",
       "vectorToGeoparquet": "וקטור ל-GeoParquet",
       "vectorToFlatgeobuf": "וקטור ל-FlatGeobuf",
@@ -4048,15 +4724,23 @@
       "detectStops": "זיהוי עצירות",
       "spaceTimeProximity": "קרבה במרחב ובזמן",
       "mergeLayers": "מיזוג שכבות",
+      "createRoutes": "יצירת נתיבים",
+      "locateFeaturesAlongRoutes": "איתור ישויות לאורך נתיבים",
+      "dynamicSegmentation": "פילוח דינמי",
       "checkValidity": "בדיקת תקינות",
       "fixGeometries": "תיקון גאומטריות",
       "checkTopologyRules": "בדיקת כללי טופולוגיה",
-      "fixTopology": "תיקון טופולוגיה"
+      "fixTopology": "תיקון טופולוגיה",
+      "fixPolygonOverlaps": "תיקון חפיפות מצולעים",
+      "fillPolygonGaps": "מילוי פערים בין מצולעים"
     },
     "networkTool": {
       "isochrone": "איזוכרון / אזור שירות",
       "odMatrix": "מטריצת עלויות OD",
-      "sequentialRoute": "מסלול סדרתי (הוראות הגעה)"
+      "sequentialRoute": "מסלול סדרתי (הוראות הגעה)",
+      "localShortestPath": "הנתיב הקצר ביותר (רשת מקומית)",
+      "localClosestFacility": "המתקן הקרוב ביותר (רשת מקומית)",
+      "localServiceArea": "אזור שירות (רשת מקומית)"
     },
     "statisticsTool": {
       "globalMoransI": "Moran's I גלובלי",
@@ -4065,7 +4749,12 @@
       "averageNearestNeighbor": "שכן קרוב ממוצע",
       "kernelDensity": "צפיפות גרעין (מפת חום)",
       "emergingHotSpot": "מוקדים חמים מתפתחים (קובייה מרחב-זמן)",
-      "compositeScore": "ציון מורכב (מדד התאמה)"
+      "compositeScore": "ציון מורכב (מדד התאמה)",
+      "olsRegression": "ריבועים פחותים רגילים (OLS)",
+      "gwr": "רגרסיה משוקללת גאוגרפית (GWR)",
+      "dbscan": "אשכול DBSCAN",
+      "hdbscan": "אשכול HDBSCAN",
+      "krigingDiagnostics": "וריוגרמה של קריגינג ואימות צולב"
     },
     "rasterTool": {
       "downloadGlobalDem": "הורדת DEM גלובלי",
@@ -4086,6 +4775,20 @@
       "reclassify": "סיווג מחדש",
       "mosaic": "פסיפס / מיזוג",
       "focal": "סטטיסטיקה מוקדית",
+      "changeDifference": "הפרש פסים",
+      "ndviChange": "שינוי NDVI",
+      "transitionMatrix": "מטריצת מעבר",
+      "sarDb": "המרה לינארית / dB",
+      "speckleFilter": "מסנן כתמים (Speckle)",
+      "sarRgb": "הרכב RGB דו-קוטבי",
+      "floodMap": "מיפוי שיטפונות (סף SAR)",
+      "cutFill": "נפח חפירה ומילוי",
+      "inputExistingSurface": "משטח קיים",
+      "buildingShadows": "צללי מבנים ושעות שמש",
+      "inputBuildings": "מתאר מבנים (GeoJSON)",
+      "inputBefore": "רסטר לפני",
+      "inputVv": "רסטר VV",
+      "inputPostEvent": "רסטר לאחר האירוע",
       "inputRaster": "רסטר קלט",
       "inputRasterA": "רסטר קלט A",
       "inputRaster1": "רסטר ראשון",
@@ -4093,11 +4796,21 @@
       "engine": "מנוע",
       "engineClient": "לקוח (דפדפן)",
       "engineSidecar": "Sidecar‏ (rasterio/GDAL)",
+      "processingRestricted": "עיבוד רסטר אינו זמין תחת הרשאות היישום הנוכחיות.",
+      "sidecarRestricted": "הרצה בשרת הצד אינה זמינה תחת הרשאות היישום הנוכחיות. יש לבחור במנוע הדפדפן.",
+      "clientMemoryLimit": "הקלטים המפוענחים והפלט חורגים ממגבלת הזיכרון של הדפדפן. יש לחתוך את הרסטרים או להקטין את הרזולוציה שלהם לפני הרצת הכלי.",
+      "vectorMemoryLimit": "קלטי GeoJSON מוגבלים ל-{{limit}} MiB בדפדפן. יש להשתמש בקובץ קטן יותר או במנוע שרת הצד.",
       "clientHint": "מחשב בדפדפן שלך ומוסיף את התוצאה למפה. לרסטרים גדולים או לפני שטח במערכת קואורדינטות גאוגרפית, עדיף להשתמש ב-sidecar.",
       "switchToClientHint": "לחלופין, ניתן להחליף את המנוע ל'לקוח' כדי להריץ את הכלי הזה בדפדפן שלך.",
       "chooseGeoTiff": "יש לבחור GeoTIFF",
+      "chooseGeoJson": "בחירת קובץ GeoJSON",
       "downloadGeoTiff": "הורד GeoTIFF",
+      "downloadGeoJson": "הורדת GeoJSON",
       "chooseInputRaster": "יש לבחור רסטר קלט.",
+      "chooseInputPoints": "יש לבחור שכבת נקודות קלט (GeoJSON).",
+      "chooseInputGeoJson": "יש לבחור קובץ GeoJSON קלט.",
+      "invalidGeoJson": "\"{{name}}\" אינו GeoJSON תקין.",
+      "clientOnlyHint": "כלי זה פועל בדפדפן שלך ומוסיף את התוצאה למפה.",
       "useAddedLayer": "שימוש בשכבה שעל המפה",
       "useAddedLayerPlaceholder": "יש לבחור שכבה…",
       "loadingLayer": "טוען שכבה…",
@@ -4105,7 +4818,12 @@
       "runningInBrowser": "מריץ את \"{{tool}}\" בדפדפן שלך...",
       "loadedRaster": "רסטר נטען: {{width}}×{{height}}, {{bands}} ערוצים.",
       "computedInBrowser": "\"{{tool}}\" חושב בדפדפן.",
+      "readingInputs": "קורא את הקלטים…",
+      "computingInBackground": "מחשב ברקע. המפה נשארת שמישה בזמן ההרצה.",
+      "progressSunPositions": "מיקום שמש {{done}} מתוך {{total}}",
+      "cancelled": "בוטל.",
       "addedToMap": "\"{{name}}\" נוסף למפה.",
+      "combinedInputsTooLarge": "קלטי המחשבון המשולבים גדולים מדי עבור המנוע שבדפדפן. יש להשתמש במנוע שרת הצד (rasterio/GDAL) במקום זאת.",
       "mapAddFailed": "ההוספה למפה נכשלה (התוצאה עדיין זמינה להורדה): {{message}}",
       "mapAddError": "לא ניתן היה להוסיף את התוצאה למפה.",
       "runError": "לא ניתן היה להריץ את כלי הרסטר.",
@@ -4168,6 +4886,12 @@
       "selectByExpressionEllipsis": "בחירה לפי ביטוי...",
       "selectByLocationEllipsis": "בחירה לפי מיקום...",
       "zoomToSelection": "זום לבחירה",
+      "showEdgeLengths": "הצגת אורכי קצוות",
+      "showEdgeLengthsUnsupported": "אורכי קצוות מוצגים במפות MapLibre ו-Mapbox בלבד.",
+      "pinToCompare": "הצמדת ישות להשוואה",
+      "pinToCompareHint": "יש לבחור ישות אחת כדי להצמיד אותה, ואז להעביר את העכבר מעל ישויות אחרות בשכבתה כדי להשוות.",
+      "pinToCompareUnsupported": "השוואת ישויות פועלת במפות MapLibre, Mapbox ו-ArcGIS.",
+      "stopComparing": "הפסקת השוואה",
       "invertSelection": "היפוך בחירה",
       "clearSelection": "נקה בחירה",
       "exportSelection": "ייצא ישויות נבחרות כשכבה",
@@ -4187,6 +4911,7 @@
       "splitViewGrid3x3": "רשת 3 × 3",
       "splitViewSync": "סנכרון תצוגות",
       "colorVisionPreview": "תצוגה מקדימה של ראיית צבעים",
+      "offscreenFeatureArrows": "חצי ישויות מחוץ למסך",
       "cvdOff": "כבוי",
       "cvdProtanopia": "פרוטנופיה (עיוורון לאדום)",
       "cvdDeuteranopia": "דויטרנופיה (עיוורון לירוק)",
@@ -4250,12 +4975,16 @@
       "subGroupMovement": "תנועה וזמן",
       "subGroupDataManagement": "ניהול נתונים",
       "subGroupDataQuality": "איכות נתונים",
+      "subGroupLinearReferencing": "הפניה לינארית",
       "subGroupTerrain": "פני שטח",
       "subGroupReproject": "שינוי היטל",
       "subGroupClip": "חיתוך",
       "subGroupRasterToVector": "רסטר לווקטור",
       "subGroupVectorToRaster": "וקטור לרסטר",
       "subGroupAnalysis": "ניתוח",
+      "subGroup3dTerrain": "ניתוח שטח תלת-ממדי",
+      "subGroupChangeDetection": "זיהוי שינויים",
+      "subGroupSar": "SAR",
       "mapControls": "פקדי מפה",
       "fieldCollection": "איסוף נתוני שטח...",
       "gpsTracking": "מעקב GPS...",
@@ -4319,9 +5048,49 @@
       "importArcgisProjectEllipsis": "ייבוא פרויקט ArcGIS Pro…",
       "importLayerStylesEllipsis": "ייבוא סגנונות שכבה…",
       "arcgisImportComplete": "פרויקט ArcGIS Pro יובא",
+      "arcgisChooseMapTitle": "בחירת מפה לייבוא",
+      "arcgisChooseMapDescription": "{{fileName}} מכיל יותר ממפה אחת. פרויקט GeoLibre מחזיק מפה אחת, ולכן יש לבחור איזו לייבא. סצנות תלת-ממדיות אינן מופיעות ברשימה.",
+      "arcgisUnnamedMap": "מפה {{number}}",
+      "arcgisImportReadingGdb_one": "קורא שכבת File Geodatabase {{count}}…",
+      "arcgisImportReadingGdb_two": "קורא {{count}} שכבות File Geodatabase…",
+      "arcgisImportReadingGdb_other": "קורא {{count}} שכבות File Geodatabase…",
+      "arcgisImportReadingFiles_one": "קורא שכבת נתונים מקומית {{count}}…",
+      "arcgisImportReadingFiles_two": "קורא {{count}} שכבות נתונים מקומיות…",
+      "arcgisImportReadingFiles_other": "קורא {{count}} שכבות נתונים מקומיות…",
       "arcgisImportWarnings_one": "הפרויקט יובא, אך לא ניתן היה לטעון שכבה {{count}}.",
       "arcgisImportWarnings_other": "הפרויקט יובא, אך לא ניתן היה לטעון {{count}} שכבות.",
       "arcgisUnknownLayerType": "לא ידוע",
+      "arcgisImportSymbologyOnly": "הפרויקט יובא, אך חלקו אינו מוצג בדיוק כמו ב-ArcGIS Pro.",
+      "arcgisSymbologyIssue": {
+        "renderer": "הסימון של השכבה לא יובא, ולכן היא משתמשת בסמל יחיד או בסגנון ברירת המחדל: סוג המעבד שלה ({{layerType}}) אינו נתמך.",
+        "multiple-fields": "הסימון של השכבה לא יובא, ולכן היא משתמשת בסמל יחיד או בסגנון ברירת המחדל: ערכים ייחודיים נתמכים רק בשדה אחד בדיוק, לא בכמה שדות ולא ללא שדה.",
+        "expression": "הסימון של השכבה לא יובא, ולכן היא משתמשת בסמל יחיד או בסגנון ברירת המחדל: סימון המבוסס על ביטוי Arcade אינו נתמך.",
+        "normalization": "הסימון של השכבה לא יובא, ולכן היא משתמשת בסמל יחיד או בסגנון ברירת המחדל: נקודות שבירה של מחלקות מנורמלות אינן נתמכות.",
+        "graduated-symbols": "הסימון של השכבה לא יובא, ולכן היא משתמשת בסמל יחיד או בסגנון ברירת המחדל: סמלים מדורגים (מחלקות המצוירות לפי גודל) אינם נתמכים.",
+        "exclusion": "הסימון של השכבה לא יובא, ולכן היא משתמשת בסמל יחיד או בסגנון ברירת המחדל: נקודות שבירה של מחלקות שמוציאות ערכים אינן נתמכות.",
+        "symbol": "הסימון של השכבה לא יובא, ולכן היא משתמשת בסמל יחיד או בסגנון ברירת המחדל: לאחד מהסמלים שלה ({{layerType}}) אין צבע אחיד ש-GeoLibre יכולה לצייר.",
+        "no-classes": "הסימון של השכבה לא יובא, ולכן היא משתמשת בסמל יחיד או בסגנון ברירת המחדל: למעבד שלה אין מחלקות שמישות, או שאין שדה לסיווג לפיו.",
+        "visual-variables": "הסימון של השכבה יובא, אך השונות הנובעת מהמשתנים החזותיים שלו (גודל, צבע, סיבוב או שקיפות) אינה מוצגת.",
+        "symbol-layers": "הסימון של השכבה יובא, אך חלקים מהסמלים שלה ({{layerType}}, כגון קווקוו או סמנים לאורך קווים) אינם מצוירים.",
+        "color": "הסימון של השכבה יובא, אך לא ניתן היה לקרוא צבע מילוי או מתאר ({{layerType}}), ולכן המילוי או המתאר הזה אינו מצויר.",
+        "transparency": "הסימון של השכבה יובא, אך השקיפויות השונות של המתאר או הקו במחלקות שלה אינן נשמרות: כל המתארים והקווים משתמשים בשקיפות המשותפת האחת של השכבה.",
+        "effects": "הסימון של השכבה יובא, אך האפקטים הגאומטריים של הסמלים שלה ({{layerType}}, כגון מקווקווים או הסטות) אינם מצוירים: קווים מצוירים אחידים ובמקומם.",
+        "marker-shape": "הסימון של השכבה יובא, אך סמני הנקודות שלה ({{layerType}}) מצוירים כעיגולים, לא בצורתם שלהם.",
+        "alternate-symbols": "הסימון של השכבה יובא, אך הסמלים החלופיים שלה לקני מידה אחרים אינם: כל מחלקה מציירת את הסמל הראשי שלה בכל קנה מידה."
+      },
+      "arcgisRepairHeading": "איתור נתונים שהועברו",
+      "arcgisRepairDescription": "לא ניתן היה לטעון שכבות אלה מהתיקיות שהפרויקט שמר. יש לבחור היכן נמצאת כעת כל תיקייה כדי לטעון את שכבותיה. רק התיקייה שתבחר נקראת. שכבות שלא אותרו לפני סגירת הדוח הזה יושמטו מהפרויקט.",
+      "arcgisRepairLocateFolder": "איתור תיקייה…",
+      "arcgisRepairLocateFolderFor": "איתור התיקייה {{folder}}…",
+      "arcgisRepairAllRestored": "כל השכבות שנרשמו לתיקון נטענו.",
+      "arcgisRepairRestored_one": "שכבה {{count}} נטענה מהתיקייה שנבחרה.",
+      "arcgisRepairRestored_two": "{{count}} שכבות נטענו מהתיקייה שנבחרה.",
+      "arcgisRepairRestored_other": "{{count}} שכבות נטענו מהתיקייה שנבחרה.",
+      "arcgisRepairStillMissing_one": "שכבה {{count}} מתיקייה זו עדיין לא ניתן היה לטעון.",
+      "arcgisRepairStillMissing_two": "{{count}} שכבות מתיקייה זו עדיין לא ניתן היה לטעון.",
+      "arcgisRepairStillMissing_other": "{{count}} שכבות מתיקייה זו עדיין לא ניתן היה לטעון.",
+      "arcgisRepairNoneFound": "אף אחד מהקבצים הצפויים לא ניתן היה לטעון מ-{{folder}}. דבר לא שונה.",
+      "arcgisRepairNetworkFolder": "יש לבחור תיקייה בכונן מקומי או ממופה. פרויקט שמור אינו יכול לפתוח מחדש שכבות משיתוף רשת, ולכן דבר לא שונה.",
       "importWarningLayerCount_one": "שכבה {{count}}",
       "importWarningLayerCount_other": "{{count}} שכבות",
       "showLayerNames": "הצג שמות שכבות",
@@ -4329,14 +5098,20 @@
       "arcgisImportReason": {
         "layer-type": "סוג השכבה {{layerType}} אינו נתמך.",
         "missing-source": "לשכבה אין מקור נתונים מקומי הניתן לקריאה.",
+        "data-not-found": "קובץ הנתונים של השכבה לא נמצא, או שלא ניתן היה לקרוא אותו, במקום שבו הפרויקט שמר אותו.",
         "format": "פורמט הנתונים של השכבה אינו נתמך.",
         "file-geodatabase": "מקורות File Geodatabase ‏(.gdb) אינם נטענים מפרויקטים. ב-GeoLibre Desktop, יש להוסיף אותם דרך הוספת נתונים ← File Geodatabase (GDB).",
         "file-geodatabase-raster": "מערכי רסטר המאוחסנים ב-File Geodatabase ‏(.gdb) אינם נתמכים. יש לייצא את הרסטר ל-GeoTIFF ולהוסיף אותו כשכבת רסטר.",
+        "file-geodatabase-read": "לא ניתן היה לקרוא את מחלקת הישויות מתוך File Geodatabase (.gdb) שלה. ייתכן שה-geodatabase הועבר, או ששרת העיבוד של GeoLibre לא הצליח לעלות או היה עסוק. יש לבדוק שה-geodatabase עדיין נמצא בנתיב שהפרויקט מציין, ואז לייבא את הפרויקט שוב.",
+        "file-geodatabase-crs": "לא ניתן היה לזהות את מערכת הקואורדינטות של מחלקת הישויות. יש להוסיף אותה דרך הוספת נתונים ← File geodatabase (GDB) ולהזין את מערכת הקואורדינטות המקורית שלה.",
         "network-path": "נתיבי שיתוף ברשת אינם נטענים מטעמי אבטחה.",
         "service": "שכבות שירות של ArcGIS בפרויקטים אינן נתמכות עדיין.",
+        "service-unavailable": "לא ניתן היה לטעון את שירות הישויות של ArcGIS. ייתכן שהוא לא מקוון, או שהוא דורש התחברות שאין ל-GeoLibre.",
         "browser-local-file": "יש הפניה לקובץ המקומי, אך דפדפנים אינם יכולים לפתוח מחדש נתיבי נתונים של ArcGIS Pro. יש להשתמש ב-GeoLibre Desktop כדי לטעון אותו.",
         "map-extent": "תיחום המפה השמור משתמש במערכת קואורדינטות ש-GeoLibre אינו יכול להמיר, ולכן המפה נפתחה בתצוגת ברירת המחדל.",
-        "nesting": "הקבוצה מקוננת עמוק מדי, או שהפרויקט מפנה בחזרה לקבוצה שכבר מכילה אותה."
+        "nesting": "הקבוצה מקוננת עמוק מדי, או שהפרויקט מפנה בחזרה לקבוצה שכבר מכילה אותה.",
+        "symbology": "הסימון של השכבה אינו נתמך, ולכן היא משתמשת בסמל יחיד או בסגנון ברירת המחדל.",
+        "symbology-partial": "המחלקות של השכבה יובאו, אך חלק מהסימון שלה אינו מוצג."
       },
       "qgisImportComplete": "פרויקט QGIS יובא",
       "qgisImportWarnings_one": "הפרויקט יובא, אך לא ניתן היה לטעון שכבה {{count}}.",
@@ -4401,6 +5176,35 @@
       "embedVectorEmbedButton": "הטמע נתונים",
       "embedVectorReferenceButton": "שמור הפניות לקבצים",
       "embedVectorSkipButton": "שמור ללא נתונים",
+      "embedVectorOverwriteSourcesButton": "שמירת עריכות במקורות",
+      "embedVectorSaveCopiesButton": "שמירת עותקים חיצוניים…",
+      "embedVectorExportCopiesZipButton": "ייצוא עותקים (ZIP)…",
+      "saveLayerEditsEllipsis": "שמירת עריכות שכבות בקובצי המקור…",
+      "exportGeojsonZipEllipsis": "ייצוא שכבות כ-GeoJSON ZIP…",
+      "exportFeatureImagesEllipsis": "ייצוא תמונות ישויות…",
+      "exportGeojsonZipAsTitle": "ייצוא שכבות כ-GeoJSON ZIP",
+      "exportGeojsonZipAsDesc": "יש להזין שם קובץ. ארכיון ה-ZIP יורד לתיקיית ההורדות של הדפדפן עם הלחיצה על שמירה.",
+      "exportGeojsonZipFileName": "שם קובץ",
+      "exportGeojsonZipFileNamePlaceholder": "my-map-geojson.zip",
+      "geojsonZipFile": "ארכיון GeoJSON ZIP",
+      "geojsonZipExported_one": "שכבה {{count}} יוצאה ל-GeoJSON ZIP.",
+      "geojsonZipExported_two": "{{count}} שכבות יוצאו ל-GeoJSON ZIP.",
+      "geojsonZipExported_other": "{{count}} שכבות יוצאו ל-GeoJSON ZIP.",
+      "geojsonZipSkipped_one": "לא ניתן היה לייצא שכבה {{count}}: {{names}}",
+      "geojsonZipSkipped_two": "לא ניתן היה לייצא {{count}} שכבות: {{names}}",
+      "geojsonZipSkipped_other": "לא ניתן היה לייצא {{count}} שכבות: {{names}}",
+      "geojsonZipBlockedDrafts_one": "שכבה {{count}} דולגה מפני שיש בה עריכות מאפיינים שלא נשמרו ולא ניתן היה לשמור: {{names}}",
+      "geojsonZipBlockedDrafts_two": "{{count}} שכבות דולגו מפני שיש בהן עריכות מאפיינים שלא נשמרו ולא ניתן היה לשמור: {{names}}",
+      "geojsonZipBlockedDrafts_other": "{{count}} שכבות דולגו מפני שיש בהן עריכות מאפיינים שלא נשמרו ולא ניתן היה לשמור: {{names}}",
+      "saveCopiesWritten_one": "עותק GeoJSON {{count}} נשמר בתיקייה שנבחרה.",
+      "saveCopiesWritten_two": "{{count}} עותקי GeoJSON נשמרו בתיקייה שנבחרה.",
+      "saveCopiesWritten_other": "{{count}} עותקי GeoJSON נשמרו בתיקייה שנבחרה.",
+      "saveLayerEditsSuccess_one": "העריכות של שכבה {{count}} נשמרו במקור שלה.",
+      "saveLayerEditsSuccess_two": "העריכות של {{count}} שכבות נשמרו במקורותיהן.",
+      "saveLayerEditsSuccess_other": "העריכות של {{count}} שכבות נשמרו במקורותיהן.",
+      "saveLayerEditsWarnings_one": "שכבה {{count}} נשמרה עם אזהרות: {{details}}",
+      "saveLayerEditsWarnings_two": "{{count}} שכבות נשמרו עם אזהרות: {{details}}",
+      "saveLayerEditsWarnings_other": "{{count}} שכבות נשמרו עם אזהרות: {{details}}",
       "saveProjectFileName": "שם קובץ",
       "saveProjectFileNamePlaceholder": "my-project.geolibre.json",
       "exportHtmlAsTitle": "ייצוא כ-HTML אינטראקטיבי",
@@ -4477,6 +5281,7 @@
       "pointerElevationNoticeTitle": "גובה משתמש בשירות גבהים ציבורי",
       "pointerElevationNoticeDesc": "נתון הגובה בשורת המצב נגזר מפני השטח התלת-ממדיים של המפה עצמה כשהם מופעלים, ואז דבר אינו נשלח לשום מקום. ללא פני שטח תלת-ממדיים, המערכת נסוגה ל-API הגבהים הציבורי של Open-Meteo, והקואורדינטות שמתחת לסמן יוצאות מהמכשיר שלך עבור בקשות אלה.",
       "batchTools": "כלי אצווה",
+      "ogcProcesses": "OGC API - Processes",
       "arcgisImportWarnings_two": "הפרויקט יובא, אך לא ניתן היה לטעון {{count}} שכבות.",
       "importWarningLayerCount_two": "{{count}} שכבות",
       "qgisImportWarnings_two": "הפרויקט יובא, אך לא ניתן היה לטעון {{count}} שכבות."
@@ -4587,6 +5392,28 @@
       "savePromptTitle": "לשמור את השינויים לפני הסגירה?",
       "savePromptDescription": "בפרויקט הנוכחי יש שינויים שלא נשמרו. לשמור אותם לפני סגירת GeoLibre?"
     },
+    "saveLayerEdits": {
+      "title": "שמירת עריכות שכבות בקובצי המקור",
+      "description": "יש לבחור את השכבות לכתיבה חזרה לקובצי המקור או לשירותים שלהן. ניתן גם לשמור עותקים חיצוניים בלי לשנות את המקורות.",
+      "emptyDesktop": "אין בפרויקט זה שכבות עם מקור הניתן לכתיבה (קובץ GeoJSON או GeoPackage מקומי, טבלת PostGIS או SQL Server, או שירות ישויות ArcGIS הניתן לכתיבה).",
+      "emptyWeb": "דריסה ישירה של קובצי מקור מקומיים זמינה ביישום שולחן העבודה. ניתן לייצא את השכבות הווקטוריות שלך כארכיון GeoJSON ZIP במקום זאת.",
+      "selectAll": "בחירת הכול",
+      "selectEditedOnly": "בחירת שכבות שנערכו ({{count}})",
+      "selectedCount": "{{selected}} מתוך {{total}} נבחרו",
+      "layerListLabel": "שכבות הניתנות לכתיבה",
+      "editedBadge": "נערכה",
+      "savingLayer": "שומר שכבה…",
+      "savingButton": "שומר…",
+      "saveButton_one": "שמירת שכבה {{count}}",
+      "saveButton_two": "שמירת {{count}} שכבות",
+      "saveButton_other": "שמירת {{count}} שכבות",
+      "saveCopiesToFolder": "שמירת עותקים בתיקייה…",
+      "exportZip": "ייצוא ZIP…",
+      "disabledGeometryEdit": "יש לסיים את עריכת הגיאומטריה לפני השמירה בקובץ המקור.",
+      "disabledMssqlRefresh": "יש לרענן את שכבת SQL Server זו לפני שמירת עריכות נוספת.",
+      "disabledPostgisRefresh": "יש לטעון מחדש את שכבת PostGIS זו לפני שמירת עריכות נוספת, כדי להימנע מכפילות של ישויות שהוכנסו לאחרונה.",
+      "disabledReadOnly": "אין לך הרשאה לערוך שכבה זו בהפעלה הנוכחית."
+    },
     "remoteSave": {
       "signInTitle": "התחבר כדי לשמור את הפרויקט",
       "signInDescriptionOAuth": "התחבר אל {{shareHost}} כדי לשמור את הפרויקט שלך בשרת.",
@@ -4619,6 +5446,12 @@
       "couldNotImportLayerStyles": "לא ניתן לייבא את סגנונות השכבה.",
       "noLayerStylesToExport": "בפרויקט זה אין שכבות עם סגנון לייצוא.",
       "couldNotExportLayers": "לא ניתן היה לייצא את השכבות.",
+      "couldNotExportGeojsonZip": "לא ניתן היה לייצא את השכבות כ-GeoJSON ZIP.",
+      "noGeojsonLayersToExport": "אין בפרויקט זה שכבות GeoJSON הניתנות לייצוא.",
+      "couldNotSaveLayerCopies": "לא ניתן היה לשמור עותקים חיצוניים של השכבות שנערכו.",
+      "saveLayerEditsFailed_one": "לא ניתן היה לשמור שכבה {{count}} במקור שלה: {{details}}",
+      "saveLayerEditsFailed_two": "לא ניתן היה לשמור {{count}} שכבות במקורותיהן: {{details}}",
+      "saveLayerEditsFailed_other": "לא ניתן היה לשמור {{count}} שכבות במקורותיהן: {{details}}",
       "noLayersToExport": "בפרויקט זה אין שכבות לייצוא.",
       "noReferencedLayersToExport": "לא ניתן לייצא אף אחת מהשכבות של פרויקט זה: קובץ שכבות מכיל רק שכבות שטוענות את הנתונים שלהן מכתובת URL או מנתיב קובץ.",
       "osmPbfNoFeatures": "לא נמצאו ישויות של נקודות, קווים או פוליגונים בקובץ ה-OSM PBF הזה.",
@@ -4664,6 +5497,16 @@
       "run": "הרץ",
       "runHint": "הרץ (Ctrl/Cmd+Enter)",
       "clear": "נקה",
+      "explain": "הסבר",
+      "explainHint": "לבקש מעוזר ה-AI להסביר מה השאילתה הזו עושה",
+      "fix": "תיקון",
+      "fixHint": "לבקש מעוזר ה-AI שאילתה מתוקנת",
+      "explainPrompt": "הסבר צעד אחר צעד מה עושה שאילתת {{engine}} זו ממרחב העבודה של SQL. אל תריץ אותה ואל תשנה את המפה.",
+      "fixPrompt": "שאילתת {{engine}} זו נכשלה במרחב העבודה של SQL. אמור מה הבעיה והשב עם שאילתה מתוקנת שאוכל להדביק חזרה. אל תוסיף דבר למפה.",
+      "promptEngineNote": "היא רצה על {{engine}}, לא על DuckDB, ולכן יש להיצמד לתחביר של {{engine}}.",
+      "promptQuery": "שאילתה:",
+      "promptError": "שגיאה:",
+      "promptTruncated": "(נחתך כאן)",
       "completions": "השלמות",
       "placeholder": "SQL כאן · Ctrl/Cmd+Enter להרצה · Tab או Ctrl+Space להשלמה אוטומטית",
       "resultsPlaceholder": "יש להריץ שאילתה כדי לראות כאן תוצאות.",
@@ -4806,6 +5649,12 @@
     "apiKeyRequired": "{{provider}} דורש מפתח API. יש להוסיף מפתח בהגדרות כדי לקבל תוצאות.",
     "corsNote": "Google אינה מתירה רשמית בקשות מדפדפן ל-Geocoding API שלה; בקשות עלולות להיחסם אלא אם הן מוגשות דרך פרוקסי באותו מקור.",
     "addressColumn": "עמודת כתובת",
+    "locator": "מאתר",
+    "noLocatorConfigured": "לא הוגדר מאתר ארגוני. ניתן להוסיף אחד בהגדרות ← קידוד גאוגרפי.",
+    "useStructuredFields": "מיפוי עמודות CSV לשדות המפורסמים של המאתר",
+    "structuredFieldsHint": "מאתר זה משתמש בשדות קלט מובנים. יש למפות כל שדה מפורסם שברצונך לשלוח.",
+    "unmappedField": "לא ממופה",
+    "mapAtLeastOneField": "יש למפות לפחות שדה מאתר אחד לעמודת CSV.",
     "keepLocatorAttributes": "הוסף את שדות התוצאה של המאתר (כגון מזהי חלקות או נכסים) כעמודות geocode_attr_*",
     "run": "התחל גאוקודינג",
     "cancel": "ביטול",
@@ -5117,7 +5966,8 @@
     "recording": "מקליט",
     "recordingFailed": "ההקלטה נכשלה.",
     "recordingUnsupported": "הקלטת קנבס אינה נתמכת בדפדפן זה.",
-    "loadingTiles": "טוען אריחים…"
+    "loadingTiles": "טוען אריחים…",
+    "recordingNeedsMap": "ההקלטה דורשת את המפה הדו-ממדית. יש להחליף את מנוע התצוגה כדי להקליט."
   },
   "mapillary": {
     "title": "Mapillary",
@@ -5907,6 +6757,15 @@
       "pieCaptionCount_other": "ספירת שורות · {{count}} קטגוריות",
       "pieCaptionSum_one": "סכום · {{count}} קטגוריה",
       "pieCaptionSum_other": "סכום · {{count}} קטגוריות",
+      "underflowLabel": "< {{value}}",
+      "overflowLabel": "> {{value}}",
+      "underflowTitle_one": "מתחת ל-{{value}}: ערך {{formattedCount}}",
+      "underflowTitle_two": "מתחת ל-{{value}}: {{formattedCount}} ערכים",
+      "underflowTitle_other": "מתחת ל-{{value}}: {{formattedCount}} ערכים",
+      "overflowTitle_one": "מעל {{value}}: ערך {{formattedCount}}",
+      "overflowTitle_two": "מעל {{value}}: {{formattedCount}} ערכים",
+      "overflowTitle_other": "מעל {{value}}: {{formattedCount}} ערכים",
+      "outliersCaption": "עמודות הקצה מכילות את הערכים שמחוץ לאחוזון ה-1 עד ה-99",
       "pieCaptionCount_two": "ספירת שורות · {{count}} קטגוריות",
       "pieCaptionSum_two": "סכום · {{count}} קטגוריות"
     },
@@ -6169,9 +7028,14 @@
     "heading": "רשת",
     "run": "הרץ",
     "outputPlaceholder": "הפלט יופיע כאן.",
-    "endpointNotice": "קואורדינטות הנקודות נשלחות לשרת הניתוב ({{endpoint}}). ברירת המחדל היא שרת Valhalla ציבורי משותף (FOSSGIS), שמוגבל בקצב. לשימוש כבד, הזן את כתובת השרת שלך בשדה \"Routing server (Valhalla)\" למעלה."
+    "endpointNotice": "קואורדינטות הנקודות נשלחות לשרת הניתוב ({{endpoint}}). ברירת המחדל היא שרת Valhalla ציבורי משותף (FOSSGIS), שמוגבל בקצב. לשימוש כבד, הזן את כתובת השרת שלך בשדה \"Routing server (Valhalla)\" למעלה.",
+    "localNotice": "כלי זה פועל בדפדפן שלך על שכבת הקווים שנבחרה. דבר אינו נשלח לשרת ניתוב.",
+    "consentRequired": "כלי זה שולח קואורדינטות של נקודות לשרת ניתוב. יש לפתוח אותו מתפריט העיבוד כדי לסקור ולאשר תחילה את הודעת הניתוב.",
+    "styleFailed": "לא ניתן היה לעצב את \"{{name}}\": {{reason}}",
+    "cancelled": "בוטל. דבר לא נוסף למפה."
   },
   "statistics": {
+    "cancelled": "בוטל",
     "title": "סטטיסטיקה מרחבית",
     "description": "אוטוקורלציה מרחבית, ניתוח מוקדים חמים ומדדי צפיפות. כל הכלים רצים בצד הלקוח על שכבות ה-GeoJSON שלך.",
     "heading": "סטטיסטיקה מרחבית",
@@ -6246,6 +7110,7 @@
       "outputPlaceholder": "הפלט יופיע כאן."
     },
     "modelBuilder": {
+      "minimapAriaLabel": "מפה ממוזערת של קנבס המודל",
       "title": "בונה המודלים",
       "description": "גרור כלים אל הקנבס וחבר ביניהם למודל עיבוד.",
       "modelName": "שם המודל",
@@ -6416,7 +7281,13 @@
         "rasterUnsupported": "נתוני הדוגמה \"{{name}}\" הם רסטר, שגרסה זו אינה יכולה להוסיף למפה.",
         "dataUnusable": "אינו GeoJSON FeatureCollection",
         "dataTooLarge": "גדול מ-{{size}} MB"
-      }
+      },
+      "undo": "ביטול",
+      "redo": "ביצוע חוזר",
+      "duplicateSelected": "שכפול הצמתים שנבחרו",
+      "zoomIn": "התקרבות",
+      "zoomOut": "התרחקות",
+      "resetZoom": "איפוס הזום ל-100%"
     },
     "parameterField": {
       "selectLayer": "בחירת שכבה...",
@@ -6504,6 +7375,7 @@
       "stopServer": "עצור שרת",
       "loadingTools": "טוען…",
       "lockedPrefix": "[נעול] ",
+      "lockedFallback": "כלי זה נעול.",
       "missingRequiredParameter": "חסר פרמטר נדרש: {{label}}",
       "sidecarCannotReadBrowserFiles": "ה-sidecar אינו יכול לקרוא קבצים שנבחרו בדפדפן עבור {{label}}. יש להריץ מקומית (WASM), או להזין נתיבי קבצים הזמינים ל-sidecar.",
       "selectedLayersMissing": "שכבה אחת או יותר שנבחרו עבור {{label}} אינן קיימות עוד.",
@@ -6511,13 +7383,16 @@
       "layerNotFetchable": "לא ניתן לאחזר את השכבה \"{{layer}}\" עבור {{label}}.",
       "layerMissingPath": "לשכבה \"{{layer}}\" אין נתיב במערכת הקבצים עבור {{label}}.",
       "importOutputFailed": "לא ניתן היה לייבא את פלט Whitebox.",
+      "backgroundImportFailed": "לא ניתן היה לייבא את הפלט של {{tool}}: {{message}}",
       "showingSnapshotOnly": "מוצג קטלוג GitHub בלבד.",
+      "sidecarStopped": "שרת הצד של GeoLibre מופסק.",
       "liveCatalogEmpty": "הקטלוג החי ריק. מוצג קטלוג GitHub בלבד.",
       "jobStatus": {
         "pending": "ממתין",
         "running": "רץ",
         "succeeded": "הצליח",
-        "failed": "נכשל"
+        "failed": "נכשל",
+        "cancelled": "בוטל"
       },
       "categoryGeneral": "כללי",
       "categoryAll": "הכול ({{total}})",
@@ -6525,6 +7400,7 @@
       "errorLoadLive": "לא ניתן היה לטעון את הקטלוג החי.",
       "errorConnect": "לא ניתן היה להתחבר ל-sidecar.",
       "errorPoll": "לא ניתן היה לתשאל את המשימה.",
+      "errorCancel": "לא ניתן היה לבטל את העבודה.",
       "errorStartTool": "לא ניתן היה להפעיל את כלי Whitebox.",
       "errorStartSidecar": "לא ניתן היה להפעיל את ה-sidecar של GeoLibre.",
       "errorStopSidecar": "לא ניתן היה לעצור את ה-sidecar של GeoLibre.",
@@ -7461,6 +8337,90 @@
             }
           }
         },
+        "create-routes": {
+          "name": "יצירת נתיבים",
+          "description": "הוספת ערכי M (מדידה) לקווים, מתוך אורכם או משדות מדידת התחלה/סיום, כך שניתן יהיה להשתמש בהם כנתיבים להפניה לינארית",
+          "params": {
+            "layer": {
+              "label": "שכבת קווים"
+            },
+            "routeIdField": {
+              "label": "שדה מזהה נתיב",
+              "description": "מועתק אל route_id. יש להשאיר ריק כדי להשתמש במזהה הישות או באינדקס."
+            },
+            "measureSource": {
+              "label": "מדידות מתוך",
+              "options": {
+                "length": "אורך הקו",
+                "fields": "שדות התחלה וסיום"
+              }
+            },
+            "unit": {
+              "label": "יחידת מדידה",
+              "options": {
+                "meters": "מטרים",
+                "kilometers": "קילומטרים",
+                "feet": "רגל",
+                "miles": "מיילים"
+              }
+            },
+            "fromField": {
+              "label": "שדה מדידת התחלה"
+            },
+            "toField": {
+              "label": "שדה מדידת סיום"
+            }
+          }
+        },
+        "locate-features-along-routes": {
+          "name": "איתור ישויות לאורך נתיבים",
+          "description": "מציאת הנתיב והמדידה עבור כל נקודה: הנתיב הקרוב ביותר ברדיוס חיפוש, או כל נתיב בתוכו",
+          "params": {
+            "layer": {
+              "label": "שכבת נקודות"
+            },
+            "routes": {
+              "label": "שכבת נתיבים"
+            },
+            "routeIdField": {
+              "label": "שדה מזהה נתיב",
+              "description": "יש להשאיר ריק כדי להשתמש במזהה ישות הנתיב או באינדקס."
+            },
+            "radius": {
+              "label": "רדיוס חיפוש (מ')"
+            },
+            "allRoutes": {
+              "label": "דיווח על כל נתיב בתוך הרדיוס",
+              "description": "אחרת מדווח רק הנתיב הקרוב ביותר."
+            }
+          }
+        },
+        "dynamic-segmentation": {
+          "name": "פילוח דינמי",
+          "description": "הפיכת טבלת אירועים עם מזהי נתיבים ומדידות לישויות: אירועי קו (מדידות מ-ועד) הופכים לקטעי נתיב, אירועי נקודה (מדידה אחת) הופכים לנקודות",
+          "params": {
+            "routes": {
+              "label": "שכבת נתיבים"
+            },
+            "routeIdField": {
+              "label": "שדה מזהה נתיב",
+              "description": "יש להשאיר ריק כדי להשתמש במזהה ישות הנתיב או באינדקס."
+            },
+            "layer": {
+              "label": "טבלת אירועים"
+            },
+            "eventRouteField": {
+              "label": "שדה מזהה נתיב של האירוע"
+            },
+            "fromField": {
+              "label": "שדה מדידה מ- (או נקודה)"
+            },
+            "toField": {
+              "label": "שדה מדידה עד",
+              "description": "יש להשאיר ריק עבור אירועי נקודה."
+            }
+          }
+        },
         "check-validity": {
           "name": "בדיקת תקינות",
           "description": "איתור ישויות עם גאומטריה לא תקינה (כללי GEOS: טבעות שחותכות את עצמן, חורים מחוץ למעטפת, ...) וסימונן על המפה",
@@ -7533,6 +8493,48 @@
             "dryRun": {
               "label": "תצוגה מקדימה בלבד (הרצה יבשה)",
               "description": "דיווח על התיקונים שיוחלו, ללא יצירת שכבה מתוקנת."
+            }
+          }
+        },
+        "fix-polygon-overlaps": {
+          "name": "תיקון חפיפות מצולעים",
+          "description": "הסרת חפיפות בין מצולעים: כל שטח חופף נשמר אצל מצולע אחד (הגדול ביותר, הקטן ביותר, הראשון, או לפי עדיפות מאפיין) ונחתך מהאחרים",
+          "params": {
+            "layer": {
+              "label": "שכבת קלט"
+            },
+            "rule": {
+              "label": "החפיפה עוברת אל",
+              "options": {
+                "largest": "המצולע הגדול ביותר",
+                "smallest": "המצולע הקטן ביותר",
+                "attribute": "עדיפות מאפיין",
+                "first": "הישות הראשונה בשכבה"
+              }
+            },
+            "priorityField": {
+              "label": "שדה עדיפות",
+              "description": "ישויות ללא ערך מדורגות אחרונות."
+            },
+            "priorityOrder": {
+              "label": "סדר עדיפות",
+              "options": {
+                "high": "הערך הגבוה ביותר מנצח",
+                "low": "הערך הנמוך ביותר מנצח"
+              }
+            }
+          }
+        },
+        "fill-polygon-gaps": {
+          "name": "מילוי פערים בין מצולעים",
+          "description": "מילוי פערים הסגורים על ידי שכבת מצולעים: כל פער עד שטח מרבי ממוזג עם המצולע השכן שחולק איתו את הגבול הארוך ביותר",
+          "params": {
+            "layer": {
+              "label": "שכבת קלט"
+            },
+            "maxArea": {
+              "label": "שטח פער מרבי (מ״ר)",
+              "description": "פערים גדולים מזה נשארים פתוחים. ברירת המחדל 0 ממלאת כל פער סגור ללא הגבלת שטח. חורים בתוך מצולע יחיד אינם מתמלאים לעולם."
             }
           }
         }
@@ -7613,6 +8615,292 @@
             },
             "endpoint": {
               "label": "שרת ניתוב (Valhalla)"
+            }
+          }
+        },
+        "local-shortest-path": {
+          "name": "הנתיב הקצר ביותר (רשת מקומית)",
+          "description": "ניתוב דרך עצירות לפי הסדר על גבי שכבת הקווים שלך (כבישים, שבילים, צינורות), ללא שרת ניתוב. עלות הקצוות היא אורכם, שדה עלות, או זמן נסיעה משדה מהירות, ונלקחים בחשבון קווים חד-סטריים.",
+          "params": {
+            "network": {
+              "label": "קווי הרשת"
+            },
+            "costMode": {
+              "label": "עלות קצה",
+              "options": {
+                "length": "אורך (מטרים)",
+                "field": "שדה עלות (סך הכול לישות)",
+                "speed": "שדה מהירות (קמ\"ש, עלות בדקות)"
+              }
+            },
+            "costField": {
+              "label": "שדה עלות או מהירות",
+              "description": "עבור שדה עלות, עלות חציית הישות כולה (מתפזרת עליה לפי אורך). עבור שדה מהירות, קמ\"ש. ישויות עם ערך חסר או לא תקין מושמטות מהרשת."
+            },
+            "directionField": {
+              "label": "שדה חד-סטרי (אופציונלי)",
+              "description": "yes, true, 1 או FT: נסיעה רק בכיוון הדיגיטציה. -1, reverse או TF: רק נגדו. N או closed: ללא נסיעה. כל ערך אחר: בשני הכיוונים."
+            },
+            "snapTolerance": {
+              "label": "סובלנות הצמדה (מ')",
+              "description": "קצוות קווים הקרובים מזה לקו אחר מחוברים אליו. קווים החולקים קודקוד מחוברים תמיד; קווים שרק נחתכים אינם מחוברים."
+            },
+            "turns": {
+              "label": "כללי פנייה",
+              "description": "איסור או חיוב של פניות באמצעות טבלת פניות, עלות לכל פנייה שמאלה או ימינה, או מגבלת פניית פרסה. העלויות הן ביחידת עלות הקצה.",
+              "options": {
+                "none": "ללא (פניות חינם)",
+                "rules": "הגבלות ועלויות פנייה"
+              }
+            },
+            "turnTable": {
+              "label": "טבלת פניות (אופציונלי)",
+              "description": "שורה אחת לכל פנייה מקו רשת אחד לאחר, מותאמת לפי שדה מזהה הקו. השורה חלה בכל מקום שבו שני הקווים נפגשים."
+            },
+            "networkIdField": {
+              "label": "שדה מזהה קו רשת",
+              "description": "מאפיין הרשת שאליו מתייחסים שדות ה-מ- וה-אל של טבלת הפניות."
+            },
+            "turnFromField": {
+              "label": "שדה קו מוצא של הפנייה"
+            },
+            "turnToField": {
+              "label": "שדה קו יעד של הפנייה"
+            },
+            "turnCostField": {
+              "label": "שדה עלות פנייה (אופציונלי)",
+              "description": "עלות שנוספת לפנייה. ללא שדה זה כל שורה אוסרת את הפנייה שלה; עם השדה, ערך ריק, שלילי או לא מספרי אוסר את הפנייה."
+            },
+            "leftTurnCost": {
+              "label": "עלות פנייה שמאלה",
+              "description": "נוספת בצמתים של שלושה קווים או יותר כאשר הנתיב פונה שמאלה ביותר מ-30 מעלות."
+            },
+            "rightTurnCost": {
+              "label": "עלות פנייה ימינה",
+              "description": "נוספת בצמתים של שלושה קווים או יותר כאשר הנתיב פונה ימינה ביותר מ-30 מעלות."
+            },
+            "uturns": {
+              "label": "פניות פרסה",
+              "options": {
+                "allow": "מותרות בכל מקום",
+                "junctions": "בצמתים וברחובות ללא מוצא",
+                "dead-ends": "ברחובות ללא מוצא בלבד",
+                "never": "אף פעם"
+              }
+            },
+            "uturnCost": {
+              "label": "עלות פניית פרסה",
+              "description": "נוספת לכל פניית פרסה במקום שבו היא מותרת."
+            },
+            "stops": {
+              "label": "עצירות"
+            },
+            "order_field": {
+              "label": "סדר לפי שדה (אופציונלי)",
+              "description": "ביקור בעצירות ממוינות לפי שדה זה (מספרים או חותמות זמן). יש להשאיר ריק כדי להשתמש בסדר הישויות של השכבה."
+            },
+            "algorithm": {
+              "label": "אלגוריתם חיפוש",
+              "options": {
+                "astar": "A* (היוריסטיקת האברסין)",
+                "dijkstra": "Dijkstra"
+              }
+            }
+          }
+        },
+        "local-closest-facility": {
+          "name": "המתקן הקרוב ביותר (רשת מקומית)",
+          "description": "עבור כל אירוע, מציאת המתקנים הקרובים ביותר לפי עלות הרשת על גבי שכבת הקווים שלך וציור הנתיבים אליהם.",
+          "params": {
+            "network": {
+              "label": "קווי הרשת"
+            },
+            "costMode": {
+              "label": "עלות קצה",
+              "options": {
+                "length": "אורך (מטרים)",
+                "field": "שדה עלות (סך הכול לישות)",
+                "speed": "שדה מהירות (קמ\"ש, עלות בדקות)"
+              }
+            },
+            "costField": {
+              "label": "שדה עלות או מהירות",
+              "description": "עבור שדה עלות, עלות חציית הישות כולה (מתפזרת עליה לפי אורך). עבור שדה מהירות, קמ\"ש. ישויות עם ערך חסר או לא תקין מושמטות מהרשת."
+            },
+            "directionField": {
+              "label": "שדה חד-סטרי (אופציונלי)",
+              "description": "yes, true, 1 או FT: נסיעה רק בכיוון הדיגיטציה. -1, reverse או TF: רק נגדו. N או closed: ללא נסיעה. כל ערך אחר: בשני הכיוונים."
+            },
+            "snapTolerance": {
+              "label": "סובלנות הצמדה (מ')",
+              "description": "קצוות קווים הקרובים מזה לקו אחר מחוברים אליו. קווים החולקים קודקוד מחוברים תמיד; קווים שרק נחתכים אינם מחוברים."
+            },
+            "turns": {
+              "label": "כללי פנייה",
+              "description": "איסור או חיוב של פניות באמצעות טבלת פניות, עלות לכל פנייה שמאלה או ימינה, או מגבלת פניית פרסה. העלויות הן ביחידת עלות הקצה.",
+              "options": {
+                "none": "ללא (פניות חינם)",
+                "rules": "הגבלות ועלויות פנייה"
+              }
+            },
+            "turnTable": {
+              "label": "טבלת פניות (אופציונלי)",
+              "description": "שורה אחת לכל פנייה מקו רשת אחד לאחר, מותאמת לפי שדה מזהה הקו. השורה חלה בכל מקום שבו שני הקווים נפגשים."
+            },
+            "networkIdField": {
+              "label": "שדה מזהה קו רשת",
+              "description": "מאפיין הרשת שאליו מתייחסים שדות ה-מ- וה-אל של טבלת הפניות."
+            },
+            "turnFromField": {
+              "label": "שדה קו מוצא של הפנייה"
+            },
+            "turnToField": {
+              "label": "שדה קו יעד של הפנייה"
+            },
+            "turnCostField": {
+              "label": "שדה עלות פנייה (אופציונלי)",
+              "description": "עלות שנוספת לפנייה. ללא שדה זה כל שורה אוסרת את הפנייה שלה; עם השדה, ערך ריק, שלילי או לא מספרי אוסר את הפנייה."
+            },
+            "leftTurnCost": {
+              "label": "עלות פנייה שמאלה",
+              "description": "נוספת בצמתים של שלושה קווים או יותר כאשר הנתיב פונה שמאלה ביותר מ-30 מעלות."
+            },
+            "rightTurnCost": {
+              "label": "עלות פנייה ימינה",
+              "description": "נוספת בצמתים של שלושה קווים או יותר כאשר הנתיב פונה ימינה ביותר מ-30 מעלות."
+            },
+            "uturns": {
+              "label": "פניות פרסה",
+              "options": {
+                "allow": "מותרות בכל מקום",
+                "junctions": "בצמתים וברחובות ללא מוצא",
+                "dead-ends": "ברחובות ללא מוצא בלבד",
+                "never": "אף פעם"
+              }
+            },
+            "uturnCost": {
+              "label": "עלות פניית פרסה",
+              "description": "נוספת לכל פניית פרסה במקום שבו היא מותרת."
+            },
+            "incidents": {
+              "label": "אירועים"
+            },
+            "facilities": {
+              "label": "מתקנים"
+            },
+            "count": {
+              "label": "מספר מתקנים לאיתור לכל אירוע"
+            },
+            "maxCost": {
+              "label": "עלות מרבית (0 = ללא הגבלה)"
+            },
+            "travelDirection": {
+              "label": "כיוון נסיעה",
+              "options": {
+                "to": "מהאירוע אל המתקן",
+                "from": "מהמתקן אל האירוע"
+              }
+            }
+          }
+        },
+        "local-service-area": {
+          "name": "אזור שירות (רשת מקומית)",
+          "description": "חלקים ברשת הקווים שלך שניתן להגיע אליהם ממתקנים בתוך גבולות עלות, כקווים וכמצולעי חיץ (אופציונלי).",
+          "params": {
+            "network": {
+              "label": "קווי הרשת"
+            },
+            "costMode": {
+              "label": "עלות קצה",
+              "options": {
+                "length": "אורך (מטרים)",
+                "field": "שדה עלות (סך הכול לישות)",
+                "speed": "שדה מהירות (קמ\"ש, עלות בדקות)"
+              }
+            },
+            "costField": {
+              "label": "שדה עלות או מהירות",
+              "description": "עבור שדה עלות, עלות חציית הישות כולה (מתפזרת עליה לפי אורך). עבור שדה מהירות, קמ\"ש. ישויות עם ערך חסר או לא תקין מושמטות מהרשת."
+            },
+            "directionField": {
+              "label": "שדה חד-סטרי (אופציונלי)",
+              "description": "yes, true, 1 או FT: נסיעה רק בכיוון הדיגיטציה. -1, reverse או TF: רק נגדו. N או closed: ללא נסיעה. כל ערך אחר: בשני הכיוונים."
+            },
+            "snapTolerance": {
+              "label": "סובלנות הצמדה (מ')",
+              "description": "קצוות קווים הקרובים מזה לקו אחר מחוברים אליו. קווים החולקים קודקוד מחוברים תמיד; קווים שרק נחתכים אינם מחוברים."
+            },
+            "turns": {
+              "label": "כללי פנייה",
+              "description": "איסור או חיוב של פניות באמצעות טבלת פניות, עלות לכל פנייה שמאלה או ימינה, או מגבלת פניית פרסה. העלויות הן ביחידת עלות הקצה.",
+              "options": {
+                "none": "ללא (פניות חינם)",
+                "rules": "הגבלות ועלויות פנייה"
+              }
+            },
+            "turnTable": {
+              "label": "טבלת פניות (אופציונלי)",
+              "description": "שורה אחת לכל פנייה מקו רשת אחד לאחר, מותאמת לפי שדה מזהה הקו. השורה חלה בכל מקום שבו שני הקווים נפגשים."
+            },
+            "networkIdField": {
+              "label": "שדה מזהה קו רשת",
+              "description": "מאפיין הרשת שאליו מתייחסים שדות ה-מ- וה-אל של טבלת הפניות."
+            },
+            "turnFromField": {
+              "label": "שדה קו מוצא של הפנייה"
+            },
+            "turnToField": {
+              "label": "שדה קו יעד של הפנייה"
+            },
+            "turnCostField": {
+              "label": "שדה עלות פנייה (אופציונלי)",
+              "description": "עלות שנוספת לפנייה. ללא שדה זה כל שורה אוסרת את הפנייה שלה; עם השדה, ערך ריק, שלילי או לא מספרי אוסר את הפנייה."
+            },
+            "leftTurnCost": {
+              "label": "עלות פנייה שמאלה",
+              "description": "נוספת בצמתים של שלושה קווים או יותר כאשר הנתיב פונה שמאלה ביותר מ-30 מעלות."
+            },
+            "rightTurnCost": {
+              "label": "עלות פנייה ימינה",
+              "description": "נוספת בצמתים של שלושה קווים או יותר כאשר הנתיב פונה ימינה ביותר מ-30 מעלות."
+            },
+            "uturns": {
+              "label": "פניות פרסה",
+              "options": {
+                "allow": "מותרות בכל מקום",
+                "junctions": "בצמתים וברחובות ללא מוצא",
+                "dead-ends": "ברחובות ללא מוצא בלבד",
+                "never": "אף פעם"
+              }
+            },
+            "uturnCost": {
+              "label": "עלות פניית פרסה",
+              "description": "נוספת לכל פניית פרסה במקום שבו היא מותרת."
+            },
+            "facilities": {
+              "label": "מתקנים"
+            },
+            "breaks": {
+              "label": "גבולות עלות",
+              "description": "עלויות מופרדות בפסיקים ביחידת עלות הקצה (מטרים, יחידות השדה, או דקות)."
+            },
+            "overlap": {
+              "label": "אזורים חופפים",
+              "options": {
+                "merge": "מיזוג (אזור אחד לכל גבול)",
+                "separate": "אזור נפרד לכל מתקן"
+              }
+            },
+            "travelDirection": {
+              "label": "כיוון נסיעה",
+              "options": {
+                "from": "הרחק מהמתקן",
+                "to": "לעבר המתקן"
+              }
+            },
+            "polygonWidth": {
+              "label": "רוחב חיתוך מצולע (מ', 0 = קווים בלבד)",
+              "description": "מפיק גם מצולעים על ידי יצירת חיץ סביב הקווים הנגישים במרחק זה."
             }
           }
         }
@@ -7814,6 +9102,117 @@
             "keepComponents": {
               "label": "שמירת הרכיבים המנורמלים",
               "description": "כתיבת הערך המנורמל של כל שדה כעמודה נפרדת, כדי שניתן יהיה לבקר את הציון במקום לסמוך עליו בעיניים עצומות."
+            }
+          }
+        },
+        "ols-regression": {
+          "name": "ריבועים פחותים רגילים (OLS)",
+          "description": "רגרסיה לינארית גלובלית של שדה על שדה הסבר אחד או יותר: מקדמים, שגיאות תקן, ערכי t ו-p, R², AICc, וערכים מותאמים ושאריות לכל ישות.",
+          "params": {
+            "layer": {
+              "label": "שכבה"
+            },
+            "dependent": {
+              "label": "משתנה תלוי"
+            },
+            "explanatory": {
+              "label": "שדות הסבר",
+              "description": "שדות מספריים מופרדים בפסיקים, למשל income, age, density."
+            }
+          }
+        },
+        "gwr": {
+          "name": "רגרסיה משוקללת גאוגרפית (GWR)",
+          "description": "רגרסיה מקומית שמקדמיה משתנים במרחב, עם גרעין bisquare או גאוסיאני ורוחב פס קבוע (מטרים) או מסתגל (שכנים קרובים), הנבחר לפי AICc כשהוא נשאר 0. כותבת לכל ישות מקדמים מקומיים, ערכי t, ערכים מותאמים, שאריות ו-R² מקומי.",
+          "params": {
+            "layer": {
+              "label": "שכבה"
+            },
+            "dependent": {
+              "label": "משתנה תלוי"
+            },
+            "explanatory": {
+              "label": "שדות הסבר",
+              "description": "שדות מספריים מופרדים בפסיקים, למשל income, age, density."
+            },
+            "kernel": {
+              "label": "גרעין",
+              "options": {
+                "bisquare": "Bisquare",
+                "gaussian": "גאוסיאני"
+              }
+            },
+            "bandwidthType": {
+              "label": "סוג רוחב פס",
+              "options": {
+                "adaptive": "מסתגל (שכנים קרובים)",
+                "fixed": "מרחק קבוע (מטרים)"
+              }
+            },
+            "bandwidth": {
+              "label": "רוחב פס (0 = אופטימיזציה לפי AICc)",
+              "description": "מספר שכנים עבור גרעין מסתגל (כולל הישות עצמה), או מרחק במטרים עבור גרעין קבוע."
+            }
+          }
+        },
+        "dbscan": {
+          "name": "אשכול DBSCAN",
+          "description": "אשכולות מבוססי צפיפות: נקודות שיש להן לפחות המספר המזערי של שכנים בתוך מרחק החיפוש מהוות זרע לאשכולות; נקודות מבודדות מסומנות כרעש (-1).",
+          "params": {
+            "layer": {
+              "label": "שכבה"
+            },
+            "eps": {
+              "label": "מרחק חיפוש (מ')"
+            },
+            "minPoints": {
+              "label": "מספר נקודות מזערי",
+              "description": "שכנים בתוך מרחק החיפוש (כולל הנקודה עצמה) הנדרשים לנקודת ליבה."
+            }
+          }
+        },
+        "hdbscan": {
+          "name": "אשכול HDBSCAN",
+          "description": "אשכולות היררכיים מבוססי צפיפות המתאימים את עצמם לצפיפות משתנה, ללא מרחק חיפוש לכוונון: יש להגדיר את גודל האשכול הקטן ביותר. כותב לכל ישות את האשכול שלה (-1 עבור רעש) ואת הסתברות החברות.",
+          "params": {
+            "layer": {
+              "label": "שכבה"
+            },
+            "minClusterSize": {
+              "label": "גודל אשכול מזערי"
+            },
+            "minSamples": {
+              "label": "מספר דגימות מזערי (0 = גודל האשכול)",
+              "description": "ערכים גבוהים יותר הופכים את האשכול לשמרני יותר ומסמנים יותר נקודות כרעש."
+            }
+          }
+        },
+        "kriging-diagnostics": {
+          "name": "וריוגרמה של קריגינג ואימות צולב",
+          "description": "התאמת סמי-וריוגרמה לשדה נקודות באותה דרך שבה פועל כלי הרסטר אינטרפולציה (IDW / קריגינג), ואז אימות צולב של קריגינג רגיל בשיטת השמטת אחד: תחזיות, שגיאות ושגיאות מתוקננות לכל נקודה, וכן RMSE ו-RMSSE. אפשר להשוות בין כל המודלים כדי לבחור אחד.",
+          "params": {
+            "layer": {
+              "label": "שכבת נקודות"
+            },
+            "field": {
+              "label": "שדה ערך"
+            },
+            "model": {
+              "label": "מודל וריוגרמה",
+              "options": {
+                "compare": "השוואת כולם (שמירת ה-RMSE הנמוך ביותר)",
+                "spherical": "כדורי",
+                "exponential": "מעריכי",
+                "gaussian": "גאוסיאני",
+                "linear": "לינארי"
+              }
+            },
+            "lags": {
+              "label": "סלי השהיה"
+            },
+            "maxLag": {
+              "label": "השהיה מרבית (מ', 0 = כל התיחום)",
+              "description": "זוגות הרחוקים יותר זה מזה מושמטים מהסמי-וריוגרמה. חצי מהתיחום הוא בחירה נפוצה."
             }
           }
         }
@@ -8159,26 +9558,429 @@
               "description": "גודל סביבה אי-זוגי בפיקסלים (3 = 3×3). מוגבל ל-25."
             }
           }
+        },
+        "change-difference": {
+          "name": "הפרש פסים",
+          "description": "השוואת פס אחד משני תאריכים פיקסל אחר פיקסל: הפרש, שינוי באחוזים, יחס או לוגריתם היחס (dB), עם אפשרות לסיווג לפי סף למחלקות ירידה / ללא שינוי / עלייה.",
+          "params": {
+            "after_path": {
+              "label": "רסטר \"אחרי\"",
+              "description": "התמונה המאוחרת יותר, על אותה רשת פיקסלים של רסטר \"לפני\" (יש להטיל מחדש או לדגום מחדש אותה קודם במידת הצורך)."
+            },
+            "band": {
+              "label": "פס"
+            },
+            "mode": {
+              "label": "מדד שינוי",
+              "options": {
+                "difference": "הפרש (אחרי - לפני)",
+                "percent": "שינוי באחוזים",
+                "ratio": "יחס (אחרי / לפני)",
+                "log-ratio": "לוגריתם היחס (dB)"
+              }
+            },
+            "output": {
+              "label": "פלט",
+              "options": {
+                "continuous": "שינוי רציף",
+                "classified": "מחלקות (-1 ירידה, 0 ללא, 1 עלייה)"
+              }
+            },
+            "threshold": {
+              "label": "סף שינוי",
+              "description": "השינוי המזערי הנחשב כעלייה או ירידה, ביחידות המדד (יחס מושווה ל-1)."
+            }
+          }
+        },
+        "ndvi-change": {
+          "name": "שינוי NDVI",
+          "description": "חישוב NDVI לשני תאריכים של תמונה רב-פסית ואת ההפרש ביניהם (אחרי - לפני), עם אפשרות לסיווג לאובדן / יציבות / הגדלה של צמחייה לפי סף.",
+          "params": {
+            "after_path": {
+              "label": "רסטר \"אחרי\"",
+              "description": "התמונה המאוחרת יותר, על אותה רשת פיקסלים של רסטר \"לפני\" (יש להטיל מחדש או לדגום מחדש אותה קודם במידת הצורך)."
+            },
+            "sensor": {
+              "label": "חיישן / פריסת פסים",
+              "description": "מספרי פסים אדום/NIR מוגדרים מראש. יש לבחור מותאם אישית כדי להגדיר אותם ידנית.",
+              "options": {
+                "sentinel2": "Sentinel-2 (B2, B3, B4, B8, B11, B12)",
+                "landsat89": "Landsat 8/9 (B1–B7)",
+                "naip": "NAIP (R, G, B, NIR)",
+                "custom": "מותאם אישית (הגדרת מספרי הפסים להלן)"
+              }
+            },
+            "red": {
+              "label": "מספר הפס האדום"
+            },
+            "nir": {
+              "label": "מספר פס NIR"
+            },
+            "output": {
+              "label": "פלט",
+              "options": {
+                "difference": "הפרש NDVI",
+                "classified": "מחלקות (-1 אובדן, 0 יציב, 1 הגדלה)"
+              }
+            },
+            "threshold": {
+              "label": "סף שינוי NDVI",
+              "description": "הפרש NDVI מזערי הנחשב כאובדן או כהגדלה."
+            }
+          }
+        },
+        "transition-matrix": {
+          "name": "מטריצת מעבר",
+          "description": "טבלה צולבת של שני רסטרים קטגוריאליים (כיסוי קרקע): רישום מטריצת המעבר בין מחלקות מוצא ויעד וכתיבת רסטר המקודד את המעבר של כל פיקסל כ-from x 10^n + to.",
+          "params": {
+            "after_path": {
+              "label": "רסטר \"אחרי\"",
+              "description": "התמונה המאוחרת יותר, על אותה רשת פיקסלים של רסטר \"לפני\" (יש להטיל מחדש או לדגום מחדש אותה קודם במידת הצורך)."
+            },
+            "band": {
+              "label": "פס"
+            }
+          }
+        },
+        "sar-db": {
+          "name": "המרה לינארית / dB",
+          "description": "המרת פיזור חוזר של SAR בין יחידות לינאריות לדציבלים (10 log10 עבור הספק, 20 log10 עבור משרעת). בהמרה מיחידות לינאריות ל-dB, לערכים שווים לאפס או קטנים ממנו אין ערך dB והם הופכים ל-NoData.",
+          "params": {
+            "direction": {
+              "label": "כיוון",
+              "options": {
+                "to-db": "לינארי ל-dB",
+                "to-linear": "dB ללינארי"
+              }
+            },
+            "quantity": {
+              "label": "גודל",
+              "options": {
+                "power": "הספק / עוצמה (10 log10)",
+                "amplitude": "משרעת (20 log10)"
+              }
+            }
+          }
+        },
+        "speckle-filter": {
+          "name": "מסנן כתמים (Speckle)",
+          "description": "הפחתת כתמי SAR באמצעות מסנן Lee או מסנן Lee מעודן השומר על קצוות. הסינון פועל על הספק לינארי; קלט ב-dB מומר ומומר בחזרה.",
+          "params": {
+            "method": {
+              "label": "מסנן",
+              "options": {
+                "refined-lee": "Lee מעודן (7x7, מיושר לקצוות)",
+                "lee": "Lee"
+              }
+            },
+            "size": {
+              "label": "גודל חלון",
+              "description": "גודל חלון אי-זוגי בפיקסלים."
+            },
+            "enl": {
+              "label": "מספר מבטים שקול",
+              "description": "עוצמת הכתמים (שונות הרעש = 1 / ENL). כ-4.4 עבור Sentinel-1 IW GRD ברזולוציה גבוהה."
+            },
+            "units": {
+              "label": "יחידות קלט",
+              "options": {
+                "linear": "הספק לינארי (sigma0 / gamma0)",
+                "db": "דציבלים (dB)"
+              }
+            }
+          }
+        },
+        "sar-rgb": {
+          "name": "הרכב RGB דו-קוטבי",
+          "description": "בניית הרכב בצבעים כוזבים של Sentinel-1: אדום = VV, ירוק = VH, כחול = יחס VV/VH, כל אחד נמתח על טווח dB. VH מגיע מרסטר שני או מפס אחר בקלט.",
+          "params": {
+            "vh_path": {
+              "label": "רסטר VH (אופציונלי)",
+              "description": "תמונת VH נפרדת על אותה רשת. יש להשאיר ריק כדי לקרוא VH מפס בקלט."
+            },
+            "units": {
+              "label": "יחידות קלט",
+              "options": {
+                "linear": "הספק לינארי (sigma0 / gamma0)",
+                "db": "דציבלים (dB)"
+              }
+            },
+            "vv_band": {
+              "label": "פס VV"
+            },
+            "vh_band": {
+              "label": "פס VH",
+              "description": "יש להשאיר ריק עבור פס 1 של רסטר VH נפרד, או פס 2 של הקלט המוערם. יש להזין מספר פס כדי לעקוף."
+            },
+            "vv_min": {
+              "label": "מזערי VV (dB)"
+            },
+            "vv_max": {
+              "label": "מרבי VV (dB)"
+            },
+            "vh_min": {
+              "label": "מזערי VH (dB)"
+            },
+            "vh_max": {
+              "label": "מרבי VH (dB)"
+            },
+            "ratio_min": {
+              "label": "מזערי VV/VH (dB)"
+            },
+            "ratio_max": {
+              "label": "מרבי VV/VH (dB)"
+            }
+          }
+        },
+        "flood-map": {
+          "name": "מיפוי שיטפונות (סף SAR)",
+          "description": "מיפוי מים פתוחים מפיזור חוזר של VV באמצעות סף dB. עם תמונה מלפני האירוע, הפרדת הצפה חדשה ממים קבועים לפי ירידת הפיזור החוזר.",
+          "params": {
+            "pre_path": {
+              "label": "רסטר לפני האירוע (אופציונלי)",
+              "description": "תמונה מלפני ההצפה על אותה רשת. פלט: 0 לא מים קבועים ולא הצפה חדשה, 1 מים קבועים, 2 הצפה חדשה. בלעדיה: 0 לא מים, 1 מים."
+            },
+            "units": {
+              "label": "יחידות קלט",
+              "options": {
+                "linear": "הספק לינארי (sigma0 / gamma0)",
+                "db": "דציבלים (dB)"
+              }
+            },
+            "band": {
+              "label": "פס VV"
+            },
+            "threshold_db": {
+              "label": "סף מים (dB)",
+              "description": "פיזור חוזר של VV מתחת לערך זה הוא מים. ערכים אופייניים הם -15 עד -20 dB."
+            },
+            "change_db": {
+              "label": "ירידה מזערית (dB)",
+              "description": "עם תמונה מלפני האירוע: כמה פיקסל צריך להחשיך כדי להיחשב כהצפה חדשה."
+            }
+          }
+        },
+        "cut-fill": {
+          "name": "נפח חפירה ומילוי",
+          "description": "השוואת משטח קיים למישור ייחוס או למשטח שני על אותה רשת, עם אפשרות לבצע זאת בתוך מצולע גבול. מדווח על נפח חפירה, מילוי ונטו (מ\"ק) ועל שטחיהם, וכותב את רסטר ההפרש (קיים - ייחוס; חיובי = חפירה, שלילי = מילוי).",
+          "params": {
+            "reference": {
+              "label": "ייחוס",
+              "options": {
+                "plane": "מישור בגובה קבוע",
+                "surface": "משטח שני (תכנון או סקר מאוחר יותר)"
+              }
+            },
+            "plane_elevation": {
+              "label": "גובה המישור",
+              "description": "גובה מישור הייחוס, ביחידות הגובה של הרסטר."
+            },
+            "surface_path": {
+              "label": "משטח ייחוס",
+              "description": "משטח תכנון או סקר מאוחר יותר על אותה רשת פיקסלים של המשטח הקיים (יש להטיל מחדש או לדגום מחדש אותו קודם במידת הצורך)."
+            },
+            "boundary_path": {
+              "label": "מצולע גבול (אופציונלי)",
+              "description": "רק תאים שמרכזיהם נמצאים בתוך מצולעים אלה נספרים, והפלט נחתך אליהם."
+            },
+            "band": {
+              "label": "פס"
+            },
+            "z_units": {
+              "label": "יחידות גובה",
+              "description": "נפחים מדווחים תמיד במטרים מעוקבים ושטחים במטרים רבועים.",
+              "options": {
+                "m": "מטרים",
+                "ft": "רגל",
+                "us-ft": "רגל סקר אמריקאית"
+              }
+            }
+          }
+        },
+        "building-shadows": {
+          "name": "צללי מבנים ושעות שמש",
+          "description": "הטלת צללים ממתאר מבנים מוגבהים (מאפיין גובה או מספר קומות) לתאריך ושעה, או הדמיית יום שלם: שעות שמש ישירה, או קרינה ישירה בשמיים בהירים (קוט\"ש/מ\"ר), על הקרקע ועל גגות.",
+          "params": {
+            "mode": {
+              "label": "פלט",
+              "options": {
+                "shadow": "צללים בתאריך ושעה",
+                "sun-hours": "שעות שמש ישירה במהלך היום",
+                "insolation": "קרינה ישירה בשמיים בהירים במהלך היום (קוט\"ש/מ\"ר)"
+              }
+            },
+            "date": {
+              "label": "תאריך (YYYY-MM-DD)"
+            },
+            "time": {
+              "label": "שעה מקומית (HH:MM)"
+            },
+            "utc_offset": {
+              "label": "היסט UTC (שעות)",
+              "description": "שעה מקומית פחות UTC, למשל -4 לשעון קיץ מזרח ארה\"ב או 2 ל-CEST."
+            },
+            "step_minutes": {
+              "label": "צעד זמן (דקות)",
+              "description": "באיזו תדירות נדגם מיקום השמש לאורך היום."
+            },
+            "height_field": {
+              "label": "מאפיין גובה",
+              "description": "גובה המבנה במטרים."
+            },
+            "levels_field": {
+              "label": "מאפיין קומות",
+              "description": "משמש כאשר למבנה אין גובה: מספר הקומות כפול גובה הקומה."
+            },
+            "level_height": {
+              "label": "גובה קומה (מ')"
+            },
+            "default_height": {
+              "label": "גובה ברירת מחדל (מ')",
+              "description": "משמש כאשר למבנה אין אף אחד מהמאפיינים."
+            },
+            "cell_size": {
+              "label": "גודל תא (מ')"
+            },
+            "margin": {
+              "label": "שולי קרקע (מ')",
+              "description": "קרקע פתוחה שנוספת סביב המבנים כדי שיהיה מקום לצללים שלהם."
+            }
+          }
         }
       }
     },
     "toolGroup": {
+      "3dTerrain": "שטח תלת-ממדי",
       "analysis": "ניתוח",
+      "changeDetection": "זיהוי שינויים",
       "clip": "חיתוך",
       "dataManagement": "ניהול נתונים",
       "dataQuality": "איכות נתונים",
+      "densityClustering": "אשכול לפי צפיפות",
       "dggs": "DGGS",
       "geometry": "גאומטריה",
+      "geostatistics": "גיאוסטטיסטיקה",
       "join": "צירוף",
+      "linearReferencing": "הפניה לינארית",
+      "localNetwork": "רשת מקומית",
       "movementTime": "תנועה וזמן",
       "network": "רשת",
       "overlay": "שכבות-על",
       "rasterToVector": "רסטר לוקטור",
       "reproject": "היטל מחדש",
+      "sar": "SAR",
       "select": "בחירה",
+      "spatialRegression": "רגרסיה מרחבית",
       "spatialStatistics": "סטטיסטיקה מרחבית",
       "terrain": "פני שטח",
       "vectorToRaster": "וקטור לרסטר"
+    },
+    "ogcProcesses": {
+      "title": "OGC API - Processes",
+      "loadFailed": "לא ניתן היה לטעון את תיבת הדו-שיח Processes. יש לבדוק את החיבור ולטעון מחדש את היישום כדי לנסות שוב.",
+      "reloadApp": "טעינת היישום מחדש",
+      "description": "הרצת תהליכים מרוחקים, ניטור עבודות וייבוא תוצאות.",
+      "serviceUrl": "כתובת השירות",
+      "retrieve": "אחזור תהליכים",
+      "process": "תהליך",
+      "inputs": "קלטים",
+      "sendNotice": "הקלטים ונתוני השכבה שנבחרה נשלחים לנקודת הקצה של ההרצה המוצגת למעלה. קלטי ההרצה מוגבלים ל-1 MiB.",
+      "executionDestination": "נקודת קצה של הרצה: {{url}}",
+      "syncNotice": "הרצה סינכרונית מפסיקה להמתין אחרי 120 שניות. סגירת תיבת הדו-שיח הזו או עצירה אינן מבטלות עבודה מרוחקת. ניסיון חוזר מתחיל הרצה חדשה. יש להשתמש בהרצה אסינכרונית, כשהיא זמינה, לקבלת כתובת עבודה הניתנת לשחזור.",
+      "jsonMode": "עריכת כל הקלטים כ-JSON",
+      "inputsJson": "JSON של קלטים",
+      "executionMode": "מצב הרצה",
+      "synchronous": "סינכרוני",
+      "asynchronous": "אסינכרוני",
+      "job": "עבודה",
+      "jobUrl": "כתובת מצב העבודה",
+      "jobNotice": "סגירת תיבת הדו-שיח הזו או הפסקת הניטור אינן מסלקות את העבודה המרוחקת. יש להשתמש ב\"סילוק עבודה\" כדי לעצור או למחוק אותה.",
+      "progress": "התקדמות העבודה",
+      "resume": "חידוש הניטור",
+      "dismiss": "סילוק עבודה",
+      "results": "תוצאות",
+      "outputBytes_one": "בייט {{count}}",
+      "outputBytes_two": "{{count}} בייטים",
+      "outputBytes_other": "{{count}} בייטים",
+      "outputWarnings": {
+        "invalidReference": "השירות השלים את ההרצה הזו אך החזיר קישור פלט שאינו שמיש. יש להוריד רשומה זו כמטא-נתונים; שאר הפלטים נשארים זמינים.",
+        "invalidDocument": "השירות השלים את ההרצה הזו אך החזיר מסמך תוצאה שאינו קריא. יש להוריד את התגובה המקורית. ניסיון חוזר של התהליך מתחיל הרצה חדשה."
+      },
+      "layerName": "OGC: {{id}}",
+      "download": "הורדה",
+      "addToMap": "הוספה למפה",
+      "stopWaiting": "הפסקת ההמתנה",
+      "run": "הרצת תהליך",
+      "notSet": "לא מוגדר",
+      "true": "אמת",
+      "false": "שקר",
+      "layerInput": "קלט שכבה עבור {{name}}",
+      "insertLayer": "הוספת נתוני שכבה",
+      "features": "ישויות GeoJSON",
+      "geometries": "גיאומטריות GeoJSON",
+      "schema": "סכמת קלט",
+      "resultFile": "תוצאת התהליך",
+      "phase": {
+        "idle": "מוכן",
+        "discovering": "מאחזר תהליכים…",
+        "describing": "טוען תיאור תהליך…",
+        "executing": "שולח הרצה…",
+        "awaiting": "ממתין לתוצאת השליחה…",
+        "monitoring": "מנטר עבודה…",
+        "dismissing": "מסלק עבודה…",
+        "output": "טוען תוצאה…"
+      },
+      "status": {
+        "accepted": "התקבל",
+        "running": "פועל",
+        "successful": "הצליח",
+        "failed": "נכשל",
+        "dismissed": "סולק"
+      },
+      "errors": {
+        "invalidDocument": "השירות החזיר מסמך תהליך OGC שאינו תקין.",
+        "invalidUrl": "קישורי תהליך OGC חייבים להיות כתובות HTTP(S) ללא פרטי משתמש.",
+        "responseLimit": "מגבלת תגובה של תהליך OGC אינה תקינה.",
+        "inputLimit": "קלטי תהליך OGC חורגים מ-1 MiB.",
+        "inputOccurrences": "הקלט {{name}} מקבל {{minimum}} עד {{maximum}} מופעים; בבחירה זו יש {{count}}.",
+        "inputDepth": "קלטי תהליך OGC חורגים ממגבלת עומק הקינון של JSON, {{depth}} רמות.",
+        "inputUnicode": "קלטי תהליך OGC מכילים תווי Unicode לא תקינים.",
+        "invalidBase64": "השירות החזיר פלט מקודד base64 שאינו תקין.",
+        "responseInterrupted": "תגובת השירות נקטעה לפני שההורדה הסתיימה. יש לנסות להוריד את התוצאה שוב.",
+        "inputObject": "קלטי התהליך חייבים להיות אובייקט JSON.",
+        "inputsJsonSyntax": "הקלטים חייבים להכיל JSON תקין.",
+        "inputRepresentation": "יש להישאר במצב JSON עבור קלטי הפניה או קלטים מוסמכים ששדות הסכמה אינם יכולים לייצג.",
+        "executionUncertain": "תגובת ההרצה נקטעה. ייתכן שהשירות עדיין פועל או שהשלים את העבודה. ניסיון חוזר שולח הרצה חדשה. יש לבדוק את השירות לפני ניסיון חוזר, או להשתמש בהרצה אסינכרונית לקבלת כתובת עבודה הניתנת לשחזור, כשהיא זמינה. {{detail}}",
+        "requestBody": "רק POST של הרצת תהליך OGC רשאי לכלול גוף בקשה.",
+        "requestTimeout": "בקשת תהליך OGC חרגה ממגבלת הזמן לאחר 120 שניות.",
+        "redirectLimit": "שירות תהליכי OGC החזיר יותר מדי הפניות.",
+        "monitoringTimeout": "הניטור הושהה לאחר 30 דקות. ניתן לחדש את הניטור באמצעות כתובת העבודה שנשמרה.",
+        "submissionPending": "השליחה הקודמת עדיין ממתינה לתוצאה. יש להמתין לכתובת העבודה שלה לפני התחלת הרצה נוספת.",
+        "responseTooLarge": "תגובת תהליך OGC חורגת ממגבלת ההורדה שלה.",
+        "rasterUnreadable": "תוצאת התהליך אינה GeoTIFF קריא.",
+        "rasterPrecision": "המרת הרסטר לא שמרה על הדיוק המספרי. יש להוריד את התוצאה המקורית במקום זאת.",
+        "geodataOnly": "ניתן להוסיף למפה רק תוצאות GeoJSON ו-GeoTIFF.",
+        "invalidGeometry": "תוצאת התהליך מכילה גיאומטריה או קואורדינטות GeoJSON שאינן תקינות.",
+        "missingInput": "חסר קלט לתהליך: {{name}}",
+        "inputNumber": "קלט התהליך {{name}} חייב להיות מספר.",
+        "inputInteger": "קלט התהליך {{name}} חייב להיות מספר שלם.",
+        "inputBoolean": "קלט התהליך {{name}} חייב להיות ערך בוליאני.",
+        "inputJson": "קלט התהליך {{name}} חייב להיות JSON תקין.",
+        "unknownInputs": "יש להישאר במצב JSON עבור קלטים שאינם בסכמה שפורסמה.",
+        "noIdentifier": "לתהליך אין מזהה.",
+        "catalogCycle": "קטלוג תהליכי OGC מכיל מחזור עימוד.",
+        "noService": "שירות זה אינו מפרסם OGC API Processes.",
+        "catalogLimit": "קטלוג תהליכי OGC חורג מ-5,000 תהליכים.",
+        "noProcesses": "לא נמצאו תהליכי OGC.",
+        "pageLimit": "קטלוג תהליכי OGC חורג מ-50 עמודים.",
+        "unknownJobStatus": "השירות החזיר מצב עבודה של OGC שאינו מוכר.",
+        "noStatusUrl": "השירות קיבל את העבודה אך לא החזיר כתובת מצב. ייתכן שהיא עדיין פועלת. יש לבדוק את השירות לפני התחלת הרצה נוספת.",
+        "resultTooLarge": "תוצאת תהליך OGC חורגת ממגבלת ההורדה שלה.",
+        "jobFailed": "עבודת תהליך OGC לא הושלמה בהצלחה.",
+        "http": "שגיאת HTTP בתהליך OGC‏ {{status}}{{detail}}"
+      },
+      "completeResponse": "תגובת JSON מלאה",
+      "featureCollection": "GeoJSON FeatureCollection"
     }
   },
   "segmentation": {
@@ -8732,6 +10534,9 @@
     "refreshTitle": "קרא מחדש את הישויות מהמקור כדי לקלוט שינויים שנעשו במקום אחר",
     "refreshTitleLocalFile": "טען מחדש את הישויות מהקובץ בדיסק",
     "refreshTitlePendingEdits": "יש לשמור או לבטל את העריכות לפני הרענון",
+    "discardDraftsConfirm_one": "בטבלת המאפיינים יש עריכות שלא נשמרו ב-{{layers}}. הן אינן נשמרות עם הפרויקט ויאבדו. להמשיך?",
+    "discardDraftsConfirm_two": "בטבלת המאפיינים יש עריכות שלא נשמרו ב-{{count}} שכבות: {{layers}}. הן אינן נשמרות עם הפרויקט ויאבדו. להמשיך?",
+    "discardDraftsConfirm_other": "בטבלת המאפיינים יש עריכות שלא נשמרו ב-{{count}} שכבות: {{layers}}. הן אינן נשמרות עם הפרויקט ויאבדו. להמשיך?",
     "title": "טבלת מאפיינים",
     "resize": "שנה גודל טבלת מאפיינים",
     "editValues": "ערוך ערכי מאפיינים",
@@ -8761,6 +10566,7 @@
     "charts": "תרשימים",
     "dashboardTitle": "פתח את לוח המחוונים לבניית ווידג'טים של תרשימים",
     "dashboard": "לוח מחוונים",
+    "moreActions": "פעולות נוספות בטבלה",
     "exportSelectedLayer": "ייצא את השכבה הנבחרת",
     "exportTitleDisabled": "ייצוא מחייב שכבה מבוססת GeoJSON",
     "exportTitleCapabilityDisabled": "ייצוא מושבת עבור שכבה זו",
@@ -8882,6 +10688,39 @@
     "calcAppliedWithErrors": "הוחל, אך {{errors}} מתוך {{evaluated}} ישויות נכשלו ונכתבו כ-null.",
     "exportFailed": "לא ניתן היה לייצא את השכבה הנבחרת.",
     "saveTitleFormErrors": "יש לתקן שגיאות בטופס המאפיינים לפני השמירה",
+    "fieldReserved": "שם שדה זה שמור עבור GeoEditor.",
+    "multiSortHint": "לחיצה למיון; Shift+לחיצה להוספת מיון משני",
+    "columnFilter": {
+      "toggle": "מסננים לפי עמודה",
+      "column": "סינון עמודה",
+      "mode": "מצב סינון",
+      "contains": "מכיל",
+      "equals": "שווה ל",
+      "range": "טווח מספרי",
+      "isNull": "ריק",
+      "notNull": "אינו ריק",
+      "valuePlaceholder": "ערך לסינון…",
+      "min": "מזערי",
+      "max": "מרבי",
+      "clearAll": "ניקוי מסננים"
+    },
+    "bulkEdit": {
+      "title": "חיפוש והחלפה / מילוי המוני",
+      "description": "עדכון מספר שורות בעמודה אחת דרך תור טיוטות העריכה של המאפיינים.",
+      "findReplace": "חיפוש והחלפה",
+      "bulkFill": "מילוי המוני",
+      "column": "עמודה",
+      "scope": "שורות יעד",
+      "scopeSelected": "שורות נבחרות ({{count}})",
+      "scopeFiltered": "שורות מסוננות ({{count}})",
+      "find": "טקסט לחיפוש",
+      "replaceWith": "החלפה ב",
+      "matchCase": "התאמת רישיות",
+      "wholeCell": "התאמת התא כולו",
+      "fillValue": "ערך מילוי",
+      "apply": "החלה על הטיוטות",
+      "updatedCount": "עודכנו {{count}} תאים בטיוטות. יש ללחוץ על שמירה כדי לבצע."
+    },
     "statusFeatures_two": "{{count}} ישויות",
     "statusShown_two": "{{count}} מוצגות",
     "statusSelected_two": "{{count}} נבחרו"
@@ -8931,6 +10770,11 @@
     "importedCount_two": "יובאו {{count}} סגנונות."
   },
   "style": {
+    "graduatedHistogram": {
+      "ariaLabel": "היסטוגרמת התפלגות ערכי מאפיין",
+      "sampleCount": "n = {{count}}",
+      "binSummary": "{{min}} עד {{max}}: {{count}}"
+    },
     "i3sBuilding": {
       "heading": "בניין",
       "overview": "סקירה כללית",
@@ -9083,6 +10927,12 @@
       "placement": "מיקום",
       "placementPoint": "מרכז / נקודה",
       "placementLine": "לאורך הקו / שפת הפוליגון",
+      "lineGap": "חיתוך הקו מתחת לכל תווית",
+      "lineGapHint": "מדפיס את הטקסט בפער בקו שלו, כמו ערכי קווי מתאר במפה טופוגרפית, כך שהוא קריא ללא הילה. יש להגדיר את רוחב ההילה ל-0 לקבלת פער נקי.",
+      "lineGapPadding": "ריווח הפער (px)",
+      "onePerPolygon": "תווית אחת לכל מצולע",
+      "onePerPolygonHint": "ממקם תווית אחת בתוך החלק הגדול ביותר של כל מצולע, כמו ב-QGIS. יש לכבות כדי לתייג כל חלק ולחזור על התווית על פני מצולעים גדולים. אין לכך השפעה כל עוד מסנן או ביטוי תווית בודקים את סוג הגיאומטריה, הכלה (within) או מרחק.",
+      "lineSpacing": "מרווח בין תוויות (px)",
       "textSize": "גודל טקסט",
       "haloWidth": "עובי הילה",
       "textColor": "צבע טקסט",
@@ -9602,6 +11452,16 @@
       "blankName": "שמות העמודות אינם יכולים להיות ריקים.",
       "duplicateName": "לכל עמודת מעקב נדרש שם שונה.",
       "columnTaken": "“{{name}}” כבר משמשת כעמודת מאפיין. המעקב ידרוס את ערכיה."
+    },
+    "savedView": {
+      "heading": "תצוגה שמורה",
+      "serverEnforcedBadge": "נאכפת בשרת",
+      "filterLabel": "מסנן שרת",
+      "allowedFieldsLabel": "שדות מותרים",
+      "ownFeaturesActive": "ישויות שלך בלבד: השורות מוגבלות לחשבון המאומת שלך ({{column}}).",
+      "ownFeaturesExempt": "תצוגת ישויות עצמיות ({{column}}): התפקיד שלך פטור ויכול לגשת לכל השורות בתצוגה זו.",
+      "enforcedNotice": "מסנן זה מאוחסן ונאכף בשרת עבור בקשות המשתמשות בתצוגה זו. כללי תצוגה נדרשת והרשאת קורא בצד השרת (וכן בקרות פרטי הזדהות של מסד הנתונים) קובעים אם גישה ללא סינון חסומה.",
+      "unfilteredNotice": "לשכבת PostGIS זו לא מצורפת תצוגה שמורה הנאכפת בשרת. תצוגות שמורות מוגדרות בשרת וחלות רק על שכבות מבוססות שרת לכל בקשה."
     }
   },
   "quickFilters": {
@@ -9631,6 +11491,7 @@
     },
     "searchValues": "חיפוש ערכים",
     "noValues": "לשדה זה אין ערכים לבחירה.",
+    "blankValue": "(ריק)",
     "loadingValues": "קורא ערכים…",
     "noMatchingValues": "אין ערכים התואמים לחיפוש.",
     "selectAll": "בחר הכל",
@@ -9641,6 +11502,13 @@
     "rangeMin": "מינימום",
     "rangeMax": "מקסימום",
     "rangeSeparator": "עד",
+    "belowTypical_one": "ערך {{formattedCount}} מתחת ל-{{value}}",
+    "belowTypical_two": "{{formattedCount}} ערכים מתחת ל-{{value}}",
+    "belowTypical_other": "{{formattedCount}} ערכים מתחת ל-{{value}}",
+    "aboveTypical_one": "ערך {{formattedCount}} מעל {{value}}",
+    "aboveTypical_two": "{{formattedCount}} ערכים מעל {{value}}",
+    "aboveTypical_other": "{{formattedCount}} ערכים מעל {{value}}",
+    "outliersHint": "המחוון משתרע על אחוזון ה-1 עד ה-99. כל עוד ידית נמצאת בקצה שלו, הערכים שמעבר לו נשארים כלולים.",
     "dateFrom": "מתאריך",
     "dateTo": "עד תאריך",
     "textOperator": "התאמה",
@@ -9690,6 +11558,7 @@
     "moveDown": "העבר למטה",
     "zoomToLayer": "זום לשכבה",
     "zoomToLayerUnknownExtent": "התיחום של „{{name}}” אינו ידוע. הזז את המפה למקום שבו נמצאים הנתונים שלה, ואז נסה שוב זום לשכבה.",
+    "zoomToLayerOutsideMapCrs": "\"{{name}}\" נמצאת מחוץ לאזור שמערכת ייחוס הקואורדינטות של מפה זו יכולה להציג. יש לבחור מערכת אחרת בהגדרות ← מפה כדי לראות אותה.",
     "layerActions": "פעולות שכבה",
     "exportSketchesAsLayer": "ייצא שרטוטים כשכבה חדשה",
     "exportSketchesKeep": "השאר ישויות בשרטוטים",
@@ -9713,6 +11582,7 @@
     "selectFeaturesRadius": "בחר ישויות לפי רדיוס",
     "selectFeaturesModifiers": "Shift מוסיף, Alt מסיר ו-Shift+Alt מבצע חפיפה. הקש Esc לביטול.",
     "exportGeoTiff": "GeoTIFF (COG)",
+    "exportShapefileZipped": "Shapefile (דחוס)",
     "exportLas": "LAS",
     "exportLaz": "LAZ (דחוס)",
     "exportCopc": "COPC (מותאם לענן)",
@@ -9778,6 +11648,9 @@
     "exportLidarSuccess": "ענן הנקודות יוצא.",
     "exportLidarError": "לא ניתן היה לייצא את ענן הנקודות הזה.",
     "saveEditsToSource": "שמור עריכות לקובץ המקור",
+    "saveEditsToImportedCopy": "שמירת עריכות בעותק המיובא",
+    "importedCopyDestination": "עותק GeoLibre: {{name}}",
+    "saveEditsImportedCopySuccess": "{{count}} ישויות נשמרו בעותק המיובא ב-GeoLibre. המסמך המקורי לא שונה.",
     "saveEditsSuccess": "{{count}} ישויות נשמרו לקובץ המקור.",
     "saveEditsNoFeatures": "לשכבה זו אין ישויות לשמירה.",
     "saveEditsError": "לא ניתן לשמור את העריכות לקובץ המקור.",
@@ -9809,6 +11682,13 @@
     "searchPlacesGoToH3Cell": "עבור אל תא H3 {{cell}} (רזולוציה {{resolution}})",
     "searchPlacesGroup": "מקומות",
     "searchFeaturesPartial": "(חלקי)",
+    "searchStructuredToggle": "שדות מאתר מובנים",
+    "searchStructuredTitle": "חיפוש מובנה ({{name}})",
+    "searchStructuredSubmit": "חיפוש",
+    "searchStructuredClear": "ניקוי",
+    "searchStructuredClose": "סגירת החיפוש המובנה",
+    "searchStructuredNotice": "מאתר זה משתמש בשדות מובנים.",
+    "searchStructuredOpen": "פתיחת חיפוש שדות",
     "background": "רקע",
     "typeBackground": "רקע",
     "backgroundCannotReorder": "לא ניתן לשנות את סדר הרקע",
@@ -9867,6 +11747,8 @@
     "showLayer": "הצג שכבה",
     "editingGeometry": "עריכת גאומטריה",
     "arcgisEditsUnsent": "העריכות עדיין אינן בשירות ArcGIS. בחר פעולות שכבה ← שמור עריכות בשירות ArcGIS כדי לשלוח אותן.",
+    "savedViewBadge": "תצוגה שמורה הנאכפת בשרת: {{name}}",
+    "savedViewBadgeWithSummary": "תצוגה שמורה הנאכפת בשרת: {{name}} ({{summary}})",
     "rename": "שינוי שם",
     "materializeToEditable": "המר לשכבה הניתנת לעריכה",
     "finishEditingGeometry": "סיים עריכת גאומטריה",
@@ -9964,6 +11846,7 @@
     "export3dModelSkipped_two": "המודל התלת-ממדי יוצא. {{count}} ישויות ללא גובה מעל הבסיס או ללא שטח הושמטו.",
     "export3dModelSkipped_other": "המודל התלת-ממדי יוצא. {{count}} ישויות ללא גובה מעל הבסיס או ללא שטח הושמטו.",
     "exportPolyline": "Encoded Polyline (דיוק {{precision}})",
+    "exportFeatureImages": "ייצוא תמונות ישויות…",
     "refreshIntervals": {
       "off": "כבוי",
       "s15": "15 שניות",
@@ -10164,6 +12047,10 @@
     "cogConvertRemoteConfirm": "\"{{name}}\" הוא GeoTIFF רגיל (striped), שלא ניתן להציג ישירות. הצגתו מחייבת הורדה של הקובץ המלא והמרתו ל-Cloud-Optimized GeoTIFF בדפדפן, פעולה שעלולה להיות איטית ולצרוך זיכרון רב בקבצים גדולים. להמשיך?",
     "cogConvertLargeConfirm": "\"{{name}}\" הוא GeoTIFF גדול בגודל {{width}}×{{height}} שאינו Cloud-Optimized GeoTIFF. המרתו בדפדפן עלולה להיות איטית ולצרוך זיכרון רב. להמיר ולטעון בכל זאת?",
     "cogConvertTooLarge": "\"{{name}}\" גדול מכדי להמיר אותו בבטחה בדפדפן. יש להמיר אותו ל-Cloud-Optimized GeoTIFF באמצעות gdal_translate או rio cogeo, ואז לטעון את התוצאה.",
+    "overviewlessNotice": "ל-\"{{name}}\" אין סקירות, ולכן היא מופיעה רק בעת התקרבות.",
+    "overviewlessConvertHint": "יש להמיר אותה ל-Cloud-Optimized GeoTIFF כדי לראות אותה בכל רמת זום.",
+    "overviewlessGdalHint": "כדי לראות אותה בכל רמת זום, יש להוסיף סקירות באמצעות gdaladdo או להמיר אותה ל-Cloud-Optimized GeoTIFF באמצעות gdal_translate -of COG, ואז לטעון את התוצאה.",
+    "overviewlessConvertAction": "המרה ל-COG",
     "cogConvertFailed": "לא ניתן היה להמיר את \"{{name}}\" ל-Cloud-Optimized GeoTIFF. כדאי לנסות להמיר אותו באמצעות gdal_translate או rio cogeo, ואז לטעון את התוצאה.",
     "rasterDownloadFailed": "לא ניתן היה להוריד את \"{{name}}\". ייתכן שהשרת איטי, לא זמין או חוסם בקשות ממקור אחר, או שהקובץ גדול מדי להחזקה בזיכרון. יש לבדוק את ה-URL ולנסות שוב.",
     "rasterNotGeotiff": "\"{{name}}\" לא החזיר GeoTIFF. ייתכן שהשרת שלח שגיאה או דף התחברות במקום. יש לבדוק את ה-URL ולנסות שוב.",
@@ -10248,8 +12135,17 @@
   },
   "commandPalette": {
     "title": "לוח פקודות",
+    "searchAllAria": "חיפוש פקודות, שכבות, ישויות ומקומות",
+    "searchPlaceholderAll": "חיפוש פקודות, שכבות, ישויות ומקומות…",
     "listAria": "פקודות",
-    "noMatches": "אין פקודות תואמות"
+    "noMatches": "אין פקודות תואמות",
+    "layersGroup": "שכבות",
+    "featuresGroup": "ישויות ב-{{layer}}",
+    "featuresGroupPartial": "ישויות ב-{{layer}} (חלקי)",
+    "placesGroup": "מקומות",
+    "searchPlace": "חיפוש מקומות עבור \"{{query}}\"",
+    "placeClosestMatch": "ההתאמה הקרובה ביותר: {{name}}",
+    "placeNotFound": "לא נמצאו מקומות עבור \"{{query}}\""
   },
   "shortcuts": {
     "title": "קיצורי מקלדת",
@@ -10298,6 +12194,10 @@
     "countNetworkErrors_two": "{{count}} שגיאות רשת"
   },
   "notifications": {
+    "nativeDocumentCopiesFailed": "לא ניתן היה לשחזר חלק מהקבצים המיובאים. יש לפתוח סביבת עבודה חדשה או לייבא שוב את הקבצים שנפגעו. הפרטים נמצאים באבחון.",
+    "nativeDocumentCopiesInitFailed": "לא ניתן היה לשחזר את הגישה לקבצים המיובאים. יש להפעיל מחדש את GeoLibre כדי לנסות שוב. בינתיים ניתן להשתמש בסביבת עבודה ריקה. הפרטים נמצאים באבחון.",
+    "liveMcpEnableRetry": "לא ניתן היה להפעיל גישת MCP חיה. מנסה שוב אוטומטית.",
+    "liveMcpDisableRetry": "גישת MCP חיה עדיין לא בוטלה. חלון זה מנותק ו-GeoLibre מנסה שוב.",
     "regionLabel": "התראות",
     "dismiss": "סגירת ההתראה",
     "reportIssue": "דיווח על בעיה",
@@ -10312,6 +12212,10 @@
     "localLayersDropped_one": "שכבה אחת ({{count}}) הוסרה: לא ניתן היה לקרוא את הקובץ שלה ({{path}}).",
     "localLayersDropped_two": "{{count}} שכבות הוסרו: לא ניתן היה לקרוא את הקובץ שלהן ({{path}}).",
     "localLayersDropped_other": "{{count}} שכבות הוסרו: לא ניתן היה לקרוא את הקובץ שלהן ({{path}}).",
+    "remoteGeoJsonFetchFailed": "לשכבה \"{{layer}}\" אין נתונים: {{error}}",
+    "remoteGeoJsonNotFetchable": "{{reference}} אינה כתובת http(s) או נתיב המתחיל ב-\"/\".",
+    "remoteGeoJsonNotFetchableDesktop": "{{reference}} אינה כתובת http(s).",
+    "remoteGeoJsonTimedOut": "ההורדה של {{url}} לא הסתיימה תוך {{seconds}} שניות.",
     "pluginActivateFailed": "לא ניתן היה להפעיל את התוסף \"{{id}}\" מהקישור.",
     "pluginMenuActionFailed": "פעולת התפריט \"{{name}}\" נכשלה.",
     "recordingOverlaysSkipped": "לא ניתן היה ללכוד את חלוניות המפה, ולכן ההקלטה מציגה את המפה בלבד.",
@@ -10321,6 +12225,12 @@
     "layerTilesMissingHint": "כל בקשות האריחים עד כה חזרו כ\"לא נמצא\". בדקו את תבנית ה-URL של השכבה.",
     "layerRateLimited": "השרת של השכבה \"{{name}}\" מגביל בקשות",
     "layerRateLimitedHint": "הוא השיב HTTP 429 (יותר מדי בקשות), ולכן ייתכן שחלק מהאריחים חסרים. הם ייטענו שוב כשתזיזו או תשנו את הזום לאחר רגע.",
+    "layerBrokerCapReached": "השכבה \"{{name}}\" הגיעה לתקרת הבקשות של מתווך פרטי ההזדהות שלה",
+    "layerBrokerCapReachedHint": "המכסה החודשית של המתווך אצל יוצר המפה נוצלה במלואה, ולכן שכבה זו אינה יכולה להיטען עד שהתקרה תועלה או תתאפס בחודש הבא.",
+    "layerBrokerUnavailable": "השכבה \"{{name}}\" לא הצליחה להזדהות דרך מתווך פרטי ההזדהות שלה",
+    "layerBrokerRevokedHint": "פרטי ההזדהות המתווכים של שכבה זו בוטלו על ידי יוצר המפה.",
+    "layerBrokerExpiredHint": "פג תוקפם של פרטי ההזדהות המתווכים של שכבה זו.",
+    "layerBrokerOriginDeniedHint": "המקור של אתר זה אינו ברשימת ההיתרים של פרטי ההזדהות המתווכים.",
     "projectHistoryLoadFailed": "לא ניתן היה לטעון את היסטוריית הפרויקט.",
     "projectRecoveryUnavailable": "לא ניתן היה לבדוק אם יש עבודה שלא נשמרה מהפעלה קודמת.",
     "autosaveFailed": "השמירה האוטומטית נכשלה. יש לשמור את הפרויקט כדי לשמור על השינויים.",
@@ -10338,7 +12248,9 @@
     "sharedSettingsFailed": "לא ניתן היה לטעון את ההגדרות המשותפות מהקישור, ולכן נעשה שימוש בהגדרות שלך.",
     "sharedLanguageFailed": "לא ניתן היה לעבור לשפה שההגדרות המשותפות מבקשות.",
     "languageCatalogFailed": "לא ניתן היה לטעון את התרגום ל-{{language}}, ולכן GeoLibre מוצגת באנגלית.",
-    "dataUrlLoadFailed": "לא ניתן היה לטעון את כתובת ה-URL של הנתונים."
+    "dataUrlLoadFailed": "לא ניתן היה לטעון את כתובת ה-URL של הנתונים.",
+    "groupPolicyLoadFailed": "לא ניתן היה לטעון את מדיניות הפריסה של הקבוצה שלך. נעשה שימוש בהגדרות הפריסה המוגדרות כברירת מחדל.",
+    "groupPolicyInvalid": "מדיניות הפריסה של הקבוצה שלך אינה תקינה והתעלמו ממנה. נעשה שימוש בהגדרות הפריסה המוגדרות כברירת מחדל."
   },
   "shell": {
     "workspaceTitle": "סביבת עבודת המפה של GeoLibre",
@@ -10680,6 +12592,10 @@
       "showing": "מוצגים {{shown}} מתוך {{total}} פריטים."
     },
     "3d-tiles": {
+      "usePanel": "יש לפתוח אריחי Google Photorealistic ו-I3S מחלונית הוספת 3D Tiles.",
+      "controlUnavailable": "לא ניתן היה להוסיף את פקד 3D Tiles למפה.",
+      "extentUnavailable": "לא ניתן היה לקרוא את תיחום ה-3D Tiles לצורך מסגור אצווה.",
+      "styleTimeout": "סגנון המפה לא סיים להיטען עבור 3D Tiles.",
       "arcgisSourceUnsupported": "יש להשתמש בכתובת URL של tileset.json של 3D Tiles בתצוגת ArcGIS זו. אריחי Google Photorealistic ו-I3S דורשים מנוע רינדור אחר.",
       "globeGoogleKeyRequired": "אריחי Google Photorealistic 3D Tiles דורשים מפתח API של Google Maps בהגדרות כדי להיטען בגלובוס.",
       "headersHint": "כותרת אחת בכל שורה בתבנית Name: Value. השתמש ב-${NAME} כדי להוסיף משתנה סביבה מהגדרות ← סביבה; הערך אינו נשמר עם השכבה.",
@@ -10688,7 +12604,11 @@
       "hideKey": "הסתר מפתח",
       "showKeyAria": "הצג את מפתח ה-API של Google Maps",
       "hideKeyAria": "הסתר את מפתח ה-API של Google Maps",
-      "toggleLayerAria": "החלף מצב {{name}}"
+      "toggleLayerAria": "החלף מצב {{name}}",
+      "extentHttp": "לא ניתן היה לקרוא את תיחום ה-3D Tiles (HTTP {{status}}).",
+      "extentTooLarge": "מניפסט התיחום של 3D Tiles חורג ממגבלת התצוגה המקדימה של 4 MiB.",
+      "extentEmpty": "מניפסט התיחום של 3D Tiles ריק.",
+      "extentNoVolume": "במניפסט ה-3D Tiles אין נפח תוחם שורש שמיש."
     },
     "geolibre-osm-downloader": {
       "title": "מוריד OSM",
@@ -10782,6 +12702,7 @@
       "overviewNote": "הוצג מתמונת סקירה ביחס 1/{{factor}}; יש לחפש באזור קטן יותר לקבלת פירוט מלא של 10 m.",
       "downloadTooLarge": "גודל החיתוך יהיה {{size}}; המגבלה היא {{limit}}. יש לשרטט תיבה קטנה יותר.",
       "downloadingBands": "קורא ערוצים: {{done}} מתוך {{total}}…",
+      "saveCancelled": "השמירה בוטלה.",
       "downloaded": "{{name}} נשמר ({{size}}).",
       "loadingPoints": "טוען הטמעות עבור {{tile}}…",
       "pointsTooMany": "האזור דורש {{rows}} שורות הטמעה. יש להגדיל את הזום או לשרטט תיבה קטנה יותר.",
@@ -10883,6 +12804,7 @@
       "to": "עד",
       "colorBy": "צבע אריחים לפי",
       "showGrid": "הצג את רשת האריחים",
+      "globeZoomIn": "יש להתקרב כדי לצייר את רשת האריחים על הגלובוס.",
       "timeSlider": "מחוון זמן",
       "timeSliderTitle": "עבור על הסצנות של האריח שנבחר לפי סדר הזמן, שכבה אחת בכל פעם",
       "timeSliderEmpty": "אין סצנות של אריח זה התואמות למסננים.",
@@ -11127,6 +13049,9 @@
       "groupRegional": "אזורי: משורטט בעת התקרבות",
       "groupUnsupported": "לא זמין בדפדפן",
       "regionalHint": "מערך נתונים זה מאחסן סדרת זמן ארוכה בכל נתח, ולכן הוא משורטט אזור אחד בכל פעם: מזום {{zoom}} ומעלה. הוספתו מגדילה את המפה במידת הצורך.",
+      "globeProjected": "הגלובוס התלת-ממדי אינו יכול למקם את הרשת המוטלת של מערך נתונים זה. יש לעבור למפה דו-ממדית כדי להוסיפו כשכבה; סדרות זמן של נקודות עדיין פועלות כאן.",
+      "globeWrapped": "הגלובוס התלת-ממדי אינו יכול לצייר את קווי האורך של מערך נתונים זה בטווח 0 עד 360 מעלות. יש לעבור למפה דו-ממדית כדי להוסיפו כשכבה; סדרות זמן של נקודות עדיין פועלות כאן.",
+      "globeRegional": "מערך נתונים זה מצייר אזור אחד בכל פעם, דבר שהגלובוס התלת-ממדי אינו יכול להגביל. יש לעבור למפה דו-ממדית כדי להוסיפו כשכבה; סדרות זמן של נקודות עדיין פועלות כאן.",
       "docs": "תיעוד",
       "zoom": "זום לתיחום",
       "validTime": "תקף {{time}}",
@@ -11457,6 +13382,33 @@
       "startedAll": "החלו {{count}} הורדות. אם הדפדפן מבקש לאשר הורדות מרובות, אשר זאת.",
       "atl03NeedsToken": "הוסף אסימון Earthdata Login כדי לקרוא פוטונים של ATL03.",
       "openAtl03Title": "קרא את הפוטונים של גרנולה זו עבור תצוגת המפה"
+    },
+    "maplibre-gl-swipe": {
+      "dividerLabel": "מחיצת החלקת שכבות",
+      "active": "פעיל",
+      "resetPosition": "איפוס ל-50%",
+      "cesiumNote": "Cesium תומך בפיצול אנכי (שמאל/ימין) עבור שכבות תמונות ו-3D Tiles. שכבות GeoJSON וקטוריות נשארות על פני הגלובוס כולו.",
+      "layerColumn": "שכבה",
+      "leftColumn": "שמאל",
+      "rightColumn": "ימין",
+      "emptyState": "אין שכבות תמונות או 3D Tiles להחלקה. יש להוסיף שכבת רסטר, COG, WMS/WMTS, Zarr, PMTiles, תמונה או 3D Tiles כדי להשוות.",
+      "hiddenLayer": "{{name}} (מוסתרת)",
+      "showOnLeft": "הצגת {{name}} בצד שמאל",
+      "showOnRight": "הצגת {{name}} בצד ימין"
+    },
+    "maplibre-gl-time-slider": {
+      "histogramAria": "התפלגות מספר הישויות לאורך זמן",
+      "enableWindow": "סינון לפי חלון זמן",
+      "disableWindow": "יציאה ממצב חלון זמן",
+      "windowSelectionAria": "חלון הזמן שנבחר: {{start}} עד {{end}} ({{count}} ישויות)",
+      "windowStartHandleAria": "כוונון תחילת חלון הזמן",
+      "windowEndHandleAria": "כוונון סוף חלון הזמן",
+      "windowRangeLabel": "{{start}} עד {{end}}",
+      "windowFeatureCount_one": "ישות {{count}}",
+      "windowFeatureCount_two": "{{count}} ישויות",
+      "windowFeatureCount_other": "{{count}} ישויות",
+      "fullRange": "הטווח המלא",
+      "resetWindow": "איפוס לצעד יחיד"
     }
   },
   "arcgisService": {
@@ -11609,5 +13561,150 @@
     "updated": "רשומה קשורה {{id}} נשמרה.",
     "unchanged": "דבר לא השתנה, ולכן דבר לא נשלח.",
     "deleted": "רשומה קשורה {{id}} נמחקה."
+  },
+  "mobileShell": {
+    "topBarLabel": "סרגל כלים לנייד",
+    "bottomNavLabel": "ניווט בסביבת העבודה",
+    "resizeSheet": "שינוי גודל החלונית",
+    "openMenu": "פתיחת התפריט",
+    "searchCommands": "חיפוש פקודות",
+    "addData": "הוספת נתונים",
+    "tabs": {
+      "layers": "שכבות",
+      "style": "סגנון",
+      "add": "הוספה",
+      "field": "שטח",
+      "more": "עוד"
+    },
+    "sheet": {
+      "addTitle": "הוספת נתונים ומפות בסיס",
+      "fieldTitle": "כלי שטח ו-GPS",
+      "moreTitle": "תפריט",
+      "pluginTitle": "חלונית",
+      "bottomPanelTitle": "חלונית סביבת עבודה",
+      "floatingTitle": "חלונית כלים"
+    },
+    "add": {
+      "localVector": "קובץ וקטורי מקומי…",
+      "localRaster": "קובץ רסטר מקומי…",
+      "delimitedText": "CSV / טקסט תוחם…",
+      "xyz": "כתובת אריחי XYZ…",
+      "wms": "שירות WMS / WMTS…",
+      "geoParquet": "קובץ GeoParquet…",
+      "basemaps": "מפות בסיס",
+      "gallery": "גלריית פרויקטים…",
+      "allSources": "כל מקורות הנתונים…"
+    },
+    "field": {
+      "crosshairCapture": "לכידה באמצעות כוונת במרכז המפה",
+      "fieldCollection": "איסוף בשטח…",
+      "gpsTracking": "מעקב GPS…",
+      "geoEditor": "ציור ועריכת גיאומטריה",
+      "measure": "מדידת מרחק ושטח",
+      "offlineBasemap": "מפת בסיס לא מקוונת…",
+      "addComment": "הוספת הערה למפה",
+      "keepScreenAwake": "שמירה על המסך דלוק"
+    },
+    "more": {
+      "project": "פרויקט",
+      "tools": "כלים וחלוניות",
+      "app": "יישום",
+      "newProject": "פרויקט חדש…",
+      "openFile": "פתיחת קובץ פרויקט…",
+      "openUrl": "פתיחת פרויקט מכתובת…",
+      "save": "שמירת הפרויקט",
+      "share": "שיתוף הפרויקט…",
+      "commandPalette": "חיפוש בכל הפקודות…",
+      "processing": "כלי עיבוד…",
+      "managePlugins": "ניהול תוספים…",
+      "settings": "הגדרות…",
+      "diagnostics": "אבחון",
+      "about": "אודות GeoLibre",
+      "switchToDesktopUi": "מעבר לפריסת שולחן עבודה",
+      "switchToTouchUi": "פריסת מגע"
+    },
+    "status": {
+      "gpsLabel": "GPS",
+      "diagnosticsLabel": "פתיחת האבחון ({{count}})"
+    },
+    "menu": {
+      "searchPlaceholder": "חיפוש כלים ופקודות…",
+      "clearSearch": "ניקוי החיפוש",
+      "noResults": "לא נמצאו פעולות תואמות.",
+      "backTo": "חזרה אל {{title}}"
+    },
+    "layerActions": {
+      "quickActions": "פעולות מהירות",
+      "organize": "ארגון וייצוא",
+      "manage": "פרטי שכבה"
+    },
+    "selectionBar": {
+      "label": "פעולות בחירה",
+      "undo": "ביטול",
+      "finish": "סיום"
+    },
+    "crosshair": {
+      "layerName": "לכידות שטח",
+      "dropPoint": "הצבת נקודה",
+      "useGps": "שימוש ב-GPS",
+      "done": "סיום",
+      "pointCaptured": "נקודה נלכדה ב-{{coords}}."
+    },
+    "attributeCards": {
+      "empty": "אין ישויות התואמות את המסנן הנוכחי.",
+      "featureIdOption": "#ID",
+      "zoomToFeature": "זום לישות",
+      "switchToCards": "תצוגת כרטיסים",
+      "switchToTable": "תצוגת טבלה",
+      "sortBy": "מיון לפי",
+      "sortAscending": "מיון בסדר עולה",
+      "sortDescending": "מיון בסדר יורד"
+    }
+  },
+  "perFeatureExport": {
+    "title": "ייצוא תמונות ישויות",
+    "description": "שמירת תמונת מפה חתוכה, מסיכת גיאומטריה אופציונלית ומטא-נתוני תיבה תוחמת עבור כל ישות בשכבה וקטורית, כארכיון ZIP.",
+    "layerLabel": "שכבה וקטורית",
+    "layerPlaceholder": "בחירת שכבה וקטורית",
+    "noLayers": "יש להוסיף שכבה וקטורית GeoJSON כדי לייצא תמונות ישויות.",
+    "scopeLabel": "ישויות לייצוא",
+    "scopeAll": "כל הישויות ({{count}})",
+    "scopeSelected": "ישויות נבחרות ({{count}})",
+    "filenameFieldLabel": "שדה מאפיין לשם הקובץ",
+    "filenameFieldDefault": "ברירת מחדל (feature_0001)",
+    "imageSizeLabel": "גודל תמונה (px)",
+    "widthLabel": "רוחב",
+    "heightLabel": "גובה",
+    "paddingLabel": "ריפוד תיבה תוחמת (%)",
+    "maxFeaturesLabel": "מספר ישויות מרבי (אופציונלי)",
+    "maxFeaturesPlaceholder": "הכול",
+    "includeMask": "הכללת PNG של מסיכה (<name>_mask.png)",
+    "maskModeLabel": "סגנון מסיכה",
+    "maskModeBinary": "מסיכה בינארית (לבן על שחור)",
+    "maskModeCutout": "גזרת RGBA (שקוף בחוץ)",
+    "includeBboxJson": "הכללת מטא-נתוני תיבה תוחמת (<name>_bbox.json)",
+    "summary_one": "מוכן לייצא ישות {{count}} ({{width}} × {{height}} px) לארכיון ZIP.",
+    "summary_two": "מוכן לייצא {{count}} ישויות ({{width}} × {{height}} px) לארכיון ZIP.",
+    "summary_other": "מוכן לייצא {{count}} ישויות ({{width}} × {{height}} px) לארכיון ZIP.",
+    "skippedNote_one": "ישות {{count}} עם גיאומטריה חסרה או ריקה תדולג.",
+    "skippedNote_two": "{{count}} ישויות עם גיאומטריה חסרה או ריקה ידולגו.",
+    "skippedNote_other": "{{count}} ישויות עם גיאומטריה חסרה או ריקה ידולגו.",
+    "largeWarning": "ייצוא של {{count}} ישויות עשוי להימשך זמן ולצרוך זיכרון דפדפן רב. מומלץ לבחור תת-קבוצה או להגדיר מגבלת ישויות מרבית.",
+    "progress": "מייצא {{current}} / {{total}}…",
+    "packaging": "אורז ארכיון ZIP…",
+    "exportButton": "ייצוא ZIP",
+    "success_one": "תמונת ישות {{count}} יוצאה אל {{filename}}.",
+    "success_two": "{{count}} תמונות ישויות יוצאו אל {{filename}}.",
+    "success_other": "{{count}} תמונות ישויות יוצאו אל {{filename}}.",
+    "cancelled": "הייצוא בוטל. תצוגת המפה שוחזרה.",
+    "errors": {
+      "noLayer": "יש לבחור שכבה וקטורית לייצוא.",
+      "noFeatures": "בשכבה שנבחרה אין ישויות תקינות לייצוא.",
+      "mapNotReady": "ייצוא תמונות לכל ישות דורש תצוגת מפה דו-ממדית.",
+      "invalidSize": "יש להזין ממדי תמונה בין {{min}} ל-{{max}} פיקסלים.",
+      "invalidPadding": "יש להזין אחוז ריפוד בין 0 ל-{{max}}.",
+      "invalidMaxFeatures": "יש להזין מספר שלם חיובי עבור מספר הישויות המרבי, או להשאיר ריק.",
+      "exportFailed": "לא ניתן היה לייצא תמונות ישויות."
+    }
   }
 }

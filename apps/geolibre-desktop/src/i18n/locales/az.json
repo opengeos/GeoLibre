@@ -1,9 +1,84 @@
 {
+  "fileDialogs": {
+    "dataImportError": "Seçilmiş faylları idxal etmək mümkün olmadı.",
+    "importedDataCopies_one": "{{count}} fayl GeoLibre-ə idxal edildi.",
+    "importedDataCopies_other": "{{count}} fayl GeoLibre-ə idxal edildi.",
+    "importedDataCopiesDescription": "Bunlar yerli surətlərdir. Redaktə olunmuş verilənləri yeni fayla ixrac edin. Orijinal sənəd dəyişməz qalır.",
+    "shareClosed": "{{fileName}} üçün paylaşma pəncərəsi bağlandı.",
+    "shareClosedDescription": "Heç bir paylaşma hədəfi görünmədisə, faylı birbaşa endirə bilərsiniz.",
+    "downloadInstead": "Əvəzinə endir"
+  },
   "mcpPreview": {
+    "content": {
+      "pmtilesUnreadable": "bu önizləmənin oxuya biləcəyi arxiv layı deyil",
+      "layer": "“{{name}}” layı ({{kind}}): {{reason}}.",
+      "cogPreview": "“{{name}}” layı ({{kind}}): kiçildilmiş önizləmə şəkli kimi göstərilir; Identify onun üçün əlçatan deyil.",
+      "arcgisAuthRequired": "bu önizləmədə dəstəklənməyən ArcGIS autentifikasiyası tələb olunur",
+      "arcgisPortalUnsupported": "ArcGIS portal elementləri bu önizləmədə dəstəklənmir",
+      "arcgisRawTilesUnsupported": "xam plitəli ArcGIS təsvir keşləri ArcGIS renderlərini tələb edir",
+      "arcgisFeatureLayerIdRequired": "ArcGIS FeatureServer URL-si konkret lay göstərməlidir (məsələn, /FeatureServer/0)",
+      "arcgisUnsupportedService": "bu ArcGIS xidmət növü bu önizləmədə dəstəklənmir",
+      "arcgisInvalidStyle": "ArcGIS vektor plitə üslubunda dəstəklənməyən və ya ictimai olmayan mənbələr var",
+      "remoteGeoJsonCredentials": "daxili giriş məlumatları və ya tokenləri olan uzaq GeoJSON URL-ləri bu önizləmədə dəstəklənmir",
+      "desktopLocalSource": "masaüstü yerli mənbə tələb olunur",
+      "missingTileSourceUrl": "plitə mənbəyinin URL-si yoxdur",
+      "graticuleFallback": "Aktiv coğrafi tor ({{gridType}}) bu önizləmədə coğrafi en/uzunluq toru kimi göstərilir.",
+      "graticuleLabelsUnavailable": "Aktiv xəritə üslubunda mətn qlifləri olmadığı üçün coğrafi tor etiketləri gizlədilib.",
+      "graticuleSpacingCoarsened": "Önizləmənin xətt limitinə uyğun olmaq üçün coğrafi tor aralığı {{requested}}°-dən {{effective}}°-ə genişləndirildi.",
+      "unrenderedPlugins": "Bəzi aktiv plaginlər bu önizləmədə yüklənməyib: {{plugins}}.",
+      "unrenderedControls": "Konfiqurasiya edilmiş bəzi xəritə idarəetmələri bu önizləmədə göstərilmir: {{controls}}."
+    },
+    "remoteGeoJson": {
+      "noPublicUrl": "GeoJSON layının ictimai HTTP(S) URL-si yoxdur.",
+      "invalidJson": "Uzaq GeoJSON cavabı etibarlı GeoJSON FeatureCollection, Feature və ya Geometry deyil.",
+      "tooManyFeatures": "Uzaq GeoJSON layında {{limit}} obyektdən çox var; onu görmək üçün layihəni GeoLibre-də açın.",
+      "elevationUnsupported": "Uzaq GeoJSON layı deck.gl renderini tələb edən 3D yüksəklik koordinatlarından istifadə edir."
+    },
+    "arcgis": {
+      "noPublicUrl": "ArcGIS layının ictimai HTTP(S) xidmət URL-si yoxdur.",
+      "serviceError": "ArcGIS xidməti xəta qaytardı: {{message}}.",
+      "authError": "ArcGIS xidməti autentifikasiya tələb edir, bu isə bu önizləmədə dəstəklənmir.",
+      "invalidMetadata": "ArcGIS xidmətinin metaməlumatları yararsızdır və ya oxunmur.",
+      "invalidStyle": "ArcGIS vektor plitə üslubunu bu önizləmədə render etmək mümkün olmadı.",
+      "truncatedFeatures": "“{{name}}” layı: ArcGIS FeatureServer-dən ilk {{count}} obyekt göstərilir."
+    },
+    "cog": {
+      "byteRangesOnly": "COG önizləməsi yalnız bayt diapazonlarını oxuyur.",
+      "byteBudget": "COG önizləməsi {{limit}} MiB sorğulandıqdan sonra dayandı; onu görmək üçün layihəni GeoLibre-də açın.",
+      "noPublicUrl": "COG layının ictimai URL-si yoxdur.",
+      "affineUnsupported": "Bu önizləmə fırladılmış, əyilmiş və ya çevrilmiş COG-u yerləşdirə bilmir; onu GeoLibre-də açın.",
+      "noCrs": "COG koordinat istinad sistemi göstərmir, buna görə önizləmə onu yerləşdirə bilmir.",
+      "unsupportedCrs": "COG EPSG:{{crs}} istifadə edir; bu önizləmə yalnız EPSG:4326 və EPSG:3857 rastrlarını yerləşdirir.",
+      "overviewTooLarge": "COG-da önizləmə üçün kifayət qədər kiçik ümumi görünüş yoxdur; ümumi görünüşlər əlavə edin və ya onu GeoLibre-də açın.",
+      "noMatchingMask": "COG-da bu önizləmə səviyyəsi üçün uyğun şəffaflıq maskası yoxdur.",
+      "maskTooLarge": "COG şəffaflıq maskası bu önizləmədə deşifrə etmək üçün çox böyükdür; maska ümumi görünüşləri əlavə edin və ya onu GeoLibre-də açın."
+    },
+    "pmtiles": {
+      "unsupportedTiles": "Bu PMTiles plitə formatı önizləmədə dəstəklənmir.",
+      "metadataTooLarge": "PMTiles metaməlumatları bu önizləmə üçün çox böyükdür; layihəni GeoLibre-də açın.",
+      "missingLayers": "PMTiles arxivi vektor mənbə lay adlarını bildirmir; onları layihədə göstərin və ya GeoLibre-də açın.",
+      "tooManyLayers": "PMTiles arxivi bu önizləmə üçün həddən çox mənbə layı bildirir; onu GeoLibre-də açın.",
+      "invalidLayer": "PMTiles arxivi yararsız mənbə lay adı bildirir.",
+      "conflictingLayers": "PMTiles mənbə lay adları bu önizləmədə ziddiyyət təşkil edir; onu GeoLibre-də açın.",
+      "blockTooLarge": "PMTiles verilənlər bloku bu önizləmə üçün çox böyükdür; layihəni GeoLibre-də açın.",
+      "invalidDirectory": "PMTiles arxivinin kataloqu yararsızdır.",
+      "directoryTooLarge": "PMTiles kataloqu bu önizləmə üçün çox böyükdür; layihəni GeoLibre-də açın.",
+      "unsupportedCompression": "Bu PMTiles sıxılması önizləmədə dəstəklənmir.",
+      "archiveUnavailable": "Razılıqla əlçatan edilmiş PMTiles arxivi artıq mövcud deyil."
+    },
+    "render": {
+      "canvasFailed": "Önizləmə COG şəkli üçün kətan yarada bilmədi.",
+      "encodeFailed": "Önizləmə COG şəklini kodlaşdıra bilmədi.",
+      "imageUnavailable": "COG önizləmə şəkli artıq mövcud deyil.",
+      "unknownColormap": "“{{name}}” layı: “{{colormap}}” rəng xəritəsi bu önizləmədə mövcud deyil, buna görə boz tonlarda göstərilir.",
+      "registrationFailed": "“{{name}}” layını qeydiyyata almaq mümkün olmadı; digər laylar yenə də göstəriləcək."
+    },
     "networkConsent": {
       "previewLabel": "GeoLibre xəritəsinin önizləməsi",
       "title": "Xəritə bağlantılarına icazə verilsin?",
       "description": "Qoşulmazdan əvvəl bu xəritənin ehtiyac duyduğu xarici serverləri nəzərdən keçirin.",
+      "reviewTitle": "Bloklanmış bağlantılara baxılsın?",
+      "reviewDescription": "Bu xarici serverlər bu önizləmədə əvvəl bloklanıb. Çatışmayan xəritə verilənlərini yenidən yükləmək üçün onlara icazə verin.",
       "servers_one": "{{count}} server",
       "servers_other": "{{count}} server",
       "privacy": "Sorğular GeoLibre Python serverinizdən göndərilir. Bu serverlər həmin maşının IP ünvanını görür; bu ünvan brauzerinizinkindən fərqli ola bilər.",
@@ -11,7 +86,176 @@
       "allowed": "İcazə verilib",
       "blocked": "Bloklanıb",
       "allowAll": "Hamısına icazə ver",
-      "blockAll": "Hamısını blokla"
+      "allowBlocked": "Bloklananlara icazə ver",
+      "blockAll": "Hamısını blokla",
+      "keepBlocked": "Bloklu saxla",
+      "invalidByteRange": "Önizləmənin bayt diapazonu yararsızdır.",
+      "unexpectedByteRange": "Server fərqli bayt diapazonu qaytardı. PMTiles və ya COG laylarını önizləmək üçün GeoLibre MCP serverini yeniləyin.",
+      "excessRangeBytes": "Server önizləmənin sorğuladığından çox bayt qaytardı.",
+      "invalidJsonResource": "Server resursu etibarlı JSON deyil. İctimai resurs URL-sini yoxlayın."
+    },
+    "toolbar": {
+      "landmark": "Xəritə yoxlama alətləri",
+      "mapLandmark": "İnteraktiv xəritə",
+      "previewLandmark": "GeoLibre xəritəsinin önizləməsi",
+      "layers": "Laylar",
+      "layersCount": "Laylar ({{count}})",
+      "legend": "Şərti işarələr",
+      "bookmarks": "Əlfəcinlər",
+      "bookmarksCount": "Əlfəcinlər ({{count}})",
+      "resetView": "Görünüşü sıfırla",
+      "saveView": "Görünüşü yadda saxla",
+      "saveLayers": "Layları yadda saxla",
+      "saveChanges": "Dəyişiklikləri yadda saxla",
+      "saving": "Yadda saxlanılır…",
+      "notices": "Qeydlər",
+      "connections": "Bağlantılar"
+    },
+    "bookmarks": {
+      "title": "Əlfəcinlər",
+      "close": "Əlfəcinləri bağla",
+      "empty": "Bu layihədə yadda saxlanmış əlfəcin yoxdur.",
+      "jumpTo": "{{name}} əlfəcininə keç",
+      "untitled": "Adsız əlfəcin",
+      "zoomLabel": "z{{zoom}}",
+      "announcedJumped": "Xəritə görünüşü “{{name}}” əlfəcininə keçirildi."
+    },
+    "controls": {
+      "coordinatesRegion": "Göstərici koordinatları",
+      "coordinatesFormat": "{{lng}}, {{lat}}"
+    },
+    "layers": {
+      "title": "Laylar",
+      "readOnlyHint": "Yalnız oxumaq üçün önizləmə",
+      "explicitSaveHint": "Yadda saxlanana qədər yalnız önizləmə",
+      "close": "Laylar panelini bağla",
+      "empty": "Bu layihədə lay yoxdur.",
+      "toggleVisibility": "{{name}} layının görünürlüyünü dəyiş",
+      "zoomToLayer": "{{name}} layına yaxınlaşdır",
+      "noBounds": "{{name}} layı üçün əhatə sahəsi əlçatan deyil",
+      "unsupported": "Render edilmir",
+      "unsupportedReason": "Render edilmir: {{reason}}",
+      "saveVisibility": "Görünürlüyü yadda saxla",
+      "editStyle": "{{name}} layının üslubunu redaktə et",
+      "unsavedStyleBadge": "Redaktə edilib",
+      "styleTitle": "Üslub",
+      "opacity": "Şəffaflıq",
+      "fillColor": "Doldurma rəngi",
+      "fillOpacity": "Doldurmanın şəffaflığı",
+      "strokeColor": "Kontur rəngi",
+      "strokeWidth": "Kontur qalınlığı",
+      "strokeOpacity": "Konturun şəffaflığı",
+      "circleRadius": "Nöqtə radiusu",
+      "applyStyle": "Üslubu tətbiq et",
+      "applyingStyle": "Tətbiq edilir…",
+      "resetStyle": "Sıfırla",
+      "announcedShown": "“{{name}}” layı göstərildi.",
+      "announcedHidden": "“{{name}}” layı gizlədildi.",
+      "announcedZoomed": "“{{name}}” layına yaxınlaşdırıldı.",
+      "announcedResetView": "Xəritə görünüşü yadda saxlanmış kameraya sıfırlandı.",
+      "announcedStyleApplied": "“{{name}}” layı üçün üslub dəyişiklikləri yadda saxlandı.",
+      "announcedStyleReset": "“{{name}}” layı üçün yerli üslub dəyişiklikləri sıfırlandı.",
+      "types": {
+        "geojson": "GeoJSON",
+        "raster": "Rastr",
+        "xyz": "XYZ plitələri",
+        "wms": "WMS",
+        "wmts": "WMTS",
+        "vector-tiles": "Vektor plitələr",
+        "image": "Şəkil",
+        "pmtiles": "PMTiles",
+        "cog": "COG",
+        "mbtiles": "MBTiles",
+        "video": "Video",
+        "lidar": "LiDAR",
+        "3d-tiles": "3D Tiles",
+        "zarr": "Zarr",
+        "arcgis": "ArcGIS",
+        "gaussian-splat": "Gauss splat",
+        "vector-file": "Vektor faylı",
+        "duckdb-query": "DuckDB",
+        "deckgl-viz": "deck.gl",
+        "other": "Lay"
+      }
+    },
+    "legend": {
+      "title": "Şərti işarələr",
+      "close": "Şərti işarələr panelini bağla",
+      "collapse": "Şərti işarələri yığ",
+      "expand": "Şərti işarələri aç",
+      "empty": "Görünən laylar üçün şərti işarə yoxdur.",
+      "low": "Aşağı",
+      "high": "Yüksək",
+      "other": "Digər",
+      "colorbarAria": "Rəng şkalası {{label}}, {{min}} ilə {{max}} arasında",
+      "colorbarDefaultLabel": "Davamlı şkala"
+    },
+    "feature": {
+      "regionLabel": "Obyektin xassələri",
+      "close": "Obyekt pəncərəsini bağla",
+      "pager": "{{current}} / {{total}}",
+      "previous": "Əvvəlki obyekt",
+      "next": "Növbəti obyekt",
+      "noAttributes": "Atribut yoxdur",
+      "emptyValue": "null",
+      "emptyString": "(boş)",
+      "trueValue": "true",
+      "falseValue": "false",
+      "coordinates": "Koordinatlar",
+      "fieldColumn": "Sahə",
+      "valueColumn": "Dəyər",
+      "idLabel": "ID",
+      "shareWithAi": "Süni intellektlə paylaş",
+      "sharedWithAi": "Paylaşıldı",
+      "askAi": "Süni intellektdən soruş",
+      "askAiPrompt": "“{{layer}}” layındakı seçilmiş “{{title}}” obyekti haqqında mənə məlumat ver.",
+      "shareUnsupported": "Bu host xəritə önizləmələrindən kontekst yeniləmələrini qəbul etmir.",
+      "hostRejectedMessage": "Host mesajı rədd etdi.",
+      "shareFailed": "Obyekt kontekstini paylaşmaq mümkün olmadı: {{message}}",
+      "announcedShared": "{{layer}} layından “{{title}}” obyekti süni intellektlə paylaşıldı.",
+      "announcedAsked": "{{layer}} layından “{{title}}” obyekti süni intellektə göndərildi.",
+      "announced": "{{layer}} layından {{current}} / {{total}} obyekt göstərilir: {{title}}."
+    },
+    "status": {
+      "regionLabel": "Önizləmənin statusu və bildirişlər",
+      "loadingProject": "Layihə yüklənir…",
+      "loadingResources": "Xəritə resursları yüklənir…",
+      "blockedSummary_one": "Xarici bağlantılar bloklanıb ({{count}} server).",
+      "blockedSummary_other": "Xarici bağlantılar bloklanıb ({{count}} server).",
+      "reviewConnections": "Bağlantılara bax",
+      "retry": "Yenidən cəhd et",
+      "retrying": "Uğursuz xəritə resurslarına yenidən cəhd edilir…",
+      "failuresSummary_one": "{{count}} yükləmə xətası",
+      "failuresSummary_other": "{{count}} yükləmə xətası",
+      "failureCount_one": "{{count}} xəta",
+      "failureCount_other": "{{count}} xəta",
+      "notesSummary_one": "{{count}} önizləmə qeydi",
+      "notesSummary_other": "{{count}} önizləmə qeydi",
+      "showDetails": "Təfərrüatları göstər",
+      "hideDetails": "Təfərrüatları gizlət",
+      "dismiss": "Bildirişləri bağla",
+      "dismissNotice": "Bağla",
+      "reloadProject": "Layihəni yenidən yüklə",
+      "staleProjectSummary": "Layihə diskdə dəyişib. Yadda saxlamazdan əvvəl yenidən yükləyin.",
+      "savedCamera": "Xəritə görünüşü layihəyə yadda saxlanıldı.",
+      "savedVisibility": "Lay görünürlüyü layihəyə yadda saxlanıldı.",
+      "savedCameraAndVisibility": "Xəritə görünüşü və lay görünürlüyü layihəyə yadda saxlanıldı.",
+      "savedStyle": "“{{name}}” üçün üslub dəyişiklikləri yadda saxlanıldı.",
+      "saveFailed": "Dəyişiklikləri yadda saxlamaq mümkün olmadı: {{message}}",
+      "writeRequestFailed": "Yazma sorğusu uğursuz oldu.",
+      "unexpectedSaveResponse": "Server gözlənilməz yadda saxlama cavabı qaytardı.",
+      "announcedAllowed": "Bloklanmış bağlantılara icazə verildi. Xəritə resursları yenidən yüklənir.",
+      "announcedKeptBlocked": "Xarici bağlantılar bloklu qalır."
+    },
+    "errors": {
+      "getMapPreviewFailed": "get_map_preview uğursuz oldu",
+      "invalidPreviewSession": "Server yararsız önizləmə sessiyası qaytardı. Önizləməni yenidən açın və ya GeoLibre MCP serverini yeniləyin.",
+      "loadPreviewFailed": "Önizləməni yükləmək mümkün olmadı: {{message}}",
+      "showMapFailed": "show_map uğursuz oldu",
+      "invalidProjectSummary": "Alət yararsız layihə xülasəsi qaytardı.",
+      "missingProjectPath": "Alətin nəticəsində layihə yolu yox idi.",
+      "noServerTools": "Bu host önizləmələrə server alətlərini çağırmağa icazə vermir, buna görə xəritə verilənlərini yükləmək mümkün deyil. Bu görünüşü server alətlərini dəstəkləyən hostda yenidən açın.",
+      "hostConnectFailed": "Önizləmə hostuna qoşulmaq mümkün olmadı: {{message}}"
     }
   },
   "projectHistory": {
@@ -150,6 +394,12 @@
     "noChangelog": "Buraxılış qeydləri mövcud deyil. Ətraflı məlumat üçün endirmələr səhifəsinə baxın.",
     "stepsTitle": "Necə yeniləməli",
     "download": "Yeniləməni endir",
+    "installSigned": "Yeniləməni endir və quraşdır",
+    "installingSigned": "Yeniləmə quraşdırılır…",
+    "installSignedError": "İmzalanmış yeniləməni avtomatik quraşdırmaq mümkün olmadı.",
+    "noSignedUpdateAvailable": "Hazırda imzalanmış yeniləmə yoxdur.",
+    "confirmInstall": "GeoLibre imzalanmış yeniləməni endirəcək və bitdikdə avtomatik yenidən başlayacaq. Davam edilsin?",
+    "confirmInstallDirty": "Yeniləməni quraşdırmaq üçün GeoLibre yenidən başlayanda itiriləcək yadda saxlanmamış layihə dəyişiklikləriniz var. Yenə də davam edilsin?",
     "steps": {
       "download": "Platformanıza uyğun quraşdırıcını endirmələr səhifəsindən endirin.",
       "install": "Quraşdırıcını işə salın. Yerli layihələriniz, parametrləriniz və API açarlarınız saxlanılacaq.",
@@ -261,7 +511,13 @@
     "policySideloadDisabled": "Plaginlərin kənar mənbədən quraşdırılması (sideloading) yerləşdirmə siyasəti ilə söndürülüb.",
     "policyBlocked": "“{{pluginId}}” plagini yerləşdirmə siyasəti ilə bloklanıb.",
     "policyBlocklisted": "“{{pluginId}}” plagini plagin reyestri tərəfindən bloklandı: {{reason}}",
-    "policyNotAllowed": "“{{pluginId}}” plagininə yerləşdirmə siyasəti ilə icazə verilmir."
+    "policyNotAllowed": "“{{pluginId}}” plagininə yerləşdirmə siyasəti ilə icazə verilmir.",
+    "reloadArchiveAria": "{{name}} plaginini yenidən yüklə",
+    "capabilitiesAdvisory": "Plagin tərəfindən özü bildirilib; məcburi deyil.",
+    "reloadedArchive": "“{{id}}” plagini yenidən yükləndi.",
+    "reloadNotFound": "“{{pluginId}}” plagini arxivindən yenidən yüklənə bilmədi.",
+    "reloadConflict": "“{{pluginId}}” plagini yenidən yüklənə bilmədi, çünki həmin ID-ni artıq başqa mənbə təmin edir.",
+    "reloadReactivateFailed": "“{{pluginId}}” plagini yenidən yükləndi, lakin yenidən aktivləşdirilə bilmədi."
   },
   "viewState": {
     "panelTitle": "Məlumat"
@@ -302,6 +558,83 @@
     "autosavePaused": "Avtomatik saxlama dayandırılıb",
     "autosaveUnavailable": "Avtomatik saxlama söndürülüb",
     "autosaveUnavailableDetail": "Avtomatik saxlama söndürülüb: bu brauzer bəzi şəxsi pəncərələrdə olduğu kimi yerli yaddaşı (IndexedDB) bloklayır, ona görə layihə tarixçəsi və qəza bərpası saxlanılmır. İşinizi qorumaq üçün layihəni diskə saxlayın."
+  },
+  "editOutbox": {
+    "status_one": "Sinxronizasiya üçün {{count}} redaktə",
+    "status_other": "Sinxronizasiya üçün {{count}} redaktə",
+    "statusReview_one": "{{count}} redaktəyə baxış tələb olunur",
+    "statusReview_other": "{{count}} redaktəyə baxış tələb olunur",
+    "statusOffline": "Oflayn",
+    "statusUnreadable": "Növbədəki redaktələr oxunmur",
+    "title": "Gözləyən redaktələr",
+    "description": "Uzaq mənbələrə yadda saxlanmış redaktələr mənbəyə çatana qədər burada gözləyir. Onlar yenidən yükləmə və yenidən başlatmadan sonra qalır və bağlantı bərpa olunanda avtomatik sinxronlaşır.",
+    "notDurable": "Bu brauzer sessiyalar arasında verilənləri saxlamır, buna görə səhifəni bağlasanız və ya yenidən yükləsəniz növbədəki redaktələr itəcək.",
+    "storageUnreadable": "Əvvəlki sessiyada növbəyə qoyulmuş redaktələri bu cihazın yaddaşından oxumaq mümkün olmadı ({{error}}). Onlar hələ də saxlanılır, lakin yaddaş yenidən oxunana qədər sinxronlaşdırıla bilməz; yeni redaktələr yalnız bu sessiya üçün saxlanılır.",
+    "errors": {
+      "postgisNoConnection": "Bu cədvəl üçün PostgreSQL bağlantısı yoxdur. Verilənlər əlavə et > PostgreSQL bölməsində yenidən qoşulun, sonra yenidən sinxronlaşdırın.",
+      "arcgisLayerClosed": "Növbədəki redaktələri sinxronlaşdırmaq üçün bu ArcGIS layını saxlayan layihəni açın. Layihə açılan kimi onlar öz-özünə sinxronlaşır.",
+      "arcgisTargetMismatch": "Bu lay indi növbədəki redaktələrdən fərqli ArcGIS xidmətinə yönəlib, buna görə onlar göndərilmədi. Onları ləğv edin və ya layı yenidən orijinal xidmətə yönəldin.",
+      "geolensNotConnected": "Növbədəki redaktələri sinxronlaşdırmaq üçün GeoLens panelində API açarı ilə bu GeoLens serverinə qoşulun.",
+      "geopackageUnreachable": "GeoPackage-ə çatmaq mümkün deyil (diski və ya şəbəkə qovluğu qoşulub?). Geri qayıdanda redaktələr sinxronlaşacaq.",
+      "geopackageNoRowIds": "GeoPackage-in sətir ID-lərini oxumaq mümkün olmadı, buna görə onun redaktələrini sətirlərlə təhlükəsiz uyğunlaşdırmaq olmur.",
+      "geopackageEmpty": "Yadda saxlama GeoPackage layını obyektsiz qoyacaq, buna isə icazə verilmir."
+    },
+    "offlineNotice": "Oflaynsınız. Növbədəki redaktələr bağlantı bərpa olunanda avtomatik sinxronlaşır.",
+    "empty": "Sinxronizasiya gözləyən redaktə yoxdur.",
+    "counts": "{{inserted}} yeni, {{updated}} dəyişdirilmiş, {{deleted}} silinmiş",
+    "backend": {
+      "postgis": "PostGIS",
+      "arcgis": "ArcGIS",
+      "geolens": "GeoLens",
+      "geopackage": "GeoPackage"
+    },
+    "entryStatus": {
+      "pending": "Sinxronizasiya gözlənilir",
+      "syncing": "Sinxronlaşdırılır…",
+      "conflict": "Baxış tələb olunur",
+      "error": "Uğursuz oldu"
+    },
+    "nextRetry": "növbəti cəhd: {{time}}",
+    "lastError": "Son xəta: {{error}}",
+    "syncNow": "İndi sinxronlaşdır",
+    "review_one": "{{count}} ziddiyyətə bax",
+    "review_other": "{{count}} ziddiyyətə bax",
+    "discard": "Ləğv et",
+    "discardConfirm": "Bu növbədəki redaktələr ləğv edilsin? Mənbə hazırkı verilənlərini saxlayır.",
+    "conflictsTitle": "Ziddiyyətlərə bax: {{target}}",
+    "conflictsDescription": "Bu obyektlər siz onları yüklədikdən sonra mənbədə də dəyişib. Hər biri üçün hansı versiyanı saxlayacağınızı seçin. Sonra qərar verəcəyiniz obyektlər növbədə qalır.",
+    "conflictReason": {
+      "remoteChanged": "Mənbədə dəyişdirilib",
+      "remoteDeleted": "Mənbədə silinib"
+    },
+    "feature": "Obyekt {{key}}",
+    "mineDeleted": "Bu obyekti siz silmisiniz.",
+    "theirsDeleted": "Mənbədə bu obyekt artıq yoxdur. Sizinkini saxlasanız, o yenidən əlavə olunacaq.",
+    "attribute": "Atribut",
+    "mine": "Mənimki",
+    "theirs": "Mənbə",
+    "geometryDiffers": "Forma və ya mövqe fərqlidir.",
+    "keepMine": "Mənimkini saxla",
+    "keepMineDelete": "Yenə də sil",
+    "keepTheirs": "Mənbəni saxla",
+    "skip": "Sonra qərar ver",
+    "allMine": "Hamısında mənimkini saxla",
+    "allTheirs": "Hamısında mənbəni saxla",
+    "apply_one": "{{count}} seçimi tətbiq et və sinxronlaşdır",
+    "apply_other": "{{count}} seçimi tətbiq et və sinxronlaşdır",
+    "back": "Geri",
+    "save": {
+      "synced": "{{target}} ilə sinxronlaşdırıldı: {{inserted}} əlavə edildi, {{updated}} yeniləndi, {{deleted}} silindi.",
+      "conflicts_one": "{{count}} obyekt mənbədə də dəyişib; ona vəziyyət panelindəki Gözləyən redaktələr bölməsində baxın.",
+      "conflicts_other": "{{count}} obyekt mənbədə də dəyişib; onlara vəziyyət panelindəki Gözləyən redaktələr bölməsində baxın.",
+      "queued_one": "{{target}} əlçatan deyil, buna görə {{count}} redaktə növbəyə qoyuldu və geri qayıdanda avtomatik sinxronlaşacaq. {{error}}",
+      "queued_other": "{{target}} əlçatan deyil, buna görə {{count}} redaktə növbəyə qoyuldu və geri qayıdanda avtomatik sinxronlaşacaq. {{error}}",
+      "failed": "{{target}} ilə sinxronlaşmaq mümkün olmadı. Redaktələr vəziyyət panelindəki Gözləyən redaktələr bölməsində növbədə qalır. {{error}}",
+      "busy": "{{target}} ilə sinxronizasiya artıq gedir. Bitəndə yenidən cəhd edin.",
+      "noChanges": "{{target}} üçün yadda saxlanacaq dəyişiklik yoxdur.",
+      "layerGone": "Lay artıq layihədə yoxdur, buna görə heç nə yadda saxlanılmadı.",
+      "reloaded": "Son sinxronizasiya layı yeniləyə bilmədiyi üçün lay cədvəldən yenidən yükləndi. Onu yoxlayın və yenidən yadda saxlayın."
+    }
   },
   "fileNamePrompt": {
     "title": "Faylı bu adla yadda saxla",
@@ -464,6 +797,10 @@
         "label": "GPX layı əlavə et",
         "description": "GPX yol nöqtələrini, marşrutları və izləri bir və ya bir neçə vektor layı kimi əlavə edin."
       },
+      "geopdf": {
+        "label": "GeoPDF layı əlavə et",
+        "description": "Georeferensiyalı PDF-in (GeoPDF) xəritə çərçivəsini şəkil layı kimi əlavə edin və hansı PDF laylarının daxil ediləcəyini seçin."
+      },
       "landxml": {
         "label": "LandXML layı əlavə et",
         "description": "LandXML TIN səthlərini, üfüqi trasları, şaquli profil metaverilənlərini və ölçmə nöqtələrini mənbə CRS-dən yenidən proyeksiyalayaraq idxal edin."
@@ -543,6 +880,10 @@
       "wcs": {
         "label": "WCS layı",
         "description": "WCS 1.0.0 / 2.0.1 xidmətindən ədədi GeoTIFF alt dəstini yükləyin."
+      },
+      "ogcCoverages": {
+        "label": "OGC API - Coverages əlavə et",
+        "description": "Əhatə kolleksiyalarını kəşf edin və GeoTIFF və ya CoverageJSON ədədi alt çoxluğunu idxal edin."
       }
     },
     "shared": {
@@ -846,6 +1187,22 @@
       "file": "GPX faylı",
       "urlPlaceholder": "https://example.com/route.gpx",
       "layerTypes": "Lay növləri"
+    },
+    "geopdf": {
+      "defaultName": "GeoPDF",
+      "file": "PDF faylı",
+      "chooseFile": "PDF seçin…",
+      "noFile": "Fayl seçilməyib",
+      "reading": "PDF oxunur…",
+      "skipped": "Eyni anda yalnız bir PDF açılır. Açılmadı: {{names}}",
+      "hint": "Avenza Maps, USGS, QGIS, ArcGIS və ya GeoLibre çap düzənindən georeferensiyalı PDF xəritə. Yalnız xəritə çərçivəsi əlavə olunur, haşiyələr və şərti işarələr yox.",
+      "page": "Səhifə",
+      "pageOption": "Səhifə {{page}} / {{total}}",
+      "layers": "Daxil ediləcək PDF layları",
+      "errorNoFile": "Əvvəlcə PDF faylı seçin.",
+      "errorNotGeoreferenced": "Bu PDF-də GeoLibre-in oxuya biləcəyi georeferens yoxdur. Dəstəklənən koordinat sistemində geofəza PDF (ISO 32000) koordinatları tələb olunur.",
+      "errorRender": "PDF-in xəritə çərçivəsini xəritəyə render etmək mümkün olmadı.",
+      "errorRead": "PDF-i oxumaq mümkün olmadı: {{message}}"
     },
     "landxml": {
       "defaultName": "LandXML",
@@ -1152,7 +1509,14 @@
       "geometryColumn": "Həndəsə sütunu",
       "tableReadOnly": "{{table}} (yalnız oxumaq üçün: əsas açar yoxdur)",
       "errorSelectTable": "Yükləmək üçün cədvəl seçin.",
-      "errorRuntimeMissing": "Emal serverində PostGIS işləmə mühiti (psycopg) quraşdırılmayıb. Redaktə edilə bilən layları yükləmək üçün geolibre-server paketinin 'postgis' əlavəsini quraşdırın."
+      "errorRuntimeMissing": "Emal serverində PostGIS işləmə mühiti (psycopg) quraşdırılmayıb. Redaktə edilə bilən layları yükləmək üçün geolibre-server paketinin 'postgis' əlavəsini quraşdırın.",
+      "savedView": "Yadda saxlanmış görünüş (server tərəfindən tətbiq olunur)",
+      "savedViewNone": "Heç biri (tam cədvəl)",
+      "savedViewRequiredUnavailable": "Bu cədvəl serverdə konfiqurasiya edilmiş yadda saxlanmış görünüş tələb edir, lakin onun üçün heç biri konfiqurasiya edilməyib.",
+      "savedViewEnforcedHint": "Bu filtr serverdə saxlanılır və bu görünüşdən istifadə edən oxuma və yazma əməliyyatları üçün tətbiq olunur.",
+      "savedViewDiscoveryPending": "Seçilmiş cədvəl üçün serverdə konfiqurasiya edilmiş yadda saxlanmış görünüşlər yoxlanılır…",
+      "savedViewDiscoveryError": "Bu cədvəl üçün serverdə konfiqurasiya edilmiş yadda saxlanmış görünüşləri yükləmək mümkün olmadı.",
+      "savedViewRetry": "Yadda saxlanmış görünüş axtarışını təkrarla"
     },
     "iceberg": {
       "defaultName": "Iceberg layı",
@@ -1528,6 +1892,19 @@
         "grid": "Bu örtük dəstəklənən ikiölçülü müntəzəm şəbəkə və WCS miqyaslandırma dəstəyi tələb edir.",
         "crs": "Bu sorğu CRS-i əlçatan deyil. WCS CRS genişlənməsi olmadan yalnız yerli EPSG:4326 və ya EPSG:3857 dəstəklənir."
       }
+    },
+    "ogcCoverages": {
+      "subset": "Əlavə ox alt çoxluqları (könüllü)",
+      "parameter": "CoverageJSON sahələri (könüllü)",
+      "hint": "CRS84 əhatə qutusu daxil edin. Hər ədədi CoverageJSON diapazonunu idxal etmək üçün sahələri boş buraxın və ya vergüllə ayrılmış adlar daxil edin. Əlavə oxlar bir dəyərə kəsilməlidir. Endirmələr 128 MiB və 8 milyon nümunə ilə məhdudlaşdırılır. Laylar anlıq görüntülərdir; baytları saxlamaq üçün onların GeoTIFF-ini ixrac edin.",
+      "errors": {
+        "response": "Xidmət dəstəklənən əhatə sənədi və ya GeoTIFF qaytarmadı.",
+        "grid": "CRS84, EPSG:4326 və ya EPSG:3857 sistemində ədədi, müntəzəm iki ölçülü tor seçin. Digər oxları bir dəyərə kəsin.",
+        "empty": "Heç bir GeoTIFF və ya CoverageJSON əhatə kolleksiyası elan edilməyib.",
+        "size": "Əhatə 128 MiB endirmə limitini və ya 8 milyon deşifrə olunmuş nümunəni aşır.",
+        "metadata": "Xidmət kataloqu təhlükəsiz şəkildə əldə etmək üçün çox böyükdür.",
+        "bbox": "CRS84 sistemində etibarlı qərb, cənub, şərq və şimal koordinatlarını daxil edin. Antimeridianı kəsən sahələri ayrı sorğulara bölün."
+      }
     }
   },
   "offline": {
@@ -1786,6 +2163,7 @@
     "trackExported": "Marşrut ixrac edildi.",
     "exportCancelled": "İxrac ləğv edildi.",
     "exportFailed": "Marşrutu ixrac etmək mümkün olmadı. Yenidən cəhd edin.",
+    "checkpointQuotaWarning": "GPS marşrutunun nəzarət nöqtəsini brauzer yaddaşına yazmaq mümkün olmadı. Nöqtələrin itməməsi üçün marşrutu ixrac edin.",
     "capture": "Rəqəmsallaşdır",
     "capturePoint": "Nöqtə qeydə al",
     "captureLayerName": "GPS nöqtələri",
@@ -2094,6 +2472,8 @@
     "readinessPluginLabel": "Plagin",
     "readinessReasonCredentialStripped": "Paylaşım zamanı silinən giriş məlumatından istifadə edir.",
     "readinessReasonAuthRequired": "Xidmət giriş məlumatı olmayan sorğunu rədd etdi.",
+    "readinessReasonBrokerCapReached": "Bu vasitəçi vasitəsilə idarə olunan giriş məlumatı aylıq sorğu limitinə çatıb.",
+    "readinessReasonBrokerUnavailable": "Bu vasitəçi vasitəsilə idarə olunan giriş məlumatının müddəti bitib, ləğv edilib və ya bu mənşədən icazə verilmir.",
     "readinessReasonCors": "Brauzer bu hostdan verilənləri ala bilmir: host başqa mənbədən gələn sorğulara icazə verən başlıqlar göndərmir və ya əlçatan deyil.",
     "readinessReasonNotFound": "Xidmət «tapılmadı» cavabı verdi; linkin müddəti bitmiş və ya ünvanı dəyişmiş ola bilər.",
     "readinessReasonLocalFile": "Kompüterinizdəki fayla işarə edir.",
@@ -2101,6 +2481,9 @@
     "readinessReasonNoSource": "Alıcının aça biləcəyi mənbə yoxdur.",
     "readinessReasonUnchecked": "Yoxlamaq mümkün olmadı.",
     "readinessAdviceCredential": "Xidməti hamıya açıq edin və ya alıcılardan öz giriş məlumatlarını təqdim etmələrini istəyin.",
+    "readinessAdviceBrokerCapReached": "Parametrlər > Mühit bölməsində daha yüksək aylıq limitli giriş məlumatı qeydiyyatdan keçirin, paylaşma serverində limiti yeniləyin və ya gələn ayın sıfırlanmasını gözləyin.",
+    "readinessAdviceBrokerUnavailable": "Parametrlər > Mühit bölməsində əvəzedici vasitəçi giriş məlumatı qeydiyyatdan keçirin və ya paylaşma serverində icazə verilən mənşələri yeniləyin.",
+    "readinessManageBroker": "Giriş məlumatı vasitəçisini konfiqurasiya et",
     "readinessAdviceCors": "Masaüstü tətbiqində yenə də yüklənir, lakin brauzer görüntüləyicisində yüklənmir.",
     "readinessAdviceNotFound": "Paylaşmazdan əvvəl bu layın mənbəyini yeniləyin və ya dəyişdirin.",
     "readinessAdviceLocal": "Onu serverdə yerləşdirilmiş mənbəyə çevirin; əks halda alıcılar boş lay görəcəklər."
@@ -2213,6 +2596,12 @@
     "exportPng": "PNG formatında ixrac et",
     "exportSvg": "SVG formatında ixrac et",
     "exportPdf": "PDF formatında ixrac et",
+    "geoPdf": {
+      "georeferenced": "PDF georeferensiyalıdır (GeoPDF): CBS və mobil xəritəçəkmə tətbiqləri onun xəritə koordinatlarını oxuyur.",
+      "notGeoreferenced": "Bu görünüşü georeferensləmək mümkün deyil, buna görə PDF-də xəritə koordinatları yoxdur. Əyilməni götürün, xəritə qlobus olduqda isə yaxınlaşdırın və ya Merkator proyeksiyasına keçin. Xüsusi CRS üçün EPSG kodu lazımdır.",
+      "atlas": "Görünüşü mümkün olduqda (əyilməyib və qlobusda kifayət qədər düz) hər səhifə georeferensiyalı (GeoPDF) olur.",
+      "otherBody": "Ay, Mars və digər cisimlərin xəritələri adi PDF kimi ixrac olunur: GeoPDF oxuyucuları koordinatları Yerin koordinatları kimi qəbul edir."
+    },
     "titleLabel": "Başlıq",
     "titlePlaceholder": "Xəritənin başlığı",
     "subtitleLabel": "Alt başlıq",
@@ -2256,7 +2645,9 @@
       "colorbar": "Rəng şkalası",
       "customLegend": "Fərdi şərti işarələr",
       "dataTable": "Atribut cədvəli",
-      "dataChart": "Diaqram"
+      "dataChart": "Diaqram",
+      "inset": "Ümumi xəritə (kiçik pəncərə)",
+      "grid": "Koordinat toru"
     },
     "dataBlocks": {
       "layer": "Lay",
@@ -2325,6 +2716,9 @@
     "footerTextLabel": "Səhifə altlığının mətni",
     "footerPlaceholder": "Fərdi səhifə altlığı mətni",
     "margin": "Kənar boşluq",
+    "exportDpi": "İxrac ayırdetməsi",
+    "exportDpiOption": "{{dpi}} DPI",
+    "exportDpiPixelPage": "Ekran ölçüləri dəqiq piksel ölçüsündə ixrac olunur.",
     "marginOption": {
       "normal": "Normal",
       "narrow": "Dar",
@@ -2430,6 +2824,60 @@
       "exporting": "Səhifə ixrac edilir: {{current}} / {{total}}...",
       "tokensHint": "{atlas.name}, {atlas.pagenumber}, {atlas.total} və {atlas.attr:FIELD} tokenləri hər səhifə üçün başlıqda, alt başlıqda, səhifə altlığında və səhifə faylının adında əvəz edilir.",
       "alongLineHint": "Səhifələr hər bir xətt boyunca ardıcıl düzülür; km_start, km_end, segment və segments {atlas.attr:FIELD} tokenləri kimi istifadə edilə bilər."
+    },
+    "inset": {
+      "heading": "Ümumi xəritə",
+      "basemap": "Baza xəritə",
+      "basemapOption": {
+        "positron": "Positron",
+        "liberty": "Liberty",
+        "bright": "Bright",
+        "dark": "Dark",
+        "fiord": "Fiord",
+        "osm": "OpenStreetMap"
+      },
+      "zoomOffset": "Uzaqlaşdır (səviyyə)",
+      "extentColor": "Əhatə rəngi",
+      "needsGeoref": "Ümumi xəritə düz 2D çəkiliş tələb edir. İxrac üçün 2D-də yenidən çəkin və ya ümumi xəritəni söndürün.",
+      "needsLocation": "Bu çəkilişin xəritə mövqeyi yoxdur. İxrac üçün xəritəni yenidən çəkin və ya ümumi xəritəni söndürün.",
+      "loading": "Ümumi xəritə yüklənir…",
+      "failed": "Ümumi xəritəni yükləmək mümkün olmadı. Bağlantınızı yoxlayın və yenidən cəhd edin.",
+      "retry": "Ümumi xəritəni yenidən yüklə",
+      "waitForMap": "Ümumi xəritənin yüklənməsini gözləyin və ya ixracdan əvvəl onu söndürün."
+    },
+    "grid": {
+      "heading": "Koordinat toru",
+      "type": "Koordinatlar",
+      "typeOption": {
+        "dms": "Enlik/uzunluq (DMS)",
+        "decimal": "Enlik/uzunluq (onluq)",
+        "utm": "UTM",
+        "mgrs": "MGRS"
+      },
+      "intervalDegrees": "Aralıq (dərəcə, 0 = avtomatik)",
+      "intervalMeters": "Aralıq (metr, 0 = avtomatik)",
+      "mgrsSingleSquare": "MGRS toru bir 100 km-lik kvadrat tələb edir.",
+      "mgrsPrecision": "MGRS etiketləri kilometr dəqiqliyindən istifadə edir. Müsbət sabit aralıqlar tam kilometrə yuvarlaqlaşdırılır.",
+      "denseInterval": "Tələb olunan aralıq bu tor üçün çox kiçikdir. {{interval}} aralığı istifadə olunur.",
+      "fontSize": "Etiket ölçüsü (pt)",
+      "lines": "Xəritə boyunca tor xətləri çək",
+      "needsGeoref": "Tor düz 2D çəkiliş tələb edir; qlobus və ya əyilmiş görünüş üçün çəkilmir."
+    },
+    "arrange": {
+      "toggle": "Nizamla",
+      "done": "Hazırdır",
+      "reset": "Düzəni sıfırla",
+      "hint": "Elementi daşımaq üçün sürükləyin; ölçüsünü dəyişmək üçün künc tutacağını sürükləyin. Ox düymələri fokuslanmış elementi sürüşdürür; ölçüsünü dəyişmək üçün ox düyməsi ilə Alt düyməsini basılı saxlayın.",
+      "resizeHandle": "{{name}} elementinin ölçüsünü dəyiş",
+      "element": {
+        "map": "Xəritə çərçivəsi",
+        "inset": "Ümumi xəritə",
+        "title": "Başlıq",
+        "legend": "Şərti işarələr",
+        "scaleBar": "Miqyas xətti",
+        "northArrow": "Şimal oxu",
+        "footer": "Səhifə altlığı"
+      }
     }
   },
   "kml": {
@@ -2439,8 +2887,40 @@
     "dataUrlNoImporter": "{{name}} xəritəyə əlavə edilə bilmədi: KML idxalçısı mövcud deyil."
   },
   "map": {
+    "dataUrl3dTilesStyleUnsupported": "Üslub 3D Tiles dəstinə tətbiq oluna bilməz.",
     "boundsRestricted": "Sərhədlər kilidlənib",
     "boundsRestrictedTooltip": "Xəritənin sərhədləri məhdudlaşdırılıb. Bunu Parametrlərdə dəyişə bilərsiniz.",
+    "offscreenArrows": {
+      "regionLabel": "Ekrandan kənardakı obyektlərə oxlar",
+      "countBadge": "{{count}}",
+      "selectedAria_one": "{{direction}} istiqamətindəki ekrandan kənarda seçilmiş {{count}} obyektə keç",
+      "selectedAria_other": "{{direction}} istiqamətindəki ekrandan kənarda seçilmiş {{count}} obyektə keç",
+      "relatedAria_one": "{{direction}} istiqamətindəki ekrandan kənarda əlaqəli {{count}} obyektə keç",
+      "relatedAria_other": "{{direction}} istiqamətindəki ekrandan kənarda əlaqəli {{count}} obyektə keç",
+      "mixedAria_one": "{{direction}} istiqamətindəki ekrandan kənarda {{count}} obyektə keç ({{selected, number}} seçilmiş, {{related, number}} əlaqəli)",
+      "mixedAria_other": "{{direction}} istiqamətindəki ekrandan kənarda {{count}} obyektə keç ({{selected, number}} seçilmiş, {{related, number}} əlaqəli)",
+      "direction": {
+        "n": "şimal",
+        "ne": "şimal-şərq",
+        "e": "şərq",
+        "se": "cənub-şərq",
+        "s": "cənub",
+        "sw": "cənub-qərb",
+        "w": "qərb",
+        "nw": "şimal-qərb"
+      }
+    },
+    "compare": {
+      "comparedWith": "{{title}} ilə müqayisə edilir",
+      "comparedWithPinned": "Bərkidilmiş obyektlə müqayisə edilir",
+      "pinnedValue": "bərkidilmiş: {{value}}",
+      "noValue": "(yoxdur)",
+      "identical": "Bütün sahələrdə bərkidilmiş obyektlə eynidir",
+      "moreDifferences_one": "daha {{count}} fərq",
+      "moreDifferences_other": "daha {{count}} fərq",
+      "sameFields_one": "{{count}} sahə eynidir",
+      "sameFields_other": "{{count}} sahə eynidir"
+    },
     "identifyAll": {
       "title": "Müəyyən edilmiş nəticələr ({{count}})",
       "resultCount_one": "{{count}} nəticə",
@@ -2577,6 +3057,16 @@
   },
   "basemapExtract": {
     "title": "Oflayn baza xəritəni çıxar",
+    "source": "Mənbə",
+    "remotePmtiles": "Uzaq PMTiles arxivi",
+    "localMbtiles": "Yerli MBTiles faylı",
+    "chooseMbtiles": "MBTiles faylı seçin…",
+    "mbtilesHint": "Yerli arxiv seçin, sonra sahə və yaxınlaşdırma diapazonunu seçin. Orijinal fayl dəyişməz qalır.",
+    "mbtilesRenderingHint": "Rastr paketləri baza xəritə təsvirinə çevrilir. Digər vektor sxemləri laylar kimi əlavə olunur.",
+    "mbtilesProgress": "Köçürülən plitələr: {{count}} · {{size}}",
+    "inspectingMbtiles": "MBTiles metaməlumatları oxunur…",
+    "successMbtiles": "{{count}} plitə bu cihazdakı paketdə yadda saxlanıldı.",
+    "addPackageToMap": "Paketi xəritəyə əlavə et",
     "url": "Baza xəritənin URL-si",
     "urlPlaceholder": "https://data.source.coop/…/planet.pmtiles",
     "useView": "Xəritə görünüşündən istifadə et",
@@ -2593,6 +3083,10 @@
     "maxZoom": "Maksimum yaxınlaşdırma səviyyəsi",
     "zoomHint": "Yaxınlaşdırma səviyyələri tam ədəd olmalı və min ≤ max şərtini ödəməlidir (0–30). Arxivin maksimum səviyyəsindən yuxarı səviyyələr nəzərə alınmır.",
     "errorNoSourceLayers": "Bu vektor arxivində lay metaverilənləri yoxdur, buna görə onu göstərmək mümkün deyil. Başqa arxiv sınayın.",
+    "errorPackageZoom": "Bu paket {{zoom}} yaxınlaşdırma səviyyəsi tələb edir. Xəritə parametrlərində layihənin maksimum yaxınlaşdırmasını artırın və ya daha aşağı yaxınlaşdırma səviyyələrində plitələri olan arxiv seçin. Xəritə 24-ə qədər yaxınlaşdırma səviyyələrini dəstəkləyir.",
+    "errorSavedPackageZoom": "“{{name}}” bu cihazda yadda saxlanıldı, lakin göstərilməsi üçün {{zoom}} yaxınlaşdırma səviyyəsi lazımdır. Xəritə parametrlərində layihənin maksimum yaxınlaşdırmasını artırın, sonra onu Yadda saxlanmış baza xəritələrdən tətbiq edin. Onu yenidən çıxarmayın. Xəritə 24-ə qədər yaxınlaşdırma səviyyələrini dəstəkləyir.",
+    "errorPackageZoomUnsupported": "Bu paket {{zoom}} yaxınlaşdırma səviyyəsi tələb edir, bu isə xəritənin dəstəklənən maksimumu olan 24-dən yüksəkdir. 24 və ya daha aşağı səviyyədə plitələri olan arxiv seçin.",
+    "errorSavedPackageZoomUnsupported": "“{{name}}” bu cihazda yadda saxlanıldı, lakin bu xəritə {{zoom}} yaxınlaşdırma səviyyəsindən başlayan plitələri göstərə bilmir. Dəstəklənən maksimum 24-dür. 24 və ya daha aşağı səviyyədə plitələri olan arxiv seçin. Bu çıxarmanı təkrarlamayın.",
     "savedTitle": "Yadda saxlanmış baza xəritələr",
     "openFile": "Fayl aç…",
     "savedEmpty": "Hələ yadda saxlanmış baza xəritə yoxdur. Yuxarıda baza xəritə çıxarın və ya .pmtiles faylı açın.",
@@ -2626,7 +3120,17 @@
     "successAddedSaveFailed": "Xəritəyə əlavə edildi, lakin diskə yadda saxlamaq alınmadı: {{error}}",
     "successBasemapSaved": "{{path}} ünvanında yadda saxlanıldı və baza xəritə kimi təyin edildi.",
     "successBasemapApplied": "Baza xəritə kimi təyin edildi (fayl yadda saxlanılmadı).",
-    "successBasemapSaveFailed": "Baza xəritə kimi təyin edildi, lakin diskə yadda saxlamaq alınmadı: {{error}}"
+    "successBasemapSaveFailed": "Baza xəritə kimi təyin edildi, lakin diskə yadda saxlamaq alınmadı: {{error}}",
+    "errorNativePackages": "Yadda saxlanmış oflayn paketləri yükləmək mümkün olmadı. Yenidən cəhd etmək üçün Oflayn baza xəritəni açın.",
+    "errorPackageInUse": "Paketi silməzdən əvvəl onu istifadə edən layları silin.",
+    "successCached": "Oflayn istifadə üçün bu cihazda yadda saxlanıldı və xəritəyə əlavə edildi.",
+    "successCachedApplied": "Bu cihazda yadda saxlanmış paket istifadə olunur.",
+    "confirmDeletePackage": "Paket bu cihazdan silinsin? Onu istifadə edən yadda saxlanmış layihələr oflayn xəritəsini itirəcək.",
+    "exportPackage": "Paketi ixrac et…",
+    "unavailablePackage": "Əlçatmaz oflayn paket",
+    "errorUnavailablePackage": "Arxiv və ya onun metaməlumatları zədələnib və ya yoxdur.",
+    "unavailablePackages_one": "Bir oflayn paket əlçatmazdır. Ona baxmaq üçün Oflayn baza xəritəni açın.",
+    "unavailablePackages_other": "{{count}} oflayn paket əlçatmazdır. Onlara baxmaq üçün Oflayn baza xəritəni açın."
   },
   "rasterSubset": {
     "title": "Alt çoxluğu çıxar",
@@ -2742,7 +3246,64 @@
     "viewshedLayerName": "Görünən sahə ({{radius}})",
     "viewshedToolName": "Görünən sahə",
     "viewshedNoResult": "Burada görünən sahəni hesablamaq mümkün olmadı.",
-    "lineOfSightHere": "Buradan görmə xətti"
+    "viewshedCurvature": "Görünmə sahəsi: Yerin əyriliyi və refraksiya",
+    "viewshedCurvatureOn": "Aktivdir. Söndürmək üçün toxunun.",
+    "viewshedCurvatureOff": "Söndürülüb. Aktivləşdirmək üçün toxunun.",
+    "lineOfSightHere": "Buradan görmə xətti",
+    "cogoHere": "Burada COGO traversinə başla"
+  },
+  "cogo": {
+    "title": "COGO və izləmə",
+    "close": "COGO və izləməni bağla",
+    "tolerance": "Yapışma həddi: {{pixels}} px.",
+    "geometry": "Həndəsə",
+    "polygon": "Poliqon",
+    "line": "Xətt",
+    "pickStart": "Başlanğıcı seç",
+    "pickPoint": "Nöqtələr əlavə et",
+    "trace": "İzlə",
+    "longWay": "Halqanı uzun yolla izlə",
+    "bearing": "Rumb",
+    "bearingPlaceholder": "N45°30'E və ya 135.5",
+    "bearingHelp": "Azimutu dərəcə ilə (135.5, 135°30') və ya rumb ilə (S44°30'E) daxil edin. Hər seqment son təpə nöqtəsindən başlayır.",
+    "distance": "Məsafə",
+    "unit": "Məsafə vahidi",
+    "units": {
+      "meters": "m",
+      "kilometers": "km",
+      "feet": "ft",
+      "usSurveyFeet": "US survey ft",
+      "miles": "mi"
+    },
+    "addLeg": "Seqment əlavə et",
+    "vertices": "Təpə nöqtələri",
+    "length": "Uzunluq",
+    "lastLeg": "Son seqment",
+    "closing": "Bağlayıcı kənar",
+    "meters": "{{value}} m",
+    "addToEditor": "Redaktora əlavə et",
+    "saveLayer": "Lay kimi yadda saxla",
+    "undo": "Son addımı geri al",
+    "clear": "Təmizlə",
+    "layerName": "COGO obyekti",
+    "hint": {
+      "start": "İlk təpə nöqtəsini yerləşdirmək üçün xəritəyə klikləyin.",
+      "point": "Təpə nöqtələri əlavə etmək üçün xəritəyə klikləyin.",
+      "traceFrom": "İzləmənin başladığı obyektin kənarına klikləyin.",
+      "traceTo": "İzləmənin bitdiyi eyni kənara klikləyin.",
+      "idle": "Rumb və məsafə ilə seqmentlər əlavə edin, nöqtələr əlavə edin və ya obyekti izləyin."
+    },
+    "status": {
+      "needStart": "Əvvəlcə başlanğıc təpə nöqtəsini yerləşdirin.",
+      "badBearing": "135.5 və ya S44°30'E kimi rumb daxil edin.",
+      "badDistance": "Sıfırdan böyük məsafə daxil edin.",
+      "nothingToTrace": "Yapışma həddi daxilində xətt və ya poliqon kənarı yoxdur.",
+      "sameBoundary": "İzləmənin başladığı eyni obyekt kənarına klikləyin.",
+      "tooFewVertices": "Əvvəlcə daha çox təpə nöqtəsi əlavə edin: xətt üçün 2, poliqon üçün 3.",
+      "editorUnavailable": "Geo redaktor əlçatmazdır və ya lay redaktəsi ilə məşğuldur. Əvəzinə lay kimi yadda saxlayın.",
+      "addedToEditor": "Geo redaktora əlavə edildi.",
+      "savedLayer": "Yeni lay kimi yadda saxlanıldı."
+    }
   },
   "lineOfSight": {
     "title": "Görmə xətti",
@@ -2750,6 +3311,9 @@
     "observerHeight": "Müşahidəçinin hündürlüyü (m)",
     "targetHeight": "Hədəfin hündürlüyü (m)",
     "curvature": "Yer əyriliyi və refraksiya",
+    "refractionCoefficient": "Refraksiya əmsalı",
+    "earthRadius": "Yerin radiusu (km)",
+    "usingValue": "{{value, number}} istifadə olunur (icazə verilən diapazon).",
     "pickObserver": "Müşahidəçini yerləşdirmək üçün xəritəyə klikləyin.",
     "pickTarget": "Hədəfi yerləşdirmək üçün xəritəyə klikləyin.",
     "pickAgain": "Yeni xətt başlatmaq üçün xəritəyə klikləyin.",
@@ -2922,7 +3486,8 @@
       "environment": "Mühit",
       "cloudStorage": "Bulud yaddaşı",
       "updates": "Yeniləmələr",
-      "startup": "Başlanğıc"
+      "startup": "Başlanğıc",
+      "geoEditor": "GeoEditor"
     },
     "cloudStorage": {
       "title": "S3 bağlantıları",
@@ -3062,6 +3627,8 @@
       "globeByDefaultHint": "Başlanğıc layihəsi və ya layihə keçidi təqdim edilmədikdə adsız iş sahəsi üçün istifadə olunur.",
       "openS3Browser": "S3 brauzerini başlanğıcda aç",
       "openS3BrowserHint": "GeoLibre hər başladıqda S3 brauzer panelini göstər. Layihə açdığınız zaman açıq qalır.",
+      "allowLiveMcp": "Süni intellekt agentlərinə xəritəni idarə etməyə icazə ver",
+      "allowLiveMcpHint": "GeoLibre MCP serverinin canlı alətlərinin bu xəritəni idarə etməsinə icazə verin. GeoLibre onları özü dinləyir, buna görə Jupyter notebook və ya emal serveri lazım deyil. Yalnız bu kompüterdə istifadəçi qovluğunuzu oxuya bilən proqramlar qoşula bilər.",
       "defaultView": "Standart xəritə görünüşü",
       "defaultViewHint": "Adsız iş sahəsi üçün mərkəzi və miqyas səviyyəsini təyin edin.",
       "longitude": "Mərkəzin uzunluğu",
@@ -3106,6 +3673,11 @@
       "renderWorldCopies": "Dünyanın təkrar nüsxələrini göstər",
       "zoomToNewLayers": "Yeni əlavə edilmiş laylara yaxınlaşdır",
       "zoomToNewLayersHint": "Məlumat əlavə etdikdən və ya alət işlətdikdən sonra xəritəni layın əhatəsinə uyğunlaşdır. Cari görünüşü saxlamaq üçün söndürün.",
+      "offscreenFeatureArrows": "Ekrandan kənardakı obyektlərə oxları göstər",
+      "offscreenFeatureArrowsHint": "Xəritənin kənarında cari görünüşdən kənarda seçilmiş obyektlərə işarə edən, say göstərən istiqamət oxlarını göstərin. Həmin obyektlərə keçmək üçün oxa klikləyin.",
+      "offscreenFeatureRelationField": "Əlaqəli obyekt sahəsi (könüllü)",
+      "offscreenFeatureRelationFieldPlaceholder": "məs. owner_id",
+      "offscreenFeatureRelationFieldHint": "Eyni layda cari seçimlə bu sahənin dəyərini paylaşan seçilməmiş obyektlər üçün də oxları göstərin.",
       "ellipsoid": "Səma cismi",
       "ellipsoidHint": "Məsafə, sahə və miqyas ölçmələrində istifadə olunan radiusu təyin edir. Verilənlər əlavə et bölməsində uyğun planet baza xəritəsini seçin.",
       "scaleUnit": "Miqyas xəttinin vahidləri",
@@ -3186,6 +3758,13 @@
       "compactLayerList": "Yığcam Laylar paneli (lay idarəetmə elementlərini yalnız seçilmiş layda göstər)",
       "bottomPanelsUnderMap": "Alt panelləri xəritənin altında saxla",
       "showAttributePanel": "Atribut panelini göstər",
+      "touchUi": "Toxunma interfeysi",
+      "touchUiDescription": "Telefon və planşetlərdə daha böyük toxunma hədəflərindən və mobil alt panel düzənindən istifadə edin.",
+      "touchUiMode": {
+        "auto": "Avtomatik",
+        "touch": "Toxunma",
+        "desktop": "Masaüstü"
+      },
       "urlParamsNote": "Paylaşılan baxış keçidlərində URL düzən parametrləri varsa, onlar yenə də tətbiq olunur."
     },
     "appearance": {
@@ -3290,6 +3869,42 @@
       "tokenStorageNote": "Bu cihazda yerli olaraq saxlanılır və yükləmələrin kimlik təsdiqi üçün yalnız {{shareHost}} ünvanına göndərilir. Veb versiyada saytın digər verilənləri ilə eyni brauzer yaddaşında saxlanılır; buna görə cihazınızın təhlükəsizliyi pozularsa, tokeni {{shareHost}} ünvanında ləğv edin.",
       "tokenStorageNoteKeychain": "Sistem açar anbarında saxlanılır və yükləmələrin kimlik təsdiqi üçün yalnız {{shareHost}} ünvanına göndərilir. Cihazınızın təhlükəsizliyi pozularsa, tokeni {{shareHost}} ünvanında ləğv edin.",
       "tokenUnavailable": "Bu quraşdırmada layihə paylaşımı serveri təyin edilməyib, buna görə API tokeni lazım deyil.",
+      "broker": {
+        "title": "Giriş məlumatı vasitəçisi",
+        "description": "Paylaşılan və ya quraşdırılmış xəritələrin gizli məlumatları izləyicilərə açmaq əvəzinə qeyri-şəffaf /broker URL-nə istinad edə bilməsi üçün {{shareHost}} üzərində yuxarı axın API açarını qeydiyyatdan keçirin.",
+        "addButton": "Giriş məlumatını qeydiyyatdan keçir",
+        "registerButton": "Giriş məlumatını yadda saxla",
+        "loading": "Vasitəçi giriş məlumatları yüklənir…",
+        "empty": "Hələ vasitəçi giriş məlumatı qeydiyyatdan keçirilməyib.",
+        "signInRequired": "Vasitəçi giriş məlumatlarını idarə etmək üçün daxil olun və ya yuxarıda paylaşma tokeni konfiqurasiya edin.",
+        "unsupported": "{{shareHost}} giriş məlumatı vasitəçisi API-sini təqdim etmir.",
+        "containerRoutesTitle": "Özünüz yerləşdirdiyiniz konteyner vasitəçisinin marşrutları",
+        "nameLabel": "Etiket",
+        "namePlaceholder": "Mapbox Satellite",
+        "upstreamLabel": "Yuxarı axın HTTPS baza URL-si",
+        "authTypeLabel": "Giriş məlumatının yeridilmə növü",
+        "authTypeHeader": "HTTP başlığı",
+        "authTypeQuery": "Sorğu parametri",
+        "authNameLabel": "Başlıq və ya parametr adı",
+        "authPrefixLabel": "Dəyər prefiksi",
+        "secretLabel": "Giriş məlumatının gizli açarı",
+        "secretPlaceholder": "Serverdə şifrələnmiş saxlanılır; bir daha göstərilmir",
+        "originsLabel": "İcazə verilən mənşələr (vergüllə ayrılmış)",
+        "rateLimitLabel": "Dəqiqədə sorğu sayı",
+        "monthlyCapLabel": "Aylıq sorğu limiti",
+        "copyUrl": "URL-ni köçür",
+        "revoke": "Ləğv et",
+        "loadError": "Vasitəçi giriş məlumatlarını yükləmək mümkün olmadı.",
+        "createError": "Vasitəçi giriş məlumatını qeydiyyatdan keçirmək mümkün olmadı.",
+        "revokeError": "Vasitəçi giriş məlumatını ləğv etmək mümkün olmadı.",
+        "usageSummary": "{{month}}: {{used}} / {{cap}} sorğu (limit: {{rate}}/dəq)",
+        "status": {
+          "active": "Aktiv",
+          "cap_reached": "Limitə çatıb",
+          "expired": "Müddəti bitib",
+          "revoked": "Ləğv edilib"
+        }
+      },
       "tokenHostInvalid": "Bu quraşdırmanın layihə paylaşımı serverinin ünvanı düzgün deyil, buna görə bu token istifadə oluna bilməz.",
       "tokenPlaceholder": "glb_…",
       "cesiumTokenTitle": "Cesium Ion tokeni",
@@ -3377,7 +3992,9 @@
         "errorService": "Xidmət xəta bildirdi: {{detail}}",
         "errorNetwork": "Xidmətə qoşulmaq mümkün olmadı. O, oflayn ola və ya bu tətbiqdən gələn sorğulara icazə verməyə bilər (CORS).",
         "searchField": "Axtarış sahəsi",
+        "searchFieldStructured": "Bütün strukturlaşdırılmış sahələr (forma)",
         "searchFieldHint": "Axtarış qutusunun, Ünvanları geokodlaşdır alətinin və ünvan idxalının doldurduğu dərc olunmuş giriş sahəsi. Ona görə axtarmaq üçün torpaq sahəsi və ya resurs ID-si kimi strukturlaşdırılmış sahə seçin. Təkliflər yalnız tək sətirli sahə üçün verilir.",
+        "searchFieldStructuredHint": "Bu lokatorda tək sətirli sahə yoxdur. Laylar panelindəki strukturlaşdırılmış axtarış formasından və ya Ünvanları geokodlaşdır bölməsindəki sütun uyğunlaşdırmasından istifadə edin, yaxud tək qutulu axtarış üçün burada bir dərc olunmuş sahə seçin.",
         "approvalsTitle": "Portal girişini almağa icazə verilən serverlər",
         "approvalsDescription": "Lokator daxil olmuş halda yoxlandıqda və Parametrlər saxlanıldıqda bu cihazda təsdiqlənir. Ləğv etmək, lokator yenidən yoxlanılıb saxlanılanadək girişin göndərilməsini dayandırır.",
         "approvalEntry": "{{portalHost}} girişi, {{locatorHost}} serverinə",
@@ -3470,6 +4087,35 @@
         "revokeUnconfirmed": "Burada hesabdan çıxıldı, lakin OpenAI sessiyanın bitdiyini təsdiqləmədi. Əmin olmaq üçün ChatGPT parametrlərində GeoLibre-ni ayırın.",
         "desktopOnly": "ChatGPT ilə giriş GeoLibre masaüstü tətbiqində mövcuddur."
       }
+    },
+    "geoEditor": {
+      "title": "GeoEditor",
+      "description": "Əlavə sahələri seçin və sahə etiketlərini və növlərini fərdiləşdirin. Mövcud lay atributları avtomatik daxil edilir. Bu parametrlər layihə ilə birlikdə yadda saxlanılır.",
+      "showAfterDraw": "Çəkdikdən sonra obyektin xassələrini aç",
+      "snapTolerance": "Yapışma həddi (px)",
+      "snapToleranceHelp": "Göstəricinin təpə nöqtəsinə və ya seqmentə yapışması üçün ona ekran pikselləri ilə nə qədər yaxın olması lazımdır. Redaktorun çəkmə alətləri, həmçinin COGO və izləmə tərəfindən istifadə olunur.",
+      "field": "Sahə {{number}}",
+      "name": "Xassə adı",
+      "label": "Göstərilən etiket",
+      "type": "Sahə növü",
+      "geometry": "Həndəsə",
+      "remove": "Sahəni sil",
+      "add": "Sahə əlavə et",
+      "namesHelp": "Dırnaq işarələri, tərs bölmə xətləri və ya idarəedici simvollar olmayan unikal xassə adlarından istifadə edin. Yararsız, təkrarlanan və ehtiyatda saxlanılmış adlar yadda saxlayarkən buraxılır.",
+      "types": {
+        "string": "Mətn",
+        "number": "Rəqəm",
+        "boolean": "Qeyd qutusu",
+        "color": "Rəng",
+        "date": "Tarix",
+        "textarea": "Çoxsətirli mətn"
+      },
+      "geometries": {
+        "all": "Bütün həndəsələr",
+        "polygon": "Poliqonlar",
+        "line": "Xətlər",
+        "point": "Nöqtələr"
+      }
     }
   },
   "panel": {
@@ -3522,7 +4168,11 @@
         "cctvPreviews": "Xəritədə anlıq görüntülər",
         "cctvPreviewsAuto": "Yaxınlaşdırıldıqda",
         "cctvPreviewsAlways": "Həmişə",
-        "cctvPreviewsOff": "Söndürülüb (yalnız markerlər)"
+        "cctvPreviewsOff": "Söndürülüb (yalnız markerlər)",
+        "flightModels": "3D modellər",
+        "flightModelsOff": "Söndürülüb (yalnız markerlər)",
+        "flightModelsProximity": "Ən yaxın",
+        "flightModelsAll": "Hamısı"
       },
       "loading": "Yenilənir…",
       "updateFailed": "Yeniləmə alınmadı",
@@ -3770,6 +4420,9 @@
       "projectOpenUrl": "Layihəni URL-dən aç",
       "projectSave": "Layihəni yadda saxla",
       "projectSaveAs": "Layihəni fərqli yadda saxla…",
+      "projectSaveLayerEdits": "Lay redaktələrini mənbə fayllarına yadda saxla…",
+      "projectExportGeojsonZip": "Layları GeoJSON ZIP kimi ixrac et…",
+      "projectExportFeatureImages": "Obyekt şəkillərini ixrac et…",
       "projectShare": "Layihəni paylaş…",
       "projectCollaborate": "Birgə işləyin…",
       "projectPrint": "Çap et…",
@@ -3805,6 +4458,7 @@
       "objectDetection": "Obyekt aşkarlanması",
       "segmentEverything": "Hər şeyi seqmentləşdir",
       "lineOfSight": "Görmə xətti",
+      "cogoTrace": "COGO və izləmə ilə rəqəmsallaşdırma",
       "toggleControl": "{{name}} idarəetmə elementini aç və ya bağla",
       "toggleAtmosphereEffects": "Atmosfer effektlərini aç və ya bağla",
       "toggleDirections": "İstiqamətləri aç və ya bağla",
@@ -3830,6 +4484,7 @@
       "switchToDark": "Tünd rejimə keç",
       "colorVisionPreviewMode": "Rəng görmə önbaxışı: {{mode}}",
       "colorVisionPreviewOff": "Rəng görmə önbaxışını söndür",
+      "toggleOffscreenFeatureArrows": "Ekrandan kənardakı obyekt oxlarını aç və ya bağla",
       "keyboardShortcuts": "Klaviatura qısayolları",
       "website": "Veb-sayt",
       "githubRepository": "GitHub repozitoriyası",
@@ -3839,12 +4494,14 @@
       "about": "Haqqında",
       "togglePlugin": "{{name}} plaginini aç və ya bağla",
       "managePlugins": "Plaginləri idarə et",
-      "styleManager": "Stil meneceri…"
+      "styleManager": "Stil meneceri…",
+      "ogcProcesses": "OGC API - Processes…"
     },
     "layerType": {
       "delimitedText": "Ayırıcılarla ayrılmış mətn layı",
       "photos": "Coğrafi etiketli fotolar",
       "gpx": "GPX layı",
+      "geopdf": "GeoPDF layı",
       "landxml": "LandXML layı",
       "indoorgml": "IndoorGML layı",
       "polyline": "Kodlaşdırılmış polixətt",
@@ -3867,7 +4524,8 @@
       "postgres": "PostgreSQL layı",
       "mssql": "SQL Server layı",
       "iceberg": "Apache Iceberg layı",
-      "wcs": "WCS layı"
+      "wcs": "WCS layı",
+      "ogcCoverages": "OGC API - Coverages"
     },
     "conversion": {
       "vectorToVector": "Vektordan vektora",
@@ -3878,6 +4536,7 @@
       "readFeatures": "{{name}} faylından {{features}} obyekt oxundu",
       "savedFile": "{{name}} yadda saxlanıldı",
       "cancelled": "Çevirmə ləğv edildi.",
+      "errorCancel": "Çevirməni ləğv etmək mümkün olmadı.",
       "saveCanceled": "Çevirmə başa çatdı; yadda saxlama ləğv edildi.",
       "vectorToGeoparquet": "Vektordan GeoParquet-ə",
       "vectorToFlatgeobuf": "Vektordan FlatGeobuf-a",
@@ -3983,15 +4642,23 @@
       "detectStops": "Dayanma nöqtələrini aşkarlama",
       "spaceTimeProximity": "Məkan-zaman yaxınlığı",
       "mergeLayers": "Layları birləşdir",
+      "createRoutes": "Marşrutlar yarat",
+      "locateFeaturesAlongRoutes": "Marşrutlar boyunca obyektləri yerləşdir",
+      "dynamicSegmentation": "Dinamik seqmentasiya",
       "checkValidity": "Etibarlılığı yoxla",
       "fixGeometries": "Həndəsələri düzəlt",
       "checkTopologyRules": "Topologiya qaydalarını yoxla",
-      "fixTopology": "Topologiyanı düzəlt"
+      "fixTopology": "Topologiyanı düzəlt",
+      "fixPolygonOverlaps": "Poliqon üst-üstə düşmələrini düzəlt",
+      "fillPolygonGaps": "Poliqon boşluqlarını doldur"
     },
     "networkTool": {
       "isochrone": "İzoxron / xidmət ərazisi",
       "odMatrix": "Başlanğıc-təyinat xərc matrisi",
-      "sequentialRoute": "Ardıcıl marşrut (istiqamətlər)"
+      "sequentialRoute": "Ardıcıl marşrut (istiqamətlər)",
+      "localShortestPath": "Ən qısa yol (yerli şəbəkə)",
+      "localClosestFacility": "Ən yaxın obyekt (yerli şəbəkə)",
+      "localServiceArea": "Xidmət zonası (yerli şəbəkə)"
     },
     "statisticsTool": {
       "globalMoransI": "Qlobal Moran I göstəricisi",
@@ -4000,7 +4667,12 @@
       "averageNearestNeighbor": "Ən yaxın qonşuya orta məsafə",
       "kernelDensity": "Nüvə sıxlığı (istilik xəritəsi)",
       "emergingHotSpot": "Yeni yaranan qaynar nöqtələr (məkan-zaman kubu)",
-      "compositeScore": "Ümumi bal (uyğunluq indeksi)"
+      "compositeScore": "Ümumi bal (uyğunluq indeksi)",
+      "olsRegression": "Ən kiçik kvadratlar üsulu (OLS)",
+      "gwr": "Coğrafi çəkili reqressiya (GWR)",
+      "dbscan": "DBSCAN klasterləşdirməsi",
+      "hdbscan": "HDBSCAN klasterləşdirməsi",
+      "krigingDiagnostics": "Kriging variogramı və çarpaz validasiya"
     },
     "rasterTool": {
       "downloadGlobalDem": "Qlobal DEM-i endir",
@@ -4021,6 +4693,20 @@
       "reclassify": "Yenidən təsnif et",
       "mosaic": "Mozaika / birləşdirmə",
       "focal": "Fokal statistika",
+      "changeDifference": "Kanal fərqi",
+      "ndviChange": "NDVI dəyişikliyi",
+      "transitionMatrix": "Keçid matrisi",
+      "sarDb": "Xətti / dB çevirməsi",
+      "speckleFilter": "Speckle filtri",
+      "sarRgb": "İkiqütblü RGB kompoziti",
+      "floodMap": "Daşqının xəritələşdirilməsi (SAR həddi)",
+      "cutFill": "Qazıntı və doldurma həcmi",
+      "inputExistingSurface": "Mövcud səth",
+      "buildingShadows": "Bina kölgələri və günəş saatları",
+      "inputBuildings": "Bina konturları (GeoJSON)",
+      "inputBefore": "Əvvəlki rastr",
+      "inputVv": "VV rastrı",
+      "inputPostEvent": "Hadisədən sonrakı rastr",
       "inputRaster": "Giriş rastrı",
       "inputRasterA": "Giriş rastrı A",
       "inputRaster1": "Birinci rastr",
@@ -4028,11 +4714,21 @@
       "engine": "İcra mühərriki",
       "engineClient": "Müştəri (brauzer)",
       "engineSidecar": "Sidecar (rasterio/GDAL)",
+      "processingRestricted": "Rastr emalı cari tətbiq icazələri çərçivəsində əlçatmazdır.",
+      "sidecarRestricted": "Sidecar icrası cari tətbiq icazələri çərçivəsində əlçatmazdır. Brauzer mühərrikini seçin.",
+      "clientMemoryLimit": "Deşifrə edilmiş giriş və çıxış brauzerin yaddaş limitini aşır. Bu aləti işə salmazdan əvvəl rastrları kəsin və ya ayırdetməsini azaldın.",
+      "vectorMemoryLimit": "Brauzerdə GeoJSON girişləri {{limit}} MiB ilə məhdudlaşdırılıb. Daha kiçik fayldan və ya sidecar mühərrikindən istifadə edin.",
       "clientHint": "Hesablamanı brauzerinizdə aparır və nəticəni xəritəyə əlavə edir. Böyük rastrlar və ya coğrafi CRS-dəki relyef üçün sidecar seçin.",
       "switchToClientHint": "Yaxud bu aləti brauzerinizdə işlətmək üçün icra mühərrikini Müştəriyə dəyişin.",
       "chooseGeoTiff": "GeoTIFF seçin",
+      "chooseGeoJson": "GeoJSON faylı seçin",
       "downloadGeoTiff": "GeoTIFF-i endir",
+      "downloadGeoJson": "GeoJSON-u endir",
       "chooseInputRaster": "Giriş rastrını seçin.",
+      "chooseInputPoints": "Giriş nöqtə layını (GeoJSON) seçin.",
+      "chooseInputGeoJson": "Giriş GeoJSON faylını seçin.",
+      "invalidGeoJson": "“{{name}}” etibarlı GeoJSON deyil.",
+      "clientOnlyHint": "Bu alət brauzerinizdə işləyir və nəticəni xəritəyə əlavə edir.",
       "useAddedLayer": "Xəritədəki laydan istifadə et",
       "useAddedLayerPlaceholder": "Lay seçin…",
       "loadingLayer": "Lay yüklənir…",
@@ -4040,7 +4736,12 @@
       "runningInBrowser": "\"{{tool}}\" brauzerinizdə işləyir...",
       "loadedRaster": "Rastr yükləndi: {{width}}×{{height}}, {{bands}} zolaq(lar).",
       "computedInBrowser": "\"{{tool}}\" brauzerdə hesablandı.",
+      "readingInputs": "Girişlər oxunur…",
+      "computingInBackground": "Arxa planda hesablanır. İşləyərkən xəritədən istifadə etmək mümkündür.",
+      "progressSunPositions": "Günəşin mövqeyi: {{done}} / {{total}}",
+      "cancelled": "Ləğv edildi.",
       "addedToMap": "\"{{name}}\" xəritəyə əlavə edildi.",
+      "combinedInputsTooLarge": "Birləşdirilmiş kalkulyator girişləri brauzerdaxili mühərrik üçün çox böyükdür. Əvəzinə sidecar (rasterio/GDAL) mühərrikindən istifadə edin.",
       "mapAddFailed": "Xəritəyə əlavə etmək alınmadı (nəticəni yenə də endirmək olar): {{message}}",
       "mapAddError": "Nəticəni xəritəyə əlavə etmək mümkün olmadı.",
       "runError": "Rastr alətini işə salmaq mümkün olmadı.",
@@ -4103,6 +4804,12 @@
       "selectByExpressionEllipsis": "İfadəyə görə seç...",
       "selectByLocationEllipsis": "Məkana görə seç...",
       "zoomToSelection": "Seçilənlərə yaxınlaşdır",
+      "showEdgeLengths": "Kənar uzunluqlarını göstər",
+      "showEdgeLengthsUnsupported": "Kənar uzunluqları yalnız MapLibre və Mapbox xəritələrində göstərilir.",
+      "pinToCompare": "Müqayisə üçün obyekti bərkit",
+      "pinToCompareHint": "Bir obyekti seçərək bərkidin, sonra müqayisə etmək üçün həmin layın digər obyektlərinin üzərinə aparın.",
+      "pinToCompareUnsupported": "Obyektlərin müqayisəsi MapLibre, Mapbox və ArcGIS xəritələrində işləyir.",
+      "stopComparing": "Müqayisəni dayandır",
       "invertSelection": "Seçimi tərsinə çevir",
       "clearSelection": "Seçimi təmizlə",
       "exportSelection": "Seçilmiş obyektləri lay kimi ixrac et",
@@ -4122,6 +4829,7 @@
       "splitViewGrid3x3": "3 × 3 şəbəkə",
       "splitViewSync": "Görünüşləri sinxronlaşdır",
       "colorVisionPreview": "Rəng görmə önizləməsi",
+      "offscreenFeatureArrows": "Ekrandan kənardakı obyekt oxları",
       "cvdOff": "Söndürülüb",
       "cvdProtanopia": "Protanopiya (qırmızı korluğu)",
       "cvdDeuteranopia": "Deyteranopiya (yaşıl korluğu)",
@@ -4185,12 +4893,16 @@
       "subGroupMovement": "Hərəkət və zaman",
       "subGroupDataManagement": "Verilənlərin idarə olunması",
       "subGroupDataQuality": "Verilənlərin keyfiyyəti",
+      "subGroupLinearReferencing": "Xətti istinadlaşdırma",
       "subGroupTerrain": "Relyef",
       "subGroupReproject": "Yenidən proyeksiyalaşdır",
       "subGroupClip": "Kəs",
       "subGroupRasterToVector": "Rastrdan vektora",
       "subGroupVectorToRaster": "Vektordan rastra",
       "subGroupAnalysis": "Təhlil",
+      "subGroup3dTerrain": "3D relyef təhlili",
+      "subGroupChangeDetection": "Dəyişikliklərin aşkarlanması",
+      "subGroupSar": "SAR",
       "mapControls": "Xəritə idarəetmələri",
       "fieldCollection": "Sahə verilənlərinin toplanması...",
       "gpsTracking": "GPS izləmə...",
@@ -4254,9 +4966,45 @@
       "importArcgisProjectEllipsis": "ArcGIS Pro layihəsini idxal et…",
       "importLayerStylesEllipsis": "Lay üslublarını idxal et…",
       "arcgisImportComplete": "ArcGIS Pro layihəsi idxal edildi",
+      "arcgisChooseMapTitle": "İdxal ediləcək xəritəni seçin",
+      "arcgisChooseMapDescription": "{{fileName}} birdən çox xəritə ehtiva edir. GeoLibre layihəsi bir xəritə saxlayır, buna görə hansını idxal edəcəyinizi seçin. 3D səhnələr siyahıya daxil edilmir.",
+      "arcgisUnnamedMap": "Xəritə {{number}}",
+      "arcgisImportReadingGdb_one": "{{count}} File Geodatabase layı oxunur…",
+      "arcgisImportReadingGdb_other": "{{count}} File Geodatabase layı oxunur…",
+      "arcgisImportReadingFiles_one": "{{count}} yerli verilənlər layı oxunur…",
+      "arcgisImportReadingFiles_other": "{{count}} yerli verilənlər layı oxunur…",
       "arcgisImportWarnings_one": "Layihə idxal edildi, lakin {{count}} layı yükləmək mümkün olmadı.",
       "arcgisImportWarnings_other": "Layihə idxal edildi, lakin {{count}} layı yükləmək mümkün olmadı.",
       "arcgisUnknownLayerType": "naməlum",
+      "arcgisImportSymbologyOnly": "Layihə idxal edildi, lakin onun bəzi hissələri ArcGIS Pro-dakı kimi dəqiq göstərilmir.",
+      "arcgisSymbologyIssue": {
+        "renderer": "Layın simvologiyası idxal edilmədi, buna görə tək simvol və ya defolt üslub istifadə olunur: onun renderer növü ({{layerType}}) dəstəklənmir.",
+        "multiple-fields": "Layın simvologiyası idxal edilmədi, buna görə tək simvol və ya defolt üslub istifadə olunur: unikal dəyərlər yalnız tam bir sahədə dəstəklənir, bir neçə sahədə və ya heç bir sahədə yox.",
+        "expression": "Layın simvologiyası idxal edilmədi, buna görə tək simvol və ya defolt üslub istifadə olunur: Arcade ifadəsi ilə idarə olunan simvologiya dəstəklənmir.",
+        "normalization": "Layın simvologiyası idxal edilmədi, buna görə tək simvol və ya defolt üslub istifadə olunur: normallaşdırılmış sinif sərhədləri dəstəklənmir.",
+        "graduated-symbols": "Layın simvologiyası idxal edilmədi, buna görə tək simvol və ya defolt üslub istifadə olunur: dərəcələnmiş simvollar (ölçüyə görə çəkilən siniflər) dəstəklənmir.",
+        "exclusion": "Layın simvologiyası idxal edilmədi, buna görə tək simvol və ya defolt üslub istifadə olunur: dəyərləri istisna edən sinif sərhədləri dəstəklənmir.",
+        "symbol": "Layın simvologiyası idxal edilmədi, buna görə tək simvol və ya defolt üslub istifadə olunur: simvollarından birinin ({{layerType}}) GeoLibre-in çəkə biləcəyi bircins rəngi yoxdur.",
+        "no-classes": "Layın simvologiyası idxal edilmədi, buna görə tək simvol və ya defolt üslub istifadə olunur: onun rendererində istifadə oluna bilən sinif yoxdur və ya təsnif etmək üçün sahə yoxdur.",
+        "visual-variables": "Layın simvologiyası idxal edildi, lakin onun vizual dəyişənlərindən (ölçü, rəng, fırlanma və ya şəffaflıq) irəli gələn dəyişkənlik göstərilmir.",
+        "symbol-layers": "Layın simvologiyası idxal edildi, lakin simvollarının bəzi hissələri ({{layerType}}, məsələn, ştrixləmə və ya xətlər boyunca markerlər) çəkilmir.",
+        "color": "Layın simvologiyası idxal edildi, lakin dolğu və ya kontur rəngi ({{layerType}}) oxuna bilmədi, buna görə həmin dolğu və ya kontur çəkilmir.",
+        "transparency": "Layın simvologiyası idxal edildi, lakin siniflərinin müxtəlif kontur və ya xətt şəffaflıqları saxlanmır: bütün kontur və xətlər layın tək ümumi şəffaflığından istifadə edir.",
+        "effects": "Layın simvologiyası idxal edildi, lakin simvollarının həndəsi effektləri ({{layerType}}, məsələn, qırıq xətlər və ya sürüşmələr) çəkilmir: xətlər bütöv və öz yerində çəkilir.",
+        "marker-shape": "Layın simvologiyası idxal edildi, lakin nöqtə markerləri ({{layerType}}) öz formasında deyil, dairə kimi çəkilir.",
+        "alternate-symbols": "Layın simvologiyası idxal edildi, lakin digər xəritə miqyasları üçün alternativ simvolları idxal edilmədi: hər sinif bütün miqyaslarda əsas simvolunu çəkir."
+      },
+      "arcgisRepairHeading": "Köçürülmüş verilənləri tap",
+      "arcgisRepairDescription": "Bu layları layihənin yadda saxladığı qovluqlardan yükləmək mümkün olmadı. Layları yükləmək üçün hər qovluğun indi harada olduğunu seçin. Yalnız seçdiyiniz qovluq oxunur. Bu hesabatı bağlamazdan əvvəl tapılmayan laylar layihədən çıxarılır.",
+      "arcgisRepairLocateFolder": "Qovluğu tap…",
+      "arcgisRepairLocateFolderFor": "{{folder}} qovluğunu tap…",
+      "arcgisRepairAllRestored": "Bərpa üçün siyahıya alınmış bütün laylar yükləndi.",
+      "arcgisRepairRestored_one": "Seçilmiş qovluqdan {{count}} lay yükləndi.",
+      "arcgisRepairRestored_other": "Seçilmiş qovluqdan {{count}} lay yükləndi.",
+      "arcgisRepairStillMissing_one": "Bu qovluqdan {{count}} layı hələ də yükləmək mümkün olmadı.",
+      "arcgisRepairStillMissing_other": "Bu qovluqdan {{count}} layı hələ də yükləmək mümkün olmadı.",
+      "arcgisRepairNoneFound": "{{folder}} qovluğundan gözlənilən fayllardan heç birini yükləmək mümkün olmadı. Heç nə dəyişdirilmədi.",
+      "arcgisRepairNetworkFolder": "Yerli və ya xəritələndirilmiş diskdəki qovluğu seçin. Yadda saxlanmış layihə şəbəkə qovluğundan layları yenidən aça bilmir, buna görə heç nə dəyişdirilmədi.",
       "importWarningLayerCount_one": "{{count}} lay",
       "importWarningLayerCount_other": "{{count}} lay",
       "showLayerNames": "Lay adlarını göstər",
@@ -4264,14 +5012,20 @@
       "arcgisImportReason": {
         "layer-type": "{{layerType}} lay növü dəstəklənmir.",
         "missing-source": "Layın oxuna bilən yerli verilənlər mənbəyi yoxdur.",
+        "data-not-found": "Layın verilənlər faylı layihənin yadda saxladığı yerdə tapılmadı və ya oxuna bilmədi.",
         "format": "Layın verilənlər formatı dəstəklənmir.",
         "file-geodatabase": "File Geodatabase (.gdb) mənbələri layihələrdən yüklənmir. GeoLibre Desktop-da onları Verilənlər əlavə et → File Geodatabase (GDB) vasitəsilə əlavə edin.",
         "file-geodatabase-raster": "File Geodatabase (.gdb) daxilində saxlanılan rastr verilənlər dəstləri dəstəklənmir. Rastrı GeoTIFF formatına ixrac edib rastr layı kimi əlavə edin.",
+        "file-geodatabase-read": "Obyekt sinfi File Geodatabase-dən (.gdb) oxuna bilmədi. Geodatabase köçürülmüş ola bilər, yaxud GeoLibre-in emal serveri başlaya bilməyib və ya məşğul olub. Geodatabase-in hələ də layihənin göstərdiyi yolda olduğunu yoxlayın, sonra layihəni yenidən idxal edin.",
+        "file-geodatabase-crs": "Obyekt sinfinin koordinat sistemi aşkarlana bilmədi. Onu Verilənlər əlavə et → File geodatabase (GDB) ilə əlavə edin və mənbə CRS-ni daxil edin.",
         "network-path": "Təhlükəsizlik səbəbilə şəbəkə paylaşımı yolları yüklənmir.",
         "service": "Layihələrdəki ArcGIS xidmət layları hələ dəstəklənmir.",
+        "service-unavailable": "ArcGIS obyekt xidməti yüklənə bilmədi. O oflayn ola bilər və ya GeoLibre-də olmayan girişi tələb edə bilər.",
         "browser-local-file": "Yerli fayla istinad var, lakin brauzerlər ArcGIS Pro verilənlər yollarını yenidən aça bilmir. Faylı yükləmək üçün GeoLibre Desktop-dan istifadə edin.",
         "map-extent": "Yadda saxlanmış xəritə əhatəsi GeoLibre-nin çevirə bilmədiyi koordinat sistemindən istifadə edir; buna görə xəritə standart görünüşdə açıldı.",
-        "nesting": "Qrup həddindən artıq iç-içə yerləşdirilib və ya layihə özünü ehtiva edən qrupa yenidən istinad edir."
+        "nesting": "Qrup həddindən artıq iç-içə yerləşdirilib və ya layihə özünü ehtiva edən qrupa yenidən istinad edir.",
+        "symbology": "Layın simvologiyası dəstəklənmir, buna görə tək simvol və ya defolt üslub istifadə olunur.",
+        "symbology-partial": "Layın sinifləri idxal edildi, lakin simvologiyasının bir hissəsi göstərilmir."
       },
       "qgisImportComplete": "QGIS layihəsi idxal edildi",
       "qgisImportWarnings_one": "Layihə idxal edildi, lakin {{count}} layı yükləmək mümkün olmadı.",
@@ -4335,6 +5089,29 @@
       "embedVectorEmbedButton": "Verilənləri daxil et",
       "embedVectorReferenceButton": "Fayl istinadlarını yadda saxla",
       "embedVectorSkipButton": "Verilənlər olmadan yadda saxla",
+      "embedVectorOverwriteSourcesButton": "Redaktələri mənbələrə yadda saxla",
+      "embedVectorSaveCopiesButton": "Xarici surətləri yadda saxla…",
+      "embedVectorExportCopiesZipButton": "Surətləri ixrac et (ZIP)…",
+      "saveLayerEditsEllipsis": "Lay redaktələrini mənbə fayllarına yadda saxla…",
+      "exportGeojsonZipEllipsis": "Layları GeoJSON ZIP kimi ixrac et…",
+      "exportFeatureImagesEllipsis": "Obyekt şəkillərini ixrac et…",
+      "exportGeojsonZipAsTitle": "Layları GeoJSON ZIP kimi ixrac et",
+      "exportGeojsonZipAsDesc": "Fayl adı daxil edin. Yadda saxla düyməsinə kliklədikdə ZIP arxivi brauzerinizin yükləmələr qovluğuna endiriləcək.",
+      "exportGeojsonZipFileName": "Fayl adı",
+      "exportGeojsonZipFileNamePlaceholder": "my-map-geojson.zip",
+      "geojsonZipFile": "GeoJSON ZIP arxivi",
+      "geojsonZipExported_one": "{{count}} lay GeoJSON ZIP kimi ixrac edildi.",
+      "geojsonZipExported_other": "{{count}} lay GeoJSON ZIP kimi ixrac edildi.",
+      "geojsonZipSkipped_one": "{{count}} layı ixrac etmək mümkün olmadı: {{names}}",
+      "geojsonZipSkipped_other": "{{count}} layı ixrac etmək mümkün olmadı: {{names}}",
+      "geojsonZipBlockedDrafts_one": "{{count}} lay buraxıldı, çünki onda yadda saxlana bilməyən yadda saxlanmamış atribut redaktələri var: {{names}}",
+      "geojsonZipBlockedDrafts_other": "{{count}} lay buraxıldı, çünki onlarda yadda saxlana bilməyən yadda saxlanmamış atribut redaktələri var: {{names}}",
+      "saveCopiesWritten_one": "{{count}} GeoJSON surəti seçilmiş qovluğa yadda saxlanıldı.",
+      "saveCopiesWritten_other": "{{count}} GeoJSON surəti seçilmiş qovluğa yadda saxlanıldı.",
+      "saveLayerEditsSuccess_one": "{{count}} lay üçün redaktələr mənbəyinə yadda saxlanıldı.",
+      "saveLayerEditsSuccess_other": "{{count}} lay üçün redaktələr mənbələrinə yadda saxlanıldı.",
+      "saveLayerEditsWarnings_one": "{{count}} lay xəbərdarlıqlarla yadda saxlanıldı: {{details}}",
+      "saveLayerEditsWarnings_other": "{{count}} lay xəbərdarlıqlarla yadda saxlanıldı: {{details}}",
       "saveProjectFileName": "Fayl adı",
       "saveProjectFileNamePlaceholder": "my-project.geolibre.json",
       "exportHtmlAsTitle": "İnteraktiv HTML kimi ixrac et",
@@ -4406,7 +5183,8 @@
       "storymapEllipsis": "Hekayə xəritəsi...",
       "pointerElevationNoticeTitle": "Yüksəklik ictimai yüksəklik xidmətindən istifadə edir",
       "pointerElevationNoticeDesc": "Status sətrindəki yüksəklik göstəricisi 3D relyef aktiv olduqda xəritənin öz relyefindən hesablanır və heç bir verilən göndərilmir. 3D relyef olmadıqda ictimai Open-Meteo yüksəklik API-sindən istifadə edilir və bu sorğular zamanı göstəricinizin altındakı koordinatlar cihazınızı tərk edir.",
-      "batchTools": "Paket emalı alətləri"
+      "batchTools": "Paket emalı alətləri",
+      "ogcProcesses": "OGC API - Processes"
     },
     "plugin": {
       "maplibre-gl-annotations": "Annotasiyalar",
@@ -4509,6 +5287,27 @@
       "savePromptTitle": "Bağlamazdan əvvəl dəyişikliklər yadda saxlanılsın?",
       "savePromptDescription": "Cari layihədə yadda saxlanmamış dəyişikliklər var. GeoLibre bağlanmazdan əvvəl onlar yadda saxlanılsın?"
     },
+    "saveLayerEdits": {
+      "title": "Lay redaktələrini mənbə fayllarına yadda saxla",
+      "description": "Mənbə fayllarına və ya xidmətlərinə geri yazılacaq layları seçin. Orijinalları dəyişmədən xarici surətləri də yadda saxlaya bilərsiniz.",
+      "emptyDesktop": "Bu layihədə yazıla bilən mənbəyi olan lay yoxdur (yerli GeoJSON və ya GeoPackage faylı, PostGIS və ya SQL Server cədvəli, yaxud yazıla bilən ArcGIS obyekt xidməti).",
+      "emptyWeb": "Yerli mənbə fayllarının birbaşa üzərinə yazmaq masaüstü tətbiqdə mövcuddur. Əvəzinə vektor laylarınızı GeoJSON ZIP arxivi kimi ixrac edə bilərsiniz.",
+      "selectAll": "Hamısını seç",
+      "selectEditedOnly": "Redaktə edilənləri seç ({{count}})",
+      "selectedCount": "{{selected}} / {{total}} seçilib",
+      "layerListLabel": "Yazıla bilən laylar",
+      "editedBadge": "Redaktə edilib",
+      "savingLayer": "Lay yadda saxlanılır…",
+      "savingButton": "Yadda saxlanılır…",
+      "saveButton_one": "{{count}} layı yadda saxla",
+      "saveButton_other": "{{count}} layı yadda saxla",
+      "saveCopiesToFolder": "Surətləri qovluğa yadda saxla…",
+      "exportZip": "ZIP ixrac et…",
+      "disabledGeometryEdit": "Mənbə faylına yadda saxlamazdan əvvəl həndəsə redaktəsini bitirin.",
+      "disabledMssqlRefresh": "Redaktələri yenidən yadda saxlamazdan əvvəl bu SQL Server layını yeniləyin.",
+      "disabledPostgisRefresh": "Yeni daxil edilmiş obyektlərin təkrarlanmasının qarşısını almaq üçün redaktələri yenidən yadda saxlamazdan əvvəl bu PostGIS layını yenidən yükləyin.",
+      "disabledReadOnly": "Cari sessiyada bu layı redaktə etmək icazəniz yoxdur."
+    },
     "remoteSave": {
       "signInTitle": "Layihəni yadda saxlamaq üçün daxil olun",
       "signInDescriptionOAuth": "Layihənizi serverdə yadda saxlamaq üçün {{shareHost}} hesabınıza daxil olun.",
@@ -4540,6 +5339,11 @@
       "couldNotImportLayerStyles": "Lay üslublarını idxal etmək mümkün olmadı.",
       "noLayerStylesToExport": "Bu layihədə ixrac ediləcək üslubu olan lay yoxdur.",
       "couldNotExportLayers": "Layları ixrac etmək mümkün olmadı.",
+      "couldNotExportGeojsonZip": "Layları GeoJSON ZIP kimi ixrac etmək mümkün olmadı.",
+      "noGeojsonLayersToExport": "Bu layihədə ixrac oluna bilən GeoJSON layı yoxdur.",
+      "couldNotSaveLayerCopies": "Redaktə edilmiş layların xarici surətlərini yadda saxlamaq mümkün olmadı.",
+      "saveLayerEditsFailed_one": "{{count}} layı mənbəyinə yadda saxlamaq mümkün olmadı: {{details}}",
+      "saveLayerEditsFailed_other": "{{count}} layı mənbələrinə yadda saxlamaq mümkün olmadı: {{details}}",
       "noLayersToExport": "Bu layihədə ixrac ediləcək lay yoxdur.",
       "noReferencedLayersToExport": "Bu layihənin heç bir layı ixrac edilə bilməz: laylar faylı yalnız verilənlərini URL-dən və ya fayl yolundan yükləyən layları saxlayır.",
       "osmPbfNoFeatures": "Bu OSM PBF faylında nöqtə, xətt və ya poliqon obyektləri tapılmadı.",
@@ -4585,6 +5389,16 @@
       "run": "İcra et",
       "runHint": "İcra et (Ctrl/Cmd+Enter)",
       "clear": "Təmizlə",
+      "explain": "İzah et",
+      "explainHint": "Bu sorğunun nə etdiyini AI köməkçisindən soruşun",
+      "fix": "Düzəlt",
+      "fixHint": "AI köməkçisindən düzəldilmiş sorğu istəyin",
+      "explainPrompt": "SQL iş sahəsindəki bu {{engine}} sorğusunun nə etdiyini addım-addım izah et. Onu işə salma və xəritəni dəyişmə.",
+      "fixPrompt": "Bu {{engine}} sorğusu SQL iş sahəsində uğursuz oldu. Nəyin səhv olduğunu de və geri yapışdıra biləcəyim düzəldilmiş sorğu ilə cavab ver. Xəritəyə heç nə əlavə etmə.",
+      "promptEngineNote": "O, DuckDB-də deyil, {{engine}} üzərində işləyir, buna görə {{engine}} sintaksisinə əməl et.",
+      "promptQuery": "Sorğu:",
+      "promptError": "Xəta:",
+      "promptTruncated": "(burada kəsildi)",
       "completions": "Avtomatik tamamlamalar",
       "placeholder": "SQL-i buraya yazın · İcra üçün Ctrl/Cmd+Enter · Avtomatik tamamlama üçün Tab və ya Ctrl+Space",
       "resultsPlaceholder": "Nəticələri burada görmək üçün sorğunu icra edin.",
@@ -4723,6 +5537,12 @@
     "apiKeyRequired": "{{provider}} üçün API açarı lazımdır. Nəticələr əldə etmək üçün Parametrlər bölməsinə açar əlavə edin.",
     "corsNote": "Google rəsmi olaraq brauzerdən Geocoding API-yə sorğulara icazə vermir; sorğular eyni mənbəli proksi vasitəsilə göndərilmədikdə bloklana bilər.",
     "addressColumn": "Ünvan sütunu",
+    "locator": "Lokator",
+    "noLocatorConfigured": "Təşkilat lokatoru konfiqurasiya edilməyib. Onu Parametrlər → Geokodlaşdırma bölməsində əlavə edin.",
+    "useStructuredFields": "CSV sütunlarını lokatorun dərc etdiyi sahələrə uyğunlaşdır",
+    "structuredFieldsHint": "Bu lokator strukturlaşdırılmış giriş sahələrindən istifadə edir. Göndərmək istədiyiniz hər dərc olunmuş sahəni uyğunlaşdırın.",
+    "unmappedField": "Uyğunlaşdırılmayıb",
+    "mapAtLeastOneField": "Ən azı bir lokator sahəsini CSV sütununa uyğunlaşdırın.",
     "keepLocatorAttributes": "Lokatorun nəticə sahələrini (torpaq sahəsi və ya resurs ID-ləri kimi) geocode_attr_* sütunları kimi əlavə et",
     "run": "Geokodlaşdırmanı başladın",
     "cancel": "Ləğv et",
@@ -5034,7 +5854,8 @@
     "recording": "Yazılır",
     "recordingFailed": "Video yazılması alınmadı.",
     "recordingUnsupported": "Bu brauzer Canvas yazısını dəstəkləmir.",
-    "loadingTiles": "Plitələr yüklənir…"
+    "loadingTiles": "Plitələr yüklənir…",
+    "recordingNeedsMap": "Qeydə almaq üçün 2D xəritə lazımdır. Qeyd üçün render mühərrikini dəyişin."
   },
   "mapillary": {
     "title": "Mapillary",
@@ -5816,7 +6637,14 @@
       "pieCaptionCount_one": "sətir sayı · {{count}} kateqoriya",
       "pieCaptionCount_other": "sətir sayı · {{count}} kateqoriya",
       "pieCaptionSum_one": "cəm · {{count}} kateqoriya",
-      "pieCaptionSum_other": "cəm · {{count}} kateqoriya"
+      "pieCaptionSum_other": "cəm · {{count}} kateqoriya",
+      "underflowLabel": "< {{value}}",
+      "overflowLabel": "> {{value}}",
+      "underflowTitle_one": "{{value}} dəyərindən aşağı: {{formattedCount}} dəyər",
+      "underflowTitle_other": "{{value}} dəyərindən aşağı: {{formattedCount}} dəyər",
+      "overflowTitle_one": "{{value}} dəyərindən yuxarı: {{formattedCount}} dəyər",
+      "overflowTitle_other": "{{value}} dəyərindən yuxarı: {{formattedCount}} dəyər",
+      "outliersCaption": "kənar sütunlar 1–99-cu faiz diapazonundan kənar dəyərləri ehtiva edir"
     },
     "editor": {
       "addTitle": "Vidcet əlavə et",
@@ -6075,9 +6903,14 @@
     "heading": "Şəbəkə",
     "run": "İşə sal",
     "outputPlaceholder": "Nəticə burada görünəcək.",
-    "endpointNotice": "Nöqtələrin koordinatları marşrutlaşdırma serverinə ({{endpoint}}) göndərilir. Standart server sorğu limiti olan ortaq ictimai Valhalla serveridir (FOSSGIS). İntensiv istifadə üçün yuxarıdakı \"Marşrutlaşdırma serveri (Valhalla)\" sahəsinə öz serverinizin URL-sini daxil edin."
+    "endpointNotice": "Nöqtələrin koordinatları marşrutlaşdırma serverinə ({{endpoint}}) göndərilir. Standart server sorğu limiti olan ortaq ictimai Valhalla serveridir (FOSSGIS). İntensiv istifadə üçün yuxarıdakı \"Marşrutlaşdırma serveri (Valhalla)\" sahəsinə öz serverinizin URL-sini daxil edin.",
+    "localNotice": "Bu alət brauzerinizdə seçilmiş xətt layı üzərində işləyir. Marşrutlaşdırma serverinə heç nə göndərilmir.",
+    "consentRequired": "Bu alət nöqtə koordinatlarını marşrutlaşdırma serverinə göndərir. Əvvəlcə marşrutlaşdırma bildirişinə baxıb qəbul etmək üçün onu Emal menyusundan açın.",
+    "styleFailed": "“{{name}}” üçün üslub tətbiq etmək mümkün olmadı: {{reason}}",
+    "cancelled": "Ləğv edildi. Xəritəyə heç nə əlavə olunmadı."
   },
   "statistics": {
+    "cancelled": "Ləğv edildi",
     "title": "Məkan statistikası",
     "description": "Məkan avtokorrelyasiyası, qaynar nöqtə təhlili və sıxlıq ölçüləri. Hər bir alət GeoJSON laylarınız üzərində birbaşa brauzerdə işləyir.",
     "heading": "Məkan statistikası",
@@ -6151,6 +6984,7 @@
       "outputPlaceholder": "Nəticə burada görünəcək."
     },
     "modelBuilder": {
+      "minimapAriaLabel": "Model kətanının mini xəritəsi",
       "title": "Model qurucusu",
       "description": "Alətləri iş sahəsinə sürükləyin və emal modeli yaratmaq üçün onları birləşdirin.",
       "modelName": "Modelin adı",
@@ -6321,7 +7155,13 @@
         "rasterUnsupported": "\"{{name}}\" nümunə məlumatı rasterdir və bu versiya onu xəritəyə əlavə edə bilmir.",
         "dataUnusable": "GeoJSON FeatureCollection deyil",
         "dataTooLarge": "{{size}} MB-dan böyükdür"
-      }
+      },
+      "undo": "Geri al",
+      "redo": "Təkrar et",
+      "duplicateSelected": "Seçilmiş qovşaqları çoxalt",
+      "zoomIn": "Yaxınlaşdır",
+      "zoomOut": "Uzaqlaşdır",
+      "resetZoom": "Yaxınlaşdırmanı 100%-ə sıfırla"
     },
     "parameterField": {
       "selectLayer": "Lay seçin...",
@@ -6408,6 +7248,7 @@
       "stopServer": "Serveri dayandır",
       "loadingTools": "Yüklənir…",
       "lockedPrefix": "[Kilidlənib] ",
+      "lockedFallback": "Bu alət kilidlidir.",
       "missingRequiredParameter": "Məcburi parametr çatışmır: {{label}}",
       "sidecarCannotReadBrowserFiles": "Köməkçi proses {{label}} üçün brauzerdə seçilmiş faylları oxuya bilmir. Lokal olaraq işə salın (WASM) və ya köməkçi prosesin çata bildiyi fayl sistemi yollarını daxil edin.",
       "selectedLayersMissing": "{{label}} üçün seçilmiş laylardan biri və ya bir neçəsi artıq mövcud deyil.",
@@ -6415,13 +7256,16 @@
       "layerNotFetchable": "\"{{layer}}\" layının verilənlərini {{label}} üçün əldə etmək mümkün deyil.",
       "layerMissingPath": "\"{{layer}}\" layının {{label}} üçün fayl sistemi yolu yoxdur.",
       "importOutputFailed": "Whitebox nəticəsi idxal edilə bilmədi.",
+      "backgroundImportFailed": "{{tool}} nəticəsini idxal etmək mümkün olmadı: {{message}}",
       "showingSnapshotOnly": "Yalnız GitHub kataloqu göstərilir.",
+      "sidecarStopped": "GeoLibre sidecar dayandırılıb.",
       "liveCatalogEmpty": "Canlı kataloq boşdur. Yalnız GitHub kataloqu göstərilir.",
       "jobStatus": {
         "pending": "Gözləmədədir",
         "running": "İcra olunur",
         "succeeded": "Uğurla başa çatdı",
-        "failed": "Uğursuz oldu"
+        "failed": "Uğursuz oldu",
+        "cancelled": "Ləğv edildi"
       },
       "categoryGeneral": "Ümumi",
       "categoryAll": "Hamısı ({{total}})",
@@ -6429,6 +7273,7 @@
       "errorLoadLive": "Canlı kataloq yüklənə bilmədi.",
       "errorConnect": "Köməkçi prosesə qoşulmaq mümkün olmadı.",
       "errorPoll": "Tapşırığın vəziyyəti yoxlana bilmədi.",
+      "errorCancel": "İşi ləğv etmək mümkün olmadı.",
       "errorStartTool": "Whitebox aləti işə salına bilmədi.",
       "errorStartSidecar": "GeoLibre köməkçi prosesi işə salına bilmədi.",
       "errorStopSidecar": "GeoLibre köməkçi prosesi dayandırıla bilmədi.",
@@ -7364,6 +8209,90 @@
             }
           }
         },
+        "create-routes": {
+          "name": "Marşrutlar yarat",
+          "description": "Xətlərə uzunluğundan və ya başlanğıc/son ölçü sahələrindən M (ölçü) dəyərləri əlavə edin ki, onlar xətti istinadlaşdırma üçün marşrut kimi istifadə oluna bilsin",
+          "params": {
+            "layer": {
+              "label": "Xətt layı"
+            },
+            "routeIdField": {
+              "label": "Marşrut ID sahəsi",
+              "description": "route_id sahəsinə köçürülür. Obyektin ID-sini və ya indeksini istifadə etmək üçün boş buraxın."
+            },
+            "measureSource": {
+              "label": "Ölçülərin mənbəyi",
+              "options": {
+                "length": "Xəttin uzunluğu",
+                "fields": "Başlanğıc və son sahələri"
+              }
+            },
+            "unit": {
+              "label": "Ölçü vahidi",
+              "options": {
+                "meters": "Metr",
+                "kilometers": "Kilometr",
+                "feet": "Fut",
+                "miles": "Mil"
+              }
+            },
+            "fromField": {
+              "label": "Başlanğıc ölçü sahəsi"
+            },
+            "toField": {
+              "label": "Son ölçü sahəsi"
+            }
+          }
+        },
+        "locate-features-along-routes": {
+          "name": "Marşrutlar boyunca obyektləri yerləşdir",
+          "description": "Hər nöqtə üçün marşrutu və ölçünü tapın: axtarış radiusu daxilindəki ən yaxın marşrut və ya onun daxilindəki hər marşrut",
+          "params": {
+            "layer": {
+              "label": "Nöqtə layı"
+            },
+            "routes": {
+              "label": "Marşrut layı"
+            },
+            "routeIdField": {
+              "label": "Marşrut ID sahəsi",
+              "description": "Marşrut obyektinin ID-sini və ya indeksini istifadə etmək üçün boş buraxın."
+            },
+            "radius": {
+              "label": "Axtarış radiusu (m)"
+            },
+            "allRoutes": {
+              "label": "Radius daxilindəki hər marşrutu bildir",
+              "description": "Əks halda yalnız ən yaxın marşrut bildirilir."
+            }
+          }
+        },
+        "dynamic-segmentation": {
+          "name": "Dinamik seqmentasiya",
+          "description": "Marşrut ID-ləri və ölçüləri olan hadisə cədvəlini obyektlərə çevirin: xətt hadisələri (başlanğıc və son ölçülər) marşrut seqmentlərinə, nöqtə hadisələri (bir ölçü) nöqtələrə çevrilir",
+          "params": {
+            "routes": {
+              "label": "Marşrut layı"
+            },
+            "routeIdField": {
+              "label": "Marşrut ID sahəsi",
+              "description": "Marşrut obyektinin ID-sini və ya indeksini istifadə etmək üçün boş buraxın."
+            },
+            "layer": {
+              "label": "Hadisə cədvəli"
+            },
+            "eventRouteField": {
+              "label": "Hadisənin marşrut ID sahəsi"
+            },
+            "fromField": {
+              "label": "Başlanğıc (və ya nöqtə) ölçü sahəsi"
+            },
+            "toField": {
+              "label": "Son ölçü sahəsi",
+              "description": "Nöqtə hadisələri üçün boş buraxın."
+            }
+          }
+        },
         "check-validity": {
           "name": "Etibarlılığı yoxla",
           "description": "Etibarsız həndəsəsi olan obyektləri tapın (GEOS qaydaları: öz-özünü kəsən halqalar, xarici konturdan kənardakı dəliklər, ...) və xəritədə işarələyin",
@@ -7436,6 +8365,48 @@
             "dryRun": {
               "label": "Yalnız önizləmə (sınaq icrası)",
               "description": "Düzəldilmiş lay yaratmadan tətbiq olunacaq düzəlişləri göstər."
+            }
+          }
+        },
+        "fix-polygon-overlaps": {
+          "name": "Poliqon üst-üstə düşmələrini düzəlt",
+          "description": "Poliqonlar arasındakı üst-üstə düşmələri aradan qaldırın: hər üst-üstə düşən sahə bir poliqonda (ən böyük, ən kiçik, birinci və ya atribut prioritetinə görə) saxlanılır və digərlərindən kəsilir",
+          "params": {
+            "layer": {
+              "label": "Giriş layı"
+            },
+            "rule": {
+              "label": "Üst-üstə düşən sahə verilir",
+              "options": {
+                "largest": "Ən böyük poliqona",
+                "smallest": "Ən kiçik poliqona",
+                "attribute": "Atribut prioritetinə görə",
+                "first": "Laydakı birinci obyektə"
+              }
+            },
+            "priorityField": {
+              "label": "Prioritet sahəsi",
+              "description": "Dəyəri olmayan obyektlər sonuncu sıralanır."
+            },
+            "priorityOrder": {
+              "label": "Prioritet sırası",
+              "options": {
+                "high": "Ən yüksək dəyər qalib gəlir",
+                "low": "Ən aşağı dəyər qalib gəlir"
+              }
+            }
+          }
+        },
+        "fill-polygon-gaps": {
+          "name": "Poliqon boşluqlarını doldur",
+          "description": "Poliqon layı ilə əhatə olunmuş boşluqları doldurun: maksimum sahəyə qədər hər boşluq onunla ən uzun sərhədi paylaşan qonşu poliqona birləşdirilir",
+          "params": {
+            "layer": {
+              "label": "Giriş layı"
+            },
+            "maxArea": {
+              "label": "Maksimum boşluq sahəsi (m²)",
+              "description": "Bundan böyük boşluqlar açıq qalır. Defolt 0 hər əhatə olunmuş boşluğu sahə limiti olmadan doldurur. Tək poliqonun daxilindəki dəliklər heç vaxt doldurulmur."
             }
           }
         }
@@ -7516,6 +8487,292 @@
             },
             "endpoint": {
               "label": "Marşrutlaşdırma serveri (Valhalla)"
+            }
+          }
+        },
+        "local-shortest-path": {
+          "name": "Ən qısa yol (yerli şəbəkə)",
+          "description": "Duracaqlar üzərindən sıra ilə öz xətt layınız (yollar, cığırlar, borular) boyunca marşrut qurun, marşrutlaşdırma serveri olmadan. Kənarların dəyəri onların uzunluğu, dəyər sahəsi və ya sürət sahəsindən gələn səyahət vaxtıdır, birtərəfli xətlərə əməl olunur.",
+          "params": {
+            "network": {
+              "label": "Şəbəkə xətləri"
+            },
+            "costMode": {
+              "label": "Kənar dəyəri",
+              "options": {
+                "length": "Uzunluq (metr)",
+                "field": "Dəyər sahəsi (obyekt üzrə cəmi)",
+                "speed": "Sürət sahəsi (km/saat, dəyər dəqiqə ilə)"
+              }
+            },
+            "costField": {
+              "label": "Dəyər və ya sürət sahəsi",
+              "description": "Dəyər sahəsi üçün bütün obyektin keçilməsinin dəyəri (uzunluğa görə onun üzərində paylanır). Sürət sahəsi üçün km/saat. Dəyəri çatışmayan və ya yararsız olan obyektlər şəbəkədən çıxarılır."
+            },
+            "directionField": {
+              "label": "Birtərəfli hərəkət sahəsi (könüllü)",
+              "description": "yes, true, 1 və ya FT: yalnız rəqəmsallaşdırma istiqamətində hərəkət. -1, reverse və ya TF: yalnız ona əks istiqamətdə. N və ya closed: hərəkət yoxdur. Qalan hər şey: hər iki istiqamətdə."
+            },
+            "snapTolerance": {
+              "label": "Yapışma həddi (m)",
+              "description": "Başqa xəttə bundan yaxın olan xətt ucları ona birləşdirilir. Təpə nöqtəsini paylaşan xətlər həmişə bağlıdır; yalnız kəsişən xətlər isə deyil."
+            },
+            "turns": {
+              "label": "Dönmə qaydaları",
+              "description": "Dönmə cədvəli, sola və ya sağa hər dönmə üçün dəyər və ya U-dönmə limiti ilə dönmələri qadağan edin və ya haqlandırın. Dəyərlər kənar dəyəri vahidindədir.",
+              "options": {
+                "none": "Yoxdur (dönmələr pulsuzdur)",
+                "rules": "Dönmə məhdudiyyətləri və dəyərləri"
+              }
+            },
+            "turnTable": {
+              "label": "Dönmə cədvəli (könüllü)",
+              "description": "Bir şəbəkə xəttindən digərinə hər dönmə üçün bir sətir, xətt ID sahəsinə görə uyğunlaşdırılır. Sətir iki xəttin kəsişdiyi hər yerdə tətbiq olunur."
+            },
+            "networkIdField": {
+              "label": "Şəbəkə xəttinin ID sahəsi",
+              "description": "Dönmə cədvəlinin başlanğıc və son sahələrinin istinad etdiyi şəbəkə atributu."
+            },
+            "turnFromField": {
+              "label": "Dönmənin başlanğıc xətt sahəsi"
+            },
+            "turnToField": {
+              "label": "Dönmənin son xətt sahəsi"
+            },
+            "turnCostField": {
+              "label": "Dönmə dəyəri sahəsi (könüllü)",
+              "description": "Dönmə üçün əlavə olunan dəyər. Bu sahə olmadan hər sətir öz dönməsini qadağan edir; sahə ilə isə boş, mənfi və ya qeyri-ədədi dəyər dönməni qadağan edir."
+            },
+            "leftTurnCost": {
+              "label": "Sola dönmənin dəyəri",
+              "description": "Marşrut 30 dərəcədən çox sola döndükdə üç və ya daha çox xəttin kəsişmələrində əlavə olunur."
+            },
+            "rightTurnCost": {
+              "label": "Sağa dönmənin dəyəri",
+              "description": "Marşrut 30 dərəcədən çox sağa döndükdə üç və ya daha çox xəttin kəsişmələrində əlavə olunur."
+            },
+            "uturns": {
+              "label": "U-dönmələr",
+              "options": {
+                "allow": "Hər yerdə icazə verilir",
+                "junctions": "Kəsişmələrdə və dalanlarda",
+                "dead-ends": "Yalnız dalanlarda",
+                "never": "Heç vaxt"
+              }
+            },
+            "uturnCost": {
+              "label": "U-dönmənin dəyəri",
+              "description": "İcazə verilən hər U-dönmə üçün əlavə olunur."
+            },
+            "stops": {
+              "label": "Duracaqlar"
+            },
+            "order_field": {
+              "label": "Sahəyə görə sırala (könüllü)",
+              "description": "Duracaqlara bu sahəyə (ədədlər və ya vaxt möhürləri) görə sıralanmış qaydada baxın. Layın obyekt sırasını istifadə etmək üçün boş buraxın."
+            },
+            "algorithm": {
+              "label": "Axtarış alqoritmi",
+              "options": {
+                "astar": "A* (haversine evristikası)",
+                "dijkstra": "Dijkstra"
+              }
+            }
+          }
+        },
+        "local-closest-facility": {
+          "name": "Ən yaxın obyekt (yerli şəbəkə)",
+          "description": "Hər hadisə üçün öz xətt layınız üzərində şəbəkə dəyərinə görə ən yaxın obyektləri tapın və onlara marşrutları çəkin.",
+          "params": {
+            "network": {
+              "label": "Şəbəkə xətləri"
+            },
+            "costMode": {
+              "label": "Kənar dəyəri",
+              "options": {
+                "length": "Uzunluq (metr)",
+                "field": "Dəyər sahəsi (obyekt üzrə cəmi)",
+                "speed": "Sürət sahəsi (km/saat, dəyər dəqiqə ilə)"
+              }
+            },
+            "costField": {
+              "label": "Dəyər və ya sürət sahəsi",
+              "description": "Dəyər sahəsi üçün bütün obyektin keçilməsinin dəyəri (uzunluğa görə onun üzərində paylanır). Sürət sahəsi üçün km/saat. Dəyəri çatışmayan və ya yararsız olan obyektlər şəbəkədən çıxarılır."
+            },
+            "directionField": {
+              "label": "Birtərəfli hərəkət sahəsi (könüllü)",
+              "description": "yes, true, 1 və ya FT: yalnız rəqəmsallaşdırma istiqamətində hərəkət. -1, reverse və ya TF: yalnız ona əks istiqamətdə. N və ya closed: hərəkət yoxdur. Qalan hər şey: hər iki istiqamətdə."
+            },
+            "snapTolerance": {
+              "label": "Yapışma həddi (m)",
+              "description": "Başqa xəttə bundan yaxın olan xətt ucları ona birləşdirilir. Təpə nöqtəsini paylaşan xətlər həmişə bağlıdır; yalnız kəsişən xətlər isə deyil."
+            },
+            "turns": {
+              "label": "Dönmə qaydaları",
+              "description": "Dönmə cədvəli, sola və ya sağa hər dönmə üçün dəyər və ya U-dönmə limiti ilə dönmələri qadağan edin və ya haqlandırın. Dəyərlər kənar dəyəri vahidindədir.",
+              "options": {
+                "none": "Yoxdur (dönmələr pulsuzdur)",
+                "rules": "Dönmə məhdudiyyətləri və dəyərləri"
+              }
+            },
+            "turnTable": {
+              "label": "Dönmə cədvəli (könüllü)",
+              "description": "Bir şəbəkə xəttindən digərinə hər dönmə üçün bir sətir, xətt ID sahəsinə görə uyğunlaşdırılır. Sətir iki xəttin kəsişdiyi hər yerdə tətbiq olunur."
+            },
+            "networkIdField": {
+              "label": "Şəbəkə xəttinin ID sahəsi",
+              "description": "Dönmə cədvəlinin başlanğıc və son sahələrinin istinad etdiyi şəbəkə atributu."
+            },
+            "turnFromField": {
+              "label": "Dönmənin başlanğıc xətt sahəsi"
+            },
+            "turnToField": {
+              "label": "Dönmənin son xətt sahəsi"
+            },
+            "turnCostField": {
+              "label": "Dönmə dəyəri sahəsi (könüllü)",
+              "description": "Dönmə üçün əlavə olunan dəyər. Bu sahə olmadan hər sətir öz dönməsini qadağan edir; sahə ilə isə boş, mənfi və ya qeyri-ədədi dəyər dönməni qadağan edir."
+            },
+            "leftTurnCost": {
+              "label": "Sola dönmənin dəyəri",
+              "description": "Marşrut 30 dərəcədən çox sola döndükdə üç və ya daha çox xəttin kəsişmələrində əlavə olunur."
+            },
+            "rightTurnCost": {
+              "label": "Sağa dönmənin dəyəri",
+              "description": "Marşrut 30 dərəcədən çox sağa döndükdə üç və ya daha çox xəttin kəsişmələrində əlavə olunur."
+            },
+            "uturns": {
+              "label": "U-dönmələr",
+              "options": {
+                "allow": "Hər yerdə icazə verilir",
+                "junctions": "Kəsişmələrdə və dalanlarda",
+                "dead-ends": "Yalnız dalanlarda",
+                "never": "Heç vaxt"
+              }
+            },
+            "uturnCost": {
+              "label": "U-dönmənin dəyəri",
+              "description": "İcazə verilən hər U-dönmə üçün əlavə olunur."
+            },
+            "incidents": {
+              "label": "Hadisələr"
+            },
+            "facilities": {
+              "label": "Obyektlər (xidmət məntəqələri)"
+            },
+            "count": {
+              "label": "Hər hadisə üçün tapılacaq obyektlər"
+            },
+            "maxCost": {
+              "label": "Maksimum dəyər (0 = limitsiz)"
+            },
+            "travelDirection": {
+              "label": "Hərəkət istiqaməti",
+              "options": {
+                "to": "Hadisədən obyektə",
+                "from": "Obyektdən hadisəyə"
+              }
+            }
+          }
+        },
+        "local-service-area": {
+          "name": "Xidmət zonası (yerli şəbəkə)",
+          "description": "Obyektlərdən dəyər intervalları daxilində çatıla bilən öz xətt şəbəkənizin hissələri, xətlər və (könüllü olaraq) bufer poliqonları şəklində.",
+          "params": {
+            "network": {
+              "label": "Şəbəkə xətləri"
+            },
+            "costMode": {
+              "label": "Kənar dəyəri",
+              "options": {
+                "length": "Uzunluq (metr)",
+                "field": "Dəyər sahəsi (obyekt üzrə cəmi)",
+                "speed": "Sürət sahəsi (km/saat, dəyər dəqiqə ilə)"
+              }
+            },
+            "costField": {
+              "label": "Dəyər və ya sürət sahəsi",
+              "description": "Dəyər sahəsi üçün bütün obyektin keçilməsinin dəyəri (uzunluğa görə onun üzərində paylanır). Sürət sahəsi üçün km/saat. Dəyəri çatışmayan və ya yararsız olan obyektlər şəbəkədən çıxarılır."
+            },
+            "directionField": {
+              "label": "Birtərəfli hərəkət sahəsi (könüllü)",
+              "description": "yes, true, 1 və ya FT: yalnız rəqəmsallaşdırma istiqamətində hərəkət. -1, reverse və ya TF: yalnız ona əks istiqamətdə. N və ya closed: hərəkət yoxdur. Qalan hər şey: hər iki istiqamətdə."
+            },
+            "snapTolerance": {
+              "label": "Yapışma həddi (m)",
+              "description": "Başqa xəttə bundan yaxın olan xətt ucları ona birləşdirilir. Təpə nöqtəsini paylaşan xətlər həmişə bağlıdır; yalnız kəsişən xətlər isə deyil."
+            },
+            "turns": {
+              "label": "Dönmə qaydaları",
+              "description": "Dönmə cədvəli, sola və ya sağa hər dönmə üçün dəyər və ya U-dönmə limiti ilə dönmələri qadağan edin və ya haqlandırın. Dəyərlər kənar dəyəri vahidindədir.",
+              "options": {
+                "none": "Yoxdur (dönmələr pulsuzdur)",
+                "rules": "Dönmə məhdudiyyətləri və dəyərləri"
+              }
+            },
+            "turnTable": {
+              "label": "Dönmə cədvəli (könüllü)",
+              "description": "Bir şəbəkə xəttindən digərinə hər dönmə üçün bir sətir, xətt ID sahəsinə görə uyğunlaşdırılır. Sətir iki xəttin kəsişdiyi hər yerdə tətbiq olunur."
+            },
+            "networkIdField": {
+              "label": "Şəbəkə xəttinin ID sahəsi",
+              "description": "Dönmə cədvəlinin başlanğıc və son sahələrinin istinad etdiyi şəbəkə atributu."
+            },
+            "turnFromField": {
+              "label": "Dönmənin başlanğıc xətt sahəsi"
+            },
+            "turnToField": {
+              "label": "Dönmənin son xətt sahəsi"
+            },
+            "turnCostField": {
+              "label": "Dönmə dəyəri sahəsi (könüllü)",
+              "description": "Dönmə üçün əlavə olunan dəyər. Bu sahə olmadan hər sətir öz dönməsini qadağan edir; sahə ilə isə boş, mənfi və ya qeyri-ədədi dəyər dönməni qadağan edir."
+            },
+            "leftTurnCost": {
+              "label": "Sola dönmənin dəyəri",
+              "description": "Marşrut 30 dərəcədən çox sola döndükdə üç və ya daha çox xəttin kəsişmələrində əlavə olunur."
+            },
+            "rightTurnCost": {
+              "label": "Sağa dönmənin dəyəri",
+              "description": "Marşrut 30 dərəcədən çox sağa döndükdə üç və ya daha çox xəttin kəsişmələrində əlavə olunur."
+            },
+            "uturns": {
+              "label": "U-dönmələr",
+              "options": {
+                "allow": "Hər yerdə icazə verilir",
+                "junctions": "Kəsişmələrdə və dalanlarda",
+                "dead-ends": "Yalnız dalanlarda",
+                "never": "Heç vaxt"
+              }
+            },
+            "uturnCost": {
+              "label": "U-dönmənin dəyəri",
+              "description": "İcazə verilən hər U-dönmə üçün əlavə olunur."
+            },
+            "facilities": {
+              "label": "Obyektlər (xidmət məntəqələri)"
+            },
+            "breaks": {
+              "label": "Dəyər intervalları",
+              "description": "Kənar dəyəri vahidində (metr, sahə vahidləri və ya dəqiqə) vergüllə ayrılmış dəyərlər."
+            },
+            "overlap": {
+              "label": "Üst-üstə düşən sahələr",
+              "options": {
+                "merge": "Birləşdir (hər interval üçün bir sahə)",
+                "separate": "Hər obyekt üçün ayrı sahə"
+              }
+            },
+            "travelDirection": {
+              "label": "Hərəkət istiqaməti",
+              "options": {
+                "from": "Obyektdən uzaqlaşan",
+                "to": "Obyektə doğru"
+              }
+            },
+            "polygonWidth": {
+              "label": "Poliqonun kəsmə eni (m, 0 = yalnız xətlər)",
+              "description": "Çatıla bilən xətləri bu məsafə qədər buferləməklə poliqonları da çıxarın."
             }
           }
         }
@@ -7717,6 +8974,117 @@
             "keepComponents": {
               "label": "Normallaşdırılmış komponentləri saxla",
               "description": "Balı yoxlamaq mümkün olsun deyə hər sahənin normallaşdırılmış qiymətini ayrıca sütuna yaz."
+            }
+          }
+        },
+        "ols-regression": {
+          "name": "Ən kiçik kvadratlar üsulu (OLS)",
+          "description": "Sahənin bir və ya bir neçə izahedici sahə üzrə qlobal xətti reqressiyası: əmsallar, standart xətalar, t və p dəyərləri, R², AICc, hər obyekt üçün uyğunlaşdırılmış dəyərlər və qalıqlar.",
+          "params": {
+            "layer": {
+              "label": "Lay"
+            },
+            "dependent": {
+              "label": "Asılı dəyişən"
+            },
+            "explanatory": {
+              "label": "İzahedici sahələr",
+              "description": "Vergüllə ayrılmış ədədi sahələr, məs. income, age, density."
+            }
+          }
+        },
+        "gwr": {
+          "name": "Coğrafi çəkili reqressiya (GWR)",
+          "description": "Əmsalları fəzada dəyişən lokal reqressiya; bisquare və ya Qauss nüvəsi, sabit (metr) və ya adaptiv (ən yaxın qonşular) zolaq eni ilə, 0 saxlanıldıqda AICc ilə seçilir. Hər obyektə lokal əmsalları, t dəyərlərini, uyğunlaşdırılmış dəyərləri, qalıqları və lokal R²-ni yazır.",
+          "params": {
+            "layer": {
+              "label": "Lay"
+            },
+            "dependent": {
+              "label": "Asılı dəyişən"
+            },
+            "explanatory": {
+              "label": "İzahedici sahələr",
+              "description": "Vergüllə ayrılmış ədədi sahələr, məs. income, age, density."
+            },
+            "kernel": {
+              "label": "Nüvə",
+              "options": {
+                "bisquare": "Bisquare",
+                "gaussian": "Qauss"
+              }
+            },
+            "bandwidthType": {
+              "label": "Zolaq eni növü",
+              "options": {
+                "adaptive": "Adaptiv (ən yaxın qonşular)",
+                "fixed": "Sabit məsafə (metr)"
+              }
+            },
+            "bandwidth": {
+              "label": "Zolaq eni (0 = AICc ilə optimallaşdır)",
+              "description": "Adaptiv nüvə üçün qonşuların sayı (obyektin özü daxil olmaqla), sabit nüvə üçün isə metrlə məsafə."
+            }
+          }
+        },
+        "dbscan": {
+          "name": "DBSCAN klasterləşdirməsi",
+          "description": "Sıxlığa əsaslanan klasterlər: axtarış məsafəsi daxilində minimum sayda qonşusu olan nöqtələr klasterləri əmələ gətirir; təcrid olunmuş nöqtələr küy (-1) kimi işarələnir.",
+          "params": {
+            "layer": {
+              "label": "Lay"
+            },
+            "eps": {
+              "label": "Axtarış məsafəsi (m)"
+            },
+            "minPoints": {
+              "label": "Minimum nöqtə sayı",
+              "description": "Əsas nöqtənin ehtiyac duyduğu axtarış məsafəsi daxilindəki qonşular (nöqtənin özü daxil olmaqla)."
+            }
+          }
+        },
+        "hdbscan": {
+          "name": "HDBSCAN klasterləşdirməsi",
+          "description": "Dəyişən sıxlığa uyğunlaşan iyerarxik sıxlığa əsaslanan klasterlər, tənzimləməli axtarış məsafəsi olmadan: ən kiçik klaster ölçüsünü təyin edin. Hər obyektin klasterini (küy üçün -1) və üzvlük ehtimalını yazır.",
+          "params": {
+            "layer": {
+              "label": "Lay"
+            },
+            "minClusterSize": {
+              "label": "Minimum klaster ölçüsü"
+            },
+            "minSamples": {
+              "label": "Minimum nümunə sayı (0 = klaster ölçüsü)",
+              "description": "Daha yüksək dəyərlər klasterləşdirməni daha mühafizəkar edir və daha çox nöqtəni küy kimi işarələyir."
+            }
+          }
+        },
+        "kriging-diagnostics": {
+          "name": "Kriging variogramı və çarpaz validasiya",
+          "description": "Nöqtə sahəsinə İnterpolyasiya (IDW / Kriging) rastr alətinin etdiyi kimi semivariogram uyğunlaşdırın, sonra adi krigingi bir-bir kənarlaşdırma ilə çarpaz yoxlayın: hər nöqtə üzrə proqnozlar, xətalar və standartlaşdırılmış xətalar, həmçinin RMSE və RMSSE. Birini seçmək üçün bütün modelləri müqayisə edin.",
+          "params": {
+            "layer": {
+              "label": "Nöqtə layı"
+            },
+            "field": {
+              "label": "Dəyər sahəsi"
+            },
+            "model": {
+              "label": "Variogram modeli",
+              "options": {
+                "compare": "Hamısını müqayisə et (ən aşağı RMSE-ni saxla)",
+                "spherical": "Sferik",
+                "exponential": "Eksponensial",
+                "gaussian": "Qauss",
+                "linear": "Xətti"
+              }
+            },
+            "lags": {
+              "label": "Lag qutuları"
+            },
+            "maxLag": {
+              "label": "Maksimum lag (m, 0 = tam əhatə)",
+              "description": "Bir-birindən daha uzaq cütlər semivariogramdan çıxarılır. Əhatənin yarısı geniş yayılmış seçimdir."
             }
           }
         }
@@ -8062,26 +9430,428 @@
               "description": "Piksellə tək ədədli qonşuluq ölçüsü (3 = 3×3). Ən çox 25 ola bilər."
             }
           }
+        },
+        "change-difference": {
+          "name": "Kanal fərqi",
+          "description": "İki tarixin bir kanalını piksel-piksel müqayisə edin: fərq, faiz dəyişikliyi, nisbət və ya loqarifmik nisbət (dB), istəyə görə azalma / dəyişməmə / artım siniflərinə hədlə bölünür.",
+          "params": {
+            "after_path": {
+              "label": "Sonrakı rastr",
+              "description": "Sonrakı təsvir, əvvəlki rastrla eyni piksel torunda (lazım gələrsə, əvvəlcə proyeksiyasını dəyişin və ya yenidən nümunələyin)."
+            },
+            "band": {
+              "label": "Kanal"
+            },
+            "mode": {
+              "label": "Dəyişiklik metrikası",
+              "options": {
+                "difference": "Fərq (sonra - əvvəl)",
+                "percent": "Faiz dəyişikliyi",
+                "ratio": "Nisbət (sonra / əvvəl)",
+                "log-ratio": "Loqarifmik nisbət (dB)"
+              }
+            },
+            "output": {
+              "label": "Çıxış",
+              "options": {
+                "continuous": "Fasiləsiz dəyişiklik",
+                "classified": "Siniflər (-1 azalma, 0 yoxdur, 1 artım)"
+              }
+            },
+            "threshold": {
+              "label": "Dəyişiklik həddi",
+              "description": "Artım və ya azalma kimi sayılan minimum dəyişiklik, metrikanın vahidlərində (nisbət 1 ilə müqayisə olunur)."
+            }
+          }
+        },
+        "ndvi-change": {
+          "name": "NDVI dəyişikliyi",
+          "description": "Çoxkanallı təsvirin iki tarixi üçün NDVI və onların fərqini (sonra - əvvəl) hesablayın, istəyə görə hədlə bitki itkisi / sabit / artım siniflərinə təsnif edin.",
+          "params": {
+            "after_path": {
+              "label": "Sonrakı rastr",
+              "description": "Sonrakı təsvir, əvvəlki rastrla eyni piksel torunda (lazım gələrsə, əvvəlcə proyeksiyasını dəyişin və ya yenidən nümunələyin)."
+            },
+            "sensor": {
+              "label": "Sensor / kanal düzülüşü",
+              "description": "Əvvəlcədən təyin olunmuş qırmızı/NIR kanal nömrələri. Onları əllə təyin etmək üçün Xüsusi seçin.",
+              "options": {
+                "sentinel2": "Sentinel-2 (B2, B3, B4, B8, B11, B12)",
+                "landsat89": "Landsat 8/9 (B1–B7)",
+                "naip": "NAIP (R, G, B, NIR)",
+                "custom": "Xüsusi (kanal nömrələrini aşağıda təyin edin)"
+              }
+            },
+            "red": {
+              "label": "Qırmızı kanalın nömrəsi"
+            },
+            "nir": {
+              "label": "NIR kanalının nömrəsi"
+            },
+            "output": {
+              "label": "Çıxış",
+              "options": {
+                "difference": "NDVI fərqi",
+                "classified": "Siniflər (-1 itki, 0 sabit, 1 artım)"
+              }
+            },
+            "threshold": {
+              "label": "NDVI dəyişiklik həddi",
+              "description": "İtki və ya artım kimi sayılan minimum NDVI fərqi."
+            }
+          }
+        },
+        "transition-matrix": {
+          "name": "Keçid matrisi",
+          "description": "İki kateqoriyalı (torpaq örtüyü) rastrı çarpaz cədvəlləşdirin: başlanğıc/son sinif keçid matrisini jurnala yazın və hər pikselin keçidini başlanğıc x 10^n + son kimi kodlayan rastr yazın.",
+          "params": {
+            "after_path": {
+              "label": "Sonrakı rastr",
+              "description": "Sonrakı təsvir, əvvəlki rastrla eyni piksel torunda (lazım gələrsə, əvvəlcə proyeksiyasını dəyişin və ya yenidən nümunələyin)."
+            },
+            "band": {
+              "label": "Kanal"
+            }
+          }
+        },
+        "sar-db": {
+          "name": "Xətti / dB çevirməsi",
+          "description": "SAR əks-səpilməsini xətti vahidlər və desibellər arasında çevirin (güc üçün 10 log10, amplituda üçün 20 log10). Xətti vahidləri dB-yə çevirərkən sıfır və ya ondan aşağı dəyərlərin dB qiyməti olmur və NoData olurlar.",
+          "params": {
+            "direction": {
+              "label": "İstiqamət",
+              "options": {
+                "to-db": "Xəttidən dB-yə",
+                "to-linear": "dB-dən xəttiyə"
+              }
+            },
+            "quantity": {
+              "label": "Kəmiyyət",
+              "options": {
+                "power": "Güc / intensivlik (10 log10)",
+                "amplitude": "Amplituda (20 log10)"
+              }
+            }
+          }
+        },
+        "speckle-filter": {
+          "name": "Speckle filtri",
+          "description": "SAR speckle-ni Lee filtri və ya kənarları qoruyan təkmilləşdirilmiş Lee filtri ilə azaldın. Filtrləmə xətti güc üzərində işləyir; dB girişi çevrilir və geri çevrilir.",
+          "params": {
+            "method": {
+              "label": "Filtr",
+              "options": {
+                "refined-lee": "Təkmilləşdirilmiş Lee (7x7, kənara uyğunlaşdırılmış)",
+                "lee": "Lee"
+              }
+            },
+            "size": {
+              "label": "Pəncərə ölçüsü",
+              "description": "Piksellə tək pəncərə ölçüsü."
+            },
+            "enl": {
+              "label": "Ekvivalent baxış sayı",
+              "description": "Speckle gücü (küy dispersiyası = 1 / ENL). Sentinel-1 IW GRD yüksək ayırdetmə üçün təxminən 4.4."
+            },
+            "units": {
+              "label": "Giriş vahidləri",
+              "options": {
+                "linear": "Xətti güc (sigma0 / gamma0)",
+                "db": "Desibel (dB)"
+              }
+            }
+          }
+        },
+        "sar-rgb": {
+          "name": "İkiqütblü RGB kompoziti",
+          "description": "Sentinel-1 saxta rəngli kompozit qurun: qırmızı = VV, yaşıl = VH, mavi = VV/VH nisbəti, hər biri dB diapazonunda genişləndirilir. VH ikinci rastrdan və ya girişin başqa kanalından götürülür.",
+          "params": {
+            "vh_path": {
+              "label": "VH rastrı (könüllü)",
+              "description": "Eyni torda ayrıca VH təsviri. VH-ı girişin kanalından oxumaq üçün boş buraxın."
+            },
+            "units": {
+              "label": "Giriş vahidləri",
+              "options": {
+                "linear": "Xətti güc (sigma0 / gamma0)",
+                "db": "Desibel (dB)"
+              }
+            },
+            "vv_band": {
+              "label": "VV kanalı"
+            },
+            "vh_band": {
+              "label": "VH kanalı",
+              "description": "Ayrıca VH rastrının 1-ci kanalı və ya yığılmış girişin 2-ci kanalı üçün boş buraxın. Əvəz etmək üçün kanal nömrəsi daxil edin."
+            },
+            "vv_min": {
+              "label": "VV min (dB)"
+            },
+            "vv_max": {
+              "label": "VV maks (dB)"
+            },
+            "vh_min": {
+              "label": "VH min (dB)"
+            },
+            "vh_max": {
+              "label": "VH maks (dB)"
+            },
+            "ratio_min": {
+              "label": "VV/VH min (dB)"
+            },
+            "ratio_max": {
+              "label": "VV/VH maks (dB)"
+            }
+          }
+        },
+        "flood-map": {
+          "name": "Daşqının xəritələşdirilməsi (SAR həddi)",
+          "description": "Açıq suyu VV əks-səpilməsindən dB həddi ilə xəritələşdirin. Hadisədən əvvəlki təsvirlə əks-səpilmə düşməsindən istifadə edərək yeni daşqını daimi sudan ayırın.",
+          "params": {
+            "pre_path": {
+              "label": "Hadisədən əvvəlki rastr (könüllü)",
+              "description": "Eyni torda daşqından əvvəlki təsvir. Çıxış: 0 nə daimi su, nə yeni daşqın, 1 daimi su, 2 yeni daşqın. Onsuz: 0 su deyil, 1 su."
+            },
+            "units": {
+              "label": "Giriş vahidləri",
+              "options": {
+                "linear": "Xətti güc (sigma0 / gamma0)",
+                "db": "Desibel (dB)"
+              }
+            },
+            "band": {
+              "label": "VV kanalı"
+            },
+            "threshold_db": {
+              "label": "Su həddi (dB)",
+              "description": "Bundan aşağı VV əks-səpilməsi sudur. Tipik dəyərlər -15 ilə -20 dB arasındadır."
+            },
+            "change_db": {
+              "label": "Minimum düşmə (dB)",
+              "description": "Hadisədən əvvəlki təsvirlə: pikselin yeni daşqın sayılması üçün nə qədər tündləşməsi lazımdır."
+            }
+          }
+        },
+        "cut-fill": {
+          "name": "Qazıntı və doldurma həcmi",
+          "description": "Mövcud səthi istinad müstəvisi ilə və ya eyni torda ikinci səthlə müqayisə edin, istəyə görə sərhəd poliqonunun daxilində. Qazıntı, doldurma və xalis həcmi (m³) və onların sahələrini bildirir və fərq rastrını yazır (mövcud - istinad; müsbət = qazıntı, mənfi = doldurma).",
+          "params": {
+            "reference": {
+              "label": "İstinad",
+              "options": {
+                "plane": "Sabit yüksəklikdə müstəvi",
+                "surface": "İkinci səth (layihə və ya sonrakı tədqiqat)"
+              }
+            },
+            "plane_elevation": {
+              "label": "Müstəvinin yüksəkliyi",
+              "description": "İstinad müstəvisinin yüksəkliyi, rastrın yüksəklik vahidlərində."
+            },
+            "surface_path": {
+              "label": "İstinad səthi",
+              "description": "Mövcud səthlə eyni piksel torunda layihə səthi və ya sonrakı tədqiqat (lazım gələrsə, əvvəlcə proyeksiyasını dəyişin və ya yenidən nümunələyin)."
+            },
+            "boundary_path": {
+              "label": "Sərhəd poliqonu (könüllü)",
+              "description": "Yalnız mərkəzləri bu poliqonların daxilinə düşən xanalar sayılır və çıxış onlara kəsilir."
+            },
+            "band": {
+              "label": "Kanal"
+            },
+            "z_units": {
+              "label": "Yüksəklik vahidləri",
+              "description": "Həcmlər həmişə kub metrlə, sahələr isə kvadrat metrlə bildirilir.",
+              "options": {
+                "m": "Metr",
+                "ft": "Fut",
+                "us-ft": "ABŞ geodeziya futu"
+              }
+            }
+          }
+        },
+        "building-shadows": {
+          "name": "Bina kölgələri və günəş saatları",
+          "description": "Tarix və vaxt üçün ekstruziya olunmuş bina konturlarından (hündürlük və ya mərtəbə sayı atributu) kölgələr salın və ya bütün günü simulyasiya edin: yerdə və damlarda birbaşa günəş saatları və ya açıq səmada birbaşa insolyasiya (kWh/m²).",
+          "params": {
+            "mode": {
+              "label": "Çıxış",
+              "options": {
+                "shadow": "Tarix və vaxt üzrə kölgələr",
+                "sun-hours": "Gün ərzində birbaşa günəş saatları",
+                "insolation": "Gün ərzində açıq səmada birbaşa insolyasiya (kWh/m²)"
+              }
+            },
+            "date": {
+              "label": "Tarix (YYYY-MM-DD)"
+            },
+            "time": {
+              "label": "Yerli vaxt (HH:MM)"
+            },
+            "utc_offset": {
+              "label": "UTC fərqi (saat)",
+              "description": "Yerli vaxt minus UTC, məs. ABŞ Şərq yay vaxtı üçün -4 və ya CEST üçün 2."
+            },
+            "step_minutes": {
+              "label": "Vaxt addımı (dəqiqə)",
+              "description": "Günəşin mövqeyi gün ərzində nə qədər tez-tez nümunələnir."
+            },
+            "height_field": {
+              "label": "Hündürlük atributu",
+              "description": "Binanın hündürlüyü metrlə."
+            },
+            "levels_field": {
+              "label": "Mərtəbə atributu",
+              "description": "Binanın hündürlüyü olmadıqda istifadə olunur: mərtəbə sayı vurulsun mərtəbə hündürlüyünə."
+            },
+            "level_height": {
+              "label": "Mərtəbə hündürlüyü (m)"
+            },
+            "default_height": {
+              "label": "Defolt hündürlük (m)",
+              "description": "Binada hər iki atribut olmadıqda istifadə olunur."
+            },
+            "cell_size": {
+              "label": "Xana ölçüsü (m)"
+            },
+            "margin": {
+              "label": "Yer kənarı (m)",
+              "description": "Binaların kölgələrinin düşməsi üçün yer olsun deyə onların ətrafına əlavə edilən açıq sahə."
+            }
+          }
         }
       }
     },
     "toolGroup": {
+      "3dTerrain": "3D relyef",
       "analysis": "Təhlil",
+      "changeDetection": "Dəyişikliklərin aşkarlanması",
       "clip": "Kəsmə",
       "dataManagement": "Verilənlərin idarə edilməsi",
       "dataQuality": "Verilənlərin keyfiyyəti",
+      "densityClustering": "Sıxlıq klasterləşdirməsi",
       "dggs": "DGGS",
       "geometry": "Həndəsə",
+      "geostatistics": "Geostatistika",
       "join": "Birləşdirmə",
+      "linearReferencing": "Xətti istinadlaşdırma",
+      "localNetwork": "Yerli şəbəkə",
       "movementTime": "Hərəkət və zaman",
       "network": "Şəbəkə",
       "overlay": "Üst-üstə qoyma",
       "rasterToVector": "Rastrdan vektora",
       "reproject": "Yenidən proyeksiya et",
+      "sar": "SAR",
       "select": "Seç",
+      "spatialRegression": "Fəza reqressiyası",
       "spatialStatistics": "Məkan statistikası",
       "terrain": "Relyef",
       "vectorToRaster": "Vektordan rastra"
+    },
+    "ogcProcesses": {
+      "title": "OGC API - Processes",
+      "loadFailed": "Processes dialoqunu yükləmək mümkün olmadı. Bağlantınızı yoxlayın və yenidən cəhd etmək üçün tətbiqi yenidən yükləyin.",
+      "reloadApp": "Tətbiqi yenidən yüklə",
+      "description": "Uzaq prosesləri işə salın, işlərə nəzarət edin və nəticələri idxal edin.",
+      "serviceUrl": "Xidmətin URL-si",
+      "retrieve": "Prosesləri əldə et",
+      "process": "Proses",
+      "inputs": "Girişlər",
+      "sendNotice": "Girişlər və seçilmiş lay verilənləri yuxarıda göstərilən icra son nöqtəsinə göndərilir. İcra girişləri 1 MiB ilə məhdudlaşdırılıb.",
+      "executionDestination": "İcra son nöqtəsi: {{url}}",
+      "syncNotice": "Sinxron icra 120 saniyədən sonra gözləməni dayandırır. Bu dialoqu bağlamaq və ya dayandırmaq uzaq işi ləğv etmir. Təkrar cəhd yeni icra başladır. Bərpa oluna bilən iş URL-si üçün mümkün olduqda asinxron icradan istifadə edin.",
+      "jsonMode": "Bütün girişləri JSON kimi redaktə et",
+      "inputsJson": "Girişlər JSON",
+      "executionMode": "İcra rejimi",
+      "synchronous": "Sinxron",
+      "asynchronous": "Asinxron",
+      "job": "İş",
+      "jobUrl": "İşin status URL-si",
+      "jobNotice": "Bu dialoqu bağlamaq və ya nəzarəti dayandırmaq uzaq işi ləğv etmir. İşi dayandırmaq və ya silmək üçün İşi ləğv et düyməsindən istifadə edin.",
+      "progress": "İşin gedişatı",
+      "resume": "Nəzarəti davam etdir",
+      "dismiss": "İşi ləğv et",
+      "results": "Nəticələr",
+      "outputBytes_one": "{{count}} bayt",
+      "outputBytes_other": "{{count}} bayt",
+      "outputWarnings": {
+        "invalidReference": "Xidmət bu icranı tamamladı, lakin istifadə oluna bilməyən çıxış keçidi qaytardı. Bu girişi metaməlumat kimi endirin; digər çıxışlar əlçatan qalır.",
+        "invalidDocument": "Xidmət bu icranı tamamladı, lakin oxunmayan nəticə sənədi qaytardı. Orijinal cavabı endirin. Prosesi təkrarlamaq yeni icra başladır."
+      },
+      "layerName": "OGC: {{id}}",
+      "download": "Endir",
+      "addToMap": "Xəritəyə əlavə et",
+      "stopWaiting": "Gözləməni dayandır",
+      "run": "Prosesi işə sal",
+      "notSet": "Təyin edilməyib",
+      "true": "Doğru",
+      "false": "Yanlış",
+      "layerInput": "{{name}} üçün lay girişi",
+      "insertLayer": "Lay verilənlərini daxil et",
+      "features": "GeoJSON obyektləri",
+      "geometries": "GeoJSON həndəsələri",
+      "schema": "Giriş sxemi",
+      "resultFile": "Proses nəticəsi",
+      "phase": {
+        "idle": "Hazırdır",
+        "discovering": "Proseslər əldə edilir…",
+        "describing": "Proses təsviri yüklənir…",
+        "executing": "İcra göndərilir…",
+        "awaiting": "Göndərmə nəticəsi gözlənilir…",
+        "monitoring": "İşə nəzarət edilir…",
+        "dismissing": "İş ləğv edilir…",
+        "output": "Nəticə yüklənir…"
+      },
+      "status": {
+        "accepted": "Qəbul edildi",
+        "running": "İşləyir",
+        "successful": "Uğurlu",
+        "failed": "Uğursuz oldu",
+        "dismissed": "Ləğv edildi"
+      },
+      "errors": {
+        "invalidDocument": "Xidmət yararsız OGC proses sənədi qaytardı.",
+        "invalidUrl": "OGC proses keçidləri istifadəçi məlumatı olmayan HTTP(S) URL-ləri olmalıdır.",
+        "responseLimit": "OGC proses cavab limiti yararsızdır.",
+        "inputLimit": "OGC proses girişləri 1 MiB-ı aşır.",
+        "inputOccurrences": "{{name}} girişi {{minimum}} ilə {{maximum}} arasında təkrar qəbul edir; bu seçimdə {{count}} var.",
+        "inputDepth": "OGC proses girişləri {{depth}} səviyyəli JSON iç-içəlik limitini aşır.",
+        "inputUnicode": "OGC proses girişlərində yararsız Unicode simvolları var.",
+        "invalidBase64": "Xidmət yararsız base64 kodlu çıxış qaytardı.",
+        "responseInterrupted": "Xidmət cavabı endirmə başa çatmazdan əvvəl kəsildi. Nəticəni yenidən endirməyə cəhd edin.",
+        "inputObject": "Proses girişləri JSON obyekti olmalıdır.",
+        "inputsJsonSyntax": "Girişlər etibarlı JSON olmalıdır.",
+        "inputRepresentation": "Sxem sahələrinin təmsil edə bilmədiyi istinad və ya ixtisaslaşdırılmış girişlər üçün JSON rejimini saxlayın.",
+        "executionUncertain": "İcra cavabı kəsildi. Xidmət hələ də işləyə bilər və ya işi tamamlamış ola bilər. Təkrar cəhd yeni icra göndərir. Təkrar cəhddən əvvəl xidməti yoxlayın və ya mümkün olduqda bərpa oluna bilən iş URL-si üçün asinxron icradan istifadə edin. {{detail}}",
+        "requestBody": "Yalnız OGC proses icrası POST sorğusunun gövdəsi ola bilər.",
+        "requestTimeout": "OGC proses sorğusunun vaxtı 120 saniyədən sonra bitdi.",
+        "redirectLimit": "OGC proses xidməti həddən çox yönləndirmə qaytardı.",
+        "monitoringTimeout": "Nəzarət 30 dəqiqədən sonra dayandırıldı. Saxlanmış iş URL-si ilə nəzarəti davam etdirin.",
+        "submissionPending": "Əvvəlki göndərmə hələ də nəticəsini gözləyir. Başqa icra başlatmazdan əvvəl onun iş URL-sini gözləyin.",
+        "responseTooLarge": "OGC proses cavabı endirmə limitini aşır.",
+        "rasterUnreadable": "Proses nəticəsi oxuna bilən GeoTIFF deyil.",
+        "rasterPrecision": "Rastr çevirməsi ədədi dəqiqliyi qorumadı. Əvəzinə orijinal nəticəni endirin.",
+        "geodataOnly": "Xəritəyə yalnız GeoJSON və GeoTIFF nəticələri əlavə oluna bilər.",
+        "invalidGeometry": "Proses nəticəsində yararsız GeoJSON həndəsəsi və ya koordinatlar var.",
+        "missingInput": "Proses girişi çatışmır: {{name}}",
+        "inputNumber": "{{name}} proses girişi ədəd olmalıdır.",
+        "inputInteger": "{{name}} proses girişi tam ədəd olmalıdır.",
+        "inputBoolean": "{{name}} proses girişi məntiqi (boolean) olmalıdır.",
+        "inputJson": "{{name}} proses girişi etibarlı JSON olmalıdır.",
+        "unknownInputs": "Elan edilmiş sxemdə olmayan girişlər üçün JSON rejimini saxlayın.",
+        "noIdentifier": "Prosesin identifikatoru yoxdur.",
+        "catalogCycle": "OGC proses kataloqunda səhifələmə dövrü var.",
+        "noService": "Bu xidmət OGC API Processes elan etmir.",
+        "catalogLimit": "OGC proses kataloqu 5,000 prosesi aşır.",
+        "noProcesses": "OGC prosesi tapılmadı.",
+        "pageLimit": "OGC proses kataloqu 50 səhifəni aşır.",
+        "unknownJobStatus": "Xidmət naməlum OGC iş statusu qaytardı.",
+        "noStatusUrl": "Xidmət işi qəbul etdi, lakin status URL-si qaytarmadı. O hələ də işləyə bilər. Başqa icra başlatmazdan əvvəl xidməti yoxlayın.",
+        "resultTooLarge": "OGC proses nəticəsi endirmə limitini aşır.",
+        "jobFailed": "OGC proses işi uğurla tamamlanmadı.",
+        "http": "OGC proses HTTP {{status}}{{detail}}"
+      },
+      "completeResponse": "Tam JSON cavabı",
+      "featureCollection": "GeoJSON FeatureCollection"
     }
   },
   "segmentation": {
@@ -8603,6 +10373,8 @@
     "refreshTitle": "Başqa yerdə edilmiş dəyişiklikləri almaq üçün obyektləri mənbədən yenidən oxu",
     "refreshTitleLocalFile": "Obyektləri diskdəki fayldan yenidən yüklə",
     "refreshTitlePendingEdits": "Yeniləməzdən əvvəl düzəlişlərinizi yadda saxlayın və ya ləğv edin",
+    "discardDraftsConfirm_one": "Atribut cədvəlində bir lay ({{layers}}) üzrə yadda saxlanmamış redaktələr var. Onlar layihə ilə birlikdə yadda saxlanmır və itiriləcək. Davam edilsin?",
+    "discardDraftsConfirm_other": "Atribut cədvəlində {{count}} lay üzrə yadda saxlanmamış redaktələr var: {{layers}}. Onlar layihə ilə birlikdə yadda saxlanmır və itiriləcək. Davam edilsin?",
     "title": "Atribut cədvəli",
     "resize": "Atribut cədvəlinin ölçüsünü dəyiş",
     "editValues": "Atribut dəyərlərini redaktə et",
@@ -8632,6 +10404,7 @@
     "charts": "Diaqramlar",
     "dashboardTitle": "Diaqram vidcetləri yaratmaq üçün idarəetmə panelini aç",
     "dashboard": "İdarəetmə paneli",
+    "moreActions": "Cədvəl üzrə digər əməliyyatlar",
     "exportSelectedLayer": "Seçilmiş layı ixrac et",
     "exportTitleDisabled": "İxrac üçün GeoJSON əsaslı lay lazımdır",
     "exportTitleCapabilityDisabled": "Bu lay üçün ixrac deaktiv edilib",
@@ -8752,7 +10525,40 @@
     "calcCouldNotApply": "Hesablamanı bu laya tətbiq etmək mümkün olmadı.",
     "calcAppliedWithErrors": "Tətbiq edildi, lakin {{evaluated}} obyektdən {{errors}} obyektin hesablanmasında xəta baş verdi və dəyərləri null kimi yazıldı.",
     "exportFailed": "Seçilmiş layı ixrac etmək mümkün olmadı.",
-    "saveTitleFormErrors": "Yadda saxlamazdan əvvəl atribut formasındakı qayda pozuntularını düzəldin"
+    "saveTitleFormErrors": "Yadda saxlamazdan əvvəl atribut formasındakı qayda pozuntularını düzəldin",
+    "fieldReserved": "Bu sahə adı GeoEditor üçün ehtiyatda saxlanılıb.",
+    "multiSortHint": "Sıralamaq üçün klikləyin; ikinci dərəcəli sıralama əlavə etmək üçün Shift+klik",
+    "columnFilter": {
+      "toggle": "Sütun üzrə filtrlər",
+      "column": "Sütunu filtrlə",
+      "mode": "Filtr rejimi",
+      "contains": "Ehtiva edir",
+      "equals": "Bərabərdir",
+      "range": "Ədədi diapazon",
+      "isNull": "Boşdur",
+      "notNull": "Boş deyil",
+      "valuePlaceholder": "Filtr dəyəri…",
+      "min": "Min",
+      "max": "Maks",
+      "clearAll": "Filtrləri təmizlə"
+    },
+    "bulkEdit": {
+      "title": "Tap və əvəz et / Kütləvi doldurma",
+      "description": "Atribut redaktəsi qaralama növbəsi vasitəsilə bir sütundakı bir neçə sətri yeniləyin.",
+      "findReplace": "Tap və əvəz et",
+      "bulkFill": "Kütləvi doldurma",
+      "column": "Sütun",
+      "scope": "Hədəf sətirlər",
+      "scopeSelected": "Seçilmiş sətirlər ({{count}})",
+      "scopeFiltered": "Filtrlənmiş sətirlər ({{count}})",
+      "find": "Axtarılan mətn",
+      "replaceWith": "Əvəz edilən mətn",
+      "matchCase": "Böyük-kiçik hərfi nəzərə al",
+      "wholeCell": "Bütün xanaya uyğun gəl",
+      "fillValue": "Doldurma dəyəri",
+      "apply": "Qaralamalara tətbiq et",
+      "updatedCount": "Qaralamalarda {{count}} xana yeniləndi. Təsdiq etmək üçün Yadda saxla düyməsinə klikləyin."
+    }
   },
   "styleManager": {
     "title": "Üslub meneceri",
@@ -8798,6 +10604,11 @@
     "noLayer": "Üslubları yadda saxlamaq və ya tətbiq etmək üçün vektor layı seçin."
   },
   "style": {
+    "graduatedHistogram": {
+      "ariaLabel": "Atribut dəyərlərinin paylanma histoqramı",
+      "sampleCount": "n = {{count}}",
+      "binSummary": "{{min}} - {{max}}: {{count}}"
+    },
     "i3sBuilding": {
       "heading": "Bina",
       "overview": "İcmal",
@@ -8946,6 +10757,12 @@
       "placement": "Yerləşdirmə",
       "placementPoint": "Mərkəz nöqtəsi / nöqtə",
       "placementLine": "Xətt / poliqon kənarı boyunca",
+      "lineGap": "Hər etiketin altında xətti kəs",
+      "lineGapHint": "Mətni xəttin boşluğunda çap edir, topoqrafik xəritədəki izohips dəyərləri kimi, beləliklə halo olmadan oxunur. Təmiz boşluq üçün halo enini 0 təyin edin.",
+      "lineGapPadding": "Boşluq kənar məsafəsi (px)",
+      "onePerPolygon": "Hər poliqona bir etiket",
+      "onePerPolygonHint": "QGIS-in etdiyi kimi, hər poliqonun ən böyük hissəsinin daxilində tək etiket yerləşdirir. Hər hissəni etiketləmək və böyük poliqonlarda etiketi təkrarlamaq üçün söndürün. Filtr və ya etiket ifadəsi həndəsə növünü, daxilolmanı (within) və ya məsafəni yoxladıqda təsir etmir.",
+      "lineSpacing": "Etiket aralığı (px)",
       "textSize": "Mətn ölçüsü",
       "haloWidth": "Haşiyə eni",
       "textColor": "Mətn rəngi",
@@ -9465,6 +11282,16 @@
       "blankName": "Sütun adları boş ola bilməz.",
       "duplicateName": "Hər izləmə sütununun adı fərqli olmalıdır.",
       "columnTaken": "“{{name}}” artıq atribut sütunudur. İzləmə onun dəyərlərinin üzərinə yazacaq."
+    },
+    "savedView": {
+      "heading": "Yadda saxlanmış görünüş",
+      "serverEnforcedBadge": "Server tərəfindən tətbiq olunur",
+      "filterLabel": "Server filtri",
+      "allowedFieldsLabel": "İcazə verilən sahələr",
+      "ownFeaturesActive": "Yalnız öz obyektləri: sətirlər autentifikasiya olunmuş hesabınızla məhdudlaşdırılır ({{column}}).",
+      "ownFeaturesExempt": "Öz obyektləri görünüşü ({{column}}): rolunuz istisnadır və bu görünüşdəki bütün sətirlərə çıxışı var.",
+      "enforcedNotice": "Bu filtr serverdə saxlanılır və bu görünüşdən istifadə edən sorğular üçün tətbiq olunur. Serverdə tələb olunan görünüş və çağıranın icazələndirilməsi qaydaları (həmçinin verilənlər bazası giriş məlumatı nəzarətləri) filtrsiz çıxışın bloklanıb-bloklanmadığını müəyyən edir.",
+      "unfilteredNotice": "Bu PostGIS layına server tərəfindən tətbiq olunan yadda saxlanmış görünüş əlavə edilməyib. Yadda saxlanmış görünüşlər serverdə konfiqurasiya edilir və yalnız serverə əsaslanan hər sorğu üzrə laylara tətbiq olunur."
     }
   },
   "quickFilters": {
@@ -9494,6 +11321,7 @@
     },
     "searchValues": "Dəyərləri axtar",
     "noValues": "Bu sahədə seçiləcək dəyər yoxdur.",
+    "blankValue": "(boş)",
     "loadingValues": "Dəyərlər oxunur…",
     "noMatchingValues": "Axtarışınıza uyğun dəyər yoxdur.",
     "selectAll": "Hamısını seç",
@@ -9504,6 +11332,11 @@
     "rangeMin": "Minimum",
     "rangeMax": "Maksimum",
     "rangeSeparator": "–",
+    "belowTypical_one": "{{value}} dəyərindən aşağı {{formattedCount}} dəyər",
+    "belowTypical_other": "{{value}} dəyərindən aşağı {{formattedCount}} dəyər",
+    "aboveTypical_one": "{{value}} dəyərindən yuxarı {{formattedCount}} dəyər",
+    "aboveTypical_other": "{{value}} dəyərindən yuxarı {{formattedCount}} dəyər",
+    "outliersHint": "Sürüşdürücü 1–99-cu faiz diapazonunu əhatə edir. Tutacaq sonunda olduqda ondan kənar dəyərlər daxil olaraq qalır.",
     "dateFrom": "Başlanğıc",
     "dateTo": "Son",
     "textOperator": "Uyğunluq",
@@ -9550,6 +11383,7 @@
     "moveDown": "Aşağı daşı",
     "zoomToLayer": "Laya yaxınlaşdır",
     "zoomToLayerUnknownExtent": "\"{{name}}\" layının əhatəsi məlum deyil. Xəritəni onun verilənlərinin olduğu yerə sürüşdürün, sonra Laya yaxınlaşdır əmrini yenidən sınayın.",
+    "zoomToLayerOutsideMapCrs": "“{{name}}” bu xəritənin koordinat istinad sisteminin göstərə bildiyi sahədən kənardadır. Onu görmək üçün Parametrlər → Xəritə bölməsində başqasını seçin.",
     "layerActions": "Lay əməliyyatları",
     "exportSketchesAsLayer": "Eskizləri yeni lay kimi ixrac et",
     "exportSketchesKeep": "Obyektləri Eskizlərdə saxla",
@@ -9573,6 +11407,7 @@
     "selectFeaturesRadius": "Obyektləri radiusa görə seç",
     "selectFeaturesModifiers": "Shift əlavə edir, Alt çıxarır, Shift+Alt isə kəsişməni seçir. Ləğv etmək üçün Esc düyməsini basın.",
     "exportGeoTiff": "GeoTIFF (COG)",
+    "exportShapefileZipped": "Shapefile (ZIP)",
     "exportLas": "LAS",
     "exportLaz": "LAZ (sıxılmış)",
     "exportCopc": "COPC (bulud üçün optimallaşdırılmış)",
@@ -9638,6 +11473,9 @@
     "exportLidarSuccess": "Nöqtə buludu ixrac edildi.",
     "exportLidarError": "Bu nöqtə buludunu ixrac etmək mümkün olmadı.",
     "saveEditsToSource": "Redaktələri mənbə faylına yadda saxla",
+    "saveEditsToImportedCopy": "Redaktələri idxal edilmiş surətə yadda saxla",
+    "importedCopyDestination": "GeoLibre surəti: {{name}}",
+    "saveEditsImportedCopySuccess": "{{count}} obyekt GeoLibre-dəki idxal edilmiş surətə yadda saxlanıldı. Orijinal sənəd dəyişdirilmədi.",
     "saveEditsSuccess": "{{count}} obyekt mənbə faylına yadda saxlanıldı.",
     "saveEditsNoFeatures": "Bu layda yadda saxlanacaq obyekt yoxdur.",
     "saveEditsError": "Redaktələri mənbə faylına yadda saxlamaq mümkün olmadı.",
@@ -9669,6 +11507,13 @@
     "searchPlacesGoToH3Cell": "H3 xanasına keç: {{cell}} (ayırdetmə {{resolution}})",
     "searchPlacesGroup": "Yerlər",
     "searchFeaturesPartial": "(qismən)",
+    "searchStructuredToggle": "Strukturlaşdırılmış lokator sahələri",
+    "searchStructuredTitle": "Strukturlaşdırılmış axtarış ({{name}})",
+    "searchStructuredSubmit": "Axtar",
+    "searchStructuredClear": "Təmizlə",
+    "searchStructuredClose": "Strukturlaşdırılmış axtarışı bağla",
+    "searchStructuredNotice": "Bu lokator strukturlaşdırılmış sahələrdən istifadə edir.",
+    "searchStructuredOpen": "Sahə axtarışını aç",
     "background": "Fon",
     "typeBackground": "fon",
     "backgroundCannotReorder": "Fonun sırasını dəyişmək olmaz",
@@ -9727,6 +11572,8 @@
     "showLayer": "Layı göstər",
     "editingGeometry": "Həndəsə redaktə edilir",
     "arcgisEditsUnsent": "Düzəlişlər hələ ArcGIS xidmətində deyil. Onları göndərmək üçün Lay əməliyyatları → Düzəlişləri ArcGIS xidmətində yadda saxla seçin.",
+    "savedViewBadge": "Server tərəfindən tətbiq olunan yadda saxlanmış görünüş: {{name}}",
+    "savedViewBadgeWithSummary": "Server tərəfindən tətbiq olunan yadda saxlanmış görünüş: {{name}} ({{summary}})",
     "rename": "Adını dəyiş",
     "materializeToEditable": "Redaktə edilə bilən laya çevir",
     "finishEditingGeometry": "Həndəsə redaktəsini bitir",
@@ -9823,6 +11670,7 @@
     "export3dModelSkipped_one": "3D model ixrac edildi. Əsasdan yuxarı hündürlüyü və ya sahəsi olmayan {{count}} obyekt nəzərə alınmadı.",
     "export3dModelSkipped_other": "3D model ixrac edildi. Əsasdan yuxarı hündürlüyü və ya sahəsi olmayan {{count}} obyekt nəzərə alınmadı.",
     "exportPolyline": "Kodlaşdırılmış Polyline (dəqiqlik {{precision}})",
+    "exportFeatureImages": "Obyekt şəkillərini ixrac et…",
     "refreshIntervals": {
       "off": "Söndürülüb",
       "s15": "15 saniyə",
@@ -10023,6 +11871,10 @@
     "cogConvertRemoteConfirm": "\"{{name}}\" birbaşa göstərilə bilməyən adi (zolaqlı) GeoTIFF faylıdır. Onu göstərmək üçün bütün faylı endirib brauzerdə bulud üçün optimallaşdırılmış GeoTIFF-ə çevirmək lazımdır; böyük fayllar üçün bu, yavaş işləyə və çox yaddaş tələb edə bilər. Davam edilsin?",
     "cogConvertLargeConfirm": "\"{{name}}\" bulud üçün optimallaşdırılmamış, {{width}}×{{height}} ölçülü böyük GeoTIFF faylıdır. Onu brauzerdə çevirmək yavaş işləyə və çox yaddaş tələb edə bilər. Yenə də çevirib yükləmək istəyirsiniz?",
     "cogConvertTooLarge": "\"{{name}}\" brauzerdə təhlükəsiz şəkildə çevirmək üçün çox böyükdür. Onu gdal_translate və ya rio cogeo ilə bulud üçün optimallaşdırılmış GeoTIFF-ə çevirin, sonra nəticəni yükləyin.",
+    "overviewlessNotice": "“{{name}}” layında ümumi görünüşlər yoxdur, buna görə yalnız yaxınlaşdıranda görünür.",
+    "overviewlessConvertHint": "Onu hər yaxınlaşdırma səviyyəsində görmək üçün Cloud-Optimized GeoTIFF formatına çevirin.",
+    "overviewlessGdalHint": "Onu hər yaxınlaşdırma səviyyəsində görmək üçün gdaladdo ilə ümumi görünüşlər əlavə edin və ya gdal_translate -of COG ilə Cloud-Optimized GeoTIFF formatına çevirin, sonra nəticəni yükləyin.",
+    "overviewlessConvertAction": "COG formatına çevir",
     "cogConvertFailed": "\"{{name}}\" bulud üçün optimallaşdırılmış GeoTIFF-ə çevrilmədi. Onu gdal_translate və ya rio cogeo ilə çevirib nəticəni yükləməyə çalışın.",
     "rasterDownloadFailed": "\"{{name}}\" endirilə bilmədi. Server yavaş və ya əlçatmaz ola, domenlərarası sorğuları bloklaya bilər; yaxud fayl yaddaşa sığmayacaq qədər böyük ola bilər. URL-ni yoxlayın və yenidən cəhd edin.",
     "rasterNotGeotiff": "\"{{name}}\" üçün GeoTIFF qaytarılmadı. Server onun əvəzinə xəta və ya giriş səhifəsi göndərmiş ola bilər. URL-ni yoxlayın və yenidən cəhd edin.",
@@ -10104,8 +11956,17 @@
   },
   "commandPalette": {
     "title": "Əmrlər palitrası",
+    "searchAllAria": "Əmrləri, layları, obyektləri və yerləri axtar",
+    "searchPlaceholderAll": "Əmrləri, layları, obyektləri və yerləri axtar…",
     "listAria": "Əmrlər",
-    "noMatches": "Uyğun əmr tapılmadı"
+    "noMatches": "Uyğun əmr tapılmadı",
+    "layersGroup": "Laylar",
+    "featuresGroup": "{{layer}} layındakı obyektlər",
+    "featuresGroupPartial": "{{layer}} layındakı obyektlər (qismən)",
+    "placesGroup": "Yerlər",
+    "searchPlace": "“{{query}}” üçün yerləri axtar",
+    "placeClosestMatch": "Ən yaxın uyğunluq: {{name}}",
+    "placeNotFound": "“{{query}}” üçün yer tapılmadı"
   },
   "shortcuts": {
     "title": "Klaviatura qısayolları",
@@ -10149,6 +12010,10 @@
     "emptyNetworkError": "Heç bir şəbəkə xətası diaqnostikası qeydə alınmayıb."
   },
   "notifications": {
+    "nativeDocumentCopiesFailed": "İdxal edilmiş bəzi faylları bərpa etmək mümkün olmadı. Yeni iş sahəsi açın və ya təsirlənmiş faylları yenidən idxal edin. Təfərrüatlar Diaqnostikadadır.",
+    "nativeDocumentCopiesInitFailed": "İdxal edilmiş fayllara girişi bərpa etmək mümkün olmadı. Yenidən cəhd etmək üçün GeoLibre-i yenidən başladın. Bu arada boş iş sahəsindən istifadə edə bilərsiniz. Təfərrüatlar Diaqnostikadadır.",
+    "liveMcpEnableRetry": "Canlı MCP girişini aktivləşdirmək mümkün olmadı. Avtomatik yenidən cəhd edilir.",
+    "liveMcpDisableRetry": "Canlı MCP girişi hələ ləğv edilməyib. Bu pəncərənin bağlantısı kəsilib və GeoLibre yenidən cəhd edir.",
     "regionLabel": "Bildirişlər",
     "dismiss": "Bildirişi bağla",
     "reportIssue": "Problem bildir",
@@ -10162,6 +12027,10 @@
     "tableLayerTruncated": "{{layer}} tam yüklənmək üçün çox uzundur: yalnız ilk {{count}} sətri göstərilir.",
     "localLayersDropped_one": "{{count}} lay silindi: onun faylı oxuna bilmədi ({{path}}).",
     "localLayersDropped_other": "{{count}} lay silindi: onların faylı oxuna bilmədi ({{path}}).",
+    "remoteGeoJsonFetchFailed": "“{{layer}}” layının verilənləri yoxdur: {{error}}",
+    "remoteGeoJsonNotFetchable": "{{reference}} http(s) URL-si və ya “/” ilə başlayan yol deyil.",
+    "remoteGeoJsonNotFetchableDesktop": "{{reference}} http(s) URL-si deyil.",
+    "remoteGeoJsonTimedOut": "{{url}} {{seconds}} saniyə ərzində endirilməyi bitirmədi.",
     "pluginActivateFailed": "\"{{id}}\" plagini keçiddən başladıla bilmədi.",
     "pluginMenuActionFailed": "\"{{name}}\" menyu əməliyyatı uğursuz oldu.",
     "recordingOverlaysSkipped": "Xəritə panelləri çəkilə bilmədi, ona görə də yazıda yalnız xəritə göstərilir.",
@@ -10171,6 +12040,12 @@
     "layerTilesMissingHint": "İndiyədək hər plitə sorğusuna \"tapılmadı\" cavabı gəlib. Layın URL şablonunu yoxlayın.",
     "layerRateLimited": "\"{{name}}\" layının serveri sorğuları məhdudlaşdırır",
     "layerRateLimitedHint": "Server HTTP 429 (çox sayda sorğu) cavabı verdi, buna görə bəzi plitələr çatışmaya bilər. Bir az sonra xəritəni sürüşdürdükdə və ya miqyası dəyişdikdə onlar yenidən yüklənir.",
+    "layerBrokerCapReached": "“{{name}}” layı giriş məlumatı vasitəçisinin sorğu limitinə çatdı",
+    "layerBrokerCapReachedHint": "Xəritə müəllifinin aylıq vasitəçi kvotası tükənib, buna görə limit artırılana və ya gələn ay sıfırlanana qədər bu lay yüklənə bilməz.",
+    "layerBrokerUnavailable": "“{{name}}” layı giriş məlumatı vasitəçisi ilə autentifikasiya ola bilmədi",
+    "layerBrokerRevokedHint": "Bu lay üçün vasitəçi giriş məlumatı xəritə müəllifi tərəfindən ləğv edilib.",
+    "layerBrokerExpiredHint": "Bu lay üçün vasitəçi giriş məlumatının müddəti bitib.",
+    "layerBrokerOriginDeniedHint": "Bu saytın mənşəyi vasitəçi giriş məlumatının icazə siyahısında deyil.",
     "projectHistoryLoadFailed": "Layihə tarixçəsini yükləmək mümkün olmadı.",
     "projectRecoveryUnavailable": "Əvvəlki sessiyadan saxlanmamış işi yoxlamaq mümkün olmadı.",
     "autosaveFailed": "Avtomatik saxlama alınmadı. Dəyişiklikləri qorumaq üçün layihəni saxlayın.",
@@ -10188,7 +12063,9 @@
     "sharedSettingsFailed": "Keçiddəki paylaşılmış ayarları yükləmək mümkün olmadı, ona görə sizin ayarlarınızdan istifadə olunur.",
     "sharedLanguageFailed": "Paylaşılmış ayarların tələb etdiyi dilə keçmək mümkün olmadı.",
     "languageCatalogFailed": "{{language}} tərcüməsini yükləmək mümkün olmadı, ona görə GeoLibre ingilis dilində göstərilir.",
-    "dataUrlLoadFailed": "Verilənlərin URL-sini yükləmək mümkün olmadı."
+    "dataUrlLoadFailed": "Verilənlərin URL-sini yükləmək mümkün olmadı.",
+    "groupPolicyLoadFailed": "Qrup yerləşdirmə siyasətinizi yükləmək mümkün olmadı. Defolt yerləşdirmə parametrlərindən istifadə olunur.",
+    "groupPolicyInvalid": "Qrup yerləşdirmə siyasətiniz yararsızdır və nəzərə alınmadı. Defolt yerləşdirmə parametrlərindən istifadə olunur."
   },
   "shell": {
     "workspaceTitle": "GeoLibre xəritə iş sahəsi",
@@ -10529,6 +12406,10 @@
       "showing": "{{total}} elementdən {{shown}} göstərilir."
     },
     "3d-tiles": {
+      "usePanel": "Google Photorealistic və I3S plitələrini 3D Tiles əlavə et panelindən açın.",
+      "controlUnavailable": "3D Tiles idarəetməsini xəritəyə əlavə etmək mümkün olmadı.",
+      "extentUnavailable": "Toplu çərçivələmə üçün 3D Tiles əhatəsini oxumaq mümkün olmadı.",
+      "styleTimeout": "Xəritə üslubu 3D Tiles üçün yüklənməyi bitirmədi.",
       "arcgisSourceUnsupported": "Bu ArcGIS görünüşündə 3D Tiles tileset.json URL-sindən istifadə edin. Google Photorealistic və I3S taylları üçün başqa render mühərriki lazımdır.",
       "globeGoogleKeyRequired": "Google Photorealistic 3D Tiles tayllarını qlobusda yükləmək üçün Parametrlərdə Google Maps API açarı lazımdır.",
       "headersHint": "Hər sətirdə bir başlıq, Ad: Dəyər formatında. Parametrlər → Mühit bölməsindəki mühit dəyişənini daxil etmək üçün ${NAME} istifadə edin; dəyər layla birlikdə yadda saxlanılmır.",
@@ -10537,7 +12418,11 @@
       "hideKey": "Açarı gizlət",
       "showKeyAria": "Google Maps API açarını göstər",
       "hideKeyAria": "Google Maps API açarını gizlət",
-      "toggleLayerAria": "{{name}} layını aç və ya bağla"
+      "toggleLayerAria": "{{name}} layını aç və ya bağla",
+      "extentHttp": "3D Tiles əhatəsini oxumaq mümkün olmadı (HTTP {{status}}).",
+      "extentTooLarge": "3D Tiles əhatə manifesti 4 MiB önizləmə limitini aşır.",
+      "extentEmpty": "3D Tiles əhatə manifesti boşdur.",
+      "extentNoVolume": "3D Tiles manifestində istifadə oluna bilən kök əhatə həcmi yoxdur."
     },
     "geolibre-osm-downloader": {
       "title": "OSM yükləyicisi",
@@ -10631,6 +12516,7 @@
       "overviewNote": "1/{{factor}} miqyaslı ümumi görünüşdən göstərilir; tam 10 m detallılıq üçün daha kiçik sahə axtarın.",
       "downloadTooLarge": "Kəsilmiş faylın ölçüsü {{size}} olacaq; hədd {{limit}}-dir. Daha kiçik düzbucaqlı çəkin.",
       "downloadingBands": "{{total}} kanaldan {{done}}-i oxunur…",
+      "saveCancelled": "Yadda saxlama ləğv edildi.",
       "downloaded": "{{name}} ({{size}}) yadda saxlanıldı.",
       "loadingPoints": "{{tile}} üçün vektor təsvirləri yüklənir…",
       "pointsTooMany": "Bu sahə üçün {{rows}} vektor təsviri sətri lazımdır. Xəritəni yaxınlaşdırın və ya daha kiçik düzbucaqlı çəkin.",
@@ -10732,6 +12618,7 @@
       "to": "Son",
       "colorBy": "Plitələri rəngləmə əsası",
       "showGrid": "Plitə torunu göstər",
+      "globeZoomIn": "Qlobusda plitə torunu çəkmək üçün yaxınlaşdırın.",
       "timeSlider": "Zaman sürüşdürücüsü",
       "timeSliderTitle": "Seçilmiş plitənin səhnələrini zaman ardıcıllığı ilə, hər dəfə bir lay olmaqla gəzin",
       "timeSliderEmpty": "Bu plitənin heç bir səhnəsi filtrlərə uyğun gəlmir.",
@@ -10976,6 +12863,9 @@
       "groupRegional": "Regional: yaxınlaşdırıldıqda çəkilir",
       "groupUnsupported": "Brauzerdə əlçatan deyil",
       "regionalHint": "Bu verilənlər dəsti hər hissədə uzun zaman sırası saxlayır, buna görə hər dəfə bir region çəkir: {{zoom}} miqyas səviyyəsindən başlayaraq. Onu əlavə etmək lazım gələrsə xəritəni yaxınlaşdırır.",
+      "globeProjected": "3D qlobus bu verilənlər dəstinin proyeksiyalı torunu yerləşdirə bilmir. Onu lay kimi əlavə etmək üçün 2D xəritəyə keçin; nöqtə zaman sıraları burada yenə işləyir.",
+      "globeWrapped": "3D qlobus bu verilənlər dəstinin 0-dan 360 dərəcəyə qədər uzunluqlarını çəkə bilmir. Onu lay kimi əlavə etmək üçün 2D xəritəyə keçin; nöqtə zaman sıraları burada yenə işləyir.",
+      "globeRegional": "Bu verilənlər dəsti bir dəfədə bir bölgəni çəkir, 3D qlobus isə bunu məhdudlaşdıra bilmir. Onu lay kimi əlavə etmək üçün 2D xəritəyə keçin; nöqtə zaman sıraları burada yenə işləyir.",
       "docs": "Sənədlər",
       "zoom": "Əhatəyə yaxınlaşdır",
       "validTime": "Etibarlılıq vaxtı {{time}}",
@@ -11304,6 +13194,32 @@
       "startedAll": "{{count}} endirmə başladıldı. Brauzeriniz bir neçə endirməyə icazə istəsə, icazə verin.",
       "atl03NeedsToken": "ATL03 fotonlarını oxumaq üçün Earthdata Login tokeni əlavə edin.",
       "openAtl03Title": "Xəritə görünüşü üçün bu qranulun fotonlarını oxu"
+    },
+    "maplibre-gl-swipe": {
+      "dividerLabel": "Lay sürüşdürmə ayırıcısı",
+      "active": "Aktiv",
+      "resetPosition": "50%-ə sıfırla",
+      "cesiumNote": "Cesium təsvir və 3D Tiles layları üçün şaquli (sol/sağ) bölünməni dəstəkləyir. Vektor GeoJSON layları tam qlobusda qalır.",
+      "layerColumn": "Lay",
+      "leftColumn": "Sol",
+      "rightColumn": "Sağ",
+      "emptyState": "Sürüşdürmək üçün təsvir və ya 3D Tiles layı yoxdur. Müqayisə üçün rastr, COG, WMS/WMTS, Zarr, PMTiles, şəkil və ya 3D Tiles layı əlavə edin.",
+      "hiddenLayer": "{{name}} (gizli)",
+      "showOnLeft": "{{name}} layını solda göstər",
+      "showOnRight": "{{name}} layını sağda göstər"
+    },
+    "maplibre-gl-time-slider": {
+      "histogramAria": "Zaman üzrə obyekt sayı paylanması",
+      "enableWindow": "Zaman pəncərəsinə görə filtrlə",
+      "disableWindow": "Zaman pəncərəsi rejimindən çıx",
+      "windowSelectionAria": "Seçilmiş zaman pəncərəsi: {{start}} - {{end}} ({{count}} obyekt)",
+      "windowStartHandleAria": "Zaman pəncərəsinin başlanğıcını tənzimlə",
+      "windowEndHandleAria": "Zaman pəncərəsinin sonunu tənzimlə",
+      "windowRangeLabel": "{{start}} - {{end}}",
+      "windowFeatureCount_one": "{{count}} obyekt",
+      "windowFeatureCount_other": "{{count}} obyekt",
+      "fullRange": "Tam diapazon",
+      "resetWindow": "Tək addıma sıfırla"
     }
   },
   "arcgisService": {
@@ -11454,5 +13370,147 @@
     "updated": "{{id}} əlaqəli qeydi yadda saxlanıldı.",
     "unchanged": "Heç nə dəyişmədi, buna görə heç nə göndərilmədi.",
     "deleted": "{{id}} əlaqəli qeydi silindi."
+  },
+  "mobileShell": {
+    "topBarLabel": "Mobil alətlər paneli",
+    "bottomNavLabel": "İş sahəsi naviqasiyası",
+    "resizeSheet": "Panelin ölçüsünü dəyiş",
+    "openMenu": "Menyunu aç",
+    "searchCommands": "Əmrləri axtar",
+    "addData": "Verilənlər əlavə et",
+    "tabs": {
+      "layers": "Laylar",
+      "style": "Üslub",
+      "add": "Əlavə et",
+      "field": "Sahə",
+      "more": "Daha çox"
+    },
+    "sheet": {
+      "addTitle": "Verilənlər və baza xəritələr əlavə et",
+      "fieldTitle": "Sahə və GPS alətləri",
+      "moreTitle": "Menyu",
+      "pluginTitle": "Panel",
+      "bottomPanelTitle": "İş sahəsi paneli",
+      "floatingTitle": "Alət paneli"
+    },
+    "add": {
+      "localVector": "Yerli vektor faylı…",
+      "localRaster": "Yerli rastr faylı…",
+      "delimitedText": "CSV / ayrılmış mətn…",
+      "xyz": "XYZ plitə URL-si…",
+      "wms": "WMS / WMTS xidməti…",
+      "geoParquet": "GeoParquet faylı…",
+      "basemaps": "Baza xəritələr",
+      "gallery": "Layihə qalereyası…",
+      "allSources": "Bütün verilənlər mənbələri…"
+    },
+    "field": {
+      "crosshairCapture": "Xəritə mərkəzindəki nişangahla nöqtə qeydi",
+      "fieldCollection": "Sahə verilənlərinin toplanması…",
+      "gpsTracking": "GPS izləmə…",
+      "geoEditor": "Həndəsəni çək və redaktə et",
+      "measure": "Məsafə və sahəni ölç",
+      "offlineBasemap": "Oflayn baza xəritə…",
+      "addComment": "Xəritəyə şərh əlavə et",
+      "keepScreenAwake": "Ekranı oyaq saxla"
+    },
+    "more": {
+      "project": "Layihə",
+      "tools": "Alətlər və panellər",
+      "app": "Tətbiq",
+      "newProject": "Yeni layihə…",
+      "openFile": "Layihə faylını aç…",
+      "openUrl": "Layihəni URL-dən aç…",
+      "save": "Layihəni yadda saxla",
+      "share": "Layihəni paylaş…",
+      "commandPalette": "Bütün əmrləri axtar…",
+      "processing": "Emal alətləri…",
+      "managePlugins": "Plaginləri idarə et…",
+      "settings": "Parametrlər…",
+      "diagnostics": "Diaqnostika",
+      "about": "GeoLibre haqqında",
+      "switchToDesktopUi": "Masaüstü düzəninə keç",
+      "switchToTouchUi": "Toxunma düzəni"
+    },
+    "status": {
+      "gpsLabel": "GPS",
+      "diagnosticsLabel": "Diaqnostikanı aç ({{count}})"
+    },
+    "menu": {
+      "searchPlaceholder": "Alətləri və əmrləri axtar…",
+      "clearSearch": "Axtarışı təmizlə",
+      "noResults": "Uyğun əməliyyat tapılmadı.",
+      "backTo": "{{title}} bölməsinə qayıt"
+    },
+    "layerActions": {
+      "quickActions": "Sürətli əməliyyatlar",
+      "organize": "Təşkil et və ixrac et",
+      "manage": "Lay məlumatı"
+    },
+    "selectionBar": {
+      "label": "Seçim əməliyyatları",
+      "undo": "Geri al",
+      "finish": "Bitir"
+    },
+    "crosshair": {
+      "layerName": "Sahə qeydləri",
+      "dropPoint": "Nöqtə qoy",
+      "useGps": "GPS-dən istifadə et",
+      "done": "Hazırdır",
+      "pointCaptured": "{{coords}} koordinatında nöqtə qeyd edildi."
+    },
+    "attributeCards": {
+      "empty": "Cari filtrə uyğun obyekt yoxdur.",
+      "featureIdOption": "#ID",
+      "zoomToFeature": "Obyektə yaxınlaşdır",
+      "switchToCards": "Kart görünüşü",
+      "switchToTable": "Cədvəl görünüşü",
+      "sortBy": "Sıralama meyarı",
+      "sortAscending": "Artan sıra ilə sırala",
+      "sortDescending": "Azalan sıra ilə sırala"
+    }
+  },
+  "perFeatureExport": {
+    "title": "Obyekt şəkillərini ixrac et",
+    "description": "Vektor layındakı hər obyekt üçün kəsilmiş xəritə şəklini, könüllü həndəsə maskasını və əhatə qutusu metaməlumatlarını ZIP arxivi kimi yadda saxlayın.",
+    "layerLabel": "Vektor layı",
+    "layerPlaceholder": "Vektor layı seçin",
+    "noLayers": "Obyekt şəkillərini ixrac etmək üçün GeoJSON vektor layı əlavə edin.",
+    "scopeLabel": "İxrac ediləcək obyektlər",
+    "scopeAll": "Bütün obyektlər ({{count}})",
+    "scopeSelected": "Seçilmiş obyektlər ({{count}})",
+    "filenameFieldLabel": "Fayl adı atribut sahəsi",
+    "filenameFieldDefault": "Defolt (feature_0001)",
+    "imageSizeLabel": "Şəkil ölçüsü (px)",
+    "widthLabel": "En",
+    "heightLabel": "Hündürlük",
+    "paddingLabel": "Əhatə qutusu kənar boşluğu (%)",
+    "maxFeaturesLabel": "Maksimum obyekt sayı (könüllü)",
+    "maxFeaturesPlaceholder": "Hamısı",
+    "includeMask": "Maska PNG-ni daxil et (<name>_mask.png)",
+    "maskModeLabel": "Maska üslubu",
+    "maskModeBinary": "İkili maska (qara fonda ağ)",
+    "maskModeCutout": "RGBA kəsik (kənarda şəffaf)",
+    "includeBboxJson": "Əhatə qutusu metaməlumatlarını daxil et (<name>_bbox.json)",
+    "summary_one": "{{count}} obyekti ({{width}} × {{height}} px) ZIP arxivinə ixrac etməyə hazırdır.",
+    "summary_other": "{{count}} obyekti ({{width}} × {{height}} px) ZIP arxivinə ixrac etməyə hazırdır.",
+    "skippedNote_one": "Həndəsəsi çatışmayan və ya boş olan {{count}} obyekt buraxılacaq.",
+    "skippedNote_other": "Həndəsəsi çatışmayan və ya boş olan {{count}} obyekt buraxılacaq.",
+    "largeWarning": "{{count}} obyektin ixracı bir qədər çəkə və brauzer yaddaşından xeyli istifadə edə bilər. Alt çoxluq seçməyi və ya maksimum obyekt limiti təyin etməyi düşünün.",
+    "progress": "İxrac edilir {{current}} / {{total}}…",
+    "packaging": "ZIP arxivi paketlənir…",
+    "exportButton": "ZIP ixrac et",
+    "success_one": "{{count}} obyekt şəkli {{filename}} faylına ixrac edildi.",
+    "success_other": "{{count}} obyekt şəkli {{filename}} faylına ixrac edildi.",
+    "cancelled": "İxrac ləğv edildi. Xəritə görünüşü bərpa olundu.",
+    "errors": {
+      "noLayer": "İxrac üçün vektor layı seçin.",
+      "noFeatures": "Seçilmiş layda ixrac üçün etibarlı obyekt yoxdur.",
+      "mapNotReady": "Hər obyekt üzrə şəkil ixracı 2D xəritə görünüşü tələb edir.",
+      "invalidSize": "Şəkil ölçülərini {{min}} ilə {{max}} piksel arasında daxil edin.",
+      "invalidPadding": "0 ilə {{max}} arasında kənar boşluğu faizi daxil edin.",
+      "invalidMaxFeatures": "Maksimum obyekt sayı üçün müsbət tam ədəd daxil edin və ya boş buraxın.",
+      "exportFailed": "Obyekt şəkillərini ixrac etmək mümkün olmadı."
+    }
   }
 }

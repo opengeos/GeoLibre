@@ -1,9 +1,84 @@
 {
+  "fileDialogs": {
+    "dataImportError": "No se pudieron importar los archivos seleccionados.",
+    "importedDataCopies_one": "Se importó {{count}} archivo en GeoLibre.",
+    "importedDataCopies_other": "Se importaron {{count}} archivos en GeoLibre.",
+    "importedDataCopiesDescription": "Son copias locales. Exporte los datos editados a un archivo nuevo. El documento original no se modifica.",
+    "shareClosed": "Se cerró la hoja para compartir de {{fileName}}.",
+    "shareClosedDescription": "Si no apareció ningún destino para compartir, puede descargar el archivo directamente.",
+    "downloadInstead": "Descargar en su lugar"
+  },
   "mcpPreview": {
+    "content": {
+      "pmtilesUnreadable": "no es una capa de archivo que esta vista previa pueda leer",
+      "layer": "Capa «{{name}}» ({{kind}}): {{reason}}.",
+      "cogPreview": "Capa «{{name}}» ({{kind}}): se muestra como una imagen de vista previa submuestreada; Identificar no está disponible para ella.",
+      "arcgisAuthRequired": "requiere autenticación de ArcGIS, que esta vista previa no admite",
+      "arcgisPortalUnsupported": "los elementos de portal de ArcGIS no se admiten en esta vista previa",
+      "arcgisRawTilesUnsupported": "las cachés de imágenes teseladas de ArcGIS sin procesar requieren el renderizador de ArcGIS",
+      "arcgisFeatureLayerIdRequired": "la URL de FeatureServer de ArcGIS debe apuntar a una capa concreta (por ejemplo, /FeatureServer/0)",
+      "arcgisUnsupportedService": "este tipo de servicio de ArcGIS no se admite en esta vista previa",
+      "arcgisInvalidStyle": "el estilo de teselas vectoriales de ArcGIS contiene fuentes no admitidas o no públicas",
+      "remoteGeoJsonCredentials": "las URL de GeoJSON remotas con credenciales o tokens incrustados no se admiten en esta vista previa",
+      "desktopLocalSource": "requiere una fuente local del escritorio",
+      "missingTileSourceUrl": "falta la URL de la fuente de teselas",
+      "graticuleFallback": "La retícula activa ({{gridType}}) se muestra como una cuadrícula geográfica de latitud y longitud en esta vista previa.",
+      "graticuleLabelsUnavailable": "Las etiquetas de la retícula están ocultas porque el estilo de mapa activo no proporciona glifos de texto.",
+      "graticuleSpacingCoarsened": "El espaciado de la retícula se amplió de {{requested}}° a {{effective}}° para respetar el límite de líneas de la vista previa.",
+      "unrenderedPlugins": "Algunos complementos activos no se cargan en esta vista previa: {{plugins}}.",
+      "unrenderedControls": "Algunos controles de mapa configurados no se muestran en esta vista previa: {{controls}}."
+    },
+    "remoteGeoJson": {
+      "noPublicUrl": "La capa GeoJSON no tiene una URL HTTP(S) pública.",
+      "invalidJson": "La respuesta de GeoJSON remota no es un FeatureCollection, Feature o Geometry de GeoJSON válido.",
+      "tooManyFeatures": "La capa GeoJSON remota tiene más de {{limit}} entidades; abra el proyecto en GeoLibre para verla.",
+      "elevationUnsupported": "La capa GeoJSON remota usa coordenadas de elevación 3D que requieren el renderizador deck.gl."
+    },
+    "arcgis": {
+      "noPublicUrl": "La capa de ArcGIS no tiene una URL de servicio HTTP(S) pública.",
+      "serviceError": "El servicio de ArcGIS devolvió un error: {{message}}.",
+      "authError": "El servicio de ArcGIS requiere autenticación, que no se admite en esta vista previa.",
+      "invalidMetadata": "Los metadatos del servicio de ArcGIS no son válidos o no se pueden leer.",
+      "invalidStyle": "No se pudo renderizar el estilo de teselas vectoriales de ArcGIS en esta vista previa.",
+      "truncatedFeatures": "Capa «{{name}}»: se muestran las primeras {{count}} entidades del FeatureServer de ArcGIS."
+    },
+    "cog": {
+      "byteRangesOnly": "La vista previa de COG solo lee rangos de bytes.",
+      "byteBudget": "La vista previa de COG se detuvo tras solicitar {{limit}} MiB; abra el proyecto en GeoLibre para verla.",
+      "noPublicUrl": "La capa COG no tiene una URL pública.",
+      "affineUnsupported": "Esta vista previa no puede ubicar un COG rotado, sesgado o invertido; ábralo en GeoLibre.",
+      "noCrs": "El COG no declara ningún sistema de referencia de coordenadas, por lo que la vista previa no puede ubicarlo.",
+      "unsupportedCrs": "El COG usa EPSG:{{crs}}; esta vista previa solo ubica ráster en EPSG:4326 y EPSG:3857.",
+      "overviewTooLarge": "El COG no tiene ninguna vista general lo bastante pequeña para la vista previa; añada vistas generales o ábralo en GeoLibre.",
+      "noMatchingMask": "El COG no tiene una máscara de transparencia que coincida con este nivel de la vista previa.",
+      "maskTooLarge": "La máscara de transparencia del COG es demasiado grande para decodificarla en esta vista previa; añada vistas generales de la máscara o ábralo en GeoLibre."
+    },
+    "pmtiles": {
+      "unsupportedTiles": "La vista previa no admite este formato de teselas de PMTiles.",
+      "metadataTooLarge": "Los metadatos de PMTiles son demasiado grandes para esta vista previa; abra el proyecto en GeoLibre.",
+      "missingLayers": "El archivo PMTiles no declara nombres de capas de origen vectoriales; indíquelos en el proyecto o ábralo en GeoLibre.",
+      "tooManyLayers": "El archivo PMTiles declara demasiadas capas de origen para esta vista previa; ábralo en GeoLibre.",
+      "invalidLayer": "El archivo PMTiles declara un nombre de capa de origen no válido.",
+      "conflictingLayers": "Los nombres de capa de origen de PMTiles entran en conflicto en esta vista previa; ábralo en GeoLibre.",
+      "blockTooLarge": "Un bloque de datos de PMTiles es demasiado grande para esta vista previa; abra el proyecto en GeoLibre.",
+      "invalidDirectory": "El archivo PMTiles tiene un directorio no válido.",
+      "directoryTooLarge": "Un directorio de PMTiles es demasiado grande para esta vista previa; abra el proyecto en GeoLibre.",
+      "unsupportedCompression": "La vista previa no admite esta compresión de PMTiles.",
+      "archiveUnavailable": "El archivo PMTiles autorizado por consentimiento ya no está disponible."
+    },
+    "render": {
+      "canvasFailed": "La vista previa no pudo crear un lienzo para la imagen COG.",
+      "encodeFailed": "La vista previa no pudo codificar la imagen COG.",
+      "imageUnavailable": "La imagen de vista previa del COG ya no está disponible.",
+      "unknownColormap": "Capa «{{name}}»: el mapa de colores «{{colormap}}» no está disponible en esta vista previa, por lo que se muestra en escala de grises.",
+      "registrationFailed": "No se pudo registrar la capa «{{name}}»; las demás capas se seguirán mostrando."
+    },
     "networkConsent": {
       "previewLabel": "Vista previa del mapa de GeoLibre",
       "title": "¿Permitir conexiones del mapa?",
       "description": "Revise los servidores externos que necesita este mapa antes de conectarse.",
+      "reviewTitle": "¿Revisar las conexiones bloqueadas?",
+      "reviewDescription": "Estos servidores externos se bloquearon antes en esta vista previa. Permítalos para volver a cargar los datos de mapa que faltan.",
       "servers_one": "{{count}} servidor",
       "servers_other": "{{count}} servidores",
       "privacy": "Las solicitudes proceden de su servidor Python de GeoLibre. Estos servidores ven la dirección IP de ese equipo, que puede ser distinta de la de su navegador.",
@@ -11,7 +86,176 @@
       "allowed": "Permitido",
       "blocked": "Bloqueado",
       "allowAll": "Permitir todos",
-      "blockAll": "Bloquear todos"
+      "allowBlocked": "Permitir bloqueados",
+      "blockAll": "Bloquear todos",
+      "keepBlocked": "Mantener bloqueados",
+      "invalidByteRange": "El rango de bytes de la vista previa no es válido.",
+      "unexpectedByteRange": "El servidor devolvió un rango de bytes distinto. Actualice el servidor MCP de GeoLibre para previsualizar capas PMTiles o COG.",
+      "excessRangeBytes": "El servidor devolvió más bytes de los que solicitó la vista previa.",
+      "invalidJsonResource": "El recurso del servidor no es un JSON válido. Compruebe la URL del recurso público."
+    },
+    "toolbar": {
+      "landmark": "Herramientas de inspección del mapa",
+      "mapLandmark": "Mapa interactivo",
+      "previewLandmark": "Vista previa del mapa de GeoLibre",
+      "layers": "Capas",
+      "layersCount": "Capas ({{count}})",
+      "legend": "Leyenda",
+      "bookmarks": "Marcadores",
+      "bookmarksCount": "Marcadores ({{count}})",
+      "resetView": "Restablecer vista",
+      "saveView": "Guardar vista",
+      "saveLayers": "Guardar capas",
+      "saveChanges": "Guardar cambios",
+      "saving": "Guardando…",
+      "notices": "Notas",
+      "connections": "Conexiones"
+    },
+    "bookmarks": {
+      "title": "Marcadores",
+      "close": "Cerrar marcadores",
+      "empty": "Este proyecto no tiene marcadores guardados.",
+      "jumpTo": "Ir al marcador {{name}}",
+      "untitled": "Marcador sin título",
+      "zoomLabel": "z{{zoom}}",
+      "announcedJumped": "Se movió la vista del mapa al marcador «{{name}}»."
+    },
+    "controls": {
+      "coordinatesRegion": "Coordenadas del puntero",
+      "coordinatesFormat": "{{lng}}, {{lat}}"
+    },
+    "layers": {
+      "title": "Capas",
+      "readOnlyHint": "Vista previa de solo lectura",
+      "explicitSaveHint": "Solo vista previa hasta que se guarde",
+      "close": "Cerrar panel de capas",
+      "empty": "Este proyecto no tiene capas.",
+      "toggleVisibility": "Alternar visibilidad de {{name}}",
+      "zoomToLayer": "Ampliar a {{name}}",
+      "noBounds": "Extensión no disponible para {{name}}",
+      "unsupported": "No renderizada",
+      "unsupportedReason": "No renderizada: {{reason}}",
+      "saveVisibility": "Guardar visibilidad",
+      "editStyle": "Editar estilo de {{name}}",
+      "unsavedStyleBadge": "Editada",
+      "styleTitle": "Estilo",
+      "opacity": "Opacidad",
+      "fillColor": "Color de relleno",
+      "fillOpacity": "Opacidad del relleno",
+      "strokeColor": "Color del trazo",
+      "strokeWidth": "Ancho del trazo",
+      "strokeOpacity": "Opacidad del trazo",
+      "circleRadius": "Radio del punto",
+      "applyStyle": "Aplicar estilo",
+      "applyingStyle": "Aplicando…",
+      "resetStyle": "Restablecer",
+      "announcedShown": "Capa «{{name}}» visible.",
+      "announcedHidden": "Capa «{{name}}» oculta.",
+      "announcedZoomed": "Se amplió a la capa «{{name}}».",
+      "announcedResetView": "Vista del mapa restablecida a la cámara guardada.",
+      "announcedStyleApplied": "Se guardaron los cambios de estilo de la capa «{{name}}».",
+      "announcedStyleReset": "Se restablecieron los cambios de estilo locales de la capa «{{name}}».",
+      "types": {
+        "geojson": "GeoJSON",
+        "raster": "Ráster",
+        "xyz": "Teselas XYZ",
+        "wms": "WMS",
+        "wmts": "WMTS",
+        "vector-tiles": "Teselas vectoriales",
+        "image": "Imagen",
+        "pmtiles": "PMTiles",
+        "cog": "COG",
+        "mbtiles": "MBTiles",
+        "video": "Vídeo",
+        "lidar": "LiDAR",
+        "3d-tiles": "3D Tiles",
+        "zarr": "Zarr",
+        "arcgis": "ArcGIS",
+        "gaussian-splat": "Gaussian splat",
+        "vector-file": "Archivo vectorial",
+        "duckdb-query": "DuckDB",
+        "deckgl-viz": "deck.gl",
+        "other": "Capa"
+      }
+    },
+    "legend": {
+      "title": "Leyenda",
+      "close": "Cerrar panel de leyenda",
+      "collapse": "Contraer leyenda",
+      "expand": "Expandir leyenda",
+      "empty": "No hay entradas de leyenda para las capas visibles.",
+      "low": "Bajo",
+      "high": "Alto",
+      "other": "Otros",
+      "colorbarAria": "Barra de color {{label}}, de {{min}} a {{max}}",
+      "colorbarDefaultLabel": "Escala continua"
+    },
+    "feature": {
+      "regionLabel": "Propiedades de la entidad",
+      "close": "Cerrar ventana emergente de la entidad",
+      "pager": "{{current}} de {{total}}",
+      "previous": "Entidad anterior",
+      "next": "Entidad siguiente",
+      "noAttributes": "Sin atributos",
+      "emptyValue": "null",
+      "emptyString": "(vacío)",
+      "trueValue": "true",
+      "falseValue": "false",
+      "coordinates": "Coordenadas",
+      "fieldColumn": "Campo",
+      "valueColumn": "Valor",
+      "idLabel": "ID",
+      "shareWithAi": "Compartir con la IA",
+      "sharedWithAi": "Compartida",
+      "askAi": "Preguntar a la IA",
+      "askAiPrompt": "Cuéntame sobre la entidad seleccionada «{{title}}» de la capa «{{layer}}».",
+      "shareUnsupported": "Este host no acepta actualizaciones de contexto desde las vistas previas de mapas.",
+      "hostRejectedMessage": "El host rechazó el mensaje.",
+      "shareFailed": "No se pudo compartir el contexto de la entidad: {{message}}",
+      "announcedShared": "Se compartió con la IA la entidad «{{title}}» de {{layer}}.",
+      "announcedAsked": "Se envió a la IA la entidad «{{title}}» de {{layer}}.",
+      "announced": "Mostrando la entidad {{current}} de {{total}} de {{layer}}: {{title}}."
+    },
+    "status": {
+      "regionLabel": "Estado y avisos de la vista previa",
+      "loadingProject": "Cargando proyecto…",
+      "loadingResources": "Cargando recursos del mapa…",
+      "blockedSummary_one": "Conexiones externas bloqueadas ({{count}} servidor).",
+      "blockedSummary_other": "Conexiones externas bloqueadas ({{count}} servidores).",
+      "reviewConnections": "Revisar conexiones",
+      "retry": "Reintentar",
+      "retrying": "Reintentando los recursos de mapa que fallaron…",
+      "failuresSummary_one": "{{count}} error de carga",
+      "failuresSummary_other": "{{count}} errores de carga",
+      "failureCount_one": "{{count}} error",
+      "failureCount_other": "{{count}} errores",
+      "notesSummary_one": "{{count}} nota de la vista previa",
+      "notesSummary_other": "{{count}} notas de la vista previa",
+      "showDetails": "Mostrar detalles",
+      "hideDetails": "Ocultar detalles",
+      "dismiss": "Descartar avisos",
+      "dismissNotice": "Descartar",
+      "reloadProject": "Recargar proyecto",
+      "staleProjectSummary": "El proyecto cambió en el disco. Recárguelo antes de guardar.",
+      "savedCamera": "Vista del mapa guardada en el proyecto.",
+      "savedVisibility": "Visibilidad de las capas guardada en el proyecto.",
+      "savedCameraAndVisibility": "Vista del mapa y visibilidad de las capas guardadas en el proyecto.",
+      "savedStyle": "Se guardaron los cambios de estilo de «{{name}}».",
+      "saveFailed": "No se pudieron guardar los cambios: {{message}}",
+      "writeRequestFailed": "Falló la solicitud de escritura.",
+      "unexpectedSaveResponse": "El servidor devolvió una respuesta de guardado inesperada.",
+      "announcedAllowed": "Conexiones bloqueadas permitidas. Recargando los recursos del mapa.",
+      "announcedKeptBlocked": "Las conexiones externas siguen bloqueadas."
+    },
+    "errors": {
+      "getMapPreviewFailed": "get_map_preview falló",
+      "invalidPreviewSession": "El servidor devolvió una sesión de vista previa no válida. Vuelva a abrir la vista previa o actualice el servidor MCP de GeoLibre.",
+      "loadPreviewFailed": "No se pudo cargar la vista previa: {{message}}",
+      "showMapFailed": "show_map falló",
+      "invalidProjectSummary": "La herramienta devolvió un resumen de proyecto no válido.",
+      "missingProjectPath": "El resultado de la herramienta no incluía una ruta de proyecto.",
+      "noServerTools": "Este host no permite que las vistas previas llamen a herramientas del servidor, por lo que no se pueden cargar los datos del mapa. Vuelva a abrir esta vista en un host con compatibilidad con herramientas del servidor.",
+      "hostConnectFailed": "No se pudo conectar con el host de la vista previa: {{message}}"
     }
   },
   "projectHistory": {
@@ -150,6 +394,12 @@
     "noChangelog": "Las notas de la versión no están disponibles. Consulte la página de descargas para más detalles.",
     "stepsTitle": "Cómo actualizar",
     "download": "Descargar actualización",
+    "installSigned": "Descargar e instalar actualización",
+    "installingSigned": "Instalando actualización…",
+    "installSignedError": "No se pudo instalar automáticamente la actualización firmada.",
+    "noSignedUpdateAvailable": "Actualmente no hay ninguna actualización firmada disponible.",
+    "confirmInstall": "GeoLibre descargará la actualización firmada y se reiniciará automáticamente al terminar. ¿Continuar?",
+    "confirmInstallDirty": "Hay cambios sin guardar en el proyecto que se perderán cuando GeoLibre se reinicie para instalar la actualización. ¿Continuar de todos modos?",
     "steps": {
       "download": "Descargue el instalador para su plataforma desde la página de descargas.",
       "install": "Ejecute el instalador. Sus proyectos locales, configuraciones y claves de API se conservan.",
@@ -261,7 +511,13 @@
     "policySideloadDisabled": "La directiva de implementación deshabilita la carga manual de complementos.",
     "policyBlocked": "La directiva de implementación bloquea el complemento «{{pluginId}}».",
     "policyBlocklisted": "El registro de plugins bloqueó el plugin «{{pluginId}}»: {{reason}}",
-    "policyNotAllowed": "La directiva de implementación no permite el complemento «{{pluginId}}»."
+    "policyNotAllowed": "La directiva de implementación no permite el complemento «{{pluginId}}».",
+    "reloadArchiveAria": "Recargar {{name}}",
+    "capabilitiesAdvisory": "Declarado por el propio complemento; no se aplica de forma obligatoria.",
+    "reloadedArchive": "Se recargó el complemento «{{id}}».",
+    "reloadNotFound": "No se pudo recargar el complemento «{{pluginId}}» desde su archivo.",
+    "reloadConflict": "No se pudo recargar el complemento «{{pluginId}}» porque otra fuente ya proporciona ese ID.",
+    "reloadReactivateFailed": "El complemento «{{pluginId}}» se recargó, pero no se pudo reactivar."
   },
   "viewState": {
     "panelTitle": "Información"
@@ -302,6 +558,83 @@
     "autosavePaused": "Autoguardado en pausa",
     "autosaveUnavailable": "Autoguardado desactivado",
     "autosaveUnavailableDetail": "El autoguardado está desactivado: este navegador bloquea el almacenamiento local (IndexedDB), como hacen algunas ventanas privadas, por lo que no se conserva el historial del proyecto ni la recuperación ante fallos. Guarde el proyecto en el disco para conservar su trabajo."
+  },
+  "editOutbox": {
+    "status_one": "{{count}} edición por sincronizar",
+    "status_other": "{{count}} ediciones por sincronizar",
+    "statusReview_one": "{{count}} edición requiere revisión",
+    "statusReview_other": "{{count}} ediciones requieren revisión",
+    "statusOffline": "Sin conexión",
+    "statusUnreadable": "Ediciones en cola ilegibles",
+    "title": "Ediciones pendientes",
+    "description": "Las ediciones guardadas en fuentes remotas esperan aquí hasta llegar a la fuente. Se conservan tras recargas y reinicios, y se sincronizan automáticamente cuando vuelve la conexión.",
+    "notDurable": "Este navegador no conserva datos entre sesiones, por lo que las ediciones en cola se pierden si cierra o recarga la página.",
+    "storageUnreadable": "No se pudieron leer del almacenamiento de este dispositivo las ediciones puestas en cola en una sesión anterior ({{error}}). Siguen almacenadas, pero no se pueden sincronizar hasta que el almacenamiento vuelva a ser legible; las ediciones nuevas se conservan solo durante esta sesión.",
+    "errors": {
+      "postgisNoConnection": "No hay ninguna conexión de PostgreSQL disponible para esta tabla. Vuelva a conectarse en Añadir datos > PostgreSQL y sincronice de nuevo.",
+      "arcgisLayerClosed": "Abra el proyecto que contiene esta capa de ArcGIS para sincronizar sus ediciones en cola. Se sincronizan solas en cuanto esté abierto.",
+      "arcgisTargetMismatch": "Esta capa apunta ahora a un servicio de ArcGIS distinto del de las ediciones en cola, por lo que no se enviaron. Descártelas o vuelva a apuntar la capa al servicio original.",
+      "geolensNotConnected": "Conéctese a este servidor GeoLens con una clave de API en el panel de GeoLens para sincronizar sus ediciones en cola.",
+      "geopackageUnreachable": "No se puede acceder al GeoPackage (¿está conectada su unidad o recurso de red compartido?). Las ediciones se sincronizan cuando vuelva a estar disponible.",
+      "geopackageNoRowIds": "No se pudieron leer los ids de fila del GeoPackage, por lo que sus ediciones no se pueden asociar a las filas de forma segura.",
+      "geopackageEmpty": "Al guardar, la capa del GeoPackage se quedaría sin entidades, lo cual no está permitido."
+    },
+    "offlineNotice": "Está sin conexión. Las ediciones en cola se sincronizan automáticamente cuando vuelve la conexión.",
+    "empty": "No hay ediciones esperando para sincronizarse.",
+    "counts": "{{inserted}} nuevas, {{updated}} modificadas, {{deleted}} eliminadas",
+    "backend": {
+      "postgis": "PostGIS",
+      "arcgis": "ArcGIS",
+      "geolens": "GeoLens",
+      "geopackage": "GeoPackage"
+    },
+    "entryStatus": {
+      "pending": "Esperando sincronización",
+      "syncing": "Sincronizando…",
+      "conflict": "Requiere revisión",
+      "error": "Falló"
+    },
+    "nextRetry": "próximo reintento a las {{time}}",
+    "lastError": "Último error: {{error}}",
+    "syncNow": "Sincronizar ahora",
+    "review_one": "Revisar {{count}} conflicto",
+    "review_other": "Revisar {{count}} conflictos",
+    "discard": "Descartar",
+    "discardConfirm": "¿Descartar estas ediciones en cola? La fuente conserva sus datos actuales.",
+    "conflictsTitle": "Revisar conflictos: {{target}}",
+    "conflictsDescription": "Estas entidades también cambiaron en la fuente después de que las cargara. Elija qué versión conservar para cada una. Las entidades que decida más tarde permanecen en cola.",
+    "conflictReason": {
+      "remoteChanged": "Modificada en la fuente",
+      "remoteDeleted": "Eliminada en la fuente"
+    },
+    "feature": "Entidad {{key}}",
+    "mineDeleted": "Usted eliminó esta entidad.",
+    "theirsDeleted": "La fuente ya no tiene esta entidad. Si conserva la suya, se vuelve a añadir.",
+    "attribute": "Atributo",
+    "mine": "Mía",
+    "theirs": "Fuente",
+    "geometryDiffers": "La forma o la posición difieren.",
+    "keepMine": "Conservar la mía",
+    "keepMineDelete": "Eliminar de todos modos",
+    "keepTheirs": "Conservar la de la fuente",
+    "skip": "Decidir más tarde",
+    "allMine": "Conservar todas las mías",
+    "allTheirs": "Conservar todas las de la fuente",
+    "apply_one": "Aplicar {{count}} elección y sincronizar",
+    "apply_other": "Aplicar {{count}} elecciones y sincronizar",
+    "back": "Atrás",
+    "save": {
+      "synced": "Sincronizado con {{target}}: {{inserted}} insertadas, {{updated}} actualizadas, {{deleted}} eliminadas.",
+      "conflicts_one": "{{count}} entidad también cambió en la fuente; revísela en Ediciones pendientes, en la barra de estado.",
+      "conflicts_other": "{{count}} entidades también cambiaron en la fuente; revíselas en Ediciones pendientes, en la barra de estado.",
+      "queued_one": "No se puede acceder a {{target}}, así que {{count}} edición está en cola y se sincroniza automáticamente cuando vuelva a estar disponible. {{error}}",
+      "queued_other": "No se puede acceder a {{target}}, así que {{count}} ediciones están en cola y se sincronizan automáticamente cuando vuelva a estar disponible. {{error}}",
+      "failed": "No se pudo sincronizar con {{target}}. Las ediciones permanecen en cola en Ediciones pendientes, en la barra de estado. {{error}}",
+      "busy": "Ya hay una sincronización con {{target}} en curso. Inténtelo de nuevo cuando termine.",
+      "noChanges": "No hay cambios que guardar en {{target}}.",
+      "layerGone": "La capa ya no está en el proyecto, por lo que no se guardó nada.",
+      "reloaded": "La capa se recargó desde la tabla porque la última sincronización no pudo actualizarla. Compruébela y guarde de nuevo."
+    }
   },
   "fileNamePrompt": {
     "title": "Guardar archivo como",
@@ -464,6 +797,10 @@
         "label": "Añadir capa GPX",
         "description": "Añade waypoints, rutas y tracks de GPX como una o más capas vectoriales."
       },
+      "geopdf": {
+        "label": "Añadir capa GeoPDF",
+        "description": "Añade el marco de mapa de un PDF georreferenciado (GeoPDF) como capa de imagen, eligiendo qué capas del PDF incluir."
+      },
       "landxml": {
         "label": "Añadir capa LandXML",
         "description": "Importa superficies TIN, ejes en planta, metadatos de perfiles longitudinales y puntos topográficos de LandXML, con reproyección desde el CRS de origen."
@@ -543,6 +880,10 @@
       "wcs": {
         "description": "Cargar un subconjunto GeoTIFF numérico de un servicio WCS 1.0.0 / 2.0.1.",
         "label": "Capa WCS"
+      },
+      "ogcCoverages": {
+        "label": "Añadir OGC API - Coverages",
+        "description": "Descubre colecciones de coberturas e importa un subconjunto numérico en GeoTIFF o CoverageJSON."
       }
     },
     "shared": {
@@ -846,6 +1187,22 @@
       "file": "Archivo GPX",
       "urlPlaceholder": "https://example.com/route.gpx",
       "layerTypes": "Tipos de capa"
+    },
+    "geopdf": {
+      "defaultName": "GeoPDF",
+      "file": "Archivo PDF",
+      "chooseFile": "Elegir PDF…",
+      "noFile": "Ningún archivo elegido",
+      "reading": "Leyendo el PDF…",
+      "skipped": "Solo se abre un PDF a la vez. No abiertos: {{names}}",
+      "hint": "Un mapa PDF georreferenciado de Avenza Maps, USGS, QGIS, ArcGIS o un diseño de impresión de GeoLibre. Solo se añade el marco del mapa, no los márgenes ni la leyenda.",
+      "page": "Página",
+      "pageOption": "Página {{page}} de {{total}}",
+      "layers": "Capas del PDF que se incluirán",
+      "errorNoFile": "Elija primero un archivo PDF.",
+      "errorNotGeoreferenced": "Este PDF no tiene una georreferencia que GeoLibre pueda leer. Necesita coordenadas de PDF geoespacial (ISO 32000) en un sistema de coordenadas compatible.",
+      "errorRender": "No se pudo renderizar el marco del mapa del PDF en el mapa.",
+      "errorRead": "No se pudo leer el PDF: {{message}}"
     },
     "landxml": {
       "defaultName": "LandXML",
@@ -1152,7 +1509,14 @@
       "geometryColumn": "Columna de geometría",
       "tableReadOnly": "{{table}} (solo lectura: sin clave primaria)",
       "errorSelectTable": "Seleccione una tabla para cargar.",
-      "errorRuntimeMissing": "El servidor de procesamiento no tiene instalado el entorno de ejecución de PostGIS (psycopg). Instale el extra «postgis» de geolibre-server para cargar capas editables."
+      "errorRuntimeMissing": "El servidor de procesamiento no tiene instalado el entorno de ejecución de PostGIS (psycopg). Instale el extra «postgis» de geolibre-server para cargar capas editables.",
+      "savedView": "Vista guardada (aplicada por el servidor)",
+      "savedViewNone": "Ninguna (tabla completa)",
+      "savedViewRequiredUnavailable": "Esta tabla requiere una vista guardada configurada en el servidor, pero no hay ninguna configurada para ella.",
+      "savedViewEnforcedHint": "Este filtro se almacena y se aplica en el servidor para las lecturas y escrituras que usan esta vista.",
+      "savedViewDiscoveryPending": "Comprobando las vistas guardadas configuradas en el servidor para la tabla seleccionada…",
+      "savedViewDiscoveryError": "No se pudieron cargar las vistas guardadas configuradas en el servidor para esta tabla.",
+      "savedViewRetry": "Reintentar la búsqueda de vistas guardadas"
     },
     "iceberg": {
       "defaultName": "Capa Iceberg",
@@ -1528,6 +1892,19 @@
         "grid": "Esta cobertura requiere una cuadrícula regular bidimensional compatible y soporte de escalado WCS.",
         "crs": "Este CRS de solicitud no está disponible. Sin la extensión CRS de WCS, solo se admite EPSG:4326 o EPSG:3857 como CRS nativo."
       }
+    },
+    "ogcCoverages": {
+      "subset": "Subconjuntos de ejes adicionales (opcional)",
+      "parameter": "Campos de CoverageJSON (opcional)",
+      "hint": "Introduzca un cuadro delimitador en CRS84. Deje los campos en blanco para importar todos los rangos numéricos de CoverageJSON, o introduzca nombres separados por comas. Los ejes adicionales deben cortarse a un solo valor. Las descargas están limitadas a 128 MiB y 8 millones de muestras. Las capas son instantáneas; exporte su GeoTIFF para conservar los bytes.",
+      "errors": {
+        "response": "El servicio no devolvió un documento de cobertura ni un GeoTIFF compatibles.",
+        "grid": "Seleccione una cuadrícula bidimensional regular y numérica en CRS84, EPSG:4326 o EPSG:3857. Corte los demás ejes a un solo valor.",
+        "empty": "No se anunció ninguna colección de coberturas GeoTIFF o CoverageJSON.",
+        "size": "La cobertura supera el límite de descarga de 128 MiB o las 8 millones de muestras decodificadas.",
+        "metadata": "El catálogo del servicio es demasiado grande para recuperarlo de forma segura.",
+        "bbox": "Introduzca coordenadas oeste, sur, este y norte válidas en CRS84. Divida las áreas que cruzan el antimeridiano en solicitudes separadas."
+      }
     }
   },
   "offline": {
@@ -1786,6 +2163,7 @@
     "trackExported": "Track exportado.",
     "exportCancelled": "Exportación cancelada.",
     "exportFailed": "No se pudo exportar el track. Inténtelo de nuevo.",
+    "checkpointQuotaWarning": "No se pudo guardar el punto de control del track GPS en el almacenamiento del navegador. Exporte su track para no perder posiciones.",
     "capture": "Digitalizar",
     "capturePoint": "Capturar punto",
     "captureLayerName": "Puntos GPS",
@@ -2094,6 +2472,8 @@
     "readinessPluginLabel": "Complemento",
     "readinessReasonCredentialStripped": "Usa una credencial que se elimina al compartir.",
     "readinessReasonAuthRequired": "El servicio rechazó una solicitud sin credenciales.",
+    "readinessReasonBrokerCapReached": "Esta credencial intermediada ha alcanzado su límite mensual de solicitudes.",
+    "readinessReasonBrokerUnavailable": "Esta credencial intermediada ha caducado, ha sido revocada o no está permitida desde este origen.",
     "readinessReasonCors": "Un navegador no puede acceder a este host: no envía encabezados entre orígenes, o no está disponible.",
     "readinessReasonNotFound": "El servicio respondió «no encontrado», por lo que el enlace puede haber caducado o cambiado de dirección.",
     "readinessReasonLocalFile": "Apunta a un archivo de su equipo.",
@@ -2101,6 +2481,9 @@
     "readinessReasonNoSource": "No tiene ninguna fuente que un destinatario pueda abrir.",
     "readinessReasonUnchecked": "No se pudo comprobar.",
     "readinessAdviceCredential": "Haga público el servicio, o pida a los destinatarios que aporten su propia credencial.",
+    "readinessAdviceBrokerCapReached": "Registre una credencial con un límite mensual más alto en Configuración > Variables de entorno, actualice el límite en el servidor de uso compartido o espere al reinicio del mes que viene.",
+    "readinessAdviceBrokerUnavailable": "Registre una credencial intermediada de reemplazo en Configuración > Variables de entorno, o actualice los orígenes permitidos en el servidor de uso compartido.",
+    "readinessManageBroker": "Configurar intermediario de credenciales",
     "readinessAdviceCors": "Se sigue cargando en la aplicación de escritorio, pero no en el visor del navegador.",
     "readinessAdviceNotFound": "Actualice o sustituya la fuente de esta capa antes de compartir.",
     "readinessAdviceLocal": "Conviértala en una fuente alojada, o cuente con que los destinatarios verán una capa vacía."
@@ -2213,6 +2596,12 @@
     "exportPng": "Exportar PNG",
     "exportSvg": "Exportar SVG",
     "exportPdf": "Exportar PDF",
+    "geoPdf": {
+      "georeferenced": "El PDF está georreferenciado (GeoPDF): las aplicaciones SIG y de cartografía móvil leen sus coordenadas de mapa.",
+      "notGeoreferenced": "Esta vista no se puede georreferenciar, por lo que el PDF no tiene coordenadas de mapa. Quite la inclinación y acerque el zoom o cambie a la proyección Mercator cuando el mapa sea un globo. Un CRS personalizado necesita un código EPSG.",
+      "atlas": "Cada página se georreferencia (GeoPDF) cuando su vista lo permite: sin inclinación y lo bastante plana en un globo.",
+      "otherBody": "Los mapas de la Luna, Marte y otros cuerpos se exportan como PDF normales: los lectores de GeoPDF interpretan las coordenadas como las de la Tierra."
+    },
     "titleLabel": "Título",
     "titlePlaceholder": "Título del mapa",
     "subtitleLabel": "Subtítulo",
@@ -2256,7 +2645,9 @@
       "colorbar": "Barra de color",
       "customLegend": "Leyenda personalizada",
       "dataTable": "Tabla de atributos",
-      "dataChart": "Gráfico"
+      "dataChart": "Gráfico",
+      "inset": "Mapa de ubicación (recuadro)",
+      "grid": "Cuadrícula de coordenadas"
     },
     "dataBlocks": {
       "layer": "Capa",
@@ -2325,6 +2716,9 @@
     "footerTextLabel": "Texto de pie de página",
     "footerPlaceholder": "Texto de pie de página personalizado",
     "margin": "Margen",
+    "exportDpi": "Resolución de exportación",
+    "exportDpiOption": "{{dpi}} DPI",
+    "exportDpiPixelPage": "Los tamaños de pantalla se exportan con su tamaño exacto en píxeles.",
     "marginOption": {
       "normal": "Normal",
       "narrow": "Estrecho",
@@ -2430,6 +2824,60 @@
       "exporting": "Exportando página {{current}} de {{total}}...",
       "tokensHint": "Los tokens {atlas.name}, {atlas.pagenumber}, {atlas.total} y {atlas.attr:FIELD} se reemplazan en cada página en el título, el subtítulo, el pie y el nombre de archivo de página.",
       "alongLineHint": "Las páginas siguen cada línea en orden; km_start, km_end, segment y segments están disponibles como tokens {atlas.attr:FIELD}."
+    },
+    "inset": {
+      "heading": "Mapa de ubicación",
+      "basemap": "Mapa base",
+      "basemapOption": {
+        "positron": "Positron",
+        "liberty": "Liberty",
+        "bright": "Bright",
+        "dark": "Dark",
+        "fiord": "Fiord",
+        "osm": "OpenStreetMap"
+      },
+      "zoomOffset": "Alejar (niveles)",
+      "extentColor": "Color de la extensión",
+      "needsGeoref": "El mapa de ubicación necesita una captura plana en 2D. Vuelva a capturar en 2D o desactive el mapa de ubicación para exportar.",
+      "needsLocation": "Esta captura no tiene ubicación de mapa. Vuelva a capturar el mapa o desactive el mapa de ubicación para exportar.",
+      "loading": "Cargando mapa de ubicación…",
+      "failed": "No se pudo cargar el mapa de ubicación. Compruebe su conexión y vuelva a intentarlo.",
+      "retry": "Reintentar mapa de ubicación",
+      "waitForMap": "Espere a que se cargue el mapa de ubicación o desactívelo antes de exportar."
+    },
+    "grid": {
+      "heading": "Cuadrícula de coordenadas",
+      "type": "Coordenadas",
+      "typeOption": {
+        "dms": "Latitud/longitud (DMS)",
+        "decimal": "Latitud/longitud (decimal)",
+        "utm": "UTM",
+        "mgrs": "MGRS"
+      },
+      "intervalDegrees": "Intervalo (grados, 0 = automático)",
+      "intervalMeters": "Intervalo (metros, 0 = automático)",
+      "mgrsSingleSquare": "La cuadrícula MGRS requiere un único cuadrado de 100 km.",
+      "mgrsPrecision": "Las etiquetas MGRS usan precisión de kilómetros. Los intervalos fijos positivos se redondean hacia arriba a kilómetros enteros.",
+      "denseInterval": "El intervalo solicitado es demasiado pequeño para esta cuadrícula. Se usa un intervalo de {{interval}}.",
+      "fontSize": "Tamaño de etiqueta (pt)",
+      "lines": "Dibujar líneas de cuadrícula sobre el mapa",
+      "needsGeoref": "La cuadrícula necesita una captura plana en 2D; no se dibuja en un globo ni en una vista inclinada."
+    },
+    "arrange": {
+      "toggle": "Organizar",
+      "done": "Listo",
+      "reset": "Restablecer diseño",
+      "hint": "Arrastre un elemento para moverlo; arrastre el control de su esquina para cambiar el tamaño. Las teclas de flecha desplazan el elemento enfocado; mantenga Alt con una tecla de flecha para cambiar su tamaño.",
+      "resizeHandle": "Cambiar tamaño de {{name}}",
+      "element": {
+        "map": "Marco del mapa",
+        "inset": "Mapa de ubicación",
+        "title": "Título",
+        "legend": "Leyenda",
+        "scaleBar": "Barra de escala",
+        "northArrow": "Flecha del norte",
+        "footer": "Pie de página"
+      }
     }
   },
   "kml": {
@@ -2439,8 +2887,40 @@
     "dataUrlNoImporter": "No se pudo añadir {{name}} al mapa: no hay ningún importador de KML disponible."
   },
   "map": {
+    "dataUrl3dTilesStyleUnsupported": "No se puede aplicar un estilo a un conjunto de teselas 3D Tiles.",
     "boundsRestricted": "Límites bloqueados",
     "boundsRestrictedTooltip": "Los límites del mapa están restringidos. Puede cambiar esto en Configuración.",
+    "offscreenArrows": {
+      "regionLabel": "Flechas de entidades fuera de pantalla",
+      "countBadge": "{{count}}",
+      "selectedAria_one": "Ir a {{count}} entidad seleccionada fuera de pantalla hacia el {{direction}}",
+      "selectedAria_other": "Ir a {{count}} entidades seleccionadas fuera de pantalla hacia el {{direction}}",
+      "relatedAria_one": "Ir a {{count}} entidad relacionada fuera de pantalla hacia el {{direction}}",
+      "relatedAria_other": "Ir a {{count}} entidades relacionadas fuera de pantalla hacia el {{direction}}",
+      "mixedAria_one": "Ir a {{count}} entidad fuera de pantalla ({{selected, number}} seleccionadas, {{related, number}} relacionadas) hacia el {{direction}}",
+      "mixedAria_other": "Ir a {{count}} entidades fuera de pantalla ({{selected, number}} seleccionadas, {{related, number}} relacionadas) hacia el {{direction}}",
+      "direction": {
+        "n": "norte",
+        "ne": "noreste",
+        "e": "este",
+        "se": "sureste",
+        "s": "sur",
+        "sw": "suroeste",
+        "w": "oeste",
+        "nw": "noroeste"
+      }
+    },
+    "compare": {
+      "comparedWith": "Comparada con {{title}}",
+      "comparedWithPinned": "Comparada con la entidad fijada",
+      "pinnedValue": "fijada: {{value}}",
+      "noValue": "(ninguno)",
+      "identical": "Igual que la entidad fijada en todos los campos",
+      "moreDifferences_one": "{{count}} diferencia más",
+      "moreDifferences_other": "{{count}} diferencias más",
+      "sameFields_one": "{{count}} campo igual",
+      "sameFields_other": "{{count}} campos iguales"
+    },
     "directionsMode": {
       "title": "Modo de direcciones activo",
       "hint": "Haga clic en el mapa para añadir waypoints. Arrastre un waypoint para moverlo, o haga clic en él para eliminarlo. Las rutas se actualizan automáticamente.",
@@ -2577,6 +3057,16 @@
   },
   "basemapExtract": {
     "title": "Extraer mapa base sin conexión",
+    "source": "Fuente",
+    "remotePmtiles": "Archivo PMTiles remoto",
+    "localMbtiles": "Archivo MBTiles local",
+    "chooseMbtiles": "Elegir archivo MBTiles…",
+    "mbtilesHint": "Elija un archivo local y luego seleccione un área y un rango de zoom. El archivo original no se modifica.",
+    "mbtilesRenderingHint": "Los paquetes ráster se convierten en imágenes de mapa base. Otros esquemas vectoriales se añaden como capas.",
+    "mbtilesProgress": "Teselas copiadas: {{count}} · {{size}}",
+    "inspectingMbtiles": "Leyendo metadatos de MBTiles…",
+    "successMbtiles": "Se guardaron {{count}} teselas en un paquete en este dispositivo.",
+    "addPackageToMap": "Añadir paquete al mapa",
     "url": "URL del mapa base",
     "urlPlaceholder": "https://data.source.coop/…/planet.pmtiles",
     "useView": "Usar la vista del mapa",
@@ -2593,6 +3083,10 @@
     "maxZoom": "Zoom máximo",
     "zoomHint": "Los niveles de zoom deben ser números enteros con mín ≤ máx (0–30). Los niveles superiores al máximo del archivo se ignoran.",
     "errorNoSourceLayers": "Este archivo vectorial no tiene metadatos de capas, por lo que no se puede representar. Pruebe con otro archivo.",
+    "errorPackageZoom": "Este paquete necesita el zoom {{zoom}}. Aumente el zoom máximo del proyecto en Configuración del mapa o elija un archivo con teselas en niveles de zoom inferiores. El mapa admite niveles de zoom hasta 24.",
+    "errorSavedPackageZoom": "Se guardó «{{name}}» en este dispositivo, pero necesita el zoom {{zoom}} para mostrarse. Aumente el zoom máximo del proyecto en Configuración del mapa y luego aplíquelo desde Mapas base guardados. No lo extraiga de nuevo. El mapa admite niveles de zoom hasta 24.",
+    "errorPackageZoomUnsupported": "Este paquete necesita el zoom {{zoom}}, por encima del máximo admitido por el mapa, que es 24. Elija un archivo con teselas en el zoom 24 o inferior.",
+    "errorSavedPackageZoomUnsupported": "Se guardó «{{name}}» en este dispositivo, pero este mapa no puede mostrar teselas a partir del zoom {{zoom}}. El máximo admitido es 24. Elija un archivo con teselas en el zoom 24 o inferior. No repita esta extracción.",
     "savedTitle": "Mapas base guardados",
     "openFile": "Abrir archivo…",
     "savedEmpty": "Aún no hay mapas base guardados. Extraiga uno arriba o abra un archivo .pmtiles.",
@@ -2626,7 +3120,17 @@
     "successAddedSaveFailed": "Se añadió al mapa, pero no se pudo guardar en el disco: {{error}}",
     "successBasemapSaved": "Se guardó en {{path}} y se estableció como mapa base.",
     "successBasemapApplied": "Se estableció como mapa base (el archivo no se guardó).",
-    "successBasemapSaveFailed": "Se estableció como mapa base, pero no se pudo guardar en el disco: {{error}}"
+    "successBasemapSaveFailed": "Se estableció como mapa base, pero no se pudo guardar en el disco: {{error}}",
+    "errorNativePackages": "No se pudieron cargar los paquetes sin conexión guardados. Abra Mapa base sin conexión para reintentarlo.",
+    "errorPackageInUse": "Quite las capas que usan este paquete antes de eliminarlo.",
+    "successCached": "Guardado en este dispositivo para uso sin conexión y añadido al mapa.",
+    "successCachedApplied": "Se usa el paquete guardado en este dispositivo.",
+    "confirmDeletePackage": "¿Eliminar el paquete de este dispositivo? Los proyectos guardados que lo usan perderán su mapa sin conexión.",
+    "exportPackage": "Exportar paquete…",
+    "unavailablePackage": "Paquete sin conexión no disponible",
+    "errorUnavailablePackage": "El archivo o sus metadatos están dañados o no se encuentran.",
+    "unavailablePackages_one": "Un paquete sin conexión no está disponible. Abra Mapa base sin conexión para revisarlo.",
+    "unavailablePackages_other": "{{count}} paquetes sin conexión no están disponibles. Abra Mapa base sin conexión para revisarlos."
   },
   "rasterSubset": {
     "title": "Extraer subconjunto",
@@ -2742,7 +3246,64 @@
     "viewshedLayerName": "Cuenca visual ({{radius}})",
     "viewshedToolName": "Cuenca visual",
     "viewshedNoResult": "No se pudo calcular un área visible aquí.",
-    "lineOfSightHere": "Línea de visión desde aquí"
+    "viewshedCurvature": "Cuenca visual: curvatura terrestre y refracción",
+    "viewshedCurvatureOn": "Activado. Toque para desactivar.",
+    "viewshedCurvatureOff": "Desactivado. Toque para activar.",
+    "lineOfSightHere": "Línea de visión desde aquí",
+    "cogoHere": "Iniciar aquí una poligonal COGO"
+  },
+  "cogo": {
+    "title": "COGO y trazado",
+    "close": "Cerrar COGO y trazado",
+    "tolerance": "Tolerancia de ajuste: {{pixels}} px.",
+    "geometry": "Geometría",
+    "polygon": "Polígono",
+    "line": "Línea",
+    "pickStart": "Elegir inicio",
+    "pickPoint": "Añadir puntos",
+    "trace": "Trazar",
+    "longWay": "Trazar por el camino largo alrededor de un anillo",
+    "bearing": "Rumbo",
+    "bearingPlaceholder": "N45°30'E o 135.5",
+    "bearingHelp": "Introduzca un acimut en grados (135.5, 135°30') o un rumbo por cuadrante (S44°30'E). Cada tramo empieza en el último vértice.",
+    "distance": "Distancia",
+    "unit": "Unidad de distancia",
+    "units": {
+      "meters": "m",
+      "kilometers": "km",
+      "feet": "ft",
+      "usSurveyFeet": "US survey ft",
+      "miles": "mi"
+    },
+    "addLeg": "Añadir tramo",
+    "vertices": "Vértices",
+    "length": "Longitud",
+    "lastLeg": "Último tramo",
+    "closing": "Lado de cierre",
+    "meters": "{{value}} m",
+    "addToEditor": "Añadir al editor",
+    "saveLayer": "Guardar como capa",
+    "undo": "Deshacer último paso",
+    "clear": "Borrar",
+    "layerName": "Entidad COGO",
+    "hint": {
+      "start": "Haga clic en el mapa para colocar el primer vértice.",
+      "point": "Haga clic en el mapa para añadir vértices.",
+      "traceFrom": "Haga clic en el borde de una entidad donde empieza el trazado.",
+      "traceTo": "Haga clic en el mismo borde donde termina el trazado.",
+      "idle": "Añada tramos por rumbo y distancia, añada puntos o trace una entidad."
+    },
+    "status": {
+      "needStart": "Coloque primero un vértice de inicio.",
+      "badBearing": "Introduzca un rumbo como 135.5 o S44°30'E.",
+      "badDistance": "Introduzca una distancia mayor que cero.",
+      "nothingToTrace": "No hay ningún borde de línea o polígono dentro de la tolerancia de ajuste.",
+      "sameBoundary": "Haga clic en el mismo borde de entidad donde empezó el trazado.",
+      "tooFewVertices": "Añada primero más vértices: una línea necesita 2 y un polígono 3.",
+      "editorUnavailable": "El GeoEditor no está disponible o está ocupado editando una capa. Guárdelo como capa en su lugar.",
+      "addedToEditor": "Añadido al GeoEditor.",
+      "savedLayer": "Guardado como capa nueva."
+    }
   },
   "lineOfSight": {
     "title": "Línea de visión",
@@ -2750,6 +3311,9 @@
     "observerHeight": "Altura del observador (m)",
     "targetHeight": "Altura del objetivo (m)",
     "curvature": "Curvatura terrestre y refracción",
+    "refractionCoefficient": "Coeficiente de refracción",
+    "earthRadius": "Radio terrestre (km)",
+    "usingValue": "Usando {{value, number}} (rango permitido).",
     "pickObserver": "Haga clic en el mapa para situar al observador.",
     "pickTarget": "Haga clic en el mapa para situar el objetivo.",
     "pickAgain": "Haga clic en el mapa para empezar una nueva línea.",
@@ -2922,7 +3486,8 @@
       "environment": "Entorno",
       "cloudStorage": "Almacenamiento en la nube",
       "updates": "Actualizaciones",
-      "startup": "Inicio"
+      "startup": "Inicio",
+      "geoEditor": "GeoEditor"
     },
     "cloudStorage": {
       "title": "Conexiones S3",
@@ -3062,6 +3627,8 @@
       "globeByDefaultHint": "Se usa para el espacio de trabajo sin título cuando no se indica un proyecto de inicio ni un enlace de proyecto.",
       "openS3Browser": "Abrir el explorador de S3 al iniciar",
       "openS3BrowserHint": "Muestra el panel del explorador de S3 cada vez que se inicia GeoLibre. Permanece abierto al abrir un proyecto.",
+      "allowLiveMcp": "Permitir que los agentes de IA controlen el mapa",
+      "allowLiveMcpHint": "Permite que las herramientas en vivo del servidor MCP de GeoLibre controlen este mapa. GeoLibre las escucha por sí mismo, por lo que no se necesita ningún cuaderno de Jupyter ni servidor de procesamiento. Solo pueden conectarse los programas de este equipo que puedan leer su carpeta de usuario.",
       "defaultView": "Vista del mapa predeterminada",
       "defaultViewHint": "Establezca el centro y el zoom del espacio de trabajo sin título.",
       "longitude": "Longitud del centro",
@@ -3106,6 +3673,11 @@
       "renderWorldCopies": "Renderizar copias del mundo",
       "zoomToNewLayers": "Ajustar zoom a las capas recién añadidas",
       "zoomToNewLayersHint": "Ajusta el mapa a la extensión de la capa tras añadir datos o ejecutar una herramienta. Desactívalo para mantener la vista actual.",
+      "offscreenFeatureArrows": "Mostrar flechas hacia entidades fuera de pantalla",
+      "offscreenFeatureArrowsHint": "Muestra flechas direccionales con recuentos en el borde del mapa que apuntan a entidades seleccionadas fuera de la vista actual. Haga clic en una flecha para ir a esas entidades.",
+      "offscreenFeatureRelationField": "Campo de entidad relacionada (opcional)",
+      "offscreenFeatureRelationFieldPlaceholder": "p. ej. owner_id",
+      "offscreenFeatureRelationFieldHint": "Muestra también flechas para las entidades no seleccionadas de la misma capa que comparten el valor de este campo con la selección actual.",
       "ellipsoid": "Cuerpo celeste",
       "ellipsoidHint": "Establece el radio usado para las mediciones de distancia, área y escala. Elija un mapa base planetario que coincida en Añadir datos.",
       "scaleUnit": "Unidades de la barra de escala",
@@ -3186,6 +3758,13 @@
       "compactLayerList": "Panel de capas compacto (mostrar los controles de capa solo en la capa seleccionada)",
       "bottomPanelsUnderMap": "Mantener los paneles inferiores bajo el mapa",
       "showAttributePanel": "Mostrar panel de atributos",
+      "touchUi": "Interfaz táctil",
+      "touchUiDescription": "Usa áreas táctiles más grandes y el diseño de hoja inferior para móviles en teléfonos y tabletas.",
+      "touchUiMode": {
+        "auto": "Automático",
+        "touch": "Táctil",
+        "desktop": "Escritorio"
+      },
       "urlParamsNote": "Los parámetros de diseño de la URL siguen aplicándose cuando están presentes en los enlaces de visor compartidos."
     },
     "appearance": {
@@ -3290,6 +3869,42 @@
       "tokenStorageNote": "Se almacena localmente en este dispositivo y solo se envía a {{shareHost}} para autenticar las subidas. En la compilación web, comparte el mismo almacenamiento del navegador que otros datos del sitio, así que revóquelo en {{shareHost}} si su equipo se ve comprometido.",
       "tokenStorageNoteKeychain": "Se almacena en el llavero del sistema y solo se envía a {{shareHost}} para autenticar las subidas. Revóquelo en {{shareHost}} si su equipo se ve comprometido.",
       "tokenUnavailable": "Esta implementación no tiene configurado ningún servidor para compartir proyectos, por lo que no se necesita ningún token de API.",
+      "broker": {
+        "title": "Intermediario de credenciales",
+        "description": "Registre una clave de API de origen en {{shareHost}} para que los mapas compartidos o incrustados puedan referenciar una URL /broker opaca en lugar de exponer secretos a quienes los ven.",
+        "addButton": "Registrar credencial",
+        "registerButton": "Guardar credencial",
+        "loading": "Cargando credenciales del intermediario…",
+        "empty": "Aún no hay credenciales intermediadas registradas.",
+        "signInRequired": "Inicie sesión o configure arriba un token de uso compartido para gestionar las credenciales intermediadas.",
+        "unsupported": "{{shareHost}} no expone una API de intermediario de credenciales.",
+        "containerRoutesTitle": "Rutas del intermediario en contenedores autoalojados",
+        "nameLabel": "Etiqueta",
+        "namePlaceholder": "Mapbox Satellite",
+        "upstreamLabel": "URL base HTTPS de origen",
+        "authTypeLabel": "Tipo de inyección de credencial",
+        "authTypeHeader": "Encabezado HTTP",
+        "authTypeQuery": "Parámetro de consulta",
+        "authNameLabel": "Nombre del encabezado o parámetro",
+        "authPrefixLabel": "Prefijo del valor",
+        "secretLabel": "Secreto de la credencial",
+        "secretPlaceholder": "Se almacena cifrado en el servidor; no se vuelve a mostrar",
+        "originsLabel": "Orígenes permitidos (separados por comas)",
+        "rateLimitLabel": "Solicitudes por minuto",
+        "monthlyCapLabel": "Límite mensual de solicitudes",
+        "copyUrl": "Copiar URL",
+        "revoke": "Revocar",
+        "loadError": "No se pudieron cargar las credenciales del intermediario.",
+        "createError": "No se pudo registrar la credencial del intermediario.",
+        "revokeError": "No se pudo revocar la credencial del intermediario.",
+        "usageSummary": "{{month}}: {{used}} / {{cap}} solicitudes (límite de {{rate}}/min)",
+        "status": {
+          "active": "Activa",
+          "cap_reached": "Límite alcanzado",
+          "expired": "Caducada",
+          "revoked": "Revocada"
+        }
+      },
       "tokenHostInvalid": "La dirección del servidor para compartir proyectos de esta implementación no es válida, por lo que este token no se puede usar.",
       "tokenPlaceholder": "glb_…",
       "cesiumTokenTitle": "Token de Cesium Ion",
@@ -3377,7 +3992,9 @@
         "errorService": "El servicio informó de un error: {{detail}}",
         "errorNetwork": "No se pudo acceder al servicio. Puede que esté fuera de línea o que no permita solicitudes desde esta aplicación (CORS).",
         "searchField": "Campo de búsqueda",
+        "searchFieldStructured": "Todos los campos estructurados (formulario)",
         "searchFieldHint": "La entrada publicada que rellenan el cuadro de búsqueda, Geocodificar direcciones y la importación de direcciones. Elija un campo estructurado, como un ID de parcela o de activo, para buscar por él. Las sugerencias solo se ofrecen para el campo de una sola línea.",
+        "searchFieldStructuredHint": "Este localizador no tiene un campo de una sola línea. Use el formulario de búsqueda estructurada en el panel Capas o asigne columnas en Geocodificar direcciones, o elija aquí un campo publicado para la búsqueda en un solo cuadro.",
         "approvalsTitle": "Servidores autorizados a recibir el inicio de sesión de un portal",
         "approvalsDescription": "Se aprueban en este dispositivo cuando se comprobó un localizador con la sesión iniciada y se guardó la Configuración. Al revocarlo se deja de enviar el inicio de sesión hasta que el localizador se compruebe y se guarde de nuevo.",
         "approvalEntry": "Inicio de sesión de {{portalHost}} en {{locatorHost}}",
@@ -3470,6 +4087,35 @@
         "revokeUnconfirmed": "Se cerró la sesión aquí, pero OpenAI no confirmó el fin de la sesión. Desconecte GeoLibre en la configuración de ChatGPT para asegurarse.",
         "desktopOnly": "El inicio de sesión con ChatGPT está disponible en la aplicación de escritorio de GeoLibre."
       }
+    },
+    "geoEditor": {
+      "title": "GeoEditor",
+      "description": "Elija campos adicionales y personalice las etiquetas y los tipos de los campos. Los atributos existentes de la capa se incluyen automáticamente. Estos ajustes se guardan con el proyecto.",
+      "showAfterDraw": "Abrir las propiedades de la entidad tras dibujarla",
+      "snapTolerance": "Tolerancia de ajuste (px)",
+      "snapToleranceHelp": "Qué tan cerca, en píxeles de pantalla, debe estar el puntero de un vértice o segmento para ajustarse a él. Lo usan las herramientas de dibujo del editor y COGO y trazado.",
+      "field": "Campo {{number}}",
+      "name": "Nombre de la propiedad",
+      "label": "Etiqueta visible",
+      "type": "Tipo de campo",
+      "geometry": "Geometría",
+      "remove": "Quitar campo",
+      "add": "Añadir campo",
+      "namesHelp": "Use nombres de propiedad únicos, sin comillas, barras invertidas ni caracteres de control. Los nombres no válidos, duplicados y reservados se omiten al guardar.",
+      "types": {
+        "string": "Texto",
+        "number": "Número",
+        "boolean": "Casilla de verificación",
+        "color": "Color",
+        "date": "Fecha",
+        "textarea": "Texto multilínea"
+      },
+      "geometries": {
+        "all": "Todas las geometrías",
+        "polygon": "Polígonos",
+        "line": "Líneas",
+        "point": "Puntos"
+      }
     }
   },
   "panel": {
@@ -3522,7 +4168,11 @@
         "cctvPreviews": "Imágenes en el mapa",
         "cctvPreviewsAuto": "Al acercar",
         "cctvPreviewsAlways": "Siempre",
-        "cctvPreviewsOff": "Desactivadas (solo marcadores)"
+        "cctvPreviewsOff": "Desactivadas (solo marcadores)",
+        "flightModels": "Modelos 3D",
+        "flightModelsOff": "Desactivado (solo marcadores)",
+        "flightModelsProximity": "Más cercanos",
+        "flightModelsAll": "Todos"
       },
       "loading": "Actualizando…",
       "updateFailed": "Error de actualización",
@@ -3770,6 +4420,9 @@
       "projectOpenUrl": "Abrir proyecto desde URL",
       "projectSave": "Guardar proyecto",
       "projectSaveAs": "Guardar proyecto como…",
+      "projectSaveLayerEdits": "Guardar ediciones de capas en los archivos de origen…",
+      "projectExportGeojsonZip": "Exportar capas como ZIP de GeoJSON…",
+      "projectExportFeatureImages": "Exportar imágenes de entidades…",
       "projectShare": "Compartir proyecto…",
       "projectCollaborate": "Colaborar…",
       "projectPrint": "Imprimir…",
@@ -3805,6 +4458,7 @@
       "objectDetection": "Detección de objetos",
       "segmentEverything": "Segmentar todo",
       "lineOfSight": "Línea de visión",
+      "cogoTrace": "Digitalización con COGO y trazado",
       "toggleControl": "Alternar control {{name}}",
       "toggleAtmosphereEffects": "Alternar efectos atmosféricos",
       "toggleDirections": "Alternar direcciones",
@@ -3830,6 +4484,7 @@
       "switchToDark": "Cambiar a modo oscuro",
       "colorVisionPreviewMode": "Vista previa de visión del color: {{mode}}",
       "colorVisionPreviewOff": "Desactivar vista previa de visión del color",
+      "toggleOffscreenFeatureArrows": "Alternar flechas de entidades fuera de pantalla",
       "keyboardShortcuts": "Atajos de teclado",
       "website": "Sitio web",
       "githubRepository": "Repositorio de GitHub",
@@ -3839,12 +4494,14 @@
       "about": "Acerca de",
       "togglePlugin": "Alternar {{name}}",
       "managePlugins": "Administrar complementos",
-      "styleManager": "Administrador de estilos…"
+      "styleManager": "Administrador de estilos…",
+      "ogcProcesses": "OGC API - Processes…"
     },
     "layerType": {
       "delimitedText": "Capa de texto delimitado",
       "photos": "Fotos geoetiquetadas",
       "gpx": "Capa GPX",
+      "geopdf": "Capa GeoPDF",
       "landxml": "Capa LandXML",
       "indoorgml": "Capa IndoorGML",
       "polyline": "Polilínea codificada",
@@ -3867,7 +4524,8 @@
       "postgres": "Capa de PostgreSQL",
       "mssql": "Capa de SQL Server",
       "iceberg": "Capa Apache Iceberg",
-      "wcs": "Capa WCS"
+      "wcs": "Capa WCS",
+      "ogcCoverages": "OGC API - Coverages"
     },
     "conversion": {
       "vectorToVector": "Vectorial a vectorial",
@@ -3878,6 +4536,7 @@
       "readFeatures": "Se leyeron {{features}} entidades de {{name}}",
       "savedFile": "Se guardó {{name}}",
       "cancelled": "Conversión cancelada.",
+      "errorCancel": "No se pudo cancelar la conversión.",
       "saveCanceled": "Conversión finalizada; se canceló el guardado.",
       "vectorToGeoparquet": "Vectorial a GeoParquet",
       "vectorToFlatgeobuf": "Vectorial a FlatGeobuf",
@@ -3983,15 +4642,23 @@
       "detectStops": "Detectar paradas",
       "spaceTimeProximity": "Proximidad espacio-temporal",
       "mergeLayers": "Fusionar capas",
+      "createRoutes": "Crear rutas",
+      "locateFeaturesAlongRoutes": "Localizar entidades a lo largo de rutas",
+      "dynamicSegmentation": "Segmentación dinámica",
       "checkValidity": "Comprobar validez",
       "fixGeometries": "Corregir geometrías",
       "checkTopologyRules": "Comprobar reglas de topología",
-      "fixTopology": "Corregir topología"
+      "fixTopology": "Corregir topología",
+      "fixPolygonOverlaps": "Corregir solapamientos de polígonos",
+      "fillPolygonGaps": "Rellenar huecos entre polígonos"
     },
     "networkTool": {
       "isochrone": "Isócrona / área de servicio",
       "odMatrix": "Matriz de costos OD",
-      "sequentialRoute": "Ruta secuencial (direcciones)"
+      "sequentialRoute": "Ruta secuencial (direcciones)",
+      "localShortestPath": "Ruta más corta (red local)",
+      "localClosestFacility": "Instalación más cercana (red local)",
+      "localServiceArea": "Área de servicio (red local)"
     },
     "statisticsTool": {
       "globalMoransI": "I de Moran global",
@@ -4000,7 +4667,12 @@
       "averageNearestNeighbor": "Vecino más cercano promedio",
       "kernelDensity": "Densidad de kernel (mapa de calor)",
       "emergingHotSpot": "Puntos calientes emergentes (cubo espacio-temporal)",
-      "compositeScore": "Puntuación compuesta (índice de aptitud)"
+      "compositeScore": "Puntuación compuesta (índice de aptitud)",
+      "olsRegression": "Mínimos cuadrados ordinarios (OLS)",
+      "gwr": "Regresión ponderada geográficamente (GWR)",
+      "dbscan": "Agrupamiento DBSCAN",
+      "hdbscan": "Agrupamiento HDBSCAN",
+      "krigingDiagnostics": "Variograma de kriging y validación cruzada"
     },
     "rasterTool": {
       "downloadGlobalDem": "Descargar DEM global",
@@ -4021,6 +4693,20 @@
       "reclassify": "Reclasificar",
       "mosaic": "Mosaico / fusión",
       "focal": "Estadísticas focales",
+      "changeDifference": "Diferencia de bandas",
+      "ndviChange": "Cambio de NDVI",
+      "transitionMatrix": "Matriz de transición",
+      "sarDb": "Conversión lineal / dB",
+      "speckleFilter": "Filtro de moteado (speckle)",
+      "sarRgb": "Composición RGB de doble polarización",
+      "floodMap": "Cartografía de inundaciones (umbral SAR)",
+      "cutFill": "Volumen de desmonte y terraplén",
+      "inputExistingSurface": "Superficie existente",
+      "buildingShadows": "Sombras de edificios y horas de sol",
+      "inputBuildings": "Huellas de edificios (GeoJSON)",
+      "inputBefore": "Ráster anterior",
+      "inputVv": "Ráster VV",
+      "inputPostEvent": "Ráster posterior al evento",
       "inputRaster": "Ráster de entrada",
       "inputRasterA": "Ráster de entrada A",
       "inputRaster1": "Primer ráster",
@@ -4028,11 +4714,21 @@
       "engine": "Motor",
       "engineClient": "Cliente (navegador)",
       "engineSidecar": "Sidecar (rasterio/GDAL)",
+      "processingRestricted": "El procesamiento ráster no está disponible con los permisos actuales de la aplicación.",
+      "sidecarRestricted": "La ejecución con sidecar no está disponible con los permisos actuales de la aplicación. Elija el motor del navegador.",
+      "clientMemoryLimit": "Las entradas decodificadas y la salida superan el límite de memoria del navegador. Recorte o submuestree los ráster antes de ejecutar esta herramienta.",
+      "vectorMemoryLimit": "Las entradas GeoJSON están limitadas a {{limit}} MiB en el navegador. Use un archivo más pequeño o el motor sidecar.",
       "clientHint": "Calcula en su navegador y añade el resultado al mapa. Para rásteres grandes o terreno en CRS geográfico, prefiera el sidecar.",
       "switchToClientHint": "O cambie el motor a Cliente para ejecutar esta herramienta en su navegador.",
       "chooseGeoTiff": "Elegir un GeoTIFF",
+      "chooseGeoJson": "Elegir un archivo GeoJSON",
       "downloadGeoTiff": "Descargar GeoTIFF",
+      "downloadGeoJson": "Descargar GeoJSON",
       "chooseInputRaster": "Elija un ráster de entrada.",
+      "chooseInputPoints": "Elija una capa de puntos de entrada (GeoJSON).",
+      "chooseInputGeoJson": "Elija un archivo GeoJSON de entrada.",
+      "invalidGeoJson": "«{{name}}» no es un GeoJSON válido.",
+      "clientOnlyHint": "Esta herramienta se ejecuta en su navegador y añade el resultado al mapa.",
       "useAddedLayer": "Usar una capa del mapa",
       "useAddedLayerPlaceholder": "Elegir una capa…",
       "loadingLayer": "Cargando capa…",
@@ -4040,7 +4736,12 @@
       "runningInBrowser": "Ejecutando «{{tool}}» en su navegador...",
       "loadedRaster": "Ráster cargado: {{width}}×{{height}}, {{bands}} banda(s).",
       "computedInBrowser": "Se calculó «{{tool}}» en el navegador.",
+      "readingInputs": "Leyendo las entradas…",
+      "computingInBackground": "Calculando en segundo plano. El mapa sigue siendo utilizable mientras se ejecuta.",
+      "progressSunPositions": "Posición solar {{done}} de {{total}}",
+      "cancelled": "Cancelado.",
       "addedToMap": "Se añadió «{{name}}» al mapa.",
+      "combinedInputsTooLarge": "Las entradas combinadas de la calculadora son demasiado grandes para el motor del navegador. Use en su lugar el motor sidecar (rasterio/GDAL).",
       "mapAddFailed": "Error al añadir al mapa (el resultado sigue disponible para descargar): {{message}}",
       "mapAddError": "No se pudo añadir el resultado al mapa.",
       "runError": "No se pudo ejecutar la herramienta ráster.",
@@ -4103,6 +4804,12 @@
       "selectByExpressionEllipsis": "Seleccionar por expresión...",
       "selectByLocationEllipsis": "Seleccionar por ubicación...",
       "zoomToSelection": "Acercar a la selección",
+      "showEdgeLengths": "Mostrar longitudes de los lados",
+      "showEdgeLengthsUnsupported": "Las longitudes de los lados solo se muestran en los mapas de MapLibre y Mapbox.",
+      "pinToCompare": "Fijar entidad para comparar",
+      "pinToCompareHint": "Seleccione una entidad para fijarla y luego pase el cursor por otras de su capa para compararlas.",
+      "pinToCompareUnsupported": "La comparación de entidades funciona en los mapas de MapLibre, Mapbox y ArcGIS.",
+      "stopComparing": "Dejar de comparar",
       "invertSelection": "Invertir selección",
       "clearSelection": "Borrar selección",
       "exportSelection": "Exportar entidades seleccionadas como capa",
@@ -4122,6 +4829,7 @@
       "splitViewGrid3x3": "Cuadrícula 3 × 3",
       "splitViewSync": "Sincronizar vistas",
       "colorVisionPreview": "Vista previa de visión del color",
+      "offscreenFeatureArrows": "Flechas de entidades fuera de pantalla",
       "cvdOff": "Desactivada",
       "cvdProtanopia": "Protanopía (ceguera al rojo)",
       "cvdDeuteranopia": "Deuteranopía (ceguera al verde)",
@@ -4185,12 +4893,16 @@
       "subGroupMovement": "Movimiento y tiempo",
       "subGroupDataManagement": "Gestión de datos",
       "subGroupDataQuality": "Calidad de datos",
+      "subGroupLinearReferencing": "Referenciación lineal",
       "subGroupTerrain": "Terreno",
       "subGroupReproject": "Reproyectar",
       "subGroupClip": "Recortar",
       "subGroupRasterToVector": "Ráster a vectorial",
       "subGroupVectorToRaster": "Vectorial a ráster",
       "subGroupAnalysis": "Análisis",
+      "subGroup3dTerrain": "Análisis de terreno 3D",
+      "subGroupChangeDetection": "Detección de cambios",
+      "subGroupSar": "SAR",
       "mapControls": "Controles del mapa",
       "fieldCollection": "Recolección de campo...",
       "gpsTracking": "Seguimiento GPS...",
@@ -4254,9 +4966,45 @@
       "importArcgisProjectEllipsis": "Importar proyecto de ArcGIS Pro…",
       "importLayerStylesEllipsis": "Importar estilos de capa…",
       "arcgisImportComplete": "Proyecto de ArcGIS Pro importado",
+      "arcgisChooseMapTitle": "Elegir un mapa para importar",
+      "arcgisChooseMapDescription": "{{fileName}} contiene más de un mapa. Un proyecto de GeoLibre contiene un solo mapa, así que elija cuál importar. Las escenas 3D no aparecen en la lista.",
+      "arcgisUnnamedMap": "Mapa {{number}}",
+      "arcgisImportReadingGdb_one": "Leyendo {{count}} capa de geodatabase de archivos…",
+      "arcgisImportReadingGdb_other": "Leyendo {{count}} capas de geodatabase de archivos…",
+      "arcgisImportReadingFiles_one": "Leyendo {{count}} capa de datos local…",
+      "arcgisImportReadingFiles_other": "Leyendo {{count}} capas de datos locales…",
       "arcgisImportWarnings_one": "El proyecto se importó, pero no se pudo cargar {{count}} capa.",
       "arcgisImportWarnings_other": "El proyecto se importó, pero no se pudieron cargar {{count}} capas.",
       "arcgisUnknownLayerType": "desconocido",
+      "arcgisImportSymbologyOnly": "El proyecto se importó, pero parte de él no se muestra exactamente como en ArcGIS Pro.",
+      "arcgisSymbologyIssue": {
+        "renderer": "No se importó la simbología de la capa, por lo que usa un solo símbolo o el estilo predeterminado: no se admite su tipo de renderizador ({{layerType}}).",
+        "multiple-fields": "No se importó la simbología de la capa, por lo que usa un solo símbolo o el estilo predeterminado: los valores únicos solo se admiten en exactamente un campo, no en varios campos ni en ninguno.",
+        "expression": "No se importó la simbología de la capa, por lo que usa un solo símbolo o el estilo predeterminado: no se admite la simbología basada en una expresión de Arcade.",
+        "normalization": "No se importó la simbología de la capa, por lo que usa un solo símbolo o el estilo predeterminado: no se admiten los intervalos de clase normalizados.",
+        "graduated-symbols": "No se importó la simbología de la capa, por lo que usa un solo símbolo o el estilo predeterminado: no se admiten los símbolos graduados (clases dibujadas por tamaño).",
+        "exclusion": "No se importó la simbología de la capa, por lo que usa un solo símbolo o el estilo predeterminado: no se admiten los intervalos de clase que excluyen valores.",
+        "symbol": "No se importó la simbología de la capa, por lo que usa un solo símbolo o el estilo predeterminado: uno de sus símbolos ({{layerType}}) no tiene un color sólido que GeoLibre pueda dibujar.",
+        "no-classes": "No se importó la simbología de la capa, por lo que usa un solo símbolo o el estilo predeterminado: su renderizador no tiene clases utilizables o no tiene un campo por el que clasificar.",
+        "visual-variables": "Se importó la simbología de la capa, pero no se muestra la variación de sus variables visuales (tamaño, color, rotación o transparencia).",
+        "symbol-layers": "Se importó la simbología de la capa, pero no se dibujan partes de sus símbolos ({{layerType}}, como el sombreado o los marcadores a lo largo de líneas).",
+        "color": "Se importó la simbología de la capa, pero no se pudo leer el color de un relleno o contorno ({{layerType}}), por lo que ese relleno o contorno no se dibuja.",
+        "transparency": "Se importó la simbología de la capa, pero no se conservan las distintas transparencias de contorno o de línea de sus clases: todos los contornos y líneas usan la única transparencia compartida de la capa.",
+        "effects": "Se importó la simbología de la capa, pero no se dibujan los efectos geométricos de sus símbolos ({{layerType}}, como guiones o desplazamientos): las líneas se dibujan continuas y en su posición.",
+        "marker-shape": "Se importó la simbología de la capa, pero sus marcadores de punto ({{layerType}}) se dibujan como círculos, no con su forma propia.",
+        "alternate-symbols": "Se importó la simbología de la capa, pero no sus símbolos alternativos para otras escalas de mapa: cada clase dibuja su símbolo principal en todas las escalas."
+      },
+      "arcgisRepairHeading": "Localizar datos movidos",
+      "arcgisRepairDescription": "Estas capas no se pudieron cargar desde las carpetas que guardó el proyecto. Elija dónde está ahora cada carpeta para cargar sus capas. Solo se lee la carpeta que elija. Las capas no localizadas antes de cerrar este informe se omiten del proyecto.",
+      "arcgisRepairLocateFolder": "Localizar carpeta…",
+      "arcgisRepairLocateFolderFor": "Localizar carpeta {{folder}}…",
+      "arcgisRepairAllRestored": "Se cargaron todas las capas listadas para reparar.",
+      "arcgisRepairRestored_one": "Se cargó {{count}} capa de la carpeta elegida.",
+      "arcgisRepairRestored_other": "Se cargaron {{count}} capas de la carpeta elegida.",
+      "arcgisRepairStillMissing_one": "Todavía no se pudo cargar {{count}} capa de esta carpeta.",
+      "arcgisRepairStillMissing_other": "Todavía no se pudieron cargar {{count}} capas de esta carpeta.",
+      "arcgisRepairNoneFound": "No se pudo cargar ninguno de los archivos esperados desde {{folder}}. No se cambió nada.",
+      "arcgisRepairNetworkFolder": "Elija una carpeta en una unidad local o asignada. Un proyecto guardado no puede reabrir capas desde un recurso compartido de red, por lo que no se cambió nada.",
       "importWarningLayerCount_one": "{{count}} capa",
       "importWarningLayerCount_other": "{{count}} capas",
       "showLayerNames": "Mostrar los nombres de las capas",
@@ -4264,14 +5012,20 @@
       "arcgisImportReason": {
         "layer-type": "El tipo de capa {{layerType}} no es compatible.",
         "missing-source": "La capa no tiene una fuente de datos local legible.",
+        "data-not-found": "No se encontró el archivo de datos de la capa, o no se pudo leer, donde lo guardó el proyecto.",
         "format": "El formato de datos de la capa no es compatible.",
         "file-geodatabase": "Las fuentes de geodatabase de archivos (.gdb) no se cargan desde los proyectos. En GeoLibre Desktop, añádelas con Añadir datos → Geodatabase de archivos (GDB).",
         "file-geodatabase-raster": "Los conjuntos de datos ráster almacenados en una geodatabase de archivos (.gdb) no son compatibles. Exporta el ráster a GeoTIFF y añádelo como capa ráster.",
+        "file-geodatabase-read": "No se pudo leer la clase de entidad desde su geodatabase de archivos (.gdb). Es posible que la geodatabase se haya movido, o que el servidor de procesamiento de GeoLibre no haya podido iniciarse o estuviera ocupado. Compruebe que la geodatabase sigue en la ruta que indica el proyecto y vuelva a importarlo.",
+        "file-geodatabase-crs": "No se pudo detectar el sistema de coordenadas de la clase de entidad. Añádala con Añadir datos → Geodatabase de archivos (GDB) e introduzca su CRS de origen.",
         "network-path": "Las rutas de recursos compartidos de red no se cargan por motivos de seguridad.",
         "service": "Las capas de servicio de ArcGIS incluidas en proyectos aún no son compatibles.",
+        "service-unavailable": "No se pudo cargar el servicio de entidades de ArcGIS. Puede estar fuera de línea o requerir un inicio de sesión que GeoLibre no tiene.",
         "browser-local-file": "Se hace referencia al archivo local, pero los navegadores no pueden volver a abrir rutas de datos de ArcGIS Pro. Use GeoLibre Desktop para cargarlo.",
         "map-extent": "La extensión de mapa guardada usa un sistema de coordenadas que GeoLibre no puede convertir, así que el mapa se abrió en una vista predeterminada.",
-        "nesting": "El grupo está anidado a demasiada profundidad, o el proyecto remite a un grupo que ya lo contiene."
+        "nesting": "El grupo está anidado a demasiada profundidad, o el proyecto remite a un grupo que ya lo contiene.",
+        "symbology": "No se admite la simbología de la capa, por lo que usa un solo símbolo o el estilo predeterminado.",
+        "symbology-partial": "Se importaron las clases de la capa, pero parte de su simbología no se muestra."
       },
       "qgisImportComplete": "Proyecto de QGIS importado",
       "qgisImportWarnings_one": "El proyecto se importó, pero no se pudo cargar {{count}} capa.",
@@ -4335,6 +5089,29 @@
       "embedVectorEmbedButton": "Incrustar datos",
       "embedVectorReferenceButton": "Guardar referencias de archivo",
       "embedVectorSkipButton": "Guardar sin datos",
+      "embedVectorOverwriteSourcesButton": "Guardar ediciones en las fuentes",
+      "embedVectorSaveCopiesButton": "Guardar copias externas…",
+      "embedVectorExportCopiesZipButton": "Exportar copias (ZIP)…",
+      "saveLayerEditsEllipsis": "Guardar ediciones de capas en los archivos de origen…",
+      "exportGeojsonZipEllipsis": "Exportar capas como ZIP de GeoJSON…",
+      "exportFeatureImagesEllipsis": "Exportar imágenes de entidades…",
+      "exportGeojsonZipAsTitle": "Exportar capas como ZIP de GeoJSON",
+      "exportGeojsonZipAsDesc": "Introduzca un nombre de archivo. El archivo ZIP se descargará en la carpeta de descargas de su navegador al hacer clic en Guardar.",
+      "exportGeojsonZipFileName": "Nombre de archivo",
+      "exportGeojsonZipFileNamePlaceholder": "my-map-geojson.zip",
+      "geojsonZipFile": "Archivo ZIP de GeoJSON",
+      "geojsonZipExported_one": "Se exportó {{count}} capa a ZIP de GeoJSON.",
+      "geojsonZipExported_other": "Se exportaron {{count}} capas a ZIP de GeoJSON.",
+      "geojsonZipSkipped_one": "No se pudo exportar {{count}} capa: {{names}}",
+      "geojsonZipSkipped_other": "No se pudieron exportar {{count}} capas: {{names}}",
+      "geojsonZipBlockedDrafts_one": "Se omitió {{count}} capa porque tiene ediciones de atributos sin guardar que no se pudieron guardar: {{names}}",
+      "geojsonZipBlockedDrafts_other": "Se omitieron {{count}} capas porque tienen ediciones de atributos sin guardar que no se pudieron guardar: {{names}}",
+      "saveCopiesWritten_one": "Se guardó {{count}} copia de GeoJSON en la carpeta seleccionada.",
+      "saveCopiesWritten_other": "Se guardaron {{count}} copias de GeoJSON en la carpeta seleccionada.",
+      "saveLayerEditsSuccess_one": "Se guardaron las ediciones de {{count}} capa en su fuente.",
+      "saveLayerEditsSuccess_other": "Se guardaron las ediciones de {{count}} capas en sus fuentes.",
+      "saveLayerEditsWarnings_one": "{{count}} capa se guardó con advertencias: {{details}}",
+      "saveLayerEditsWarnings_other": "{{count}} capas se guardaron con advertencias: {{details}}",
       "saveProjectFileName": "Nombre de archivo",
       "saveProjectFileNamePlaceholder": "mi-proyecto.geolibre.json",
       "exportHtmlAsTitle": "Exportar como HTML interactivo",
@@ -4406,7 +5183,8 @@
       "storymapEllipsis": "Mapa narrativo...",
       "pointerElevationNoticeTitle": "La elevación se obtiene de un servicio público",
       "pointerElevationNoticeDesc": "La elevación se obtiene del relieve 3D del mapa cuando está activo, sin enviar nada. Sin relieve 3D se consulta la API pública de Open-Meteo y las coordenadas bajo el puntero salen de su dispositivo.",
-      "batchTools": "Herramientas por lotes"
+      "batchTools": "Herramientas por lotes",
+      "ogcProcesses": "OGC API - Processes"
     },
     "plugin": {
       "maplibre-gl-annotations": "Anotaciones",
@@ -4509,6 +5287,27 @@
       "savePromptTitle": "¿Guardar los cambios antes de cerrar?",
       "savePromptDescription": "El proyecto actual tiene cambios sin guardar. ¿Guardarlos antes de cerrar GeoLibre?"
     },
+    "saveLayerEdits": {
+      "title": "Guardar ediciones de capas en los archivos de origen",
+      "description": "Seleccione las capas que se escribirán de vuelta en sus archivos o servicios de origen. También puede guardar copias externas sin modificar los originales.",
+      "emptyDesktop": "Ninguna capa de este proyecto tiene una fuente con permiso de escritura (archivo GeoJSON o GeoPackage local, tabla de PostGIS o SQL Server, o servicio de entidades de ArcGIS con permiso de escritura).",
+      "emptyWeb": "La sobrescritura directa de archivos de origen locales está disponible en la aplicación de escritorio. En su lugar, puede exportar sus capas vectoriales como un archivo ZIP de GeoJSON.",
+      "selectAll": "Seleccionar todo",
+      "selectEditedOnly": "Seleccionar las editadas ({{count}})",
+      "selectedCount": "{{selected}} de {{total}} seleccionadas",
+      "layerListLabel": "Capas con permiso de escritura",
+      "editedBadge": "Editada",
+      "savingLayer": "Guardando capa…",
+      "savingButton": "Guardando…",
+      "saveButton_one": "Guardar {{count}} capa",
+      "saveButton_other": "Guardar {{count}} capas",
+      "saveCopiesToFolder": "Guardar copias en una carpeta…",
+      "exportZip": "Exportar ZIP…",
+      "disabledGeometryEdit": "Termine de editar la geometría antes de guardar en el archivo de origen.",
+      "disabledMssqlRefresh": "Actualice esta capa de SQL Server antes de volver a guardar ediciones.",
+      "disabledPostgisRefresh": "Recargue esta capa de PostGIS antes de volver a guardar ediciones para evitar duplicar las entidades recién insertadas.",
+      "disabledReadOnly": "No tiene permiso para editar esta capa en la sesión actual."
+    },
     "remoteSave": {
       "signInTitle": "Inicie sesión para guardar el proyecto",
       "signInDescriptionOAuth": "Inicie sesión en {{shareHost}} para guardar su proyecto en el servidor.",
@@ -4540,6 +5339,11 @@
       "couldNotImportLayerStyles": "No se pudieron importar los estilos de capa.",
       "noLayerStylesToExport": "Este proyecto no tiene capas con un estilo que exportar.",
       "couldNotExportLayers": "No se pudieron exportar las capas.",
+      "couldNotExportGeojsonZip": "No se pudieron exportar las capas como ZIP de GeoJSON.",
+      "noGeojsonLayersToExport": "Este proyecto no tiene capas GeoJSON exportables.",
+      "couldNotSaveLayerCopies": "No se pudieron guardar copias externas de las capas editadas.",
+      "saveLayerEditsFailed_one": "No se pudo guardar {{count}} capa en su fuente: {{details}}",
+      "saveLayerEditsFailed_other": "No se pudieron guardar {{count}} capas en sus fuentes: {{details}}",
       "noLayersToExport": "Este proyecto no tiene capas que exportar.",
       "noReferencedLayersToExport": "Ninguna de las capas de este proyecto se puede exportar: un archivo de capas solo contiene capas que cargan sus datos desde una URL o una ruta de archivo.",
       "osmPbfNoFeatures": "No se encontraron entidades de puntos, líneas o polígonos en este archivo OSM PBF.",
@@ -4585,6 +5389,16 @@
       "run": "Ejecutar",
       "runHint": "Ejecutar (Ctrl/Cmd+Intro)",
       "clear": "Borrar",
+      "explain": "Explicar",
+      "explainHint": "Pregunte al asistente de IA qué hace esta consulta",
+      "fix": "Corregir",
+      "fixHint": "Pida al asistente de IA una consulta corregida",
+      "explainPrompt": "Explica paso a paso qué hace esta consulta de {{engine}} del espacio de trabajo SQL. No la ejecutes ni cambies el mapa.",
+      "fixPrompt": "Esta consulta de {{engine}} falló en el espacio de trabajo SQL. Indica qué está mal y responde con una consulta corregida que pueda volver a pegar. No añadas nada al mapa.",
+      "promptEngineNote": "Se ejecuta en {{engine}}, no en DuckDB, así que ciñete a la sintaxis de {{engine}}.",
+      "promptQuery": "Consulta:",
+      "promptError": "Error:",
+      "promptTruncated": "(cortado aquí)",
       "completions": "Autocompletados",
       "placeholder": "SQL aquí · Ctrl/Cmd+Intro para ejecutar · Tab o Ctrl+Espacio para autocompletar",
       "resultsPlaceholder": "Ejecute una consulta para ver los resultados aquí.",
@@ -4723,6 +5537,12 @@
     "apiKeyRequired": "{{provider}} necesita una clave de API. Añada una en Configuración para obtener resultados.",
     "corsNote": "Google no permite oficialmente las solicitudes del navegador a su API de geocodificación; las solicitudes pueden bloquearse a menos que se sirvan a través de un proxy del mismo origen.",
     "addressColumn": "Columna de dirección",
+    "locator": "Localizador",
+    "noLocatorConfigured": "No hay ningún localizador de organización configurado. Añada uno en Configuración → Geocodificación.",
+    "useStructuredFields": "Asignar columnas CSV a los campos publicados del localizador",
+    "structuredFieldsHint": "Este localizador usa campos de entrada estructurados. Asigne cada campo publicado que quiera enviar.",
+    "unmappedField": "Sin asignar",
+    "mapAtLeastOneField": "Asigne al menos un campo del localizador a una columna CSV.",
     "keepLocatorAttributes": "Añadir los campos de resultado del localizador (como ID de parcelas o activos) como columnas geocode_attr_*",
     "run": "Iniciar geocodificación",
     "cancel": "Cancelar",
@@ -5034,7 +5854,8 @@
     "recording": "Grabando",
     "recordingFailed": "Error al grabar.",
     "recordingUnsupported": "Este navegador no admite la grabación del lienzo.",
-    "loadingTiles": "Cargando teselas…"
+    "loadingTiles": "Cargando teselas…",
+    "recordingNeedsMap": "La grabación necesita el mapa 2D. Cambie el motor de renderizado para grabar."
   },
   "mapillary": {
     "title": "Mapillary",
@@ -5752,7 +6573,14 @@
       "pieCaptionCount_one": "recuento de filas · {{count}} categoría",
       "pieCaptionCount_other": "recuento de filas · {{count}} categorías",
       "pieCaptionSum_one": "suma · {{count}} categoría",
-      "pieCaptionSum_other": "suma · {{count}} categorías"
+      "pieCaptionSum_other": "suma · {{count}} categorías",
+      "underflowLabel": "< {{value}}",
+      "overflowLabel": "> {{value}}",
+      "underflowTitle_one": "Por debajo de {{value}}: {{formattedCount}} valor",
+      "underflowTitle_other": "Por debajo de {{value}}: {{formattedCount}} valores",
+      "overflowTitle_one": "Por encima de {{value}}: {{formattedCount}} valor",
+      "overflowTitle_other": "Por encima de {{value}}: {{formattedCount}} valores",
+      "outliersCaption": "las barras de los extremos contienen los valores fuera del rango entre los percentiles 1 y 99"
     },
     "editor": {
       "addTitle": "Añadir widget",
@@ -6011,9 +6839,14 @@
     "heading": "Red",
     "run": "Ejecutar",
     "outputPlaceholder": "El resultado aparecerá aquí.",
-    "endpointNotice": "Las coordenadas de los puntos se envían al servidor de enrutamiento ({{endpoint}}). El predeterminado es un servidor Valhalla público compartido (FOSSGIS), que tiene límite de solicitudes. Para uso intensivo, introduzca la URL de su propio servidor en el campo «Servidor de enrutamiento (Valhalla)» de arriba."
+    "endpointNotice": "Las coordenadas de los puntos se envían al servidor de enrutamiento ({{endpoint}}). El predeterminado es un servidor Valhalla público compartido (FOSSGIS), que tiene límite de solicitudes. Para uso intensivo, introduzca la URL de su propio servidor en el campo «Servidor de enrutamiento (Valhalla)» de arriba.",
+    "localNotice": "Esta herramienta se ejecuta en su navegador sobre la capa de líneas seleccionada. No se envía nada a un servidor de rutas.",
+    "consentRequired": "Esta herramienta envía coordenadas de puntos a un servidor de rutas. Ábrala desde el menú Procesamiento para revisar y aceptar primero el aviso de rutas.",
+    "styleFailed": "No se pudo aplicar estilo a «{{name}}»: {{reason}}",
+    "cancelled": "Cancelado. No se añadió nada al mapa."
   },
   "statistics": {
+    "cancelled": "Cancelado",
     "title": "Estadísticas espaciales",
     "description": "Autocorrelación espacial, análisis de puntos calientes y medidas de densidad. Todas las herramientas se ejecutan en el cliente sobre sus capas GeoJSON.",
     "heading": "Estadísticas espaciales",
@@ -6087,6 +6920,7 @@
       "outputPlaceholder": "El resultado aparecerá aquí."
     },
     "modelBuilder": {
+      "minimapAriaLabel": "Minimapa del lienzo del modelo",
       "title": "Constructor de modelos",
       "description": "Arrastre herramientas al lienzo y conéctelas para formar un modelo de procesamiento.",
       "modelName": "Nombre del modelo",
@@ -6257,7 +7091,13 @@
         "rasterUnsupported": "Los datos de ejemplo \"{{name}}\" son un ráster, que esta compilación no puede añadir al mapa.",
         "dataUnusable": "no es una FeatureCollection GeoJSON",
         "dataTooLarge": "mayor de {{size}} MB"
-      }
+      },
+      "undo": "Deshacer",
+      "redo": "Rehacer",
+      "duplicateSelected": "Duplicar nodos seleccionados",
+      "zoomIn": "Acercar",
+      "zoomOut": "Alejar",
+      "resetZoom": "Restablecer zoom al 100 %"
     },
     "parameterField": {
       "selectLayer": "Seleccionar una capa...",
@@ -6344,6 +7184,7 @@
       "stopServer": "Detener servidor",
       "loadingTools": "Cargando…",
       "lockedPrefix": "[Bloqueado] ",
+      "lockedFallback": "Esta herramienta está bloqueada.",
       "missingRequiredParameter": "Falta un parámetro obligatorio: {{label}}",
       "sidecarCannotReadBrowserFiles": "El sidecar no puede leer archivos seleccionados en el navegador para {{label}}. Ejecute la herramienta localmente (WASM) o introduzca rutas del sistema de archivos accesibles para el sidecar.",
       "selectedLayersMissing": "Una o varias capas seleccionadas para {{label}} ya no existen.",
@@ -6351,13 +7192,16 @@
       "layerNotFetchable": "La capa «{{layer}}» no se puede descargar para {{label}}.",
       "layerMissingPath": "La capa «{{layer}}» no tiene una ruta del sistema de archivos para {{label}}.",
       "importOutputFailed": "No se pudo importar la salida de Whitebox.",
+      "backgroundImportFailed": "No se pudo importar la salida de {{tool}}: {{message}}",
       "showingSnapshotOnly": "Se muestra solo el catálogo de GitHub.",
+      "sidecarStopped": "El sidecar de GeoLibre está detenido.",
       "liveCatalogEmpty": "El catálogo en vivo está vacío. Se muestra solo el catálogo de GitHub.",
       "jobStatus": {
         "pending": "Pendiente",
         "running": "En ejecución",
         "succeeded": "Correcto",
-        "failed": "Fallido"
+        "failed": "Fallido",
+        "cancelled": "Cancelado"
       },
       "categoryGeneral": "General",
       "categoryAll": "Todas ({{total}})",
@@ -6365,6 +7209,7 @@
       "errorLoadLive": "No se pudo cargar el catálogo en vivo.",
       "errorConnect": "No se pudo conectar con el sidecar.",
       "errorPoll": "No se pudo consultar el trabajo.",
+      "errorCancel": "No se pudo cancelar el trabajo.",
       "errorStartTool": "No se pudo iniciar la herramienta de Whitebox.",
       "errorStartSidecar": "No se pudo iniciar el sidecar de GeoLibre.",
       "errorStopSidecar": "No se pudo detener el sidecar de GeoLibre.",
@@ -7300,6 +8145,90 @@
             }
           }
         },
+        "create-routes": {
+          "name": "Crear rutas",
+          "description": "Añade valores M (medida) a las líneas, a partir de su longitud o de campos de medida inicial/final, para poder usarlas como rutas en la referenciación lineal",
+          "params": {
+            "layer": {
+              "label": "Capa de líneas"
+            },
+            "routeIdField": {
+              "label": "Campo de ID de ruta",
+              "description": "Se copia en route_id. Déjelo vacío para usar el id o el índice de la entidad."
+            },
+            "measureSource": {
+              "label": "Medidas a partir de",
+              "options": {
+                "length": "Longitud de la línea",
+                "fields": "Campos inicial y final"
+              }
+            },
+            "unit": {
+              "label": "Unidad de medida",
+              "options": {
+                "meters": "Metros",
+                "kilometers": "Kilómetros",
+                "feet": "Pies",
+                "miles": "Millas"
+              }
+            },
+            "fromField": {
+              "label": "Campo de medida inicial"
+            },
+            "toField": {
+              "label": "Campo de medida final"
+            }
+          }
+        },
+        "locate-features-along-routes": {
+          "name": "Localizar entidades a lo largo de rutas",
+          "description": "Encuentra la ruta y la medida de cada punto: la ruta más cercana dentro de un radio de búsqueda, o todas las rutas dentro de él",
+          "params": {
+            "layer": {
+              "label": "Capa de puntos"
+            },
+            "routes": {
+              "label": "Capa de rutas"
+            },
+            "routeIdField": {
+              "label": "Campo de ID de ruta",
+              "description": "Déjelo vacío para usar el id o el índice de la entidad de ruta."
+            },
+            "radius": {
+              "label": "Radio de búsqueda (m)"
+            },
+            "allRoutes": {
+              "label": "Informar de todas las rutas dentro del radio",
+              "description": "De lo contrario, solo se informa de la ruta más cercana."
+            }
+          }
+        },
+        "dynamic-segmentation": {
+          "name": "Segmentación dinámica",
+          "description": "Convierte una tabla de eventos con IDs de ruta y medidas en entidades: los eventos de línea (medidas desde y hasta) se convierten en segmentos de ruta y los eventos de punto (una medida) en puntos",
+          "params": {
+            "routes": {
+              "label": "Capa de rutas"
+            },
+            "routeIdField": {
+              "label": "Campo de ID de ruta",
+              "description": "Déjelo vacío para usar el id o el índice de la entidad de ruta."
+            },
+            "layer": {
+              "label": "Tabla de eventos"
+            },
+            "eventRouteField": {
+              "label": "Campo de ID de ruta del evento"
+            },
+            "fromField": {
+              "label": "Campo de medida desde (o de punto)"
+            },
+            "toField": {
+              "label": "Campo de medida hasta",
+              "description": "Déjelo vacío para eventos de punto."
+            }
+          }
+        },
         "check-validity": {
           "name": "Comprobar validez",
           "description": "Encuentra entidades con geometría no válida (reglas GEOS: anillos autointersecantes, huecos fuera del contorno, ...) y las marca en el mapa",
@@ -7372,6 +8301,48 @@
             "dryRun": {
               "label": "Solo vista previa (simulación)",
               "description": "Informa de las correcciones que se aplicarían sin crear una capa reparada."
+            }
+          }
+        },
+        "fix-polygon-overlaps": {
+          "name": "Corregir solapamientos de polígonos",
+          "description": "Elimina los solapamientos entre polígonos: cada área solapada la conserva un polígono (el mayor, el menor, el primero o según la prioridad de un atributo) y se recorta de los demás",
+          "params": {
+            "layer": {
+              "label": "Capa de entrada"
+            },
+            "rule": {
+              "label": "El solapamiento se asigna a",
+              "options": {
+                "largest": "Polígono mayor",
+                "smallest": "Polígono menor",
+                "attribute": "Prioridad por atributo",
+                "first": "Primera entidad de la capa"
+              }
+            },
+            "priorityField": {
+              "label": "Campo de prioridad",
+              "description": "Las entidades sin valor quedan en último lugar."
+            },
+            "priorityOrder": {
+              "label": "Orden de prioridad",
+              "options": {
+                "high": "Gana el valor más alto",
+                "low": "Gana el valor más bajo"
+              }
+            }
+          }
+        },
+        "fill-polygon-gaps": {
+          "name": "Rellenar huecos entre polígonos",
+          "description": "Rellena los huecos rodeados por una capa de polígonos: cada hueco hasta un área máxima se fusiona con el polígono vecino que comparte con él el límite más largo",
+          "params": {
+            "layer": {
+              "label": "Capa de entrada"
+            },
+            "maxArea": {
+              "label": "Área máxima del hueco (m²)",
+              "description": "Los huecos mayores que este valor permanecen abiertos. Con el valor predeterminado 0 se rellena cada hueco cerrado sin límite de área. Los huecos dentro de un único polígono nunca se rellenan."
             }
           }
         }
@@ -7452,6 +8423,292 @@
             },
             "endpoint": {
               "label": "Servidor de rutas (Valhalla)"
+            }
+          }
+        },
+        "local-shortest-path": {
+          "name": "Ruta más corta (red local)",
+          "description": "Calcula una ruta por las paradas en orden sobre su propia capa de líneas (carreteras, senderos, tuberías), sin servidor de rutas. Las aristas cuestan su longitud, un campo de costo o el tiempo de viaje a partir de un campo de velocidad, y se respetan las líneas de sentido único.",
+          "params": {
+            "network": {
+              "label": "Líneas de la red"
+            },
+            "costMode": {
+              "label": "Costo de arista",
+              "options": {
+                "length": "Longitud (metros)",
+                "field": "Campo de costo (total por entidad)",
+                "speed": "Campo de velocidad (km/h, costo en minutos)"
+              }
+            },
+            "costField": {
+              "label": "Campo de costo o velocidad",
+              "description": "Para un campo de costo, el costo de recorrer toda la entidad (repartido a lo largo de ella según la longitud). Para un campo de velocidad, km/h. Las entidades con un valor ausente o no válido se excluyen de la red."
+            },
+            "directionField": {
+              "label": "Campo de sentido único (opcional)",
+              "description": "yes, true, 1 o FT: circular solo en el sentido digitalizado. -1, reverse o TF: solo en sentido contrario. N o closed: sin circulación. Cualquier otro valor: en ambos sentidos."
+            },
+            "snapTolerance": {
+              "label": "Tolerancia de ajuste (m)",
+              "description": "Los extremos de línea más cercanos que esta distancia a otra línea se unen a ella. Las líneas que comparten un vértice siempre están conectadas; las que solo se cruzan, no."
+            },
+            "turns": {
+              "label": "Reglas de giro",
+              "description": "Prohíba o penalice giros con una tabla de giros, un costo por cada giro a la izquierda o a la derecha, o un límite de cambios de sentido. Los costos están en la unidad del costo de arista.",
+              "options": {
+                "none": "Ninguna (los giros son gratuitos)",
+                "rules": "Restricciones y costos de giro"
+              }
+            },
+            "turnTable": {
+              "label": "Tabla de giros (opcional)",
+              "description": "Una fila por cada giro de una línea de la red a otra, emparejadas por el campo de id de línea. La fila se aplica dondequiera que las dos líneas se encuentren."
+            },
+            "networkIdField": {
+              "label": "Campo de id de línea de la red",
+              "description": "El atributo de la red al que se refieren los campos de origen y destino de la tabla de giros."
+            },
+            "turnFromField": {
+              "label": "Campo de línea de origen del giro"
+            },
+            "turnToField": {
+              "label": "Campo de línea de destino del giro"
+            },
+            "turnCostField": {
+              "label": "Campo de costo del giro (opcional)",
+              "description": "Costo añadido por el giro. Sin este campo, cada fila prohíbe su giro; con él, un valor vacío, negativo o no numérico prohíbe el giro."
+            },
+            "leftTurnCost": {
+              "label": "Costo de giro a la izquierda",
+              "description": "Se añade en intersecciones de tres o más líneas cuando la ruta gira a la izquierda más de 30 grados."
+            },
+            "rightTurnCost": {
+              "label": "Costo de giro a la derecha",
+              "description": "Se añade en intersecciones de tres o más líneas cuando la ruta gira a la derecha más de 30 grados."
+            },
+            "uturns": {
+              "label": "Cambios de sentido",
+              "options": {
+                "allow": "Permitidos en cualquier lugar",
+                "junctions": "En intersecciones y calles sin salida",
+                "dead-ends": "Solo en calles sin salida",
+                "never": "Nunca"
+              }
+            },
+            "uturnCost": {
+              "label": "Costo de cambio de sentido",
+              "description": "Se añade por cada cambio de sentido donde esté permitido."
+            },
+            "stops": {
+              "label": "Paradas"
+            },
+            "order_field": {
+              "label": "Ordenar por campo (opcional)",
+              "description": "Visita las paradas ordenadas por este campo (números o marcas de tiempo). Déjelo vacío para usar el orden de entidades de la capa."
+            },
+            "algorithm": {
+              "label": "Algoritmo de búsqueda",
+              "options": {
+                "astar": "A* (heurística de haversine)",
+                "dijkstra": "Dijkstra"
+              }
+            }
+          }
+        },
+        "local-closest-facility": {
+          "name": "Instalación más cercana (red local)",
+          "description": "Para cada incidente, encuentra las instalaciones más cercanas según el costo de red sobre su propia capa de líneas y dibuja las rutas hasta ellas.",
+          "params": {
+            "network": {
+              "label": "Líneas de la red"
+            },
+            "costMode": {
+              "label": "Costo de arista",
+              "options": {
+                "length": "Longitud (metros)",
+                "field": "Campo de costo (total por entidad)",
+                "speed": "Campo de velocidad (km/h, costo en minutos)"
+              }
+            },
+            "costField": {
+              "label": "Campo de costo o velocidad",
+              "description": "Para un campo de costo, el costo de recorrer toda la entidad (repartido a lo largo de ella según la longitud). Para un campo de velocidad, km/h. Las entidades con un valor ausente o no válido se excluyen de la red."
+            },
+            "directionField": {
+              "label": "Campo de sentido único (opcional)",
+              "description": "yes, true, 1 o FT: circular solo en el sentido digitalizado. -1, reverse o TF: solo en sentido contrario. N o closed: sin circulación. Cualquier otro valor: en ambos sentidos."
+            },
+            "snapTolerance": {
+              "label": "Tolerancia de ajuste (m)",
+              "description": "Los extremos de línea más cercanos que esta distancia a otra línea se unen a ella. Las líneas que comparten un vértice siempre están conectadas; las que solo se cruzan, no."
+            },
+            "turns": {
+              "label": "Reglas de giro",
+              "description": "Prohíba o penalice giros con una tabla de giros, un costo por cada giro a la izquierda o a la derecha, o un límite de cambios de sentido. Los costos están en la unidad del costo de arista.",
+              "options": {
+                "none": "Ninguna (los giros son gratuitos)",
+                "rules": "Restricciones y costos de giro"
+              }
+            },
+            "turnTable": {
+              "label": "Tabla de giros (opcional)",
+              "description": "Una fila por cada giro de una línea de la red a otra, emparejadas por el campo de id de línea. La fila se aplica dondequiera que las dos líneas se encuentren."
+            },
+            "networkIdField": {
+              "label": "Campo de id de línea de la red",
+              "description": "El atributo de la red al que se refieren los campos de origen y destino de la tabla de giros."
+            },
+            "turnFromField": {
+              "label": "Campo de línea de origen del giro"
+            },
+            "turnToField": {
+              "label": "Campo de línea de destino del giro"
+            },
+            "turnCostField": {
+              "label": "Campo de costo del giro (opcional)",
+              "description": "Costo añadido por el giro. Sin este campo, cada fila prohíbe su giro; con él, un valor vacío, negativo o no numérico prohíbe el giro."
+            },
+            "leftTurnCost": {
+              "label": "Costo de giro a la izquierda",
+              "description": "Se añade en intersecciones de tres o más líneas cuando la ruta gira a la izquierda más de 30 grados."
+            },
+            "rightTurnCost": {
+              "label": "Costo de giro a la derecha",
+              "description": "Se añade en intersecciones de tres o más líneas cuando la ruta gira a la derecha más de 30 grados."
+            },
+            "uturns": {
+              "label": "Cambios de sentido",
+              "options": {
+                "allow": "Permitidos en cualquier lugar",
+                "junctions": "En intersecciones y calles sin salida",
+                "dead-ends": "Solo en calles sin salida",
+                "never": "Nunca"
+              }
+            },
+            "uturnCost": {
+              "label": "Costo de cambio de sentido",
+              "description": "Se añade por cada cambio de sentido donde esté permitido."
+            },
+            "incidents": {
+              "label": "Incidentes"
+            },
+            "facilities": {
+              "label": "Instalaciones"
+            },
+            "count": {
+              "label": "Instalaciones por encontrar por incidente"
+            },
+            "maxCost": {
+              "label": "Costo máximo (0 = sin límite)"
+            },
+            "travelDirection": {
+              "label": "Sentido del recorrido",
+              "options": {
+                "to": "Del incidente a la instalación",
+                "from": "De la instalación al incidente"
+              }
+            }
+          }
+        },
+        "local-service-area": {
+          "name": "Área de servicio (red local)",
+          "description": "Partes de su propia red de líneas accesibles desde las instalaciones dentro de umbrales de costo, como líneas y, opcionalmente, polígonos con zona de influencia.",
+          "params": {
+            "network": {
+              "label": "Líneas de la red"
+            },
+            "costMode": {
+              "label": "Costo de arista",
+              "options": {
+                "length": "Longitud (metros)",
+                "field": "Campo de costo (total por entidad)",
+                "speed": "Campo de velocidad (km/h, costo en minutos)"
+              }
+            },
+            "costField": {
+              "label": "Campo de costo o velocidad",
+              "description": "Para un campo de costo, el costo de recorrer toda la entidad (repartido a lo largo de ella según la longitud). Para un campo de velocidad, km/h. Las entidades con un valor ausente o no válido se excluyen de la red."
+            },
+            "directionField": {
+              "label": "Campo de sentido único (opcional)",
+              "description": "yes, true, 1 o FT: circular solo en el sentido digitalizado. -1, reverse o TF: solo en sentido contrario. N o closed: sin circulación. Cualquier otro valor: en ambos sentidos."
+            },
+            "snapTolerance": {
+              "label": "Tolerancia de ajuste (m)",
+              "description": "Los extremos de línea más cercanos que esta distancia a otra línea se unen a ella. Las líneas que comparten un vértice siempre están conectadas; las que solo se cruzan, no."
+            },
+            "turns": {
+              "label": "Reglas de giro",
+              "description": "Prohíba o penalice giros con una tabla de giros, un costo por cada giro a la izquierda o a la derecha, o un límite de cambios de sentido. Los costos están en la unidad del costo de arista.",
+              "options": {
+                "none": "Ninguna (los giros son gratuitos)",
+                "rules": "Restricciones y costos de giro"
+              }
+            },
+            "turnTable": {
+              "label": "Tabla de giros (opcional)",
+              "description": "Una fila por cada giro de una línea de la red a otra, emparejadas por el campo de id de línea. La fila se aplica dondequiera que las dos líneas se encuentren."
+            },
+            "networkIdField": {
+              "label": "Campo de id de línea de la red",
+              "description": "El atributo de la red al que se refieren los campos de origen y destino de la tabla de giros."
+            },
+            "turnFromField": {
+              "label": "Campo de línea de origen del giro"
+            },
+            "turnToField": {
+              "label": "Campo de línea de destino del giro"
+            },
+            "turnCostField": {
+              "label": "Campo de costo del giro (opcional)",
+              "description": "Costo añadido por el giro. Sin este campo, cada fila prohíbe su giro; con él, un valor vacío, negativo o no numérico prohíbe el giro."
+            },
+            "leftTurnCost": {
+              "label": "Costo de giro a la izquierda",
+              "description": "Se añade en intersecciones de tres o más líneas cuando la ruta gira a la izquierda más de 30 grados."
+            },
+            "rightTurnCost": {
+              "label": "Costo de giro a la derecha",
+              "description": "Se añade en intersecciones de tres o más líneas cuando la ruta gira a la derecha más de 30 grados."
+            },
+            "uturns": {
+              "label": "Cambios de sentido",
+              "options": {
+                "allow": "Permitidos en cualquier lugar",
+                "junctions": "En intersecciones y calles sin salida",
+                "dead-ends": "Solo en calles sin salida",
+                "never": "Nunca"
+              }
+            },
+            "uturnCost": {
+              "label": "Costo de cambio de sentido",
+              "description": "Se añade por cada cambio de sentido donde esté permitido."
+            },
+            "facilities": {
+              "label": "Instalaciones"
+            },
+            "breaks": {
+              "label": "Umbrales de costo",
+              "description": "Costos separados por comas en la unidad del costo de arista (metros, unidades del campo o minutos)."
+            },
+            "overlap": {
+              "label": "Áreas solapadas",
+              "options": {
+                "merge": "Fusionar (un área por umbral)",
+                "separate": "Un área separada por instalación"
+              }
+            },
+            "travelDirection": {
+              "label": "Sentido del recorrido",
+              "options": {
+                "from": "Alejándose de la instalación",
+                "to": "Hacia la instalación"
+              }
+            },
+            "polygonWidth": {
+              "label": "Ancho de recorte del polígono (m, 0 = solo líneas)",
+              "description": "Genera también polígonos aplicando a las líneas alcanzables una zona de influencia de esta distancia."
             }
           }
         }
@@ -7653,6 +8910,117 @@
             "keepComponents": {
               "label": "Conservar los componentes normalizados",
               "description": "Escribe el valor normalizado de cada campo en su propia columna, de modo que la puntuación pueda auditarse en lugar de aceptarse sin más."
+            }
+          }
+        },
+        "ols-regression": {
+          "name": "Mínimos cuadrados ordinarios (OLS)",
+          "description": "Regresión lineal global de un campo sobre uno o más campos explicativos: coeficientes, errores estándar, valores t y p, R², AICc, y valores ajustados y residuos por entidad.",
+          "params": {
+            "layer": {
+              "label": "Capa"
+            },
+            "dependent": {
+              "label": "Variable dependiente"
+            },
+            "explanatory": {
+              "label": "Campos explicativos",
+              "description": "Campos numéricos separados por comas, p. ej. income, age, density."
+            }
+          }
+        },
+        "gwr": {
+          "name": "Regresión ponderada geográficamente (GWR)",
+          "description": "Regresión local cuyos coeficientes varían en el espacio, con un núcleo bicuadrado o gaussiano y un ancho de banda fijo (metros) o adaptativo (vecinos más cercanos), elegido por AICc cuando se deja en 0. Escribe en cada entidad los coeficientes locales, valores t, valores ajustados, residuos y R² local.",
+          "params": {
+            "layer": {
+              "label": "Capa"
+            },
+            "dependent": {
+              "label": "Variable dependiente"
+            },
+            "explanatory": {
+              "label": "Campos explicativos",
+              "description": "Campos numéricos separados por comas, p. ej. income, age, density."
+            },
+            "kernel": {
+              "label": "Núcleo",
+              "options": {
+                "bisquare": "Bicuadrado",
+                "gaussian": "Gaussiano"
+              }
+            },
+            "bandwidthType": {
+              "label": "Tipo de ancho de banda",
+              "options": {
+                "adaptive": "Adaptativo (vecinos más cercanos)",
+                "fixed": "Distancia fija (metros)"
+              }
+            },
+            "bandwidth": {
+              "label": "Ancho de banda (0 = optimizar por AICc)",
+              "description": "Número de vecinos para un núcleo adaptativo (incluida la propia entidad), o una distancia en metros para uno fijo."
+            }
+          }
+        },
+        "dbscan": {
+          "name": "Agrupamiento DBSCAN",
+          "description": "Agrupamientos basados en densidad: los puntos con al menos el número mínimo de vecinos dentro de la distancia de búsqueda dan origen a los grupos; los puntos aislados se etiquetan como ruido (-1).",
+          "params": {
+            "layer": {
+              "label": "Capa"
+            },
+            "eps": {
+              "label": "Distancia de búsqueda (m)"
+            },
+            "minPoints": {
+              "label": "Mínimo de puntos",
+              "description": "Vecinos dentro de la distancia de búsqueda (incluido el propio punto) que necesita un punto núcleo."
+            }
+          }
+        },
+        "hdbscan": {
+          "name": "Agrupamiento HDBSCAN",
+          "description": "Agrupamientos jerárquicos basados en densidad que se adaptan a densidades variables, sin distancia de búsqueda que ajustar: defina el tamaño mínimo de grupo. Escribe el grupo de cada entidad (-1 para ruido) y su probabilidad de pertenencia.",
+          "params": {
+            "layer": {
+              "label": "Capa"
+            },
+            "minClusterSize": {
+              "label": "Tamaño mínimo de grupo"
+            },
+            "minSamples": {
+              "label": "Mínimo de muestras (0 = tamaño de grupo)",
+              "description": "Los valores más altos hacen el agrupamiento más conservador, etiquetando más puntos como ruido."
+            }
+          }
+        },
+        "kriging-diagnostics": {
+          "name": "Variograma de kriging y validación cruzada",
+          "description": "Ajusta un semivariograma a un campo de puntos como lo hace la herramienta ráster de interpolación (IDW / Kriging) y luego realiza una validación cruzada dejando uno fuera del kriging ordinario: predicciones por punto, errores y errores estandarizados, además de RMSE y RMSSE. Compare todos los modelos para elegir uno.",
+          "params": {
+            "layer": {
+              "label": "Capa de puntos"
+            },
+            "field": {
+              "label": "Campo de valores"
+            },
+            "model": {
+              "label": "Modelo de variograma",
+              "options": {
+                "compare": "Comparar todos (conservar el de menor RMSE)",
+                "spherical": "Esférico",
+                "exponential": "Exponencial",
+                "gaussian": "Gaussiano",
+                "linear": "Lineal"
+              }
+            },
+            "lags": {
+              "label": "Intervalos de retardo"
+            },
+            "maxLag": {
+              "label": "Retardo máximo (m, 0 = extensión completa)",
+              "description": "Los pares más alejados se excluyen del semivariograma. La mitad de la extensión es una elección habitual."
             }
           }
         }
@@ -7998,26 +9366,428 @@
               "description": "Tamaño impar de la vecindad en píxeles (3 = 3×3). Limitado a 25."
             }
           }
+        },
+        "change-difference": {
+          "name": "Diferencia de bandas",
+          "description": "Compara una banda de dos fechas píxel a píxel: diferencia, cambio porcentual, razón o razón logarítmica (dB), con umbral opcional para obtener clases de disminución / sin cambio / aumento.",
+          "params": {
+            "after_path": {
+              "label": "Ráster posterior",
+              "description": "La imagen más reciente, en la misma cuadrícula de píxeles que el ráster anterior (reproyéctela o remuestréela antes si es necesario)."
+            },
+            "band": {
+              "label": "Banda"
+            },
+            "mode": {
+              "label": "Métrica de cambio",
+              "options": {
+                "difference": "Diferencia (posterior - anterior)",
+                "percent": "Cambio porcentual",
+                "ratio": "Razón (posterior / anterior)",
+                "log-ratio": "Razón logarítmica (dB)"
+              }
+            },
+            "output": {
+              "label": "Salida",
+              "options": {
+                "continuous": "Cambio continuo",
+                "classified": "Clases (-1 disminución, 0 ninguno, 1 aumento)"
+              }
+            },
+            "threshold": {
+              "label": "Umbral de cambio",
+              "description": "Cambio mínimo que cuenta como aumento o disminución, en las unidades de la métrica (una razón se compara con 1)."
+            }
+          }
+        },
+        "ndvi-change": {
+          "name": "Cambio de NDVI",
+          "description": "Calcula el NDVI de dos fechas de una imagen multibanda y su diferencia (posterior - anterior), con clasificación opcional en pérdida / estable / ganancia de vegetación mediante un umbral.",
+          "params": {
+            "after_path": {
+              "label": "Ráster posterior",
+              "description": "La imagen más reciente, en la misma cuadrícula de píxeles que el ráster anterior (reproyéctela o remuestréela antes si es necesario)."
+            },
+            "sensor": {
+              "label": "Sensor / distribución de bandas",
+              "description": "Números de banda de rojo/NIR preestablecidos. Elija Personalizado para definirlos manualmente.",
+              "options": {
+                "sentinel2": "Sentinel-2 (B2, B3, B4, B8, B11, B12)",
+                "landsat89": "Landsat 8/9 (B1–B7)",
+                "naip": "NAIP (R, G, B, NIR)",
+                "custom": "Personalizado (defina los números de banda abajo)"
+              }
+            },
+            "red": {
+              "label": "Número de banda roja"
+            },
+            "nir": {
+              "label": "Número de banda NIR"
+            },
+            "output": {
+              "label": "Salida",
+              "options": {
+                "difference": "Diferencia de NDVI",
+                "classified": "Clases (-1 pérdida, 0 estable, 1 ganancia)"
+              }
+            },
+            "threshold": {
+              "label": "Umbral de cambio de NDVI",
+              "description": "Diferencia mínima de NDVI que cuenta como pérdida o ganancia."
+            }
+          }
+        },
+        "transition-matrix": {
+          "name": "Matriz de transición",
+          "description": "Tabula de forma cruzada dos ráster categóricos (cobertura del suelo): registra la matriz de transición de clase origen/destino y escribe un ráster que codifica la transición de cada píxel como origen x 10^n + destino.",
+          "params": {
+            "after_path": {
+              "label": "Ráster posterior",
+              "description": "La imagen más reciente, en la misma cuadrícula de píxeles que el ráster anterior (reproyéctela o remuestréela antes si es necesario)."
+            },
+            "band": {
+              "label": "Banda"
+            }
+          }
+        },
+        "sar-db": {
+          "name": "Conversión lineal / dB",
+          "description": "Convierte la retrodispersión SAR entre unidades lineales y decibelios (10 log10 para potencia, 20 log10 para amplitud). Al convertir unidades lineales a dB, los valores iguales o inferiores a cero no tienen valor en dB y pasan a ser NoData.",
+          "params": {
+            "direction": {
+              "label": "Dirección",
+              "options": {
+                "to-db": "De lineal a dB",
+                "to-linear": "De dB a lineal"
+              }
+            },
+            "quantity": {
+              "label": "Magnitud",
+              "options": {
+                "power": "Potencia / intensidad (10 log10)",
+                "amplitude": "Amplitud (20 log10)"
+              }
+            }
+          }
+        },
+        "speckle-filter": {
+          "name": "Filtro de moteado (speckle)",
+          "description": "Reduce el moteado SAR con el filtro de Lee o con el filtro de Lee refinado, que preserva los bordes. El filtrado se ejecuta sobre potencia lineal; la entrada en dB se convierte y se vuelve a convertir.",
+          "params": {
+            "method": {
+              "label": "Filtro",
+              "options": {
+                "refined-lee": "Lee refinado (7x7, alineado con los bordes)",
+                "lee": "Lee"
+              }
+            },
+            "size": {
+              "label": "Tamaño de ventana",
+              "description": "Tamaño de ventana impar en píxeles."
+            },
+            "enl": {
+              "label": "Número equivalente de looks",
+              "description": "Intensidad del moteado (varianza del ruido = 1 / ENL). Alrededor de 4.4 para Sentinel-1 IW GRD de alta resolución."
+            },
+            "units": {
+              "label": "Unidades de entrada",
+              "options": {
+                "linear": "Potencia lineal (sigma0 / gamma0)",
+                "db": "Decibelios (dB)"
+              }
+            }
+          }
+        },
+        "sar-rgb": {
+          "name": "Composición RGB de doble polarización",
+          "description": "Construye una composición en falso color de Sentinel-1: rojo = VV, verde = VH, azul = razón VV/VH, cada una estirada sobre un rango de dB. VH proviene de un segundo ráster o de otra banda de la entrada.",
+          "params": {
+            "vh_path": {
+              "label": "Ráster VH (opcional)",
+              "description": "Una imagen VH independiente en la misma cuadrícula. Déjelo vacío para leer VH de una banda de la entrada."
+            },
+            "units": {
+              "label": "Unidades de entrada",
+              "options": {
+                "linear": "Potencia lineal (sigma0 / gamma0)",
+                "db": "Decibelios (dB)"
+              }
+            },
+            "vv_band": {
+              "label": "Banda VV"
+            },
+            "vh_band": {
+              "label": "Banda VH",
+              "description": "Déjelo en blanco para la banda 1 de un ráster VH independiente, o la banda 2 de la entrada apilada. Introduzca un número de banda para anularlo."
+            },
+            "vv_min": {
+              "label": "VV mín. (dB)"
+            },
+            "vv_max": {
+              "label": "VV máx. (dB)"
+            },
+            "vh_min": {
+              "label": "VH mín. (dB)"
+            },
+            "vh_max": {
+              "label": "VH máx. (dB)"
+            },
+            "ratio_min": {
+              "label": "VV/VH mín. (dB)"
+            },
+            "ratio_max": {
+              "label": "VV/VH máx. (dB)"
+            }
+          }
+        },
+        "flood-map": {
+          "name": "Cartografía de inundaciones (umbral SAR)",
+          "description": "Cartografía el agua libre a partir de la retrodispersión VV con un umbral en dB. Con una imagen previa al evento, separa las inundaciones nuevas del agua permanente usando la caída de la retrodispersión.",
+          "params": {
+            "pre_path": {
+              "label": "Ráster previo al evento (opcional)",
+              "description": "Una imagen previa a la inundación en la misma cuadrícula. Salida: 0 ni agua permanente ni inundación nueva, 1 agua permanente, 2 inundación nueva. Sin ella: 0 no es agua, 1 agua."
+            },
+            "units": {
+              "label": "Unidades de entrada",
+              "options": {
+                "linear": "Potencia lineal (sigma0 / gamma0)",
+                "db": "Decibelios (dB)"
+              }
+            },
+            "band": {
+              "label": "Banda VV"
+            },
+            "threshold_db": {
+              "label": "Umbral de agua (dB)",
+              "description": "La retrodispersión VV por debajo de este valor es agua. Los valores típicos van de -15 a -20 dB."
+            },
+            "change_db": {
+              "label": "Caída mínima (dB)",
+              "description": "Con una imagen previa al evento: cuánto más oscuro debe volverse un píxel para contar como inundación nueva."
+            }
+          }
+        },
+        "cut-fill": {
+          "name": "Volumen de desmonte y terraplén",
+          "description": "Compara una superficie existente con un plano de referencia o una segunda superficie en la misma cuadrícula, opcionalmente dentro de un polígono límite. Informa del volumen de desmonte, de terraplén y neto (m³) y de sus áreas, y escribe el ráster de diferencia (existente - referencia; positivo = desmonte, negativo = terraplén).",
+          "params": {
+            "reference": {
+              "label": "Referencia",
+              "options": {
+                "plane": "Plano a una elevación fija",
+                "surface": "Segunda superficie (diseño o levantamiento posterior)"
+              }
+            },
+            "plane_elevation": {
+              "label": "Elevación del plano",
+              "description": "Elevación del plano de referencia, en las unidades de elevación del ráster."
+            },
+            "surface_path": {
+              "label": "Superficie de referencia",
+              "description": "Una superficie de diseño o un levantamiento posterior en la misma cuadrícula de píxeles que la superficie existente (reproyéctela o remuestréela antes si es necesario)."
+            },
+            "boundary_path": {
+              "label": "Polígono límite (opcional)",
+              "description": "Solo se cuentan las celdas cuyos centros caen dentro de estos polígonos, y la salida se recorta a ellos."
+            },
+            "band": {
+              "label": "Banda"
+            },
+            "z_units": {
+              "label": "Unidades de elevación",
+              "description": "Los volúmenes se informan siempre en metros cúbicos y las áreas en metros cuadrados.",
+              "options": {
+                "m": "Metros",
+                "ft": "Pies",
+                "us-ft": "Pies topográficos de EE. UU."
+              }
+            }
+          }
+        },
+        "building-shadows": {
+          "name": "Sombras de edificios y horas de sol",
+          "description": "Proyecta sombras de huellas de edificios extruidas (con un atributo de altura o de número de plantas) para una fecha y hora, o simula un día completo: horas de sol directo, o insolación directa de cielo despejado (kWh/m²), en el suelo y en los tejados.",
+          "params": {
+            "mode": {
+              "label": "Salida",
+              "options": {
+                "shadow": "Sombras en una fecha y hora",
+                "sun-hours": "Horas de sol directo a lo largo del día",
+                "insolation": "Insolación directa de cielo despejado a lo largo del día (kWh/m²)"
+              }
+            },
+            "date": {
+              "label": "Fecha (YYYY-MM-DD)"
+            },
+            "time": {
+              "label": "Hora local (HH:MM)"
+            },
+            "utc_offset": {
+              "label": "Desfase UTC (horas)",
+              "description": "Hora local menos UTC, p. ej. -4 para la hora de verano del este de EE. UU. o 2 para CEST."
+            },
+            "step_minutes": {
+              "label": "Paso de tiempo (minutos)",
+              "description": "Con qué frecuencia se muestrea la posición del sol a lo largo del día."
+            },
+            "height_field": {
+              "label": "Atributo de altura",
+              "description": "Altura del edificio en metros."
+            },
+            "levels_field": {
+              "label": "Atributo de plantas",
+              "description": "Se usa cuando un edificio no tiene altura: número de plantas por la altura de planta."
+            },
+            "level_height": {
+              "label": "Altura de planta (m)"
+            },
+            "default_height": {
+              "label": "Altura predeterminada (m)",
+              "description": "Se usa cuando un edificio no tiene ninguno de los dos atributos."
+            },
+            "cell_size": {
+              "label": "Tamaño de celda (m)"
+            },
+            "margin": {
+              "label": "Margen de suelo (m)",
+              "description": "Suelo abierto añadido alrededor de los edificios para que sus sombras tengan espacio donde proyectarse."
+            }
+          }
         }
       }
     },
     "toolGroup": {
+      "3dTerrain": "Terreno 3D",
       "analysis": "Análisis",
+      "changeDetection": "Detección de cambios",
       "clip": "Recorte",
       "dataManagement": "Gestión de datos",
       "dataQuality": "Calidad de datos",
+      "densityClustering": "Agrupamiento por densidad",
       "dggs": "DGGS",
       "geometry": "Geometría",
+      "geostatistics": "Geoestadística",
       "join": "Unión",
+      "linearReferencing": "Referenciación lineal",
+      "localNetwork": "Red local",
       "movementTime": "Movimiento y tiempo",
       "network": "Red",
       "overlay": "Superposición",
       "rasterToVector": "Ráster a vectorial",
       "reproject": "Reproyección",
+      "sar": "SAR",
       "select": "Selección",
+      "spatialRegression": "Regresión espacial",
       "spatialStatistics": "Estadísticas espaciales",
       "terrain": "Terreno",
       "vectorToRaster": "Vectorial a ráster"
+    },
+    "ogcProcesses": {
+      "title": "OGC API - Processes",
+      "loadFailed": "No se pudo cargar el cuadro de diálogo de Processes. Compruebe su conexión y vuelva a cargar la aplicación para intentarlo de nuevo.",
+      "reloadApp": "Recargar aplicación",
+      "description": "Ejecute procesos remotos, supervise trabajos e importe resultados.",
+      "serviceUrl": "URL del servicio",
+      "retrieve": "Recuperar procesos",
+      "process": "Proceso",
+      "inputs": "Entradas",
+      "sendNotice": "Las entradas y los datos de la capa seleccionada se envían al punto de ejecución indicado arriba. Las entradas de ejecución están limitadas a 1 MiB.",
+      "executionDestination": "Punto de ejecución: {{url}}",
+      "syncNotice": "La ejecución síncrona deja de esperar tras 120 segundos. Cerrar este cuadro de diálogo o detener la espera no cancela el trabajo remoto. Un reintento inicia una nueva ejecución. Use la ejecución asíncrona, cuando esté disponible, para obtener una URL de trabajo recuperable.",
+      "jsonMode": "Editar todas las entradas como JSON",
+      "inputsJson": "JSON de entradas",
+      "executionMode": "Modo de ejecución",
+      "synchronous": "Síncrona",
+      "asynchronous": "Asíncrona",
+      "job": "Trabajo",
+      "jobUrl": "URL de estado del trabajo",
+      "jobNotice": "Cerrar este cuadro de diálogo o detener la supervisión no descarta el trabajo remoto. Use Descartar trabajo para detenerlo o eliminarlo.",
+      "progress": "Progreso del trabajo",
+      "resume": "Reanudar supervisión",
+      "dismiss": "Descartar trabajo",
+      "results": "Resultados",
+      "outputBytes_one": "{{count}} byte",
+      "outputBytes_other": "{{count}} bytes",
+      "outputWarnings": {
+        "invalidReference": "El servicio completó esta ejecución pero devolvió un enlace de salida inutilizable. Descargue esta entrada como metadatos; las demás salidas siguen disponibles.",
+        "invalidDocument": "El servicio completó esta ejecución pero devolvió un documento de resultado ilegible. Descargue la respuesta original. Reintentar el proceso inicia una nueva ejecución."
+      },
+      "layerName": "OGC: {{id}}",
+      "download": "Descargar",
+      "addToMap": "Añadir al mapa",
+      "stopWaiting": "Dejar de esperar",
+      "run": "Ejecutar proceso",
+      "notSet": "Sin definir",
+      "true": "Verdadero",
+      "false": "Falso",
+      "layerInput": "Entrada de capa para {{name}}",
+      "insertLayer": "Insertar datos de capa",
+      "features": "Entidades GeoJSON",
+      "geometries": "Geometrías GeoJSON",
+      "schema": "Esquema de entrada",
+      "resultFile": "Resultado del proceso",
+      "phase": {
+        "idle": "Listo",
+        "discovering": "Recuperando procesos…",
+        "describing": "Cargando descripción del proceso…",
+        "executing": "Enviando ejecución…",
+        "awaiting": "Esperando el resultado del envío…",
+        "monitoring": "Supervisando trabajo…",
+        "dismissing": "Descartando trabajo…",
+        "output": "Cargando resultado…"
+      },
+      "status": {
+        "accepted": "Aceptado",
+        "running": "En ejecución",
+        "successful": "Correcto",
+        "failed": "Fallido",
+        "dismissed": "Descartado"
+      },
+      "errors": {
+        "invalidDocument": "El servicio devolvió un documento de proceso OGC no válido.",
+        "invalidUrl": "Los enlaces de proceso OGC deben ser URL HTTP(S) sin información de usuario.",
+        "responseLimit": "El límite de respuesta del proceso OGC no es válido.",
+        "inputLimit": "Las entradas del proceso OGC superan 1 MiB.",
+        "inputOccurrences": "La entrada {{name}} acepta de {{minimum}} a {{maximum}} apariciones; esta selección tiene {{count}}.",
+        "inputDepth": "Las entradas del proceso OGC superan el límite de {{depth}} niveles de anidamiento JSON.",
+        "inputUnicode": "Las entradas del proceso OGC contienen caracteres Unicode no válidos.",
+        "invalidBase64": "El servicio devolvió una salida codificada en base64 no válida.",
+        "responseInterrupted": "La respuesta del servicio se interrumpió antes de completar la descarga. Intente descargar el resultado de nuevo.",
+        "inputObject": "Las entradas del proceso deben ser un objeto JSON.",
+        "inputsJsonSyntax": "Las entradas deben contener JSON válido.",
+        "inputRepresentation": "Mantenga el modo JSON para las entradas por referencia o calificadas que los campos del esquema no pueden representar.",
+        "executionUncertain": "La respuesta de la ejecución se interrumpió. Es posible que el servicio siga en ejecución o que haya completado el trabajo. Reintentar envía una nueva ejecución. Compruebe el servicio antes de reintentar o use la ejecución asíncrona, cuando esté disponible, para obtener una URL de trabajo recuperable. {{detail}}",
+        "requestBody": "Solo un POST de ejecución de proceso OGC puede tener cuerpo de solicitud.",
+        "requestTimeout": "La solicitud del proceso OGC agotó el tiempo de espera tras 120 segundos.",
+        "redirectLimit": "El servicio de procesos OGC devolvió demasiadas redirecciones.",
+        "monitoringTimeout": "La supervisión se pausó tras 30 minutos. Reanúdela con la URL de trabajo conservada.",
+        "submissionPending": "El envío anterior sigue esperando su resultado. Espere a su URL de trabajo antes de iniciar otra ejecución.",
+        "responseTooLarge": "La respuesta del proceso OGC supera su límite de descarga.",
+        "rasterUnreadable": "El resultado del proceso no es un GeoTIFF legible.",
+        "rasterPrecision": "La conversión del ráster no conservó la precisión numérica. Descargue en su lugar el resultado original.",
+        "geodataOnly": "Solo se pueden añadir al mapa resultados GeoJSON y GeoTIFF.",
+        "invalidGeometry": "El resultado del proceso contiene geometría o coordenadas GeoJSON no válidas.",
+        "missingInput": "Falta una entrada del proceso: {{name}}",
+        "inputNumber": "La entrada del proceso {{name}} debe ser un número.",
+        "inputInteger": "La entrada del proceso {{name}} debe ser un entero.",
+        "inputBoolean": "La entrada del proceso {{name}} debe ser un booleano.",
+        "inputJson": "La entrada del proceso {{name}} debe ser JSON válido.",
+        "unknownInputs": "Mantenga el modo JSON para las entradas que no están en el esquema anunciado.",
+        "noIdentifier": "El proceso no tiene identificador.",
+        "catalogCycle": "El catálogo de procesos OGC contiene un ciclo de paginación.",
+        "noService": "Este servicio no anuncia OGC API Processes.",
+        "catalogLimit": "El catálogo de procesos OGC supera los 5000 procesos.",
+        "noProcesses": "No se encontraron procesos OGC.",
+        "pageLimit": "El catálogo de procesos OGC supera las 50 páginas.",
+        "unknownJobStatus": "El servicio devolvió un estado de trabajo OGC desconocido.",
+        "noStatusUrl": "El servicio aceptó el trabajo pero no devolvió una URL de estado. Es posible que siga en ejecución. Compruebe el servicio antes de iniciar otra ejecución.",
+        "resultTooLarge": "El resultado del proceso OGC supera su límite de descarga.",
+        "jobFailed": "El trabajo del proceso OGC no se completó correctamente.",
+        "http": "HTTP {{status}} del proceso OGC{{detail}}"
+      },
+      "completeResponse": "Respuesta JSON completa",
+      "featureCollection": "FeatureCollection de GeoJSON"
     }
   },
   "segmentation": {
@@ -8539,6 +10309,8 @@
     "refreshTitle": "Volver a leer las entidades desde el origen para recoger los cambios realizados en otro lugar",
     "refreshTitleLocalFile": "Volver a cargar las entidades desde el archivo en disco",
     "refreshTitlePendingEdits": "Guarde o descarte sus ediciones antes de actualizar",
+    "discardDraftsConfirm_one": "La tabla de atributos tiene ediciones sin guardar en {{layers}}. No se guardan con el proyecto y se perderán. ¿Continuar?",
+    "discardDraftsConfirm_other": "La tabla de atributos tiene ediciones sin guardar en {{count}} capas: {{layers}}. No se guardan con el proyecto y se perderán. ¿Continuar?",
     "title": "Tabla de atributos",
     "resize": "Cambiar el tamaño de la tabla de atributos",
     "editValues": "Editar valores de atributos",
@@ -8568,6 +10340,7 @@
     "charts": "Gráficos",
     "dashboardTitle": "Abrir el panel de control para crear widgets de gráficos",
     "dashboard": "Panel de control",
+    "moreActions": "Más acciones de la tabla",
     "exportSelectedLayer": "Exportar capa seleccionada",
     "exportTitleDisabled": "La exportación requiere una capa respaldada por GeoJSON",
     "exportTitleCapabilityDisabled": "La exportación está deshabilitada para esta capa",
@@ -8688,7 +10461,40 @@
     "calcCouldNotApply": "No se pudo aplicar el cálculo a esta capa.",
     "calcAppliedWithErrors": "Aplicado, pero {{errors}} de {{evaluated}} entidad(es) generaron un error y se escribieron como null.",
     "exportFailed": "No se pudo exportar la capa seleccionada.",
-    "saveTitleFormErrors": "Corrija las infracciones del formulario de atributos antes de guardar"
+    "saveTitleFormErrors": "Corrija las infracciones del formulario de atributos antes de guardar",
+    "fieldReserved": "Este nombre de campo está reservado para GeoEditor.",
+    "multiSortHint": "Haga clic para ordenar; Mayús+clic para añadir un orden secundario",
+    "columnFilter": {
+      "toggle": "Filtros por columna",
+      "column": "Filtrar columna",
+      "mode": "Modo de filtro",
+      "contains": "Contiene",
+      "equals": "Es igual a",
+      "range": "Rango numérico",
+      "isNull": "Está vacío",
+      "notNull": "No está vacío",
+      "valuePlaceholder": "Valor del filtro…",
+      "min": "Mín.",
+      "max": "Máx.",
+      "clearAll": "Borrar filtros"
+    },
+    "bulkEdit": {
+      "title": "Buscar y reemplazar / Relleno masivo",
+      "description": "Actualice varias filas de una columna a través de la cola de borradores de edición de atributos.",
+      "findReplace": "Buscar y reemplazar",
+      "bulkFill": "Relleno masivo",
+      "column": "Columna",
+      "scope": "Filas de destino",
+      "scopeSelected": "Filas seleccionadas ({{count}})",
+      "scopeFiltered": "Filas filtradas ({{count}})",
+      "find": "Texto que buscar",
+      "replaceWith": "Reemplazar con",
+      "matchCase": "Distinguir mayúsculas y minúsculas",
+      "wholeCell": "Coincidir con la celda completa",
+      "fillValue": "Valor de relleno",
+      "apply": "Aplicar a los borradores",
+      "updatedCount": "Se actualizaron {{count}} celda(s) en los borradores. Haga clic en Guardar para confirmar."
+    }
   },
   "styleManager": {
     "title": "Administrador de estilos",
@@ -8734,6 +10540,11 @@
     "noLayer": "Seleccione una capa vectorial para guardar o aplicar estilos."
   },
   "style": {
+    "graduatedHistogram": {
+      "ariaLabel": "Histograma de distribución de los valores del atributo",
+      "sampleCount": "n = {{count}}",
+      "binSummary": "{{min}} a {{max}}: {{count}}"
+    },
     "i3sBuilding": {
       "heading": "Edificio",
       "overview": "Vista general",
@@ -8882,6 +10693,12 @@
       "placement": "Colocación",
       "placementPoint": "Centroide / punto",
       "placementLine": "A lo largo del borde de línea / polígono",
+      "lineGap": "Cortar la línea bajo cada etiqueta",
+      "lineGapHint": "Imprime el texto en un hueco de su línea, como los valores de las curvas de nivel en un mapa topográfico, de modo que se lea sin halo. Ponga el ancho del halo en 0 para obtener un hueco limpio.",
+      "lineGapPadding": "Margen del hueco (px)",
+      "onePerPolygon": "Una etiqueta por polígono",
+      "onePerPolygonHint": "Coloca una única etiqueta dentro de la parte más grande de cada polígono, como hace QGIS. Desactívelo para etiquetar cada parte y repetir la etiqueta en los polígonos grandes. No tiene efecto mientras un filtro o una expresión de etiqueta compruebe el tipo de geometría, la contención (within) o la distancia.",
+      "lineSpacing": "Espaciado de etiquetas (px)",
       "textSize": "Tamaño de texto",
       "haloWidth": "Ancho del halo",
       "textColor": "Color de texto",
@@ -9401,6 +11218,16 @@
       "blankName": "Los nombres de campo no pueden estar vacíos.",
       "duplicateName": "Cada campo de seguimiento necesita un nombre distinto.",
       "columnTaken": "«{{name}}» ya es una columna de atributos. El seguimiento sobrescribiría sus valores."
+    },
+    "savedView": {
+      "heading": "Vista guardada",
+      "serverEnforcedBadge": "Aplicada por el servidor",
+      "filterLabel": "Filtro del servidor",
+      "allowedFieldsLabel": "Campos permitidos",
+      "ownFeaturesActive": "Solo entidades propias: las filas se limitan a su cuenta autenticada ({{column}}).",
+      "ownFeaturesExempt": "Vista de entidades propias ({{column}}): su rol está exento y puede acceder a todas las filas de esta vista.",
+      "enforcedNotice": "Este filtro se almacena y se aplica en el servidor para las solicitudes que usan esta vista. Las reglas del servidor de vista obligatoria y de autorización del solicitante (además de los controles de credenciales de la base de datos) determinan si se bloquea el acceso sin filtrar.",
+      "unfilteredNotice": "Ninguna vista guardada aplicada por el servidor está asociada a esta capa de PostGIS. Las vistas guardadas se configuran en el servidor y solo se aplican a capas respaldadas por el servidor que se solicitan una a una."
     }
   },
   "quickFilters": {
@@ -9430,6 +11257,7 @@
     },
     "searchValues": "Buscar valores",
     "noValues": "Este campo no tiene valores entre los que elegir.",
+    "blankValue": "(en blanco)",
     "loadingValues": "Leyendo valores…",
     "noMatchingValues": "Ningún valor coincide con su búsqueda.",
     "selectAll": "Seleccionar todo",
@@ -9440,6 +11268,11 @@
     "rangeMin": "Mínimo",
     "rangeMax": "Máximo",
     "rangeSeparator": "a",
+    "belowTypical_one": "{{formattedCount}} valor por debajo de {{value}}",
+    "belowTypical_other": "{{formattedCount}} valores por debajo de {{value}}",
+    "aboveTypical_one": "{{formattedCount}} valor por encima de {{value}}",
+    "aboveTypical_other": "{{formattedCount}} valores por encima de {{value}}",
+    "outliersHint": "El control deslizante abarca entre los percentiles 1 y 99. Mientras un tirador está en su extremo, los valores más allá de él siguen incluidos.",
     "dateFrom": "Desde",
     "dateTo": "Hasta",
     "textOperator": "Coincidencia",
@@ -9486,6 +11319,7 @@
     "moveDown": "Bajar",
     "zoomToLayer": "Ajustar zoom a la capa",
     "zoomToLayerUnknownExtent": "Se desconoce la extensión de «{{name}}». Desplace el mapa hasta donde estén sus datos y vuelva a probar Ajustar zoom a la capa.",
+    "zoomToLayerOutsideMapCrs": "«{{name}}» queda fuera del área que puede mostrar el sistema de referencia de coordenadas de este mapa. Elija otro en Configuración → Mapa para verla.",
     "layerActions": "Acciones de capa",
     "exportSketchesAsLayer": "Exportar bocetos como nueva capa",
     "exportSketchesKeep": "Conservar las entidades en Bocetos",
@@ -9509,6 +11343,7 @@
     "selectFeaturesRadius": "Seleccionar entidades por radio",
     "selectFeaturesModifiers": "Shift añade, Alt quita y Shift+Alt interseca. Pulse Esc para cancelar.",
     "exportGeoTiff": "GeoTIFF (COG)",
+    "exportShapefileZipped": "Shapefile (comprimido)",
     "exportLas": "LAS",
     "exportLaz": "LAZ (comprimido)",
     "exportCopc": "COPC (optimizado para la nube)",
@@ -9574,6 +11409,9 @@
     "exportLidarSuccess": "Nube de puntos exportada.",
     "exportLidarError": "No se pudo exportar esta nube de puntos.",
     "saveEditsToSource": "Guardar ediciones en el archivo de origen",
+    "saveEditsToImportedCopy": "Guardar ediciones en la copia importada",
+    "importedCopyDestination": "Copia de GeoLibre: {{name}}",
+    "saveEditsImportedCopySuccess": "Se guardaron {{count}} entidad(es) en la copia importada en GeoLibre. El documento original no se modificó.",
     "saveEditsSuccess": "Se guardaron {{count}} entidad(es) en el archivo de origen.",
     "saveEditsNoFeatures": "Esta capa no tiene entidades que guardar.",
     "saveEditsError": "No se pudieron guardar las ediciones en el archivo de origen.",
@@ -9605,6 +11443,13 @@
     "searchPlacesGoToH3Cell": "Ir a la celda H3 {{cell}} (res. {{resolution}})",
     "searchPlacesGroup": "Lugares",
     "searchFeaturesPartial": "(parcial)",
+    "searchStructuredToggle": "Campos estructurados del localizador",
+    "searchStructuredTitle": "Búsqueda estructurada ({{name}})",
+    "searchStructuredSubmit": "Buscar",
+    "searchStructuredClear": "Borrar",
+    "searchStructuredClose": "Cerrar búsqueda estructurada",
+    "searchStructuredNotice": "Este localizador usa campos estructurados.",
+    "searchStructuredOpen": "Abrir búsqueda por campos",
     "background": "Fondo",
     "typeBackground": "fondo",
     "backgroundCannotReorder": "El fondo no se puede reordenar",
@@ -9663,6 +11508,8 @@
     "showLayer": "Mostrar capa",
     "editingGeometry": "Editando geometría",
     "arcgisEditsUnsent": "Las ediciones aún no están en el servicio de ArcGIS. Elija Acciones de capa → Guardar ediciones en el servicio de ArcGIS para enviarlas.",
+    "savedViewBadge": "Vista guardada aplicada por el servidor: {{name}}",
+    "savedViewBadgeWithSummary": "Vista guardada aplicada por el servidor: {{name}} ({{summary}})",
     "rename": "Cambiar el nombre",
     "materializeToEditable": "Materializar como capa editable",
     "finishEditingGeometry": "Finalizar la edición de geometría",
@@ -9759,6 +11606,7 @@
     "export3dModelSkipped_one": "Modelo 3D exportado. Se omitió {{count}} entidad sin altura sobre la base o sin área.",
     "export3dModelSkipped_other": "Modelo 3D exportado. Se omitieron {{count}} entidades sin altura sobre la base o sin área.",
     "exportPolyline": "Polilínea codificada (precisión {{precision}})",
+    "exportFeatureImages": "Exportar imágenes de entidades…",
     "refreshIntervals": {
       "off": "Desactivado",
       "s15": "15 segundos",
@@ -9959,6 +11807,10 @@
     "cogConvertRemoteConfirm": "«{{name}}» es un GeoTIFF simple (por franjas), que no se puede mostrar directamente. Mostrarlo implica descargar el archivo completo y convertirlo a un GeoTIFF optimizado para la nube en el navegador, lo que puede ser lento y usar mucha memoria en archivos grandes. ¿Continuar?",
     "cogConvertLargeConfirm": "«{{name}}» es un GeoTIFF grande de {{width}}×{{height}} que no está optimizado para la nube. Convertirlo en el navegador puede ser lento y usar mucha memoria. ¿Convertirlo y cargarlo de todos modos?",
     "cogConvertTooLarge": "«{{name}}» es demasiado grande para convertirlo de forma segura en el navegador. Conviértalo en un GeoTIFF optimizado para la nube con gdal_translate o rio cogeo y cargue el resultado.",
+    "overviewlessNotice": "«{{name}}» no tiene vistas generales, por lo que solo aparece al acercar el zoom.",
+    "overviewlessConvertHint": "Conviértalo a un GeoTIFF optimizado para la nube para verlo en todos los niveles de zoom.",
+    "overviewlessGdalHint": "Para verlo en todos los niveles de zoom, añada vistas generales con gdaladdo o conviértalo a un GeoTIFF optimizado para la nube con gdal_translate -of COG y luego cargue el resultado.",
+    "overviewlessConvertAction": "Convertir a COG",
     "cogConvertFailed": "No se pudo convertir «{{name}}» a un GeoTIFF optimizado para la nube. Intente convertirlo con gdal_translate o rio cogeo y luego cargue el resultado.",
     "rasterDownloadFailed": "No se pudo descargar «{{name}}». Es posible que el servidor esté lento, no esté disponible o bloquee solicitudes entre orígenes, o que el archivo sea demasiado grande para mantenerlo en memoria. Compruebe la URL e inténtelo de nuevo.",
     "rasterNotGeotiff": "«{{name}}» no devolvió un GeoTIFF. Es posible que el servidor haya enviado una página de error o de inicio de sesión en su lugar. Compruebe la URL e inténtelo de nuevo.",
@@ -10040,8 +11892,17 @@
   },
   "commandPalette": {
     "title": "Paleta de comandos",
+    "searchAllAria": "Buscar comandos, capas, entidades y lugares",
+    "searchPlaceholderAll": "Buscar comandos, capas, entidades y lugares…",
     "listAria": "Comandos",
-    "noMatches": "No hay comandos coincidentes"
+    "noMatches": "No hay comandos coincidentes",
+    "layersGroup": "Capas",
+    "featuresGroup": "Entidades en {{layer}}",
+    "featuresGroupPartial": "Entidades en {{layer}} (parcial)",
+    "placesGroup": "Lugares",
+    "searchPlace": "Buscar lugares para «{{query}}»",
+    "placeClosestMatch": "Coincidencia más cercana: {{name}}",
+    "placeNotFound": "No se encontraron lugares para «{{query}}»"
   },
   "shortcuts": {
     "title": "Atajos de teclado",
@@ -10085,6 +11946,10 @@
     "emptyNetworkError": "No se ha capturado ningún diagnóstico de error de red."
   },
   "notifications": {
+    "nativeDocumentCopiesFailed": "No se pudieron restaurar algunos archivos importados. Abra un espacio de trabajo nuevo o vuelva a importar los archivos afectados. Los detalles están en Diagnóstico.",
+    "nativeDocumentCopiesInitFailed": "No se pudo restaurar el acceso a los archivos importados. Reinicie GeoLibre para reintentarlo. Mientras tanto puede usar un espacio de trabajo en blanco. Los detalles están en Diagnóstico.",
+    "liveMcpEnableRetry": "No se pudo habilitar el acceso MCP en vivo. Reintentando automáticamente.",
+    "liveMcpDisableRetry": "El acceso MCP en vivo aún no se ha revocado. Esta ventana está desconectada y GeoLibre está reintentando.",
     "regionLabel": "Notificaciones",
     "dismiss": "Descartar notificación",
     "reportIssue": "Informar de un problema",
@@ -10098,6 +11963,10 @@
     "tableLayerTruncated": "{{layer}} es demasiado larga para cargarla completa: solo se muestran sus primeras {{count}} filas.",
     "localLayersDropped_one": "Se eliminó {{count}} capa: no se pudo leer su archivo ({{path}}).",
     "localLayersDropped_other": "Se eliminaron {{count}} capas: no se pudo leer su archivo ({{path}}).",
+    "remoteGeoJsonFetchFailed": "La capa «{{layer}}» no tiene datos: {{error}}",
+    "remoteGeoJsonNotFetchable": "{{reference}} no es una URL http(s) ni una ruta que empiece por «/».",
+    "remoteGeoJsonNotFetchableDesktop": "{{reference}} no es una URL http(s).",
+    "remoteGeoJsonTimedOut": "{{url}} no terminó de descargarse en {{seconds}} segundos.",
     "pluginActivateFailed": "No se pudo iniciar el complemento «{{id}}» desde el enlace.",
     "pluginMenuActionFailed": "Falló la acción de menú «{{name}}».",
     "recordingOverlaysSkipped": "No se pudieron capturar los paneles del mapa, así que la grabación muestra solo el mapa.",
@@ -10107,6 +11976,12 @@
     "layerTilesMissingHint": "Hasta ahora, todas las solicitudes de teselas devolvieron «no encontrado». Compruebe la plantilla de URL de la capa.",
     "layerRateLimited": "El servidor de la capa «{{name}}» está limitando las solicitudes",
     "layerRateLimitedHint": "Respondió HTTP 429 (demasiadas solicitudes), por lo que pueden faltar algunas teselas. Se volverán a cargar si desplaza o acerca el mapa pasado un momento.",
+    "layerBrokerCapReached": "La capa «{{name}}» alcanzó el límite de solicitudes de su intermediario de credenciales",
+    "layerBrokerCapReachedHint": "La cuota mensual del intermediario del autor del mapa está agotada, por lo que esta capa no se puede cargar hasta que se aumente el límite o se restablezca el mes próximo.",
+    "layerBrokerUnavailable": "La capa «{{name}}» no pudo autenticarse mediante su intermediario de credenciales",
+    "layerBrokerRevokedHint": "El autor del mapa revocó la credencial intermediada de esta capa.",
+    "layerBrokerExpiredHint": "La credencial intermediada de esta capa ha caducado.",
+    "layerBrokerOriginDeniedHint": "El origen de este sitio no está en la lista de permitidos de la credencial intermediada.",
     "projectHistoryLoadFailed": "No se pudo cargar el historial del proyecto.",
     "projectRecoveryUnavailable": "No se pudo comprobar si hay trabajo sin guardar de una sesión anterior.",
     "autosaveFailed": "Falló el autoguardado. Guarde el proyecto para conservar sus cambios.",
@@ -10124,7 +11999,9 @@
     "sharedSettingsFailed": "No se pudieron cargar los ajustes compartidos del enlace, por lo que se usan sus propios ajustes.",
     "sharedLanguageFailed": "No se pudo cambiar al idioma que piden los ajustes compartidos.",
     "languageCatalogFailed": "No se pudo cargar la traducción de {{language}}, por lo que GeoLibre se muestra en inglés.",
-    "dataUrlLoadFailed": "No se pudo cargar la URL de datos."
+    "dataUrlLoadFailed": "No se pudo cargar la URL de datos.",
+    "groupPolicyLoadFailed": "No se pudo cargar la política de implementación de su grupo. Se usa la configuración de implementación predeterminada.",
+    "groupPolicyInvalid": "La política de implementación de su grupo no es válida y se ignoró. Se usa la configuración de implementación predeterminada."
   },
   "shell": {
     "workspaceTitle": "Espacio de trabajo del mapa de GeoLibre",
@@ -10529,6 +12406,10 @@
       "showing": "Mostrando {{shown}} de {{total}} elementos."
     },
     "3d-tiles": {
+      "usePanel": "Abra Google Photorealistic e I3S desde el panel Añadir 3D Tiles.",
+      "controlUnavailable": "No se pudo añadir el control de 3D Tiles al mapa.",
+      "extentUnavailable": "No se pudo leer la extensión de 3D Tiles para el encuadre por lotes.",
+      "styleTimeout": "El estilo del mapa no terminó de cargarse para 3D Tiles.",
       "arcgisSourceUnsupported": "Utilice una URL tileset.json de 3D Tiles en esta vista de ArcGIS. Las teselas Google Photorealistic e I3S requieren otro motor de renderizado.",
       "globeGoogleKeyRequired": "Las teselas Google Photorealistic 3D Tiles necesitan una clave de API de Google Maps en Ajustes para cargarse en el globo.",
       "headersHint": "Uno por línea como Nombre: Valor. Use ${NAME} para insertar una variable de entorno de Configuración → Entorno; el valor no se guarda con la capa.",
@@ -10537,7 +12418,11 @@
       "hideKey": "Ocultar clave",
       "showKeyAria": "Mostrar la clave de API de Google Maps",
       "hideKeyAria": "Ocultar la clave de API de Google Maps",
-      "toggleLayerAria": "Alternar {{name}}"
+      "toggleLayerAria": "Alternar {{name}}",
+      "extentHttp": "No se pudo leer la extensión de 3D Tiles (HTTP {{status}}).",
+      "extentTooLarge": "El manifiesto de extensión de 3D Tiles supera el límite de vista previa de 4 MiB.",
+      "extentEmpty": "El manifiesto de extensión de 3D Tiles está vacío.",
+      "extentNoVolume": "El manifiesto de 3D Tiles no tiene un volumen delimitador raíz utilizable."
     },
     "geolibre-osm-downloader": {
       "title": "Descargador de OSM",
@@ -10631,6 +12516,7 @@
       "overviewNote": "Representado a partir de una vista general 1/{{factor}}; busque en un área más pequeña para obtener el detalle completo de 10 m.",
       "downloadTooLarge": "El recorte ocuparía {{size}}; el límite es {{limit}}. Dibuje un cuadro más pequeño.",
       "downloadingBands": "Leyendo bandas: {{done}} de {{total}}…",
+      "saveCancelled": "Guardado cancelado.",
       "downloaded": "Se guardó {{name}} ({{size}}).",
       "loadingPoints": "Cargando embeddings de {{tile}}…",
       "pointsTooMany": "El área necesita {{rows}} filas de embeddings. Acerque el mapa o dibuje un cuadro más pequeño.",
@@ -10732,6 +12618,7 @@
       "to": "Hasta",
       "colorBy": "Colorear teselas por",
       "showGrid": "Mostrar la cuadrícula de teselas",
+      "globeZoomIn": "Acerque el zoom para dibujar la cuadrícula de teselas en el globo.",
       "timeSlider": "Control de tiempo",
       "timeSliderTitle": "Recorrer en orden cronológico las escenas de la tesela seleccionada, una capa cada vez",
       "timeSliderEmpty": "Ninguna escena de esta tesela coincide con los filtros.",
@@ -10976,6 +12863,9 @@
       "groupRegional": "Regionales: se dibujan al acercar",
       "groupUnsupported": "No disponibles en el navegador",
       "regionalHint": "Este conjunto de datos almacena una serie temporal larga en cada fragmento, por lo que dibuja una región cada vez: a partir del zoom {{zoom}}. Al añadirlo se acerca el mapa si es necesario.",
+      "globeProjected": "El globo 3D no puede ubicar la cuadrícula proyectada de este conjunto de datos. Cambie a un mapa 2D para añadirlo como capa; las series temporales de puntos siguen funcionando aquí.",
+      "globeWrapped": "El globo 3D no puede dibujar las longitudes de 0 a 360 grados de este conjunto de datos. Cambie a un mapa 2D para añadirlo como capa; las series temporales de puntos siguen funcionando aquí.",
+      "globeRegional": "Este conjunto de datos dibuja una región a la vez, algo que el globo 3D no puede limitar. Cambie a un mapa 2D para añadirlo como capa; las series temporales de puntos siguen funcionando aquí.",
       "docs": "Documentación",
       "zoom": "Ajustar zoom a la extensión",
       "validTime": "Válido {{time}}",
@@ -11304,6 +13194,32 @@
       "startedAll": "Se iniciaron {{count}} descargas. Si su navegador pide permiso para descargar varios archivos, concédalo.",
       "atl03NeedsToken": "Añada un token de Earthdata Login para leer los fotones ATL03.",
       "openAtl03Title": "Leer los fotones de este gránulo para la vista del mapa"
+    },
+    "maplibre-gl-swipe": {
+      "dividerLabel": "Divisor de deslizamiento de capas",
+      "active": "Activo",
+      "resetPosition": "Restablecer 50 %",
+      "cesiumNote": "Cesium admite la división vertical (izquierda/derecha) para capas de imágenes y 3D Tiles. Las capas vectoriales GeoJSON siguen cubriendo todo el globo.",
+      "layerColumn": "Capa",
+      "leftColumn": "Izquierda",
+      "rightColumn": "Derecha",
+      "emptyState": "No hay capas de imágenes ni de 3D Tiles que deslizar. Añada una capa ráster, COG, WMS/WMTS, Zarr, PMTiles, de imagen o de 3D Tiles para comparar.",
+      "hiddenLayer": "{{name}} (oculta)",
+      "showOnLeft": "Mostrar {{name}} a la izquierda",
+      "showOnRight": "Mostrar {{name}} a la derecha"
+    },
+    "maplibre-gl-time-slider": {
+      "histogramAria": "Distribución del número de entidades a lo largo del tiempo",
+      "enableWindow": "Filtrar por ventana de tiempo",
+      "disableWindow": "Salir del modo de ventana de tiempo",
+      "windowSelectionAria": "Ventana de tiempo seleccionada: {{start}} a {{end}} ({{count}} entidades)",
+      "windowStartHandleAria": "Ajustar el inicio de la ventana de tiempo",
+      "windowEndHandleAria": "Ajustar el fin de la ventana de tiempo",
+      "windowRangeLabel": "{{start}} a {{end}}",
+      "windowFeatureCount_one": "{{count}} entidad",
+      "windowFeatureCount_other": "{{count}} entidades",
+      "fullRange": "Rango completo",
+      "resetWindow": "Volver a un solo paso"
     }
   },
   "arcgisService": {
@@ -11454,5 +13370,147 @@
     "updated": "Se guardó el registro relacionado {{id}}.",
     "unchanged": "No cambió nada, así que no se envió nada.",
     "deleted": "Se eliminó el registro relacionado {{id}}."
+  },
+  "mobileShell": {
+    "topBarLabel": "Barra de herramientas móvil",
+    "bottomNavLabel": "Navegación del espacio de trabajo",
+    "resizeSheet": "Cambiar tamaño del panel",
+    "openMenu": "Abrir menú",
+    "searchCommands": "Buscar comandos",
+    "addData": "Añadir datos",
+    "tabs": {
+      "layers": "Capas",
+      "style": "Estilo",
+      "add": "Añadir",
+      "field": "Campo",
+      "more": "Más"
+    },
+    "sheet": {
+      "addTitle": "Añadir datos y mapas base",
+      "fieldTitle": "Herramientas de campo y GPS",
+      "moreTitle": "Menú",
+      "pluginTitle": "Panel",
+      "bottomPanelTitle": "Panel del espacio de trabajo",
+      "floatingTitle": "Panel de herramientas"
+    },
+    "add": {
+      "localVector": "Archivo vectorial local…",
+      "localRaster": "Archivo ráster local…",
+      "delimitedText": "CSV / texto delimitado…",
+      "xyz": "URL de teselas XYZ…",
+      "wms": "Servicio WMS / WMTS…",
+      "geoParquet": "Archivo GeoParquet…",
+      "basemaps": "Mapas base",
+      "gallery": "Galería de proyectos…",
+      "allSources": "Todas las fuentes de datos…"
+    },
+    "field": {
+      "crosshairCapture": "Captura con retícula en el centro del mapa",
+      "fieldCollection": "Recopilación de campo…",
+      "gpsTracking": "Seguimiento GPS…",
+      "geoEditor": "Dibujar y editar geometría",
+      "measure": "Medir distancia y área",
+      "offlineBasemap": "Mapa base sin conexión…",
+      "addComment": "Añadir comentario al mapa",
+      "keepScreenAwake": "Mantener la pantalla encendida"
+    },
+    "more": {
+      "project": "Proyecto",
+      "tools": "Herramientas y paneles",
+      "app": "Aplicación",
+      "newProject": "Nuevo proyecto…",
+      "openFile": "Abrir archivo de proyecto…",
+      "openUrl": "Abrir proyecto desde URL…",
+      "save": "Guardar proyecto",
+      "share": "Compartir proyecto…",
+      "commandPalette": "Buscar en todos los comandos…",
+      "processing": "Herramientas de procesamiento…",
+      "managePlugins": "Gestionar complementos…",
+      "settings": "Configuración…",
+      "diagnostics": "Diagnóstico",
+      "about": "Acerca de GeoLibre",
+      "switchToDesktopUi": "Cambiar al diseño de escritorio",
+      "switchToTouchUi": "Diseño táctil"
+    },
+    "status": {
+      "gpsLabel": "GPS",
+      "diagnosticsLabel": "Abrir diagnóstico ({{count}})"
+    },
+    "menu": {
+      "searchPlaceholder": "Buscar herramientas y comandos…",
+      "clearSearch": "Borrar búsqueda",
+      "noResults": "No se encontraron acciones coincidentes.",
+      "backTo": "Volver a {{title}}"
+    },
+    "layerActions": {
+      "quickActions": "Acciones rápidas",
+      "organize": "Organizar y exportar",
+      "manage": "Información de la capa"
+    },
+    "selectionBar": {
+      "label": "Acciones de selección",
+      "undo": "Deshacer",
+      "finish": "Finalizar"
+    },
+    "crosshair": {
+      "layerName": "Capturas de campo",
+      "dropPoint": "Soltar punto",
+      "useGps": "Usar GPS",
+      "done": "Listo",
+      "pointCaptured": "Punto capturado en {{coords}}."
+    },
+    "attributeCards": {
+      "empty": "Ninguna entidad coincide con el filtro actual.",
+      "featureIdOption": "#ID",
+      "zoomToFeature": "Ampliar a la entidad",
+      "switchToCards": "Vista de tarjetas",
+      "switchToTable": "Vista de tabla",
+      "sortBy": "Ordenar por",
+      "sortAscending": "Orden ascendente",
+      "sortDescending": "Orden descendente"
+    }
+  },
+  "perFeatureExport": {
+    "title": "Exportar imágenes de entidades",
+    "description": "Guarde como archivo ZIP una imagen de mapa recortada, una máscara de geometría opcional y metadatos del cuadro delimitador para cada entidad de una capa vectorial.",
+    "layerLabel": "Capa vectorial",
+    "layerPlaceholder": "Seleccione una capa vectorial",
+    "noLayers": "Añada una capa vectorial GeoJSON para exportar imágenes de entidades.",
+    "scopeLabel": "Entidades que exportar",
+    "scopeAll": "Todas las entidades ({{count}})",
+    "scopeSelected": "Entidades seleccionadas ({{count}})",
+    "filenameFieldLabel": "Campo de atributo para el nombre de archivo",
+    "filenameFieldDefault": "Predeterminado (feature_0001)",
+    "imageSizeLabel": "Tamaño de imagen (px)",
+    "widthLabel": "Ancho",
+    "heightLabel": "Alto",
+    "paddingLabel": "Relleno del cuadro delimitador (%)",
+    "maxFeaturesLabel": "Máx. de entidades (opcional)",
+    "maxFeaturesPlaceholder": "Todas",
+    "includeMask": "Incluir PNG de máscara (<name>_mask.png)",
+    "maskModeLabel": "Estilo de máscara",
+    "maskModeBinary": "Máscara binaria (blanco sobre negro)",
+    "maskModeCutout": "Recorte RGBA (transparente fuera)",
+    "includeBboxJson": "Incluir metadatos del cuadro delimitador (<name>_bbox.json)",
+    "summary_one": "Listo para exportar {{count}} entidad ({{width}} × {{height}} px) a un archivo ZIP.",
+    "summary_other": "Listo para exportar {{count}} entidades ({{width}} × {{height}} px) a un archivo ZIP.",
+    "skippedNote_one": "Se omitirá {{count}} entidad con geometría ausente o vacía.",
+    "skippedNote_other": "Se omitirán {{count}} entidades con geometría ausente o vacía.",
+    "largeWarning": "Exportar {{count}} entidades puede tardar y usar mucha memoria del navegador. Considere seleccionar un subconjunto o fijar un límite máximo de entidades.",
+    "progress": "Exportando {{current}} / {{total}}…",
+    "packaging": "Empaquetando archivo ZIP…",
+    "exportButton": "Exportar ZIP",
+    "success_one": "Se exportó {{count}} imagen de entidad a {{filename}}.",
+    "success_other": "Se exportaron {{count}} imágenes de entidades a {{filename}}.",
+    "cancelled": "Exportación cancelada. Vista del mapa restaurada.",
+    "errors": {
+      "noLayer": "Seleccione una capa vectorial para exportar.",
+      "noFeatures": "La capa seleccionada no tiene entidades válidas que exportar.",
+      "mapNotReady": "La exportación de imágenes por entidad requiere una vista de mapa 2D.",
+      "invalidSize": "Introduzca dimensiones de imagen entre {{min}} y {{max}} píxeles.",
+      "invalidPadding": "Introduzca un porcentaje de relleno entre 0 y {{max}}.",
+      "invalidMaxFeatures": "Introduzca un número entero positivo para el máximo de entidades, o déjelo en blanco.",
+      "exportFailed": "No se pudieron exportar las imágenes de entidades."
+    }
   }
 }

@@ -1,9 +1,84 @@
 {
+  "fileDialogs": {
+    "dataImportError": "De geselecteerde bestanden konden niet worden geïmporteerd.",
+    "importedDataCopies_one": "{{count}} bestand geïmporteerd in GeoLibre.",
+    "importedDataCopies_other": "{{count}} bestanden geïmporteerd in GeoLibre.",
+    "importedDataCopiesDescription": "Dit zijn lokale kopieën. Exporteer bewerkte gegevens naar een nieuw bestand. Het originele document blijft ongewijzigd.",
+    "shareClosed": "Deelvenster gesloten voor {{fileName}}.",
+    "shareClosedDescription": "Als er geen deeldoelen verschenen, kunt u het bestand ook direct downloaden.",
+    "downloadInstead": "In plaats daarvan downloaden"
+  },
   "mcpPreview": {
+    "content": {
+      "pmtilesUnreadable": "geen archieflaag die deze voorvertoning kan lezen",
+      "layer": "Laag ‘{{name}}’ ({{kind}}): {{reason}}.",
+      "cogPreview": "Laag ‘{{name}}’ ({{kind}}): weergegeven als verkleinde voorbeeldafbeelding; Identificeren is hiervoor niet beschikbaar.",
+      "arcgisAuthRequired": "vereist ArcGIS-authenticatie, die in deze voorvertoning niet wordt ondersteund",
+      "arcgisPortalUnsupported": "ArcGIS-portalitems worden in deze voorvertoning niet ondersteund",
+      "arcgisRawTilesUnsupported": "ruwe getegelde ArcGIS-beeldcaches vereisen de ArcGIS-renderer",
+      "arcgisFeatureLayerIdRequired": "De ArcGIS FeatureServer-URL moet naar een specifieke laag verwijzen (bijvoorbeeld /FeatureServer/0)",
+      "arcgisUnsupportedService": "dit ArcGIS-servicetype wordt in deze voorvertoning niet ondersteund",
+      "arcgisInvalidStyle": "De ArcGIS-vectortegelstijl bevat niet-ondersteunde of niet-openbare bronnen",
+      "remoteGeoJsonCredentials": "externe GeoJSON-URL's met ingesloten inloggegevens of tokens worden in deze voorvertoning niet ondersteund",
+      "desktopLocalSource": "vereist een lokale bron op de desktop",
+      "missingTileSourceUrl": "mist een URL voor de tegelbron",
+      "graticuleFallback": "Het actieve graticuul ({{gridType}}) wordt in deze voorvertoning getoond als een geografisch lengte-/breedteraster.",
+      "graticuleLabelsUnavailable": "Graticuullabels zijn verborgen omdat de actieve kaartstijl geen tekenglyphs biedt.",
+      "graticuleSpacingCoarsened": "De graticuulafstand is vergroot van {{requested}}° naar {{effective}}° om binnen de lijnlimiet van de voorvertoning te blijven.",
+      "unrenderedPlugins": "Sommige actieve plug-ins zijn in deze voorvertoning niet geladen: {{plugins}}.",
+      "unrenderedControls": "Sommige geconfigureerde kaartbedieningselementen worden in deze voorvertoning niet getoond: {{controls}}."
+    },
+    "remoteGeoJson": {
+      "noPublicUrl": "De GeoJSON-laag heeft geen openbare HTTP(S)-URL.",
+      "invalidJson": "Het externe GeoJSON-antwoord is geen geldige GeoJSON FeatureCollection, Feature of Geometry.",
+      "tooManyFeatures": "De externe GeoJSON-laag heeft meer dan {{limit}} objecten; open het project in GeoLibre om het te bekijken.",
+      "elevationUnsupported": "De externe GeoJSON-laag gebruikt 3D-hoogtecoördinaten waarvoor de deck.gl-renderer nodig is."
+    },
+    "arcgis": {
+      "noPublicUrl": "De ArcGIS-laag heeft geen openbare HTTP(S)-service-URL.",
+      "serviceError": "De ArcGIS-service gaf een fout terug: {{message}}.",
+      "authError": "De ArcGIS-service vereist authenticatie, die in deze voorvertoning niet wordt ondersteund.",
+      "invalidMetadata": "De metadata van de ArcGIS-service is ongeldig of onleesbaar.",
+      "invalidStyle": "De ArcGIS-vectortegelstijl kon in deze voorvertoning niet worden weergegeven.",
+      "truncatedFeatures": "Laag ‘{{name}}’: de eerste {{count}} objecten van de ArcGIS FeatureServer worden getoond."
+    },
+    "cog": {
+      "byteRangesOnly": "De COG-voorvertoning leest alleen byte-bereiken.",
+      "byteBudget": "De COG-voorvertoning stopte na het opvragen van {{limit}} MiB; open het project in GeoLibre om het te bekijken.",
+      "noPublicUrl": "De COG-laag heeft geen openbare URL.",
+      "affineUnsupported": "Deze voorvertoning kan een geroteerde, scheve of gespiegelde COG niet plaatsen; open deze in GeoLibre.",
+      "noCrs": "De COG declareert geen coördinatenstelsel, dus de voorvertoning kan deze niet plaatsen.",
+      "unsupportedCrs": "De COG gebruikt EPSG:{{crs}}; deze voorvertoning plaatst alleen rasters in EPSG:4326 en EPSG:3857.",
+      "overviewTooLarge": "De COG heeft geen overzicht dat klein genoeg is voor een voorvertoning; voeg overzichten toe of open deze in GeoLibre.",
+      "noMatchingMask": "De COG heeft geen passend transparantiemasker voor dit voorvertoningsniveau.",
+      "maskTooLarge": "Het transparantiemasker van de COG is te groot om in deze voorvertoning te decoderen; voeg maskeroverzichten toe of open deze in GeoLibre."
+    },
+    "pmtiles": {
+      "unsupportedTiles": "Dit PMTiles-tegelformaat wordt door de voorvertoning niet ondersteund.",
+      "metadataTooLarge": "De PMTiles-metadata is te groot voor deze voorvertoning; open het project in GeoLibre.",
+      "missingLayers": "Het PMTiles-archief declareert geen namen van vectorbronlagen; geef ze op in het project of open het in GeoLibre.",
+      "tooManyLayers": "Het PMTiles-archief declareert te veel bronlagen voor deze voorvertoning; open het in GeoLibre.",
+      "invalidLayer": "Het PMTiles-archief declareert een ongeldige naam voor een bronlaag.",
+      "conflictingLayers": "De namen van de PMTiles-bronlagen conflicteren in deze voorvertoning; open het in GeoLibre.",
+      "blockTooLarge": "Een PMTiles-gegevensblok is te groot voor deze voorvertoning; open het project in GeoLibre.",
+      "invalidDirectory": "Het PMTiles-archief heeft een ongeldige directory.",
+      "directoryTooLarge": "Een PMTiles-directory is te groot voor deze voorvertoning; open het project in GeoLibre.",
+      "unsupportedCompression": "Deze PMTiles-compressie wordt door de voorvertoning niet ondersteund.",
+      "archiveUnavailable": "Het PMTiles-archief waarvoor toestemming is gegeven, is niet langer beschikbaar."
+    },
+    "render": {
+      "canvasFailed": "De voorvertoning kon geen canvas voor de COG-afbeelding maken.",
+      "encodeFailed": "De voorvertoning kon de COG-afbeelding niet coderen.",
+      "imageUnavailable": "De voorbeeldafbeelding van de COG is niet langer beschikbaar.",
+      "unknownColormap": "Laag ‘{{name}}’: de kleurenkaart ‘{{colormap}}’ is in deze voorvertoning niet beschikbaar, dus wordt de laag in grijstinten getoond.",
+      "registrationFailed": "Kon laag ‘{{name}}’ niet registreren; andere lagen worden nog steeds getoond."
+    },
     "networkConsent": {
       "previewLabel": "GeoLibre-kaartvoorbeeld",
       "title": "Kaartverbindingen toestaan?",
       "description": "Controleer de externe servers die deze kaart nodig heeft voordat u verbinding maakt.",
+      "reviewTitle": "Geblokkeerde verbindingen bekijken?",
+      "reviewDescription": "Deze externe servers zijn eerder in deze voorvertoning geblokkeerd. Sta ze toe om ontbrekende kaartgegevens opnieuw te laden.",
       "servers_one": "{{count}} server",
       "servers_other": "{{count}} servers",
       "privacy": "Verzoeken komen van uw GeoLibre Python-server. Deze servers zien het IP-adres van die machine, dat kan verschillen van dat van uw browser.",
@@ -11,7 +86,176 @@
       "allowed": "Toegestaan",
       "blocked": "Geblokkeerd",
       "allowAll": "Alles toestaan",
-      "blockAll": "Alles blokkeren"
+      "allowBlocked": "Geblokkeerde toestaan",
+      "blockAll": "Alles blokkeren",
+      "keepBlocked": "Geblokkeerd houden",
+      "invalidByteRange": "Het byte-bereik van de voorvertoning is ongeldig.",
+      "unexpectedByteRange": "De server gaf een ander byte-bereik terug. Werk de GeoLibre MCP-server bij om PMTiles- of COG-lagen te kunnen voorvertonen.",
+      "excessRangeBytes": "De server gaf meer bytes terug dan de voorvertoning had opgevraagd.",
+      "invalidJsonResource": "De serverbron is geen geldige JSON. Controleer de URL van de openbare bron."
+    },
+    "toolbar": {
+      "landmark": "Hulpmiddelen voor kaartinspectie",
+      "mapLandmark": "Interactieve kaart",
+      "previewLandmark": "GeoLibre-kaartvoorvertoning",
+      "layers": "Lagen",
+      "layersCount": "Lagen ({{count}})",
+      "legend": "Legenda",
+      "bookmarks": "Bladwijzers",
+      "bookmarksCount": "Bladwijzers ({{count}})",
+      "resetView": "Weergave herstellen",
+      "saveView": "Weergave opslaan",
+      "saveLayers": "Lagen opslaan",
+      "saveChanges": "Wijzigingen opslaan",
+      "saving": "Opslaan…",
+      "notices": "Notities",
+      "connections": "Verbindingen"
+    },
+    "bookmarks": {
+      "title": "Bladwijzers",
+      "close": "Bladwijzers sluiten",
+      "empty": "Dit project heeft geen opgeslagen bladwijzers.",
+      "jumpTo": "Ga naar bladwijzer {{name}}",
+      "untitled": "Naamloze bladwijzer",
+      "zoomLabel": "z{{zoom}}",
+      "announcedJumped": "Kaartweergave verplaatst naar bladwijzer ‘{{name}}’."
+    },
+    "controls": {
+      "coordinatesRegion": "Aanwijzercoördinaten",
+      "coordinatesFormat": "{{lng}}, {{lat}}"
+    },
+    "layers": {
+      "title": "Lagen",
+      "readOnlyHint": "Alleen-lezen voorvertoning",
+      "explicitSaveHint": "Alleen voorvertoning tot opslaan",
+      "close": "Lagenpaneel sluiten",
+      "empty": "Dit project heeft geen lagen.",
+      "toggleVisibility": "Zichtbaarheid van {{name}} wisselen",
+      "zoomToLayer": "Zoomen naar {{name}}",
+      "noBounds": "Uitsnede niet beschikbaar voor {{name}}",
+      "unsupported": "Niet weergegeven",
+      "unsupportedReason": "Niet weergegeven: {{reason}}",
+      "saveVisibility": "Zichtbaarheid opslaan",
+      "editStyle": "Stijl van {{name}} bewerken",
+      "unsavedStyleBadge": "Bewerkt",
+      "styleTitle": "Stijl",
+      "opacity": "Dekking",
+      "fillColor": "Vulkleur",
+      "fillOpacity": "Vuldekking",
+      "strokeColor": "Lijnkleur",
+      "strokeWidth": "Lijndikte",
+      "strokeOpacity": "Lijndekking",
+      "circleRadius": "Puntstraal",
+      "applyStyle": "Stijl toepassen",
+      "applyingStyle": "Toepassen…",
+      "resetStyle": "Herstellen",
+      "announcedShown": "Laag ‘{{name}}’ getoond.",
+      "announcedHidden": "Laag ‘{{name}}’ verborgen.",
+      "announcedZoomed": "Ingezoomd op laag ‘{{name}}’.",
+      "announcedResetView": "Kaartweergave hersteld naar de opgeslagen camera.",
+      "announcedStyleApplied": "Stijlwijzigingen voor laag ‘{{name}}’ opgeslagen.",
+      "announcedStyleReset": "Lokale stijlwijzigingen voor laag ‘{{name}}’ hersteld.",
+      "types": {
+        "geojson": "GeoJSON",
+        "raster": "Raster",
+        "xyz": "XYZ-tegels",
+        "wms": "WMS",
+        "wmts": "WMTS",
+        "vector-tiles": "Vectortegels",
+        "image": "Afbeelding",
+        "pmtiles": "PMTiles",
+        "cog": "COG",
+        "mbtiles": "MBTiles",
+        "video": "Video",
+        "lidar": "LiDAR",
+        "3d-tiles": "3D Tiles",
+        "zarr": "Zarr",
+        "arcgis": "ArcGIS",
+        "gaussian-splat": "Gaussian splat",
+        "vector-file": "Vectorbestand",
+        "duckdb-query": "DuckDB",
+        "deckgl-viz": "deck.gl",
+        "other": "Laag"
+      }
+    },
+    "legend": {
+      "title": "Legenda",
+      "close": "Legendapaneel sluiten",
+      "collapse": "Legenda samenvouwen",
+      "expand": "Legenda uitvouwen",
+      "empty": "Geen legenda-items voor zichtbare lagen.",
+      "low": "Laag",
+      "high": "Hoog",
+      "other": "Overig",
+      "colorbarAria": "Kleurenbalk {{label}}, van {{min}} tot {{max}}",
+      "colorbarDefaultLabel": "Continue schaal"
+    },
+    "feature": {
+      "regionLabel": "Objecteigenschappen",
+      "close": "Objectpopup sluiten",
+      "pager": "{{current}} van {{total}}",
+      "previous": "Vorig object",
+      "next": "Volgend object",
+      "noAttributes": "Geen attributen",
+      "emptyValue": "null",
+      "emptyString": "(leeg)",
+      "trueValue": "true",
+      "falseValue": "false",
+      "coordinates": "Coördinaten",
+      "fieldColumn": "Veld",
+      "valueColumn": "Waarde",
+      "idLabel": "ID",
+      "shareWithAi": "Delen met AI",
+      "sharedWithAi": "Gedeeld",
+      "askAi": "AI vragen",
+      "askAiPrompt": "Vertel me over het geselecteerde object ‘{{title}}’ in laag ‘{{layer}}’.",
+      "shareUnsupported": "Deze host accepteert geen contextupdates van kaartvoorvertoningen.",
+      "hostRejectedMessage": "De host heeft het bericht geweigerd.",
+      "shareFailed": "Kon objectcontext niet delen: {{message}}",
+      "announcedShared": "Object ‘{{title}}’ uit {{layer}} gedeeld met de AI.",
+      "announcedAsked": "Object ‘{{title}}’ uit {{layer}} naar de AI gestuurd.",
+      "announced": "Object {{current}} van {{total}} uit {{layer}} wordt getoond: {{title}}."
+    },
+    "status": {
+      "regionLabel": "Status en meldingen van de voorvertoning",
+      "loadingProject": "Project laden…",
+      "loadingResources": "Kaartbronnen laden…",
+      "blockedSummary_one": "Externe verbindingen geblokkeerd ({{count}} server).",
+      "blockedSummary_other": "Externe verbindingen geblokkeerd ({{count}} servers).",
+      "reviewConnections": "Verbindingen bekijken",
+      "retry": "Opnieuw proberen",
+      "retrying": "Mislukte kaartbronnen opnieuw proberen…",
+      "failuresSummary_one": "{{count}} laadfout",
+      "failuresSummary_other": "{{count}} laadfouten",
+      "failureCount_one": "{{count}} fout",
+      "failureCount_other": "{{count}} fouten",
+      "notesSummary_one": "{{count}} voorvertoningsnotitie",
+      "notesSummary_other": "{{count}} voorvertoningsnotities",
+      "showDetails": "Details tonen",
+      "hideDetails": "Details verbergen",
+      "dismiss": "Meldingen sluiten",
+      "dismissNotice": "Sluiten",
+      "reloadProject": "Project opnieuw laden",
+      "staleProjectSummary": "Project is op schijf gewijzigd. Laad opnieuw voordat u opslaat.",
+      "savedCamera": "Kaartweergave in project opgeslagen.",
+      "savedVisibility": "Laagzichtbaarheid in project opgeslagen.",
+      "savedCameraAndVisibility": "Kaartweergave en laagzichtbaarheid in project opgeslagen.",
+      "savedStyle": "Stijlwijzigingen voor ‘{{name}}’ opgeslagen.",
+      "saveFailed": "Kon wijzigingen niet opslaan: {{message}}",
+      "writeRequestFailed": "Schrijfverzoek mislukt.",
+      "unexpectedSaveResponse": "De server gaf een onverwacht opslagantwoord terug.",
+      "announcedAllowed": "Geblokkeerde verbindingen toegestaan. Kaartbronnen worden opnieuw geladen.",
+      "announcedKeptBlocked": "Externe verbindingen blijven geblokkeerd."
+    },
+    "errors": {
+      "getMapPreviewFailed": "get_map_preview mislukt",
+      "invalidPreviewSession": "De server gaf een ongeldige voorvertoningssessie terug. Open de voorvertoning opnieuw of werk de GeoLibre MCP-server bij.",
+      "loadPreviewFailed": "Kon de voorvertoning niet laden: {{message}}",
+      "showMapFailed": "show_map mislukt",
+      "invalidProjectSummary": "De tool gaf een ongeldige projectsamenvatting terug.",
+      "missingProjectPath": "Het toolresultaat bevatte geen projectpad.",
+      "noServerTools": "Deze host staat niet toe dat voorvertoningen servertools aanroepen, dus de kaartgegevens kunnen niet worden geladen. Open deze weergave opnieuw in een host met ondersteuning voor servertools.",
+      "hostConnectFailed": "Kon geen verbinding maken met de voorvertoningshost: {{message}}"
     }
   },
   "projectHistory": {
@@ -150,6 +394,12 @@
     "noChangelog": "Release notes zijn niet beschikbaar. Zie de downloadpagina voor details.",
     "stepsTitle": "Zo werkt bijwerken",
     "download": "Update downloaden",
+    "installSigned": "Update downloaden en installeren",
+    "installingSigned": "Update installeren…",
+    "installSignedError": "Kon de ondertekende update niet automatisch installeren.",
+    "noSignedUpdateAvailable": "Er is momenteel geen ondertekende update beschikbaar.",
+    "confirmInstall": "GeoLibre downloadt de ondertekende update en start automatisch opnieuw op wanneer dit klaar is. Doorgaan?",
+    "confirmInstallDirty": "U hebt niet-opgeslagen projectwijzigingen die verloren gaan wanneer GeoLibre opnieuw opstart om de update te installeren. Toch doorgaan?",
     "steps": {
       "download": "Download het installatieprogramma voor uw platform van de downloadpagina.",
       "install": "Voer het installatieprogramma uit. Uw lokale projecten, instellingen en API-sleutels blijven behouden.",
@@ -261,7 +511,13 @@
     "policySideloadDisabled": "Het handmatig installeren van plugins (sideloading) is uitgeschakeld door het implementatiebeleid.",
     "policyBlocked": "Plugin ‘{{pluginId}}’ is geblokkeerd door het implementatiebeleid.",
     "policyBlocklisted": "De plug-in ‘{{pluginId}}’ is geblokkeerd door het plug-inregister: {{reason}}",
-    "policyNotAllowed": "Plugin ‘{{pluginId}}’ is niet toegestaan door het implementatiebeleid."
+    "policyNotAllowed": "Plugin ‘{{pluginId}}’ is niet toegestaan door het implementatiebeleid.",
+    "reloadArchiveAria": "{{name}} opnieuw laden",
+    "capabilitiesAdvisory": "Door de plug-in zelf opgegeven; niet afgedwongen.",
+    "reloadedArchive": "Plug-in ‘{{id}}’ opnieuw geladen.",
+    "reloadNotFound": "Plug-in ‘{{pluginId}}’ kon niet opnieuw uit het archief worden geladen.",
+    "reloadConflict": "Plug-in ‘{{pluginId}}’ kon niet opnieuw worden geladen omdat een andere bron al die ID levert.",
+    "reloadReactivateFailed": "Plug-in ‘{{pluginId}}’ is opnieuw geladen maar kon niet opnieuw worden geactiveerd."
   },
   "viewState": {
     "panelTitle": "Info"
@@ -302,6 +558,83 @@
     "autosavePaused": "Automatisch opslaan gepauzeerd",
     "autosaveUnavailable": "Automatisch opslaan uit",
     "autosaveUnavailableDetail": "Automatisch opslaan is uitgeschakeld: deze browser blokkeert lokale opslag (IndexedDB), zoals sommige privévensters doen, waardoor er geen projectgeschiedenis of crashherstel wordt bewaard. Sla het project op schijf op om je werk te behouden."
+  },
+  "editOutbox": {
+    "status_one": "{{count}} bewerking te synchroniseren",
+    "status_other": "{{count}} bewerkingen te synchroniseren",
+    "statusReview_one": "{{count}} bewerking moet worden beoordeeld",
+    "statusReview_other": "{{count}} bewerkingen moeten worden beoordeeld",
+    "statusOffline": "Offline",
+    "statusUnreadable": "Bewerkingen in wachtrij onleesbaar",
+    "title": "Openstaande bewerkingen",
+    "description": "Bewerkingen die naar externe bronnen zijn opgeslagen, wachten hier tot ze de bron bereiken. Ze blijven behouden na herladen en herstarten en worden automatisch gesynchroniseerd zodra de verbinding terug is.",
+    "notDurable": "Deze browser bewaart geen gegevens tussen sessies, dus bewerkingen in de wachtrij gaan verloren als u de pagina sluit of herlaadt.",
+    "storageUnreadable": "Bewerkingen in de wachtrij uit een eerdere sessie konden niet uit de opslag van dit apparaat worden gelezen ({{error}}). Ze zijn nog opgeslagen, maar kunnen pas worden gesynchroniseerd als de opslag weer leesbaar is; nieuwe bewerkingen worden alleen voor deze sessie bewaard.",
+    "errors": {
+      "postgisNoConnection": "Er is geen PostgreSQL-verbinding beschikbaar voor deze tabel. Maak opnieuw verbinding via Gegevens toevoegen > PostgreSQL en synchroniseer daarna opnieuw.",
+      "arcgisLayerClosed": "Open het project met deze ArcGIS-laag om de bewerkingen in de wachtrij te synchroniseren. Ze worden vanzelf gesynchroniseerd zodra het geopend is.",
+      "arcgisTargetMismatch": "Deze laag verwijst nu naar een andere ArcGIS-service dan de bewerkingen in de wachtrij, dus ze zijn niet verzonden. Gooi ze weg of laat de laag weer naar de oorspronkelijke service verwijzen.",
+      "geolensNotConnected": "Maak verbinding met deze GeoLens-server met een API-sleutel in het GeoLens-paneel om de bewerkingen in de wachtrij te synchroniseren.",
+      "geopackageUnreachable": "De GeoPackage is niet bereikbaar (is de schijf of netwerkmap verbonden?). De bewerkingen worden gesynchroniseerd zodra deze weer beschikbaar is.",
+      "geopackageNoRowIds": "De rij-ID's van de GeoPackage konden niet worden gelezen, dus de bewerkingen kunnen niet veilig aan rijen worden gekoppeld.",
+      "geopackageEmpty": "Opslaan zou de GeoPackage-laag zonder objecten achterlaten, wat niet is toegestaan."
+    },
+    "offlineNotice": "U bent offline. Bewerkingen in de wachtrij worden automatisch gesynchroniseerd zodra de verbinding terug is.",
+    "empty": "Er wachten geen bewerkingen op synchronisatie.",
+    "counts": "{{inserted}} nieuw, {{updated}} gewijzigd, {{deleted}} verwijderd",
+    "backend": {
+      "postgis": "PostGIS",
+      "arcgis": "ArcGIS",
+      "geolens": "GeoLens",
+      "geopackage": "GeoPackage"
+    },
+    "entryStatus": {
+      "pending": "Wacht op synchronisatie",
+      "syncing": "Synchroniseren…",
+      "conflict": "Moet worden beoordeeld",
+      "error": "Mislukt"
+    },
+    "nextRetry": "volgende poging om {{time}}",
+    "lastError": "Laatste fout: {{error}}",
+    "syncNow": "Nu synchroniseren",
+    "review_one": "{{count}} conflict beoordelen",
+    "review_other": "{{count}} conflicten beoordelen",
+    "discard": "Weggooien",
+    "discardConfirm": "Deze bewerkingen in de wachtrij weggooien? De bron behoudt zijn huidige gegevens.",
+    "conflictsTitle": "Conflicten beoordelen: {{target}}",
+    "conflictsDescription": "Deze objecten zijn ook op de bron gewijzigd nadat u ze had geladen. Kies voor elk object welke versie u wilt behouden. Objecten waarover u later beslist, blijven in de wachtrij.",
+    "conflictReason": {
+      "remoteChanged": "Gewijzigd op de bron",
+      "remoteDeleted": "Verwijderd op de bron"
+    },
+    "feature": "Object {{key}}",
+    "mineDeleted": "U hebt dit object verwijderd.",
+    "theirsDeleted": "De bron heeft dit object niet meer. Uw versie behouden voegt het opnieuw toe.",
+    "attribute": "Attribuut",
+    "mine": "Mijn versie",
+    "theirs": "Bron",
+    "geometryDiffers": "De vorm of positie verschilt.",
+    "keepMine": "Mijn versie behouden",
+    "keepMineDelete": "Toch verwijderen",
+    "keepTheirs": "Bron behouden",
+    "skip": "Later beslissen",
+    "allMine": "Alle van mij behouden",
+    "allTheirs": "Alles van de bron behouden",
+    "apply_one": "{{count}} keuze toepassen en synchroniseren",
+    "apply_other": "{{count}} keuzes toepassen en synchroniseren",
+    "back": "Terug",
+    "save": {
+      "synced": "Gesynchroniseerd met {{target}}: {{inserted}} ingevoegd, {{updated}} bijgewerkt, {{deleted}} verwijderd.",
+      "conflicts_one": "{{count}} object is ook op de bron gewijzigd; beoordeel het onder Openstaande bewerkingen in de statusbalk.",
+      "conflicts_other": "{{count}} objecten zijn ook op de bron gewijzigd; beoordeel ze onder Openstaande bewerkingen in de statusbalk.",
+      "queued_one": "{{target}} is niet bereikbaar, dus {{count}} bewerking staat in de wachtrij en wordt automatisch gesynchroniseerd zodra deze weer beschikbaar is. {{error}}",
+      "queued_other": "{{target}} is niet bereikbaar, dus {{count}} bewerkingen staan in de wachtrij en worden automatisch gesynchroniseerd zodra deze weer beschikbaar is. {{error}}",
+      "failed": "Kon niet synchroniseren met {{target}}. De bewerkingen blijven in de wachtrij onder Openstaande bewerkingen in de statusbalk. {{error}}",
+      "busy": "Er loopt al een synchronisatie met {{target}}. Probeer het opnieuw wanneer die klaar is.",
+      "noChanges": "Geen wijzigingen om op te slaan naar {{target}}.",
+      "layerGone": "De laag staat niet meer in het project, dus er is niets opgeslagen.",
+      "reloaded": "De laag is opnieuw uit de tabel geladen, omdat de laatste synchronisatie deze niet kon vernieuwen. Controleer de laag en sla opnieuw op."
+    }
   },
   "fileNamePrompt": {
     "title": "Bestand opslaan als",
@@ -464,6 +797,10 @@
         "label": "GPX-laag toevoegen",
         "description": "Voeg GPX-waypoints, routes en tracks toe als een of meer vectorlagen."
       },
+      "geopdf": {
+        "label": "GeoPDF-laag toevoegen",
+        "description": "Voeg het kaartvlak van een gegeorefereerde PDF (GeoPDF) toe als afbeeldingslaag en kies welke PDF-lagen u wilt opnemen."
+      },
       "landxml": {
         "label": "LandXML-laag toevoegen",
         "description": "Importeer LandXML-TIN-oppervlakken, horizontale alignementen, metadata van lengteprofielen en meetpunten, met herprojectie vanuit het bron-CRS."
@@ -543,6 +880,10 @@
       "wcs": {
         "description": "Laad een numerieke GeoTIFF-uitsnede van een WCS 1.0.0 / 2.0.1-service.",
         "label": "WCS-laag"
+      },
+      "ogcCoverages": {
+        "label": "OGC API - Coverages toevoegen",
+        "description": "Ontdek coveragecollecties en importeer een numerieke deelverzameling als GeoTIFF of CoverageJSON."
       }
     },
     "shared": {
@@ -846,6 +1187,22 @@
       "file": "GPX-bestand",
       "urlPlaceholder": "https://example.com/route.gpx",
       "layerTypes": "Laagtypen"
+    },
+    "geopdf": {
+      "defaultName": "GeoPDF",
+      "file": "PDF-bestand",
+      "chooseFile": "PDF kiezen…",
+      "noFile": "Geen bestand gekozen",
+      "reading": "De PDF lezen…",
+      "skipped": "Er wordt maar één PDF tegelijk geopend. Niet geopend: {{names}}",
+      "hint": "Een gegeorefereerde PDF-kaart van Avenza Maps, USGS, QGIS, ArcGIS of een GeoLibre-printlay-out. Alleen het kaartvlak wordt toegevoegd, niet de marges of de legenda.",
+      "page": "Pagina",
+      "pageOption": "Pagina {{page}} van {{total}}",
+      "layers": "Op te nemen PDF-lagen",
+      "errorNoFile": "Kies eerst een PDF-bestand.",
+      "errorNotGeoreferenced": "Deze PDF heeft geen georeferentie die GeoLibre kan lezen. Er zijn geospatiale PDF-coördinaten (ISO 32000) in een ondersteund coördinatenstelsel nodig.",
+      "errorRender": "Kon het kaartvlak van de PDF niet op de kaart weergeven.",
+      "errorRead": "Kon de PDF niet lezen: {{message}}"
     },
     "landxml": {
       "defaultName": "LandXML",
@@ -1152,7 +1509,14 @@
       "geometryColumn": "Geometriekolom",
       "tableReadOnly": "{{table}} (alleen-lezen: geen primaire sleutel)",
       "errorSelectTable": "Selecteer een tabel om te laden.",
-      "errorRuntimeMissing": "De verwerkingsserver heeft de PostGIS-runtime (psycopg) niet geïnstalleerd. Installeer de 'postgis'-extra van geolibre-server om bewerkbare lagen te laden."
+      "errorRuntimeMissing": "De verwerkingsserver heeft de PostGIS-runtime (psycopg) niet geïnstalleerd. Installeer de 'postgis'-extra van geolibre-server om bewerkbare lagen te laden.",
+      "savedView": "Opgeslagen weergave (door server afgedwongen)",
+      "savedViewNone": "Geen (volledige tabel)",
+      "savedViewRequiredUnavailable": "Deze tabel vereist een op de server geconfigureerde opgeslagen weergave, maar er is er geen voor ingesteld.",
+      "savedViewEnforcedHint": "Dit filter wordt op de server opgeslagen en afgedwongen voor lees- en schrijfacties via deze weergave.",
+      "savedViewDiscoveryPending": "Op de server geconfigureerde opgeslagen weergaven voor de geselecteerde tabel controleren…",
+      "savedViewDiscoveryError": "Kon de op de server geconfigureerde opgeslagen weergaven voor deze tabel niet laden.",
+      "savedViewRetry": "Opzoeken van opgeslagen weergave opnieuw proberen"
     },
     "iceberg": {
       "defaultName": "Iceberg-laag",
@@ -1528,6 +1892,19 @@
         "grid": "Deze dekking vereist een ondersteund tweedimensionaal regelmatig raster en WCS-schaalondersteuning.",
         "crs": "Dit aanvraag-CRS is niet beschikbaar. Zonder de WCS-CRS-extensie wordt alleen een oorspronkelijk EPSG:4326- of EPSG:3857-CRS ondersteund."
       }
+    },
+    "ogcCoverages": {
+      "subset": "Extra deelverzamelingen per as (optioneel)",
+      "parameter": "CoverageJSON-velden (optioneel)",
+      "hint": "Voer een omsluitend vak in CRS84 in. Laat velden leeg om elk numeriek CoverageJSON-bereik te importeren, of voer kommagescheiden namen in. Extra assen moeten tot één waarde worden gesneden. Downloads zijn beperkt tot 128 MiB en 8 miljoen samples. Lagen zijn momentopnamen; exporteer hun GeoTIFF om de bytes te bewaren.",
+      "errors": {
+        "response": "De service gaf geen ondersteund coveragedocument of GeoTIFF terug.",
+        "grid": "Selecteer een numeriek, regelmatig tweedimensionaal raster in CRS84, EPSG:4326 of EPSG:3857. Snijd andere assen tot één waarde.",
+        "empty": "Er zijn geen GeoTIFF- of CoverageJSON-coveragecollecties aangeboden.",
+        "size": "De coverage overschrijdt de downloadlimiet van 128 MiB of 8 miljoen gedecodeerde samples.",
+        "metadata": "De servicecatalogus is te groot om veilig op te halen.",
+        "bbox": "Voer geldige west-, zuid-, oost- en noordcoördinaten in CRS84 in. Splits gebieden die de antimeridiaan kruisen op in afzonderlijke verzoeken."
+      }
     }
   },
   "offline": {
@@ -1786,6 +2163,7 @@
     "trackExported": "Track geëxporteerd.",
     "exportCancelled": "Export geannuleerd.",
     "exportFailed": "Kan de track niet exporteren. Probeer het opnieuw.",
+    "checkpointQuotaWarning": "Het GPS-trackcheckpoint kon niet in de browseropslag worden opgeslagen. Exporteer uw track om geen posities te verliezen.",
     "capture": "Digitaliseren",
     "capturePoint": "Punt vastleggen",
     "captureLayerName": "GPS-punten",
@@ -2094,6 +2472,8 @@
     "readinessPluginLabel": "Plugin",
     "readinessReasonCredentialStripped": "Gebruikt aanmeldgegevens die bij het delen worden verwijderd.",
     "readinessReasonAuthRequired": "De service heeft een verzoek zonder aanmeldgegevens geweigerd.",
+    "readinessReasonBrokerCapReached": "Deze via een broker beheerde inloggegevens hebben hun maandelijkse verzoeklimiet bereikt.",
+    "readinessReasonBrokerUnavailable": "Deze via een broker beheerde inloggegevens zijn verlopen, ingetrokken of niet toegestaan vanaf deze oorsprong.",
     "readinessReasonCors": "Een browser kan deze host niet ophalen: er worden geen cross-origin-headers verzonden, of de host is onbereikbaar.",
     "readinessReasonNotFound": "De service antwoordde \"niet gevonden\", dus de link is mogelijk verlopen of verplaatst.",
     "readinessReasonLocalFile": "Verwijst naar een bestand op uw apparaat.",
@@ -2101,6 +2481,9 @@
     "readinessReasonNoSource": "Heeft geen bron die een ontvanger kan openen.",
     "readinessReasonUnchecked": "Kon niet worden gecontroleerd.",
     "readinessAdviceCredential": "Maak de service openbaar, of vraag ontvangers hun eigen aanmeldgegevens op te geven.",
+    "readinessAdviceBrokerCapReached": "Registreer inloggegevens met een hogere maandlimiet in Instellingen > Omgeving, werk de limiet op de deelserver bij, of wacht tot volgende maand.",
+    "readinessAdviceBrokerUnavailable": "Registreer vervangende brokerinloggegevens in Instellingen > Omgeving, of werk de toegestane oorsprongen op de deelserver bij.",
+    "readinessManageBroker": "Credentialbroker configureren",
     "readinessAdviceCors": "Het laadt nog steeds in de desktop-app, maar niet in de browserviewer.",
     "readinessAdviceNotFound": "Werk de bron van deze laag bij of vervang die voordat u deelt.",
     "readinessAdviceLocal": "Zet het om naar een gehoste bron, of houd er rekening mee dat ontvangers een lege laag zien."
@@ -2213,6 +2596,12 @@
     "exportPng": "PNG exporteren",
     "exportSvg": "SVG exporteren",
     "exportPdf": "PDF exporteren",
+    "geoPdf": {
+      "georeferenced": "De PDF is gegeorefereerd (GeoPDF): GIS- en mobiele kaartapps lezen de kaartcoördinaten ervan.",
+      "notGeoreferenced": "Deze weergave kan niet worden gegeorefereerd, dus de PDF heeft geen kaartcoördinaten. Verwijder de kanteling en zoom in of schakel over op de Mercator-projectie wanneer de kaart een globe is. Een aangepast CRS heeft een EPSG-code nodig.",
+      "atlas": "Elke pagina wordt gegeorefereerd (GeoPDF) wanneer de weergave dat toelaat: niet gekanteld en vlak genoeg op een globe.",
+      "otherBody": "Kaarten van de Maan, Mars en andere hemellichamen worden als gewone PDF's geëxporteerd: GeoPDF-lezers interpreteren coördinaten als die van de Aarde."
+    },
     "titleLabel": "Titel",
     "titlePlaceholder": "Kaarttitel",
     "subtitleLabel": "Ondertitel",
@@ -2256,7 +2645,9 @@
       "colorbar": "Kleurenbalk",
       "customLegend": "Aangepaste legenda",
       "dataTable": "Attributentabel",
-      "dataChart": "Diagram"
+      "dataChart": "Diagram",
+      "inset": "Overzichtskaart (inzet)",
+      "grid": "Coördinatenraster"
     },
     "dataBlocks": {
       "layer": "Laag",
@@ -2325,6 +2716,9 @@
     "footerTextLabel": "Voettekst",
     "footerPlaceholder": "Aangepaste voettekst",
     "margin": "Marge",
+    "exportDpi": "Exportresolutie",
+    "exportDpiOption": "{{dpi}} DPI",
+    "exportDpiPixelPage": "Schermformaten worden op hun exacte pixelgrootte geëxporteerd.",
     "marginOption": {
       "normal": "Normaal",
       "narrow": "Smal",
@@ -2430,6 +2824,60 @@
       "exporting": "Pagina {{current}} van {{total}} exporteren...",
       "tokensHint": "Tokens {atlas.name}, {atlas.pagenumber}, {atlas.total} en {atlas.attr:FIELD} worden per pagina vervangen in de titel, ondertitel, voettekst en bestandsnaam van de pagina.",
       "alongLineHint": "Pagina's volgen elke lijn op volgorde; km_start, km_end, segment en segments zijn beschikbaar als {atlas.attr:FIELD}-tokens."
+    },
+    "inset": {
+      "heading": "Overzichtskaart",
+      "basemap": "Basiskaart",
+      "basemapOption": {
+        "positron": "Positron",
+        "liberty": "Liberty",
+        "bright": "Bright",
+        "dark": "Dark",
+        "fiord": "Fiord",
+        "osm": "OpenStreetMap"
+      },
+      "zoomOffset": "Uitzoomen (niveaus)",
+      "extentColor": "Kleur van de uitsnede",
+      "needsGeoref": "De overzichtskaart heeft een vlakke 2D-opname nodig. Leg de kaart opnieuw vast in 2D of schakel de overzichtskaart uit om te exporteren.",
+      "needsLocation": "Deze opname heeft geen kaartlocatie. Leg de kaart opnieuw vast of schakel de overzichtskaart uit om te exporteren.",
+      "loading": "Overzichtskaart laden…",
+      "failed": "De overzichtskaart kon niet worden geladen. Controleer uw verbinding en probeer het opnieuw.",
+      "retry": "Overzichtskaart opnieuw proberen",
+      "waitForMap": "Wacht tot de overzichtskaart is geladen, of schakel deze uit voordat u exporteert."
+    },
+    "grid": {
+      "heading": "Coördinatenraster",
+      "type": "Coördinaten",
+      "typeOption": {
+        "dms": "Breedte-/lengtegraad (DMS)",
+        "decimal": "Breedte-/lengtegraad (decimaal)",
+        "utm": "UTM",
+        "mgrs": "MGRS"
+      },
+      "intervalDegrees": "Interval (graden, 0 = automatisch)",
+      "intervalMeters": "Interval (meters, 0 = automatisch)",
+      "mgrsSingleSquare": "Het MGRS-raster vereist één vierkant van 100 km.",
+      "mgrsPrecision": "MGRS-labels gebruiken kilometernauwkeurigheid. Positieve vaste intervallen worden naar boven afgerond op hele kilometers.",
+      "denseInterval": "Het gevraagde interval is te klein voor dit raster. Een interval van {{interval}} wordt gebruikt.",
+      "fontSize": "Labelgrootte (pt)",
+      "lines": "Rasterlijnen over de kaart tekenen",
+      "needsGeoref": "Het raster heeft een vlakke 2D-opname nodig; het wordt niet getekend voor een globe of gekantelde weergave."
+    },
+    "arrange": {
+      "toggle": "Rangschikken",
+      "done": "Klaar",
+      "reset": "Lay-out herstellen",
+      "hint": "Sleep een element om het te verplaatsen; sleep de hoekgreep om het formaat te wijzigen. Met de pijltjestoetsen verschuift u het element met focus; houd Alt ingedrukt met een pijltjestoets om het formaat te wijzigen.",
+      "resizeHandle": "Formaat van {{name}} wijzigen",
+      "element": {
+        "map": "Kaartvlak",
+        "inset": "Overzichtskaart",
+        "title": "Titel",
+        "legend": "Legenda",
+        "scaleBar": "Schaalbalk",
+        "northArrow": "Noordpijl",
+        "footer": "Voettekst"
+      }
     }
   },
   "kml": {
@@ -2439,8 +2887,40 @@
     "dataUrlNoImporter": "Kan {{name}} niet aan de kaart toevoegen: er is geen KML-importer beschikbaar."
   },
   "map": {
+    "dataUrl3dTilesStyleUnsupported": "Een stijl kan niet worden toegepast op een 3D Tiles-tileset.",
     "boundsRestricted": "Grenzen vergrendeld",
     "boundsRestrictedTooltip": "De kaartgrenzen zijn beperkt. U kunt dit wijzigen in Instellingen.",
+    "offscreenArrows": {
+      "regionLabel": "Pijlen naar objecten buiten beeld",
+      "countBadge": "{{count}}",
+      "selectedAria_one": "Ga naar {{count}} geselecteerd object buiten beeld in het {{direction}}",
+      "selectedAria_other": "Ga naar {{count}} geselecteerde objecten buiten beeld in het {{direction}}",
+      "relatedAria_one": "Ga naar {{count}} gerelateerd object buiten beeld in het {{direction}}",
+      "relatedAria_other": "Ga naar {{count}} gerelateerde objecten buiten beeld in het {{direction}}",
+      "mixedAria_one": "Ga naar {{count}} object buiten beeld ({{selected, number}} geselecteerd, {{related, number}} gerelateerd) in het {{direction}}",
+      "mixedAria_other": "Ga naar {{count}} objecten buiten beeld ({{selected, number}} geselecteerd, {{related, number}} gerelateerd) in het {{direction}}",
+      "direction": {
+        "n": "noorden",
+        "ne": "noordoosten",
+        "e": "oosten",
+        "se": "zuidoosten",
+        "s": "zuiden",
+        "sw": "zuidwesten",
+        "w": "westen",
+        "nw": "noordwesten"
+      }
+    },
+    "compare": {
+      "comparedWith": "Vergeleken met {{title}}",
+      "comparedWithPinned": "Vergeleken met het vastgezette object",
+      "pinnedValue": "vastgezet: {{value}}",
+      "noValue": "(geen)",
+      "identical": "In elk veld gelijk aan het vastgezette object",
+      "moreDifferences_one": "{{count}} verschil meer",
+      "moreDifferences_other": "{{count}} verschillen meer",
+      "sameFields_one": "{{count}} veld gelijk",
+      "sameFields_other": "{{count}} velden gelijk"
+    },
     "directionsMode": {
       "title": "Routemodus actief",
       "hint": "Klik op de kaart om routepunten toe te voegen. Sleep een routepunt om het te verplaatsen, of klik erop om het te verwijderen. Routes worden automatisch bijgewerkt.",
@@ -2577,6 +3057,16 @@
   },
   "basemapExtract": {
     "title": "Offline basiskaart extraheren",
+    "source": "Bron",
+    "remotePmtiles": "Extern PMTiles-archief",
+    "localMbtiles": "Lokaal MBTiles-bestand",
+    "chooseMbtiles": "MBTiles-bestand kiezen…",
+    "mbtilesHint": "Kies een lokaal archief en selecteer vervolgens een gebied en zoombereik. Het originele bestand blijft ongewijzigd.",
+    "mbtilesRenderingHint": "Rasterpakketten worden basiskaartbeelden. Andere vectorschema's worden als lagen toegevoegd.",
+    "mbtilesProgress": "Gekopieerde tegels: {{count}} · {{size}}",
+    "inspectingMbtiles": "MBTiles-metadata lezen…",
+    "successMbtiles": "{{count}} tegels opgeslagen in een pakket op dit apparaat.",
+    "addPackageToMap": "Pakket aan kaart toevoegen",
     "url": "Basiskaart-URL",
     "urlPlaceholder": "https://data.source.coop/…/planet.pmtiles",
     "useView": "Kaartweergave gebruiken",
@@ -2593,6 +3083,10 @@
     "maxZoom": "Max. zoom",
     "zoomHint": "Zoomniveaus moeten hele getallen zijn met min. ≤ max. (0–30). Niveaus boven het maximum van het archief worden genegeerd.",
     "errorNoSourceLayers": "Dit vectorarchief bevat geen laagmetadata en kan daarom niet worden weergegeven. Probeer een ander archief.",
+    "errorPackageZoom": "Dit pakket heeft zoomniveau {{zoom}} nodig. Verhoog het maximale zoomniveau van het project in de kaartinstellingen, of kies een archief met tegels op lagere zoomniveaus. De kaart ondersteunt zoomniveaus tot 24.",
+    "errorSavedPackageZoom": "‘{{name}}’ is op dit apparaat opgeslagen, maar heeft zoomniveau {{zoom}} nodig om te worden weergegeven. Verhoog het maximale zoomniveau van het project in de kaartinstellingen en pas het daarna toe via Opgeslagen basiskaarten. Pak het niet opnieuw uit. De kaart ondersteunt zoomniveaus tot 24.",
+    "errorPackageZoomUnsupported": "Dit pakket heeft zoomniveau {{zoom}} nodig, boven het door de kaart ondersteunde maximum van 24. Kies een archief met tegels op zoomniveau 24 of lager.",
+    "errorSavedPackageZoomUnsupported": "‘{{name}}’ is op dit apparaat opgeslagen, maar deze kaart kan geen tegels weergeven die beginnen bij zoomniveau {{zoom}}. Het ondersteunde maximum is 24. Kies een archief met tegels op zoomniveau 24 of lager. Herhaal deze extractie niet.",
     "savedTitle": "Opgeslagen basiskaarten",
     "openFile": "Bestand openen…",
     "savedEmpty": "Nog geen opgeslagen basiskaarten. Extraheer er hierboven een, of open een .pmtiles-bestand.",
@@ -2626,7 +3120,17 @@
     "successAddedSaveFailed": "Toegevoegd aan de kaart, maar opslaan op schijf is mislukt: {{error}}",
     "successBasemapSaved": "Opgeslagen naar {{path}} en ingesteld als basiskaart.",
     "successBasemapApplied": "Ingesteld als basiskaart (het bestand is niet opgeslagen).",
-    "successBasemapSaveFailed": "Ingesteld als basiskaart, maar opslaan op schijf is mislukt: {{error}}"
+    "successBasemapSaveFailed": "Ingesteld als basiskaart, maar opslaan op schijf is mislukt: {{error}}",
+    "errorNativePackages": "Kon de opgeslagen offlinepakketten niet laden. Open Offline basiskaart om het opnieuw te proberen.",
+    "errorPackageInUse": "Verwijder de lagen die dit pakket gebruiken voordat u het verwijdert.",
+    "successCached": "Op dit apparaat opgeslagen voor offline gebruik en aan de kaart toegevoegd.",
+    "successCachedApplied": "Het op dit apparaat opgeslagen pakket wordt gebruikt.",
+    "confirmDeletePackage": "Het pakket van dit apparaat verwijderen? Opgeslagen projecten die het gebruiken, verliezen hun offlinekaart.",
+    "exportPackage": "Pakket exporteren…",
+    "unavailablePackage": "Niet-beschikbaar offlinepakket",
+    "errorUnavailablePackage": "Het archief of de metadata ervan is beschadigd of ontbreekt.",
+    "unavailablePackages_one": "Eén offlinepakket is niet beschikbaar. Open Offline basiskaart om het te bekijken.",
+    "unavailablePackages_other": "{{count}} offlinepakketten zijn niet beschikbaar. Open Offline basiskaart om ze te bekijken."
   },
   "rasterSubset": {
     "title": "Subset extraheren",
@@ -2742,7 +3246,64 @@
     "viewshedLayerName": "Zichtveld ({{radius}})",
     "viewshedToolName": "Zichtveld",
     "viewshedNoResult": "Hier kon geen zichtbaar gebied worden berekend.",
-    "lineOfSightHere": "Zichtlijn vanaf hier"
+    "viewshedCurvature": "Zichtveld: aardkromming en refractie",
+    "viewshedCurvatureOn": "Aan. Tik om uit te schakelen.",
+    "viewshedCurvatureOff": "Uit. Tik om in te schakelen.",
+    "lineOfSightHere": "Zichtlijn vanaf hier",
+    "cogoHere": "Hier een COGO-traverse starten"
+  },
+  "cogo": {
+    "title": "COGO en tracering",
+    "close": "COGO en tracering sluiten",
+    "tolerance": "Snaptolerantie: {{pixels}} px.",
+    "geometry": "Geometrie",
+    "polygon": "Polygoon",
+    "line": "Lijn",
+    "pickStart": "Startpunt kiezen",
+    "pickPoint": "Punten toevoegen",
+    "trace": "Traceren",
+    "longWay": "De lange weg rond een ring traceren",
+    "bearing": "Peiling",
+    "bearingPlaceholder": "N45°30'E of 135.5",
+    "bearingHelp": "Voer een azimut in graden in (135.5, 135°30') of een kwadrantpeiling (S44°30'E). Elk deel begint bij het laatste hoekpunt.",
+    "distance": "Afstand",
+    "unit": "Afstandseenheid",
+    "units": {
+      "meters": "m",
+      "kilometers": "km",
+      "feet": "ft",
+      "usSurveyFeet": "US survey ft",
+      "miles": "mi"
+    },
+    "addLeg": "Deel toevoegen",
+    "vertices": "Hoekpunten",
+    "length": "Lengte",
+    "lastLeg": "Laatste deel",
+    "closing": "Sluitende zijde",
+    "meters": "{{value}} m",
+    "addToEditor": "Aan editor toevoegen",
+    "saveLayer": "Opslaan als laag",
+    "undo": "Laatste stap ongedaan maken",
+    "clear": "Wissen",
+    "layerName": "COGO-object",
+    "hint": {
+      "start": "Klik op de kaart om het eerste hoekpunt te plaatsen.",
+      "point": "Klik op de kaart om hoekpunten toe te voegen.",
+      "traceFrom": "Klik op de rand van een object waar de tracering begint.",
+      "traceTo": "Klik op dezelfde rand waar de tracering eindigt.",
+      "idle": "Voeg delen toe via peiling en afstand, voeg punten toe of traceer een object."
+    },
+    "status": {
+      "needStart": "Plaats eerst een beginhoekpunt.",
+      "badBearing": "Voer een peiling in zoals 135.5 of S44°30'E.",
+      "badDistance": "Voer een afstand groter dan nul in.",
+      "nothingToTrace": "Geen lijn of polygoonrand binnen de snaptolerantie.",
+      "sameBoundary": "Klik op dezelfde objectrand waar de tracering begon.",
+      "tooFewVertices": "Voeg eerst meer hoekpunten toe: een lijn heeft er 2 nodig, een polygoon 3.",
+      "editorUnavailable": "De Geo-editor is niet beschikbaar of is bezig met het bewerken van een laag. Sla in plaats daarvan op als laag.",
+      "addedToEditor": "Aan de Geo-editor toegevoegd.",
+      "savedLayer": "Opgeslagen als nieuwe laag."
+    }
   },
   "lineOfSight": {
     "title": "Zichtlijn",
@@ -2750,6 +3311,9 @@
     "observerHeight": "Hoogte waarnemer (m)",
     "targetHeight": "Hoogte doel (m)",
     "curvature": "Aardkromming en refractie",
+    "refractionCoefficient": "Refractiecoëfficiënt",
+    "earthRadius": "Aardstraal (km)",
+    "usingValue": "{{value, number}} wordt gebruikt (toegestaan bereik).",
     "pickObserver": "Klik op de kaart om de waarnemer te plaatsen.",
     "pickTarget": "Klik op de kaart om het doel te plaatsen.",
     "pickAgain": "Klik op de kaart om een nieuwe lijn te beginnen.",
@@ -2922,7 +3486,8 @@
       "environment": "Omgeving",
       "cloudStorage": "Cloudopslag",
       "updates": "Updates",
-      "startup": "Opstarten"
+      "startup": "Opstarten",
+      "geoEditor": "GeoEditor"
     },
     "cloudStorage": {
       "title": "S3-verbindingen",
@@ -3062,6 +3627,8 @@
       "globeByDefaultHint": "Wordt gebruikt voor de naamloze werkruimte wanneer er geen opstartproject en geen projectlink is opgegeven.",
       "openS3Browser": "S3-browser openen bij het opstarten",
       "openS3BrowserHint": "Toon het S3-browserpaneel telkens wanneer GeoLibre start. Het blijft open wanneer u een project opent.",
+      "allowLiveMcp": "AI-agents de kaart laten aansturen",
+      "allowLiveMcpHint": "Laat de live tools van de GeoLibre MCP-server deze kaart besturen. GeoLibre luistert er zelf naar, dus een Jupyter-notebook of verwerkingsserver is niet nodig. Alleen programma's op deze computer die uw gebruikersmap kunnen lezen, kunnen verbinding maken.",
       "defaultView": "Standaardkaartweergave",
       "defaultViewHint": "Stel het middelpunt en het zoomniveau in voor de naamloze werkruimte.",
       "longitude": "Lengtegraad van het middelpunt",
@@ -3106,6 +3673,11 @@
       "renderWorldCopies": "Wereldkopieën weergeven",
       "zoomToNewLayers": "Zoomen naar nieuw toegevoegde lagen",
       "zoomToNewLayersHint": "Past de kaart aan de omvang van de laag aan na het toevoegen van gegevens of het uitvoeren van een tool. Schakel uit om de huidige weergave te behouden.",
+      "offscreenFeatureArrows": "Pijlen naar objecten buiten beeld tonen",
+      "offscreenFeatureArrowsHint": "Toon richtingspijlen met aantallen langs de kaartrand die naar geselecteerde objecten buiten de huidige weergave wijzen. Klik op een pijl om naar die objecten te springen.",
+      "offscreenFeatureRelationField": "Veld voor gerelateerde objecten (optioneel)",
+      "offscreenFeatureRelationFieldPlaceholder": "bijv. owner_id",
+      "offscreenFeatureRelationFieldHint": "Toon ook pijlen voor niet-geselecteerde objecten in dezelfde laag die de waarde van dit veld delen met de huidige selectie.",
       "ellipsoid": "Hemellichaam",
       "ellipsoidHint": "Stelt de straal in die wordt gebruikt voor afstands-, oppervlakte- en schaalmetingen. Kies een bijpassende planetaire basiskaart onder Gegevens toevoegen.",
       "scaleUnit": "Eenheden schaalbalk",
@@ -3186,6 +3758,13 @@
       "compactLayerList": "Compact lagenpaneel (laagbediening alleen tonen bij de geselecteerde laag)",
       "bottomPanelsUnderMap": "Onderste panelen onder de kaart houden",
       "showAttributePanel": "Paneel Attributen weergeven",
+      "touchUi": "Aanraakinterface",
+      "touchUiDescription": "Gebruik grotere aanraakdoelen en de mobiele onderste-paneelindeling op telefoons en tablets.",
+      "touchUiMode": {
+        "auto": "Automatisch",
+        "touch": "Aanraken",
+        "desktop": "Desktop"
+      },
       "urlParamsNote": "URL-lay-outparameters blijven van toepassing wanneer aanwezig in gedeelde viewerlinks."
     },
     "appearance": {
@@ -3290,6 +3869,42 @@
       "tokenStorageNote": "Lokaal opgeslagen op dit apparaat en alleen verzonden naar {{shareHost}} om uploads te verifiëren. In de webversie wordt dezelfde browseropslag gebruikt als voor andere sitegegevens; trek het token daarom in op {{shareHost}} als uw machine gecompromitteerd is.",
       "tokenStorageNoteKeychain": "Opgeslagen in de sleutelhanger van uw systeem en alleen verzonden naar {{shareHost}} om uploads te verifiëren. Trek het token in op {{shareHost}} als uw machine gecompromitteerd is.",
       "tokenUnavailable": "Deze implementatie heeft geen server voor het delen van projecten geconfigureerd, dus er is geen API-token nodig.",
+      "broker": {
+        "title": "Credentialbroker",
+        "description": "Registreer een upstream-API-sleutel op {{shareHost}} zodat gedeelde of ingesloten kaarten naar een ondoorzichtige /broker-URL kunnen verwijzen in plaats van geheimen aan kijkers bloot te stellen.",
+        "addButton": "Inloggegevens registreren",
+        "registerButton": "Inloggegevens opslaan",
+        "loading": "Brokerinloggegevens laden…",
+        "empty": "Nog geen brokerinloggegevens geregistreerd.",
+        "signInRequired": "Meld u aan of configureer hierboven een deeltoken om brokerinloggegevens te beheren.",
+        "unsupported": "{{shareHost}} biedt geen API voor een credentialbroker.",
+        "containerRoutesTitle": "Brokerroutes voor zelfgehoste containers",
+        "nameLabel": "Label",
+        "namePlaceholder": "Mapbox Satellite",
+        "upstreamLabel": "Upstream HTTPS-basis-URL",
+        "authTypeLabel": "Type injectie van inloggegevens",
+        "authTypeHeader": "HTTP-header",
+        "authTypeQuery": "Queryparameter",
+        "authNameLabel": "Naam van header of parameter",
+        "authPrefixLabel": "Waardevoorvoegsel",
+        "secretLabel": "Geheim van de inloggegevens",
+        "secretPlaceholder": "Versleuteld op de server opgeslagen; wordt nooit meer getoond",
+        "originsLabel": "Toegestane oorsprongen (kommagescheiden)",
+        "rateLimitLabel": "Verzoeken per minuut",
+        "monthlyCapLabel": "Maandelijkse verzoeklimiet",
+        "copyUrl": "URL kopiëren",
+        "revoke": "Intrekken",
+        "loadError": "Kon brokerinloggegevens niet laden.",
+        "createError": "Kon brokerinloggegevens niet registreren.",
+        "revokeError": "Kon brokerinloggegevens niet intrekken.",
+        "usageSummary": "{{month}}: {{used}} / {{cap}} verzoeken (limiet {{rate}}/min)",
+        "status": {
+          "active": "Actief",
+          "cap_reached": "Limiet bereikt",
+          "expired": "Verlopen",
+          "revoked": "Ingetrokken"
+        }
+      },
       "tokenHostInvalid": "Het adres van de server voor het delen van projecten in deze implementatie is ongeldig, dus dit token kan niet worden gebruikt.",
       "tokenPlaceholder": "glb_…",
       "cesiumTokenTitle": "Cesium Ion-token",
@@ -3377,7 +3992,9 @@
         "errorService": "De service meldde een fout: {{detail}}",
         "errorNetwork": "De service is niet bereikbaar. Mogelijk is deze offline of staat deze geen verzoeken van deze app toe (CORS).",
         "searchField": "Zoekveld",
+        "searchFieldStructured": "Alle gestructureerde velden (formulier)",
         "searchFieldHint": "De gepubliceerde invoer die het zoekvak, Adressen geocoderen en het importeren van adressen invullen. Kies een gestructureerd veld, zoals een perceel- of asset-ID, om daarop te zoeken. Suggesties worden alleen aangeboden voor het veld met één regel.",
+        "searchFieldStructuredHint": "Deze locator heeft geen eenregelig veld. Gebruik het gestructureerde zoekformulier in het lagenpaneel of koppel kolommen in Adressen geocoderen, of kies hier één gepubliceerd veld voor zoeken in één vak.",
         "approvalsTitle": "Servers die een portalaanmelding mogen ontvangen",
         "approvalsDescription": "Op dit apparaat goedgekeurd wanneer een locator werd gecontroleerd terwijl u was aangemeld en Instellingen werd opgeslagen. Intrekken stopt het verzenden van de aanmelding totdat de locator opnieuw is gecontroleerd en opgeslagen.",
         "approvalEntry": "Aanmelding bij {{portalHost}} naar {{locatorHost}}",
@@ -3470,6 +4087,35 @@
         "revokeUnconfirmed": "Hier afgemeld, maar OpenAI heeft het beëindigen van de sessie niet bevestigd. Verbreek voor de zekerheid de verbinding met GeoLibre in uw ChatGPT-instellingen.",
         "desktopOnly": "Aanmelden met ChatGPT is beschikbaar in de desktop-app van GeoLibre."
       }
+    },
+    "geoEditor": {
+      "title": "GeoEditor",
+      "description": "Kies extra velden en pas veldlabels en -typen aan. Bestaande laagattributen worden automatisch opgenomen. Deze instellingen worden met het project opgeslagen.",
+      "showAfterDraw": "Objecteigenschappen openen na het tekenen",
+      "snapTolerance": "Snaptolerantie (px)",
+      "snapToleranceHelp": "Hoe dicht, in schermpixels, de aanwijzer bij een hoekpunt of segment moet zijn om eraan te snappen. Gebruikt door de tekenhulpmiddelen van de editor en door COGO en tracering.",
+      "field": "Veld {{number}}",
+      "name": "Eigenschapsnaam",
+      "label": "Weergavelabel",
+      "type": "Veldtype",
+      "geometry": "Geometrie",
+      "remove": "Veld verwijderen",
+      "add": "Veld toevoegen",
+      "namesHelp": "Gebruik unieke eigenschapsnamen zonder aanhalingstekens, backslashes of stuurtekens. Ongeldige, dubbele en gereserveerde namen worden bij het opslaan weggelaten.",
+      "types": {
+        "string": "Tekst",
+        "number": "Getal",
+        "boolean": "Selectievakje",
+        "color": "Kleur",
+        "date": "Datum",
+        "textarea": "Tekst met meerdere regels"
+      },
+      "geometries": {
+        "all": "Alle geometrieën",
+        "polygon": "Polygonen",
+        "line": "Lijnen",
+        "point": "Punten"
+      }
     }
   },
   "panel": {
@@ -3522,7 +4168,11 @@
         "cctvPreviews": "Momentopnamen op de kaart",
         "cctvPreviewsAuto": "Bij inzoomen",
         "cctvPreviewsAlways": "Altijd",
-        "cctvPreviewsOff": "Uit (alleen markeringen)"
+        "cctvPreviewsOff": "Uit (alleen markeringen)",
+        "flightModels": "3D-modellen",
+        "flightModelsOff": "Uit (alleen markeringen)",
+        "flightModelsProximity": "Dichtstbijzijnde",
+        "flightModelsAll": "Alle"
       },
       "loading": "Bijwerken…",
       "updateFailed": "Bijwerken mislukt",
@@ -3770,6 +4420,9 @@
       "projectOpenUrl": "Project openen vanuit URL",
       "projectSave": "Project opslaan",
       "projectSaveAs": "Project opslaan als…",
+      "projectSaveLayerEdits": "Laagbewerkingen opslaan in bronbestanden…",
+      "projectExportGeojsonZip": "Lagen exporteren als GeoJSON-ZIP…",
+      "projectExportFeatureImages": "Objectafbeeldingen exporteren…",
       "projectShare": "Project delen…",
       "projectCollaborate": "Samenwerken…",
       "projectPrint": "Afdrukken…",
@@ -3805,6 +4458,7 @@
       "objectDetection": "Objectdetectie",
       "segmentEverything": "Alles segmenteren",
       "lineOfSight": "Zichtlijn",
+      "cogoTrace": "COGO- en traceringsdigitalisering",
       "toggleControl": "{{name}}-besturing in-/uitschakelen",
       "toggleAtmosphereEffects": "Atmosferische effecten in-/uitschakelen",
       "toggleDirections": "Routebeschrijving in-/uitschakelen",
@@ -3830,6 +4484,7 @@
       "switchToDark": "Overschakelen naar donkere modus",
       "colorVisionPreviewMode": "Voorbeeld kleurenzicht: {{mode}}",
       "colorVisionPreviewOff": "Voorbeeld kleurenzicht uitschakelen",
+      "toggleOffscreenFeatureArrows": "Pijlen naar objecten buiten beeld in-/uitschakelen",
       "keyboardShortcuts": "Sneltoetsen",
       "website": "Website",
       "githubRepository": "GitHub-repository",
@@ -3839,12 +4494,14 @@
       "about": "Over",
       "togglePlugin": "{{name}} in-/uitschakelen",
       "managePlugins": "Plug-ins beheren",
-      "styleManager": "Stijlbeheer…"
+      "styleManager": "Stijlbeheer…",
+      "ogcProcesses": "OGC API - Processes…"
     },
     "layerType": {
       "delimitedText": "Laag met scheidingstekens",
       "photos": "Foto's met geotags",
       "gpx": "GPX-laag",
+      "geopdf": "GeoPDF-laag",
       "landxml": "LandXML-laag",
       "indoorgml": "IndoorGML-laag",
       "polyline": "Gecodeerde polylijn",
@@ -3867,7 +4524,8 @@
       "postgres": "PostgreSQL-laag",
       "mssql": "SQL Server-laag",
       "iceberg": "Apache Iceberg-laag",
-      "wcs": "WCS-laag"
+      "wcs": "WCS-laag",
+      "ogcCoverages": "OGC API - Coverages"
     },
     "conversion": {
       "vectorToVector": "Vector naar vector",
@@ -3878,6 +4536,7 @@
       "readFeatures": "{{features}} features gelezen uit {{name}}",
       "savedFile": "{{name}} opgeslagen",
       "cancelled": "Conversie geannuleerd.",
+      "errorCancel": "Kon de conversie niet annuleren.",
       "saveCanceled": "Conversie voltooid; opslaan is geannuleerd.",
       "vectorToGeoparquet": "Vector naar GeoParquet",
       "vectorToFlatgeobuf": "Vector naar FlatGeobuf",
@@ -3983,15 +4642,23 @@
       "detectStops": "Stops detecteren",
       "spaceTimeProximity": "Ruimte-tijdnabijheid",
       "mergeLayers": "Lagen samenvoegen",
+      "createRoutes": "Routes maken",
+      "locateFeaturesAlongRoutes": "Objecten langs routes lokaliseren",
+      "dynamicSegmentation": "Dynamische segmentatie",
       "checkValidity": "Geldigheid controleren",
       "fixGeometries": "Geometrieën herstellen",
       "checkTopologyRules": "Topologieregels controleren",
-      "fixTopology": "Topologie herstellen"
+      "fixTopology": "Topologie herstellen",
+      "fixPolygonOverlaps": "Polygoonoverlappen herstellen",
+      "fillPolygonGaps": "Polygoonopeningen vullen"
     },
     "networkTool": {
       "isochrone": "Isochroon / bereikbaarheidsgebied",
       "odMatrix": "OD-kostenmatrix",
-      "sequentialRoute": "Opeenvolgende route (routebeschrijving)"
+      "sequentialRoute": "Opeenvolgende route (routebeschrijving)",
+      "localShortestPath": "Kortste pad (lokaal netwerk)",
+      "localClosestFacility": "Dichtstbijzijnde voorziening (lokaal netwerk)",
+      "localServiceArea": "Servicegebied (lokaal netwerk)"
     },
     "statisticsTool": {
       "globalMoransI": "Globale Moran's I",
@@ -4000,7 +4667,12 @@
       "averageNearestNeighbor": "Gemiddelde dichtstbijzijnde buur",
       "kernelDensity": "Kernel-dichtheid (heatmap)",
       "emergingHotSpot": "Opkomende hotspots (ruimte-tijdkubus)",
-      "compositeScore": "Samengestelde score (geschiktheidsindex)"
+      "compositeScore": "Samengestelde score (geschiktheidsindex)",
+      "olsRegression": "Gewone kleinste kwadraten (OLS)",
+      "gwr": "Geografisch gewogen regressie (GWR)",
+      "dbscan": "DBSCAN-clustering",
+      "hdbscan": "HDBSCAN-clustering",
+      "krigingDiagnostics": "Kriging-variogram en kruisvalidatie"
     },
     "rasterTool": {
       "downloadGlobalDem": "Wereldwijd DEM downloaden",
@@ -4021,6 +4693,20 @@
       "reclassify": "Herclassificeren",
       "mosaic": "Mozaïek / samenvoegen",
       "focal": "Focale statistieken",
+      "changeDifference": "Bandverschil",
+      "ndviChange": "NDVI-verandering",
+      "transitionMatrix": "Overgangsmatrix",
+      "sarDb": "Lineaire / dB-conversie",
+      "speckleFilter": "Speckle-filter",
+      "sarRgb": "RGB-composiet met dubbele polarisatie",
+      "floodMap": "Overstromingskartering (SAR-drempel)",
+      "cutFill": "Afgraving- en ophoogvolume",
+      "inputExistingSurface": "Bestaand oppervlak",
+      "buildingShadows": "Gebouwschaduwen en zonuren",
+      "inputBuildings": "Gebouwcontouren (GeoJSON)",
+      "inputBefore": "Raster van voor",
+      "inputVv": "VV-raster",
+      "inputPostEvent": "Raster van na de gebeurtenis",
       "inputRaster": "Invoerraster",
       "inputRasterA": "Invoerraster A",
       "inputRaster1": "Eerste raster",
@@ -4028,11 +4714,21 @@
       "engine": "Engine",
       "engineClient": "Client (browser)",
       "engineSidecar": "Sidecar (rasterio/GDAL)",
+      "processingRestricted": "Rasterverwerking is niet beschikbaar onder de huidige toepassingsmachtigingen.",
+      "sidecarRestricted": "Uitvoering via de sidecar is niet beschikbaar onder de huidige toepassingsmachtigingen. Kies de browser-engine.",
+      "clientMemoryLimit": "De gedecodeerde invoer en uitvoer overschrijden de geheugenlimiet van de browser. Snijd de rasters bij of verlaag hun resolutie voordat u deze tool uitvoert.",
+      "vectorMemoryLimit": "GeoJSON-invoer is in de browser beperkt tot {{limit}} MiB. Gebruik een kleiner bestand of de sidecar-engine.",
       "clientHint": "Berekent in uw browser en voegt het resultaat toe aan de kaart. Gebruik voor grote rasters of terrein met een geografisch CRS bij voorkeur de sidecar.",
       "switchToClientHint": "Of schakel de engine over naar Client om dit gereedschap in uw browser uit te voeren.",
       "chooseGeoTiff": "Kies een GeoTIFF",
+      "chooseGeoJson": "Kies een GeoJSON-bestand",
       "downloadGeoTiff": "GeoTIFF downloaden",
+      "downloadGeoJson": "GeoJSON downloaden",
       "chooseInputRaster": "Kies een invoerraster.",
+      "chooseInputPoints": "Kies een invoerpuntlaag (GeoJSON).",
+      "chooseInputGeoJson": "Kies een GeoJSON-invoerbestand.",
+      "invalidGeoJson": "‘{{name}}’ is geen geldige GeoJSON.",
+      "clientOnlyHint": "Deze tool draait in uw browser en voegt het resultaat toe aan de kaart.",
       "useAddedLayer": "Een laag op de kaart gebruiken",
       "useAddedLayerPlaceholder": "Kies een laag…",
       "loadingLayer": "Laag wordt geladen…",
@@ -4040,7 +4736,12 @@
       "runningInBrowser": "\"{{tool}}\" wordt uitgevoerd in uw browser...",
       "loadedRaster": "Raster geladen: {{width}}×{{height}}, {{bands}} band(en).",
       "computedInBrowser": "\"{{tool}}\" berekend in de browser.",
+      "readingInputs": "De invoer lezen…",
+      "computingInBackground": "Berekenen op de achtergrond. De kaart blijft bruikbaar terwijl dit loopt.",
+      "progressSunPositions": "Zonpositie {{done}} van {{total}}",
+      "cancelled": "Geannuleerd.",
       "addedToMap": "\"{{name}}\" toegevoegd aan de kaart.",
+      "combinedInputsTooLarge": "De gecombineerde invoer van de calculator is te groot voor de engine in de browser. Gebruik in plaats daarvan de sidecar-engine (rasterio/GDAL).",
       "mapAddFailed": "Toevoegen aan kaart mislukt (het resultaat is nog steeds beschikbaar om te downloaden): {{message}}",
       "mapAddError": "Het resultaat kon niet aan de kaart worden toegevoegd.",
       "runError": "Het rastergereedschap kon niet worden uitgevoerd.",
@@ -4103,6 +4804,12 @@
       "selectByExpressionEllipsis": "Selecteren op expressie...",
       "selectByLocationEllipsis": "Selecteren op locatie...",
       "zoomToSelection": "Zoomen naar selectie",
+      "showEdgeLengths": "Zijdelengtes tonen",
+      "showEdgeLengthsUnsupported": "Zijdelengtes worden alleen getoond op MapLibre- en Mapbox-kaarten.",
+      "pinToCompare": "Object vastzetten om te vergelijken",
+      "pinToCompareHint": "Selecteer één object om het vast te zetten en beweeg daarna over andere objecten in de laag om te vergelijken.",
+      "pinToCompareUnsupported": "Objecten vergelijken werkt op MapLibre-, Mapbox- en ArcGIS-kaarten.",
+      "stopComparing": "Vergelijken stoppen",
       "invertSelection": "Selectie omkeren",
       "clearSelection": "Selectie wissen",
       "exportSelection": "Geselecteerde objecten exporteren als laag",
@@ -4122,6 +4829,7 @@
       "splitViewGrid3x3": "3 × 3-raster",
       "splitViewSync": "Weergaven synchroniseren",
       "colorVisionPreview": "Voorbeeld kleurenzien",
+      "offscreenFeatureArrows": "Pijlen naar objecten buiten beeld",
       "cvdOff": "Uit",
       "cvdProtanopia": "Protanopie (roodblind)",
       "cvdDeuteranopia": "Deuteranopie (groenblind)",
@@ -4185,12 +4893,16 @@
       "subGroupMovement": "Beweging & tijd",
       "subGroupDataManagement": "Gegevensbeheer",
       "subGroupDataQuality": "Datakwaliteit",
+      "subGroupLinearReferencing": "Lineaire referentie",
       "subGroupTerrain": "Terrein",
       "subGroupReproject": "Herprojecteren",
       "subGroupClip": "Knippen",
       "subGroupRasterToVector": "Raster naar vector",
       "subGroupVectorToRaster": "Vector naar raster",
       "subGroupAnalysis": "Analyse",
+      "subGroup3dTerrain": "3D-terreinanalyse",
+      "subGroupChangeDetection": "Veranderingsdetectie",
+      "subGroupSar": "SAR",
       "mapControls": "Kaartbesturing",
       "fieldCollection": "Veldregistratie...",
       "gpsTracking": "GPS-tracking...",
@@ -4254,9 +4966,45 @@
       "importArcgisProjectEllipsis": "ArcGIS Pro-project importeren…",
       "importLayerStylesEllipsis": "Laagstijlen importeren…",
       "arcgisImportComplete": "ArcGIS Pro-project geïmporteerd",
+      "arcgisChooseMapTitle": "Kies een kaart om te importeren",
+      "arcgisChooseMapDescription": "{{fileName}} bevat meer dan één kaart. Een GeoLibre-project bevat één kaart, dus kies welke u wilt importeren. 3D-scènes worden niet getoond.",
+      "arcgisUnnamedMap": "Kaart {{number}}",
+      "arcgisImportReadingGdb_one": "{{count}} File Geodatabase-laag lezen…",
+      "arcgisImportReadingGdb_other": "{{count}} File Geodatabase-lagen lezen…",
+      "arcgisImportReadingFiles_one": "{{count}} lokale gegevenslaag lezen…",
+      "arcgisImportReadingFiles_other": "{{count}} lokale gegevenslagen lezen…",
       "arcgisImportWarnings_one": "Het project is geïmporteerd, maar {{count}} laag kon niet worden geladen.",
       "arcgisImportWarnings_other": "Het project is geïmporteerd, maar {{count}} lagen konden niet worden geladen.",
       "arcgisUnknownLayerType": "onbekend",
+      "arcgisImportSymbologyOnly": "Het project is geïmporteerd, maar een deel ervan wordt niet precies zo getoond als in ArcGIS Pro.",
+      "arcgisSymbologyIssue": {
+        "renderer": "De symbologie van de laag is niet geïmporteerd, dus er wordt één symbool of de standaardstijl gebruikt: het renderertype ({{layerType}}) wordt niet ondersteund.",
+        "multiple-fields": "De symbologie van de laag is niet geïmporteerd, dus er wordt één symbool of de standaardstijl gebruikt: unieke waarden worden alleen ondersteund op precies één veld, niet op meerdere velden of geen.",
+        "expression": "De symbologie van de laag is niet geïmporteerd, dus er wordt één symbool of de standaardstijl gebruikt: symbologie op basis van een Arcade-expressie wordt niet ondersteund.",
+        "normalization": "De symbologie van de laag is niet geïmporteerd, dus er wordt één symbool of de standaardstijl gebruikt: genormaliseerde klassengrenzen worden niet ondersteund.",
+        "graduated-symbols": "De symbologie van de laag is niet geïmporteerd, dus er wordt één symbool of de standaardstijl gebruikt: gegradueerde symbolen (klassen getekend op grootte) worden niet ondersteund.",
+        "exclusion": "De symbologie van de laag is niet geïmporteerd, dus er wordt één symbool of de standaardstijl gebruikt: klassengrenzen die waarden uitsluiten worden niet ondersteund.",
+        "symbol": "De symbologie van de laag is niet geïmporteerd, dus er wordt één symbool of de standaardstijl gebruikt: een van de symbolen ({{layerType}}) heeft geen effen kleur die GeoLibre kan tekenen.",
+        "no-classes": "De symbologie van de laag is niet geïmporteerd, dus er wordt één symbool of de standaardstijl gebruikt: de renderer heeft geen bruikbare klassen, of geen veld om op te classificeren.",
+        "visual-variables": "De symbologie van de laag is geïmporteerd, maar de variatie uit de visuele variabelen (grootte, kleur, rotatie of transparantie) wordt niet getoond.",
+        "symbol-layers": "De symbologie van de laag is geïmporteerd, maar delen van de symbolen ({{layerType}}, zoals arcering of markeringen langs lijnen) worden niet getekend.",
+        "color": "De symbologie van de laag is geïmporteerd, maar een vul- of omtrekkleur ({{layerType}}) kon niet worden gelezen, dus die vulling of omtrek wordt niet getekend.",
+        "transparency": "De symbologie van de laag is geïmporteerd, maar de verschillende omtrek- of lijntransparanties van de klassen blijven niet behouden: alle omtrekken en lijnen gebruiken de ene gedeelde transparantie van de laag.",
+        "effects": "De symbologie van de laag is geïmporteerd, maar de geometrische effecten van de symbolen ({{layerType}}, zoals streepjes of verschuivingen) worden niet getekend: lijnen worden doorlopend en op hun plaats getekend.",
+        "marker-shape": "De symbologie van de laag is geïmporteerd, maar de puntmarkeringen ({{layerType}}) worden als cirkels getekend, niet in hun eigen vorm.",
+        "alternate-symbols": "De symbologie van de laag is geïmporteerd, maar de alternatieve symbolen voor andere kaartschalen niet: elke klasse tekent op elke schaal het hoofdsymbool."
+      },
+      "arcgisRepairHeading": "Verplaatste gegevens opsporen",
+      "arcgisRepairDescription": "Deze lagen konden niet worden geladen vanuit de mappen die het project heeft opgeslagen. Kies waar elke map zich nu bevindt om de lagen ervan te laden. Alleen de map die u kiest wordt gelezen. Lagen die niet zijn opgespoord voordat u dit rapport sluit, worden uit het project weggelaten.",
+      "arcgisRepairLocateFolder": "Map zoeken…",
+      "arcgisRepairLocateFolderFor": "Map {{folder}} zoeken…",
+      "arcgisRepairAllRestored": "Alle lagen die voor herstel waren opgesomd, zijn geladen.",
+      "arcgisRepairRestored_one": "{{count}} laag uit de gekozen map geladen.",
+      "arcgisRepairRestored_other": "{{count}} lagen uit de gekozen map geladen.",
+      "arcgisRepairStillMissing_one": "{{count}} laag uit deze map kon nog steeds niet worden geladen.",
+      "arcgisRepairStillMissing_other": "{{count}} lagen uit deze map konden nog steeds niet worden geladen.",
+      "arcgisRepairNoneFound": "Geen van de verwachte bestanden kon uit {{folder}} worden geladen. Er is niets gewijzigd.",
+      "arcgisRepairNetworkFolder": "Kies een map op een lokale of gekoppelde schijf. Een opgeslagen project kan geen lagen opnieuw openen vanaf een netwerkshare, dus er is niets gewijzigd.",
       "importWarningLayerCount_one": "{{count}} laag",
       "importWarningLayerCount_other": "{{count}} lagen",
       "showLayerNames": "Laagnamen tonen",
@@ -4264,14 +5012,20 @@
       "arcgisImportReason": {
         "layer-type": "Het laagtype {{layerType}} wordt niet ondersteund.",
         "missing-source": "De laag heeft geen leesbare lokale gegevensbron.",
+        "data-not-found": "Het gegevensbestand van de laag is niet gevonden of kon niet worden gelezen op de plek waar het project het had opgeslagen.",
         "format": "Het gegevensformaat van de laag wordt niet ondersteund.",
         "file-geodatabase": "File Geodatabase-bronnen (.gdb) worden niet uit projecten geladen. Voeg ze in GeoLibre Desktop toe via Gegevens toevoegen → File Geodatabase (GDB).",
         "file-geodatabase-raster": "Rasterdatasets in een File Geodatabase (.gdb) worden niet ondersteund. Exporteer het raster naar GeoTIFF en voeg het toe als rasterlaag.",
+        "file-geodatabase-read": "De featureclass kon niet uit de File Geodatabase (.gdb) worden gelezen. De geodatabase is mogelijk verplaatst, of de verwerkingsserver van GeoLibre kon niet starten of was bezet. Controleer of de geodatabase nog op het door het project genoemde pad staat en importeer het project daarna opnieuw.",
+        "file-geodatabase-crs": "Het coördinatenstelsel van de featureclass kon niet worden gedetecteerd. Voeg het toe via Gegevens toevoegen → File Geodatabase (GDB) en voer het bron-CRS in.",
         "network-path": "Netwerkpaden worden om veiligheidsredenen niet geladen.",
         "service": "ArcGIS-servicelagen in projecten worden nog niet ondersteund.",
+        "service-unavailable": "De ArcGIS-featureservice kon niet worden geladen. Mogelijk is deze offline of vereist hij een aanmelding die GeoLibre niet heeft.",
         "browser-local-file": "Er wordt naar het lokale bestand verwezen, maar browsers kunnen ArcGIS Pro-gegevenspaden niet opnieuw openen. Gebruik GeoLibre Desktop om het te laden.",
         "map-extent": "De opgeslagen kaartuitsnede gebruikt een coördinatensysteem dat GeoLibre niet kan omrekenen, dus is de kaart in een standaardweergave geopend.",
-        "nesting": "De groep is te diep genest, of het project verwijst terug naar een groep die deze al bevat."
+        "nesting": "De groep is te diep genest, of het project verwijst terug naar een groep die deze al bevat.",
+        "symbology": "De symbologie van de laag wordt niet ondersteund, dus er wordt één symbool of de standaardstijl gebruikt.",
+        "symbology-partial": "De klassen van de laag zijn geïmporteerd, maar een deel van de symbologie wordt niet getoond."
       },
       "qgisImportComplete": "QGIS-project geïmporteerd",
       "qgisImportWarnings_one": "Het project is geïmporteerd, maar {{count}} laag kon niet worden geladen.",
@@ -4335,6 +5089,29 @@
       "embedVectorEmbedButton": "Gegevens insluiten",
       "embedVectorReferenceButton": "Bestandsverwijzingen opslaan",
       "embedVectorSkipButton": "Opslaan zonder gegevens",
+      "embedVectorOverwriteSourcesButton": "Bewerkingen in bronnen opslaan",
+      "embedVectorSaveCopiesButton": "Externe kopieën opslaan…",
+      "embedVectorExportCopiesZipButton": "Kopieën exporteren (ZIP)…",
+      "saveLayerEditsEllipsis": "Laagbewerkingen opslaan in bronbestanden…",
+      "exportGeojsonZipEllipsis": "Lagen exporteren als GeoJSON-ZIP…",
+      "exportFeatureImagesEllipsis": "Objectafbeeldingen exporteren…",
+      "exportGeojsonZipAsTitle": "Lagen exporteren als GeoJSON-ZIP",
+      "exportGeojsonZipAsDesc": "Voer een bestandsnaam in. Het ZIP-archief wordt gedownload naar de downloadmap van uw browser wanneer u op Opslaan klikt.",
+      "exportGeojsonZipFileName": "Bestandsnaam",
+      "exportGeojsonZipFileNamePlaceholder": "my-map-geojson.zip",
+      "geojsonZipFile": "GeoJSON-ZIP-archief",
+      "geojsonZipExported_one": "{{count}} laag geëxporteerd naar GeoJSON-ZIP.",
+      "geojsonZipExported_other": "{{count}} lagen geëxporteerd naar GeoJSON-ZIP.",
+      "geojsonZipSkipped_one": "{{count}} laag kon niet worden geëxporteerd: {{names}}",
+      "geojsonZipSkipped_other": "{{count}} lagen konden niet worden geëxporteerd: {{names}}",
+      "geojsonZipBlockedDrafts_one": "{{count}} laag is overgeslagen omdat deze niet-opgeslagen attribuutbewerkingen heeft die niet konden worden opgeslagen: {{names}}",
+      "geojsonZipBlockedDrafts_other": "{{count}} lagen zijn overgeslagen omdat ze niet-opgeslagen attribuutbewerkingen hebben die niet konden worden opgeslagen: {{names}}",
+      "saveCopiesWritten_one": "{{count}} GeoJSON-kopie opgeslagen in de geselecteerde map.",
+      "saveCopiesWritten_other": "{{count}} GeoJSON-kopieën opgeslagen in de geselecteerde map.",
+      "saveLayerEditsSuccess_one": "Bewerkingen voor {{count}} laag opgeslagen in de bron.",
+      "saveLayerEditsSuccess_other": "Bewerkingen voor {{count}} lagen opgeslagen in hun bronnen.",
+      "saveLayerEditsWarnings_one": "{{count}} laag opgeslagen met waarschuwingen: {{details}}",
+      "saveLayerEditsWarnings_other": "{{count}} lagen opgeslagen met waarschuwingen: {{details}}",
       "saveProjectFileName": "Bestandsnaam",
       "saveProjectFileNamePlaceholder": "mijn-project.geolibre.json",
       "exportHtmlAsTitle": "Exporteren als interactieve HTML",
@@ -4406,7 +5183,8 @@
       "storymapEllipsis": "Story Map...",
       "pointerElevationNoticeTitle": "Hoogte gebruikt een openbare dienst",
       "pointerElevationNoticeDesc": "De hoogte wordt uit het 3D-terrein van de kaart bepaald als dat aanstaat; er wordt dan niets verzonden. Zonder 3D-terrein wordt de openbare Open-Meteo-API geraadpleegd en verlaten de coördinaten onder de aanwijzer uw apparaat.",
-      "batchTools": "Batchgereedschappen"
+      "batchTools": "Batchgereedschappen",
+      "ogcProcesses": "OGC API - Processes"
     },
     "plugin": {
       "maplibre-gl-annotations": "Annotaties",
@@ -4509,6 +5287,27 @@
       "savePromptTitle": "Wijzigingen opslaan voor het sluiten?",
       "savePromptDescription": "Het huidige project bevat niet-opgeslagen wijzigingen. Opslaan voordat GeoLibre wordt gesloten?"
     },
+    "saveLayerEdits": {
+      "title": "Laagbewerkingen opslaan in bronbestanden",
+      "description": "Selecteer de lagen die u naar hun bronbestanden of -services wilt terugschrijven. U kunt ook externe kopieën opslaan zonder de originelen te wijzigen.",
+      "emptyDesktop": "Geen enkele laag in dit project heeft een beschrijfbare bron (lokaal GeoJSON- of GeoPackage-bestand, PostGIS- of SQL Server-tabel, of beschrijfbare ArcGIS-featureservice).",
+      "emptyWeb": "Lokale bronbestanden rechtstreeks overschrijven is beschikbaar in de desktop-app. U kunt uw vectorlagen in plaats daarvan exporteren als GeoJSON-ZIP-archief.",
+      "selectAll": "Alles selecteren",
+      "selectEditedOnly": "Bewerkte selecteren ({{count}})",
+      "selectedCount": "{{selected}} van {{total}} geselecteerd",
+      "layerListLabel": "Beschrijfbare lagen",
+      "editedBadge": "Bewerkt",
+      "savingLayer": "Laag opslaan…",
+      "savingButton": "Opslaan…",
+      "saveButton_one": "{{count}} laag opslaan",
+      "saveButton_other": "{{count}} lagen opslaan",
+      "saveCopiesToFolder": "Kopieën opslaan in map…",
+      "exportZip": "ZIP exporteren…",
+      "disabledGeometryEdit": "Rond het bewerken van de geometrie af voordat u naar het bronbestand opslaat.",
+      "disabledMssqlRefresh": "Vernieuw deze SQL Server-laag voordat u opnieuw bewerkingen opslaat.",
+      "disabledPostgisRefresh": "Laad deze PostGIS-laag opnieuw voordat u opnieuw bewerkingen opslaat, om te voorkomen dat nieuw ingevoegde objecten dubbel worden aangemaakt.",
+      "disabledReadOnly": "U hebt geen toestemming om deze laag in de huidige sessie te bewerken."
+    },
     "remoteSave": {
       "signInTitle": "Aanmelden om project op te slaan",
       "signInDescriptionOAuth": "Meld u aan bij {{shareHost}} om uw project op de server op te slaan.",
@@ -4540,6 +5339,11 @@
       "couldNotImportLayerStyles": "De laagstijlen konden niet worden geïmporteerd.",
       "noLayerStylesToExport": "Dit project heeft geen lagen met een stijl om te exporteren.",
       "couldNotExportLayers": "Kan de lagen niet exporteren.",
+      "couldNotExportGeojsonZip": "Kon de lagen niet exporteren als GeoJSON-ZIP.",
+      "noGeojsonLayersToExport": "Dit project heeft geen exporteerbare GeoJSON-lagen.",
+      "couldNotSaveLayerCopies": "Kon geen externe kopieën van de bewerkte lagen opslaan.",
+      "saveLayerEditsFailed_one": "Kon {{count}} laag niet opslaan in de bron: {{details}}",
+      "saveLayerEditsFailed_other": "Kon {{count}} lagen niet opslaan in hun bronnen: {{details}}",
       "noLayersToExport": "Dit project heeft geen lagen om te exporteren.",
       "noReferencedLayersToExport": "Geen van de lagen van dit project kan worden geëxporteerd: een lagenbestand bevat alleen lagen die hun gegevens laden vanaf een URL of bestandspad.",
       "osmPbfNoFeatures": "Er zijn geen punt-, lijn- of polygoonfeatures gevonden in dit OSM PBF-bestand.",
@@ -4585,6 +5389,16 @@
       "run": "Uitvoeren",
       "runHint": "Uitvoeren (Ctrl/Cmd+Enter)",
       "clear": "Wissen",
+      "explain": "Uitleggen",
+      "explainHint": "Vraag de AI-assistent wat deze query doet",
+      "fix": "Herstellen",
+      "fixHint": "Vraag de AI-assistent om een gecorrigeerde query",
+      "explainPrompt": "Leg stap voor stap uit wat deze {{engine}}-query uit de SQL-werkruimte doet. Voer hem niet uit en wijzig de kaart niet.",
+      "fixPrompt": "Deze {{engine}}-query is mislukt in de SQL-werkruimte. Zeg wat er mis is en antwoord met een gecorrigeerde query die ik terug kan plakken. Voeg niets toe aan de kaart.",
+      "promptEngineNote": "Hij draait op {{engine}}, niet op DuckDB, dus houd je aan de {{engine}}-syntaxis.",
+      "promptQuery": "Query:",
+      "promptError": "Fout:",
+      "promptTruncated": "(hier afgekapt)",
       "completions": "Suggesties",
       "placeholder": "SQL hier · Ctrl/Cmd+Enter om uit te voeren · Tab of Ctrl+Spatie om automatisch aan te vullen",
       "resultsPlaceholder": "Voer een query uit om hier resultaten te zien.",
@@ -4723,6 +5537,12 @@
     "apiKeyRequired": "{{provider}} heeft een API-sleutel nodig. Voeg er een toe in Instellingen om resultaten te krijgen.",
     "corsNote": "Google staat officieel geen browserverzoeken toe naar zijn Geocoding API; verzoeken kunnen worden geblokkeerd tenzij ze via een same-origin proxy worden verwerkt.",
     "addressColumn": "Adreskolom",
+    "locator": "Locator",
+    "noLocatorConfigured": "Er is geen organisatielocator geconfigureerd. Voeg er een toe via Instellingen → Geocodering.",
+    "useStructuredFields": "CSV-kolommen koppelen aan de gepubliceerde velden van de locator",
+    "structuredFieldsHint": "Deze locator gebruikt gestructureerde invoervelden. Koppel elk gepubliceerd veld dat u wilt verzenden.",
+    "unmappedField": "Niet gekoppeld",
+    "mapAtLeastOneField": "Koppel ten minste één locatorveld aan een CSV-kolom.",
     "keepLocatorAttributes": "De resultaatvelden van de locator (zoals perceel- of asset-ID's) toevoegen als geocode_attr_*-kolommen",
     "run": "Geocodering starten",
     "cancel": "Annuleren",
@@ -5034,7 +5854,8 @@
     "recording": "Opnemen",
     "recordingFailed": "Opname mislukt.",
     "recordingUnsupported": "Canvasopname wordt niet ondersteund in deze browser.",
-    "loadingTiles": "Tegels laden…"
+    "loadingTiles": "Tegels laden…",
+    "recordingNeedsMap": "Opnemen vereist de 2D-kaart. Schakel de renderengine om om op te nemen."
   },
   "mapillary": {
     "title": "Mapillary",
@@ -5752,7 +6573,14 @@
       "pieCaptionCount_one": "aantal rijen · {{count}} categorie",
       "pieCaptionCount_other": "aantal rijen · {{count}} categorieën",
       "pieCaptionSum_one": "som · {{count}} categorie",
-      "pieCaptionSum_other": "som · {{count}} categorieën"
+      "pieCaptionSum_other": "som · {{count}} categorieën",
+      "underflowLabel": "< {{value}}",
+      "overflowLabel": "> {{value}}",
+      "underflowTitle_one": "Onder {{value}}: {{formattedCount}} waarde",
+      "underflowTitle_other": "Onder {{value}}: {{formattedCount}} waarden",
+      "overflowTitle_one": "Boven {{value}}: {{formattedCount}} waarde",
+      "overflowTitle_other": "Boven {{value}}: {{formattedCount}} waarden",
+      "outliersCaption": "de randbalken bevatten de waarden buiten het 1e–99e percentiel"
     },
     "editor": {
       "addTitle": "Widget toevoegen",
@@ -6011,9 +6839,14 @@
     "heading": "Netwerk",
     "run": "Uitvoeren",
     "outputPlaceholder": "De uitvoer verschijnt hier.",
-    "endpointNotice": "Puntcoördinaten worden verzonden naar de routeringsserver ({{endpoint}}). Standaard is dit een gedeelde openbare Valhalla-server (FOSSGIS), die een snelheidslimiet heeft. Voer voor intensief gebruik de URL van uw eigen server in bij het veld \"Routeringsserver (Valhalla)\" hierboven."
+    "endpointNotice": "Puntcoördinaten worden verzonden naar de routeringsserver ({{endpoint}}). Standaard is dit een gedeelde openbare Valhalla-server (FOSSGIS), die een snelheidslimiet heeft. Voer voor intensief gebruik de URL van uw eigen server in bij het veld \"Routeringsserver (Valhalla)\" hierboven.",
+    "localNotice": "Deze tool draait in uw browser over de geselecteerde lijnlaag. Er wordt niets naar een routeringsserver verzonden.",
+    "consentRequired": "Deze tool verzendt puntcoördinaten naar een routeringsserver. Open hem via het menu Verwerking om eerst de routeringsmelding te bekijken en te accepteren.",
+    "styleFailed": "Kon ‘{{name}}’ niet opmaken: {{reason}}",
+    "cancelled": "Geannuleerd. Er is niets aan de kaart toegevoegd."
   },
   "statistics": {
+    "cancelled": "Geannuleerd",
     "title": "Ruimtelijke statistiek",
     "description": "Ruimtelijke autocorrelatie, hotspotanalyse en dichtheidsmaten. Elk hulpmiddel wordt lokaal (client-side) uitgevoerd op uw GeoJSON-lagen.",
     "heading": "Ruimtelijke statistiek",
@@ -6087,6 +6920,7 @@
       "outputPlaceholder": "De uitvoer verschijnt hier."
     },
     "modelBuilder": {
+      "minimapAriaLabel": "Minikaart van het modelcanvas",
       "title": "Modelbouwer",
       "description": "Sleep gereedschappen naar het canvas en verbind ze tot een verwerkingsmodel.",
       "modelName": "Modelnaam",
@@ -6257,7 +7091,13 @@
         "rasterUnsupported": "Voorbeeldgegevens \"{{name}}\" zijn een raster, dat deze build niet aan de kaart kan toevoegen.",
         "dataUnusable": "geen GeoJSON-FeatureCollection",
         "dataTooLarge": "groter dan {{size}} MB"
-      }
+      },
+      "undo": "Ongedaan maken",
+      "redo": "Opnieuw uitvoeren",
+      "duplicateSelected": "Geselecteerde knooppunten dupliceren",
+      "zoomIn": "Inzoomen",
+      "zoomOut": "Uitzoomen",
+      "resetZoom": "Zoom herstellen naar 100%"
     },
     "parameterField": {
       "selectLayer": "Selecteer een laag...",
@@ -6344,6 +7184,7 @@
       "stopServer": "Server stoppen",
       "loadingTools": "Laden…",
       "lockedPrefix": "[Vergrendeld] ",
+      "lockedFallback": "Deze tool is vergrendeld.",
       "missingRequiredParameter": "Vereiste parameter ontbreekt: {{label}}",
       "sidecarCannotReadBrowserFiles": "De sidecar kan geen in de browser geselecteerde bestanden lezen voor {{label}}. Voer het gereedschap lokaal uit (WASM) of geef bestandspaden op die voor de sidecar toegankelijk zijn.",
       "selectedLayersMissing": "Een of meer voor {{label}} geselecteerde lagen bestaan niet meer.",
@@ -6351,13 +7192,16 @@
       "layerNotFetchable": "Laag “{{layer}}” kan niet worden opgehaald voor {{label}}.",
       "layerMissingPath": "Laag “{{layer}}” heeft geen bestandspad voor {{label}}.",
       "importOutputFailed": "Kon de Whitebox-uitvoer niet importeren.",
+      "backgroundImportFailed": "Kon de uitvoer van {{tool}} niet importeren: {{message}}",
       "showingSnapshotOnly": "Alleen de GitHub-catalogus wordt weergegeven.",
+      "sidecarStopped": "De GeoLibre-sidecar is gestopt.",
       "liveCatalogEmpty": "De live catalogus is leeg. Alleen de GitHub-catalogus wordt weergegeven.",
       "jobStatus": {
         "pending": "In behandeling",
         "running": "Wordt uitgevoerd",
         "succeeded": "Geslaagd",
-        "failed": "Mislukt"
+        "failed": "Mislukt",
+        "cancelled": "Geannuleerd"
       },
       "categoryGeneral": "Algemeen",
       "categoryAll": "Alle ({{total}})",
@@ -6365,6 +7209,7 @@
       "errorLoadLive": "Kon de live catalogus niet laden.",
       "errorConnect": "Kon geen verbinding maken met de sidecar.",
       "errorPoll": "Kon de taak niet opvragen.",
+      "errorCancel": "Kon de taak niet annuleren.",
       "errorStartTool": "Kon het Whitebox-gereedschap niet starten.",
       "errorStartSidecar": "Kon de GeoLibre-sidecar niet starten.",
       "errorStopSidecar": "Kon de GeoLibre-sidecar niet stoppen.",
@@ -7300,6 +8145,90 @@
             }
           }
         },
+        "create-routes": {
+          "name": "Routes maken",
+          "description": "Voeg M-waarden (metingen) toe aan lijnen, uit hun lengte of uit begin-/eindmetingsvelden, zodat ze als routes voor lineaire referentie kunnen worden gebruikt",
+          "params": {
+            "layer": {
+              "label": "Lijnlaag"
+            },
+            "routeIdField": {
+              "label": "Route-ID-veld",
+              "description": "Gekopieerd naar route_id. Laat leeg om de object-id of index te gebruiken."
+            },
+            "measureSource": {
+              "label": "Metingen uit",
+              "options": {
+                "length": "Lijnlengte",
+                "fields": "Begin- en eindvelden"
+              }
+            },
+            "unit": {
+              "label": "Meeteenheid",
+              "options": {
+                "meters": "Meter",
+                "kilometers": "Kilometer",
+                "feet": "Voet",
+                "miles": "Mijl"
+              }
+            },
+            "fromField": {
+              "label": "Veld voor beginmeting"
+            },
+            "toField": {
+              "label": "Veld voor eindmeting"
+            }
+          }
+        },
+        "locate-features-along-routes": {
+          "name": "Objecten langs routes lokaliseren",
+          "description": "Zoek de route en meting voor elk punt: de dichtstbijzijnde route binnen een zoekstraal, of elke route daarbinnen",
+          "params": {
+            "layer": {
+              "label": "Puntlaag"
+            },
+            "routes": {
+              "label": "Routelaag"
+            },
+            "routeIdField": {
+              "label": "Route-ID-veld",
+              "description": "Laat leeg om de object-id of index van de route te gebruiken."
+            },
+            "radius": {
+              "label": "Zoekstraal (m)"
+            },
+            "allRoutes": {
+              "label": "Elke route binnen de straal rapporteren",
+              "description": "Anders wordt alleen de dichtstbijzijnde route gerapporteerd."
+            }
+          }
+        },
+        "dynamic-segmentation": {
+          "name": "Dynamische segmentatie",
+          "description": "Zet een gebeurtenistabel met route-ID's en metingen om in objecten: lijngebeurtenissen (van- en tot-metingen) worden routesegmenten, puntgebeurtenissen (één meting) worden punten",
+          "params": {
+            "routes": {
+              "label": "Routelaag"
+            },
+            "routeIdField": {
+              "label": "Route-ID-veld",
+              "description": "Laat leeg om de object-id of index van de route te gebruiken."
+            },
+            "layer": {
+              "label": "Gebeurtenistabel"
+            },
+            "eventRouteField": {
+              "label": "Route-ID-veld van gebeurtenis"
+            },
+            "fromField": {
+              "label": "Veld voor van-meting (of puntmeting)"
+            },
+            "toField": {
+              "label": "Veld voor tot-meting",
+              "description": "Laat leeg voor puntgebeurtenissen."
+            }
+          }
+        },
         "check-validity": {
           "name": "Geldigheid controleren",
           "description": "Vind objecten met ongeldige geometrie (GEOS-regels: zelfsnijdende ringen, gaten buiten de buitenring, ...) en markeer ze op de kaart",
@@ -7372,6 +8301,48 @@
             "dryRun": {
               "label": "Alleen voorbeeld (proefuitvoering)",
               "description": "Rapporteer de herstellingen die zouden worden toegepast zonder een herstelde laag te maken."
+            }
+          }
+        },
+        "fix-polygon-overlaps": {
+          "name": "Polygoonoverlappen herstellen",
+          "description": "Verwijder overlappen tussen polygonen: elk overlappend gebied blijft bij één polygoon (grootste, kleinste, eerste of volgens attribuutprioriteit) en wordt uit de andere uitgesneden",
+          "params": {
+            "layer": {
+              "label": "Invoerlaag"
+            },
+            "rule": {
+              "label": "Overlap gaat naar",
+              "options": {
+                "largest": "Grootste polygoon",
+                "smallest": "Kleinste polygoon",
+                "attribute": "Attribuutprioriteit",
+                "first": "Eerste object in de laag"
+              }
+            },
+            "priorityField": {
+              "label": "Prioriteitsveld",
+              "description": "Objecten zonder waarde komen als laatste."
+            },
+            "priorityOrder": {
+              "label": "Prioriteitsvolgorde",
+              "options": {
+                "high": "Hoogste waarde wint",
+                "low": "Laagste waarde wint"
+              }
+            }
+          }
+        },
+        "fill-polygon-gaps": {
+          "name": "Polygoonopeningen vullen",
+          "description": "Vul openingen die door een polygoonlaag worden omsloten: elke opening tot een maximale oppervlakte wordt samengevoegd met de aangrenzende polygoon die de langste grens ermee deelt",
+          "params": {
+            "layer": {
+              "label": "Invoerlaag"
+            },
+            "maxArea": {
+              "label": "Maximale oppervlakte van opening (m²)",
+              "description": "Grotere openingen blijven open. Standaard 0 vult elke omsloten opening zonder oppervlaktelimiet. Gaten binnen één enkele polygoon worden nooit gevuld."
             }
           }
         }
@@ -7452,6 +8423,292 @@
             },
             "endpoint": {
               "label": "Routeringsserver (Valhalla)"
+            }
+          }
+        },
+        "local-shortest-path": {
+          "name": "Kortste pad (lokaal netwerk)",
+          "description": "Routeer in volgorde langs haltes over uw eigen lijnlaag (wegen, paden, leidingen), zonder routeringsserver. Zijden kosten hun lengte, een kostenveld of reistijd uit een snelheidsveld, en eenrichtingslijnen worden gerespecteerd.",
+          "params": {
+            "network": {
+              "label": "Netwerklijnen"
+            },
+            "costMode": {
+              "label": "Zijdekosten",
+              "options": {
+                "length": "Lengte (meter)",
+                "field": "Kostenveld (totaal per object)",
+                "speed": "Snelheidsveld (km/u, kosten in minuten)"
+              }
+            },
+            "costField": {
+              "label": "Kosten- of snelheidsveld",
+              "description": "Bij een kostenveld: de kosten van het doorlopen van het hele object (naar lengte erover verdeeld). Bij een snelheidsveld: km/u. Objecten met een ontbrekende of ongeldige waarde worden buiten het netwerk gelaten."
+            },
+            "directionField": {
+              "label": "Eenrichtingsveld (optioneel)",
+              "description": "yes, true, 1 of FT: alleen reizen in de gedigitaliseerde richting. -1, reverse of TF: alleen ertegenin. N of closed: geen verkeer. Al het andere: beide richtingen."
+            },
+            "snapTolerance": {
+              "label": "Snaptolerantie (m)",
+              "description": "Lijneinden die dichter dan dit bij een andere lijn liggen, worden ermee verbonden. Lijnen die een hoekpunt delen zijn altijd verbonden; lijnen die elkaar alleen kruisen niet."
+            },
+            "turns": {
+              "label": "Afslagregels",
+              "description": "Verbied of beprijs afslagen met een afslagtabel, kosten per links- of rechtsafslag, of een limiet voor keren. Kosten zijn in de eenheid van de zijdekosten.",
+              "options": {
+                "none": "Geen (afslaan is gratis)",
+                "rules": "Afslagbeperkingen en -kosten"
+              }
+            },
+            "turnTable": {
+              "label": "Afslagtabel (optioneel)",
+              "description": "Eén rij per afslag van de ene netwerklijn naar de andere, gekoppeld via het lijn-id-veld. De rij geldt overal waar de twee lijnen samenkomen."
+            },
+            "networkIdField": {
+              "label": "Id-veld van netwerklijn",
+              "description": "Het netwerkattribuut waarnaar de van- en naar-velden van de afslagtabel verwijzen."
+            },
+            "turnFromField": {
+              "label": "Van-lijnveld van afslag"
+            },
+            "turnToField": {
+              "label": "Naar-lijnveld van afslag"
+            },
+            "turnCostField": {
+              "label": "Kostenveld van afslag (optioneel)",
+              "description": "Kosten die voor de afslag worden opgeteld. Zonder dit veld verbiedt elke rij zijn afslag; met dit veld verbiedt een lege, negatieve of niet-numerieke waarde de afslag."
+            },
+            "leftTurnCost": {
+              "label": "Kosten linksaf",
+              "description": "Opgeteld bij kruispunten van drie of meer lijnen wanneer de route meer dan 30 graden naar links buigt."
+            },
+            "rightTurnCost": {
+              "label": "Kosten rechtsaf",
+              "description": "Opgeteld bij kruispunten van drie of meer lijnen wanneer de route meer dan 30 graden naar rechts buigt."
+            },
+            "uturns": {
+              "label": "Keren",
+              "options": {
+                "allow": "Overal toegestaan",
+                "junctions": "Bij kruispunten en doodlopende wegen",
+                "dead-ends": "Alleen bij doodlopende wegen",
+                "never": "Nooit"
+              }
+            },
+            "uturnCost": {
+              "label": "Kosten keren",
+              "description": "Opgeteld voor elke keerbeweging waar die is toegestaan."
+            },
+            "stops": {
+              "label": "Haltes"
+            },
+            "order_field": {
+              "label": "Sorteren op veld (optioneel)",
+              "description": "Bezoek haltes gesorteerd op dit veld (getallen of tijdstempels). Laat leeg om de objectvolgorde van de laag te gebruiken."
+            },
+            "algorithm": {
+              "label": "Zoekalgoritme",
+              "options": {
+                "astar": "A* (haversine-heuristiek)",
+                "dijkstra": "Dijkstra"
+              }
+            }
+          }
+        },
+        "local-closest-facility": {
+          "name": "Dichtstbijzijnde voorziening (lokaal netwerk)",
+          "description": "Zoek voor elk incident de dichtstbijzijnde voorzieningen op netwerkkosten over uw eigen lijnlaag en teken de routes ernaartoe.",
+          "params": {
+            "network": {
+              "label": "Netwerklijnen"
+            },
+            "costMode": {
+              "label": "Zijdekosten",
+              "options": {
+                "length": "Lengte (meter)",
+                "field": "Kostenveld (totaal per object)",
+                "speed": "Snelheidsveld (km/u, kosten in minuten)"
+              }
+            },
+            "costField": {
+              "label": "Kosten- of snelheidsveld",
+              "description": "Bij een kostenveld: de kosten van het doorlopen van het hele object (naar lengte erover verdeeld). Bij een snelheidsveld: km/u. Objecten met een ontbrekende of ongeldige waarde worden buiten het netwerk gelaten."
+            },
+            "directionField": {
+              "label": "Eenrichtingsveld (optioneel)",
+              "description": "yes, true, 1 of FT: alleen reizen in de gedigitaliseerde richting. -1, reverse of TF: alleen ertegenin. N of closed: geen verkeer. Al het andere: beide richtingen."
+            },
+            "snapTolerance": {
+              "label": "Snaptolerantie (m)",
+              "description": "Lijneinden die dichter dan dit bij een andere lijn liggen, worden ermee verbonden. Lijnen die een hoekpunt delen zijn altijd verbonden; lijnen die elkaar alleen kruisen niet."
+            },
+            "turns": {
+              "label": "Afslagregels",
+              "description": "Verbied of beprijs afslagen met een afslagtabel, kosten per links- of rechtsafslag, of een limiet voor keren. Kosten zijn in de eenheid van de zijdekosten.",
+              "options": {
+                "none": "Geen (afslaan is gratis)",
+                "rules": "Afslagbeperkingen en -kosten"
+              }
+            },
+            "turnTable": {
+              "label": "Afslagtabel (optioneel)",
+              "description": "Eén rij per afslag van de ene netwerklijn naar de andere, gekoppeld via het lijn-id-veld. De rij geldt overal waar de twee lijnen samenkomen."
+            },
+            "networkIdField": {
+              "label": "Id-veld van netwerklijn",
+              "description": "Het netwerkattribuut waarnaar de van- en naar-velden van de afslagtabel verwijzen."
+            },
+            "turnFromField": {
+              "label": "Van-lijnveld van afslag"
+            },
+            "turnToField": {
+              "label": "Naar-lijnveld van afslag"
+            },
+            "turnCostField": {
+              "label": "Kostenveld van afslag (optioneel)",
+              "description": "Kosten die voor de afslag worden opgeteld. Zonder dit veld verbiedt elke rij zijn afslag; met dit veld verbiedt een lege, negatieve of niet-numerieke waarde de afslag."
+            },
+            "leftTurnCost": {
+              "label": "Kosten linksaf",
+              "description": "Opgeteld bij kruispunten van drie of meer lijnen wanneer de route meer dan 30 graden naar links buigt."
+            },
+            "rightTurnCost": {
+              "label": "Kosten rechtsaf",
+              "description": "Opgeteld bij kruispunten van drie of meer lijnen wanneer de route meer dan 30 graden naar rechts buigt."
+            },
+            "uturns": {
+              "label": "Keren",
+              "options": {
+                "allow": "Overal toegestaan",
+                "junctions": "Bij kruispunten en doodlopende wegen",
+                "dead-ends": "Alleen bij doodlopende wegen",
+                "never": "Nooit"
+              }
+            },
+            "uturnCost": {
+              "label": "Kosten keren",
+              "description": "Opgeteld voor elke keerbeweging waar die is toegestaan."
+            },
+            "incidents": {
+              "label": "Incidenten"
+            },
+            "facilities": {
+              "label": "Voorzieningen"
+            },
+            "count": {
+              "label": "Te zoeken voorzieningen per incident"
+            },
+            "maxCost": {
+              "label": "Maximale kosten (0 = geen limiet)"
+            },
+            "travelDirection": {
+              "label": "Reisrichting",
+              "options": {
+                "to": "Van incident naar voorziening",
+                "from": "Van voorziening naar incident"
+              }
+            }
+          }
+        },
+        "local-service-area": {
+          "name": "Servicegebied (lokaal netwerk)",
+          "description": "Delen van uw eigen lijnnetwerk die vanaf voorzieningen binnen kostengrenzen bereikbaar zijn, als lijnen en (optioneel) gebufferde polygonen.",
+          "params": {
+            "network": {
+              "label": "Netwerklijnen"
+            },
+            "costMode": {
+              "label": "Zijdekosten",
+              "options": {
+                "length": "Lengte (meter)",
+                "field": "Kostenveld (totaal per object)",
+                "speed": "Snelheidsveld (km/u, kosten in minuten)"
+              }
+            },
+            "costField": {
+              "label": "Kosten- of snelheidsveld",
+              "description": "Bij een kostenveld: de kosten van het doorlopen van het hele object (naar lengte erover verdeeld). Bij een snelheidsveld: km/u. Objecten met een ontbrekende of ongeldige waarde worden buiten het netwerk gelaten."
+            },
+            "directionField": {
+              "label": "Eenrichtingsveld (optioneel)",
+              "description": "yes, true, 1 of FT: alleen reizen in de gedigitaliseerde richting. -1, reverse of TF: alleen ertegenin. N of closed: geen verkeer. Al het andere: beide richtingen."
+            },
+            "snapTolerance": {
+              "label": "Snaptolerantie (m)",
+              "description": "Lijneinden die dichter dan dit bij een andere lijn liggen, worden ermee verbonden. Lijnen die een hoekpunt delen zijn altijd verbonden; lijnen die elkaar alleen kruisen niet."
+            },
+            "turns": {
+              "label": "Afslagregels",
+              "description": "Verbied of beprijs afslagen met een afslagtabel, kosten per links- of rechtsafslag, of een limiet voor keren. Kosten zijn in de eenheid van de zijdekosten.",
+              "options": {
+                "none": "Geen (afslaan is gratis)",
+                "rules": "Afslagbeperkingen en -kosten"
+              }
+            },
+            "turnTable": {
+              "label": "Afslagtabel (optioneel)",
+              "description": "Eén rij per afslag van de ene netwerklijn naar de andere, gekoppeld via het lijn-id-veld. De rij geldt overal waar de twee lijnen samenkomen."
+            },
+            "networkIdField": {
+              "label": "Id-veld van netwerklijn",
+              "description": "Het netwerkattribuut waarnaar de van- en naar-velden van de afslagtabel verwijzen."
+            },
+            "turnFromField": {
+              "label": "Van-lijnveld van afslag"
+            },
+            "turnToField": {
+              "label": "Naar-lijnveld van afslag"
+            },
+            "turnCostField": {
+              "label": "Kostenveld van afslag (optioneel)",
+              "description": "Kosten die voor de afslag worden opgeteld. Zonder dit veld verbiedt elke rij zijn afslag; met dit veld verbiedt een lege, negatieve of niet-numerieke waarde de afslag."
+            },
+            "leftTurnCost": {
+              "label": "Kosten linksaf",
+              "description": "Opgeteld bij kruispunten van drie of meer lijnen wanneer de route meer dan 30 graden naar links buigt."
+            },
+            "rightTurnCost": {
+              "label": "Kosten rechtsaf",
+              "description": "Opgeteld bij kruispunten van drie of meer lijnen wanneer de route meer dan 30 graden naar rechts buigt."
+            },
+            "uturns": {
+              "label": "Keren",
+              "options": {
+                "allow": "Overal toegestaan",
+                "junctions": "Bij kruispunten en doodlopende wegen",
+                "dead-ends": "Alleen bij doodlopende wegen",
+                "never": "Nooit"
+              }
+            },
+            "uturnCost": {
+              "label": "Kosten keren",
+              "description": "Opgeteld voor elke keerbeweging waar die is toegestaan."
+            },
+            "facilities": {
+              "label": "Voorzieningen"
+            },
+            "breaks": {
+              "label": "Kostengrenzen",
+              "description": "Kommagescheiden kosten in de eenheid van de zijdekosten (meter, veldeenheden of minuten)."
+            },
+            "overlap": {
+              "label": "Overlappende gebieden",
+              "options": {
+                "merge": "Samenvoegen (één gebied per grens)",
+                "separate": "Afzonderlijk gebied per voorziening"
+              }
+            },
+            "travelDirection": {
+              "label": "Reisrichting",
+              "options": {
+                "from": "Weg van voorziening",
+                "to": "Naar voorziening toe"
+              }
+            },
+            "polygonWidth": {
+              "label": "Polygoonbreedte (m, 0 = alleen lijnen)",
+              "description": "Lever ook polygonen op door de bereikbare lijnen met deze afstand te bufferen."
             }
           }
         }
@@ -7653,6 +8910,117 @@
             "keepComponents": {
               "label": "Genormaliseerde componenten behouden",
               "description": "Schrijft de genormaliseerde waarde van elk veld naar een eigen kolom, zodat de score controleerbaar is in plaats van op goed vertrouwen aangenomen."
+            }
+          }
+        },
+        "ols-regression": {
+          "name": "Gewone kleinste kwadraten (OLS)",
+          "description": "Globale lineaire regressie van een veld op een of meer verklarende velden: coëfficiënten, standaardfouten, t- en p-waarden, R², AICc, en per object de gefitte waarden en residuen.",
+          "params": {
+            "layer": {
+              "label": "Laag"
+            },
+            "dependent": {
+              "label": "Afhankelijke variabele"
+            },
+            "explanatory": {
+              "label": "Verklarende velden",
+              "description": "Kommagescheiden numerieke velden, bijv. income, age, density."
+            }
+          }
+        },
+        "gwr": {
+          "name": "Geografisch gewogen regressie (GWR)",
+          "description": "Lokale regressie waarvan de coëfficiënten over de ruimte variëren, met een bisquare- of Gauss-kernel en een vaste (meter) of adaptieve (dichtstbijzijnde buren) bandbreedte, gekozen op AICc wanneer deze op 0 blijft staan. Schrijft lokale coëfficiënten, t-waarden, gefitte waarden, residuen en lokale R² naar elk object.",
+          "params": {
+            "layer": {
+              "label": "Laag"
+            },
+            "dependent": {
+              "label": "Afhankelijke variabele"
+            },
+            "explanatory": {
+              "label": "Verklarende velden",
+              "description": "Kommagescheiden numerieke velden, bijv. income, age, density."
+            },
+            "kernel": {
+              "label": "Kernel",
+              "options": {
+                "bisquare": "Bisquare",
+                "gaussian": "Gauss"
+              }
+            },
+            "bandwidthType": {
+              "label": "Bandbreedtetype",
+              "options": {
+                "adaptive": "Adaptief (dichtstbijzijnde buren)",
+                "fixed": "Vaste afstand (meter)"
+              }
+            },
+            "bandwidth": {
+              "label": "Bandbreedte (0 = optimaliseren op AICc)",
+              "description": "Aantal buren voor een adaptieve kernel (het object zelf meegeteld), of een afstand in meter voor een vaste kernel."
+            }
+          }
+        },
+        "dbscan": {
+          "name": "DBSCAN-clustering",
+          "description": "Op dichtheid gebaseerde clusters: punten met ten minste het minimumaantal buren binnen de zoekafstand vormen de kern van clusters; geïsoleerde punten krijgen het label ruis (-1).",
+          "params": {
+            "layer": {
+              "label": "Laag"
+            },
+            "eps": {
+              "label": "Zoekafstand (m)"
+            },
+            "minPoints": {
+              "label": "Minimumaantal punten",
+              "description": "Buren binnen de zoekafstand (het punt zelf meegeteld) die een kernpunt nodig heeft."
+            }
+          }
+        },
+        "hdbscan": {
+          "name": "HDBSCAN-clustering",
+          "description": "Hiërarchische, op dichtheid gebaseerde clusters die zich aanpassen aan wisselende dichtheid, zonder zoekafstand om af te stemmen: stel de kleinste clustergrootte in. Schrijft het cluster van elk object (-1 voor ruis) en de lidmaatschapskans.",
+          "params": {
+            "layer": {
+              "label": "Laag"
+            },
+            "minClusterSize": {
+              "label": "Minimale clustergrootte"
+            },
+            "minSamples": {
+              "label": "Minimumaantal samples (0 = clustergrootte)",
+              "description": "Hogere waarden maken de clustering conservatiever, waardoor meer punten als ruis worden gelabeld."
+            }
+          }
+        },
+        "kriging-diagnostics": {
+          "name": "Kriging-variogram en kruisvalidatie",
+          "description": "Pas een semivariogram aan op een puntveld op dezelfde manier als de rastertool Interpolatie (IDW / Kriging), en valideer daarna gewone kriging met leave-one-out-kruisvalidatie: voorspellingen, fouten en gestandaardiseerde fouten per punt, plus RMSE en RMSSE. Vergelijk alle modellen om er een te kiezen.",
+          "params": {
+            "layer": {
+              "label": "Puntlaag"
+            },
+            "field": {
+              "label": "Waardeveld"
+            },
+            "model": {
+              "label": "Variogrammodel",
+              "options": {
+                "compare": "Alle vergelijken (laagste RMSE behouden)",
+                "spherical": "Sferisch",
+                "exponential": "Exponentieel",
+                "gaussian": "Gauss",
+                "linear": "Lineair"
+              }
+            },
+            "lags": {
+              "label": "Lagklassen"
+            },
+            "maxLag": {
+              "label": "Maximale lag (m, 0 = volledige uitgestrektheid)",
+              "description": "Paren die verder uit elkaar liggen worden uit het semivariogram weggelaten. De helft van de uitgestrektheid is een gangbare keuze."
             }
           }
         }
@@ -7998,26 +9366,428 @@
               "description": "Oneven buurtgrootte in pixels (3 = 3×3). Maximaal 25."
             }
           }
+        },
+        "change-difference": {
+          "name": "Bandverschil",
+          "description": "Vergelijk pixel voor pixel één band van twee datums: verschil, procentuele verandering, verhouding of logverhouding (dB), optioneel met drempel ingedeeld in de klassen afname / geen verandering / toename.",
+          "params": {
+            "after_path": {
+              "label": "Raster van na",
+              "description": "De latere afbeelding, op hetzelfde pixelraster als het raster van voor (herproject of resample het eerst indien nodig)."
+            },
+            "band": {
+              "label": "Band"
+            },
+            "mode": {
+              "label": "Veranderingsmaat",
+              "options": {
+                "difference": "Verschil (na - voor)",
+                "percent": "Procentuele verandering",
+                "ratio": "Verhouding (na / voor)",
+                "log-ratio": "Logverhouding (dB)"
+              }
+            },
+            "output": {
+              "label": "Uitvoer",
+              "options": {
+                "continuous": "Continue verandering",
+                "classified": "Klassen (-1 afname, 0 geen, 1 toename)"
+              }
+            },
+            "threshold": {
+              "label": "Veranderingsdrempel",
+              "description": "Minimale verandering die als toename of afname telt, in de eenheden van de maat (een verhouding wordt met 1 vergeleken)."
+            }
+          }
+        },
+        "ndvi-change": {
+          "name": "NDVI-verandering",
+          "description": "Bereken NDVI voor twee datums van een multibandafbeelding en hun verschil (na - voor), optioneel met een drempel ingedeeld in vegetatieverlies / stabiel / winst.",
+          "params": {
+            "after_path": {
+              "label": "Raster van na",
+              "description": "De latere afbeelding, op hetzelfde pixelraster als het raster van voor (herproject of resample het eerst indien nodig)."
+            },
+            "sensor": {
+              "label": "Sensor / bandindeling",
+              "description": "Voorinstelling van de band-nummers voor rood/NIR. Kies Aangepast om ze handmatig in te stellen.",
+              "options": {
+                "sentinel2": "Sentinel-2 (B2, B3, B4, B8, B11, B12)",
+                "landsat89": "Landsat 8/9 (B1–B7)",
+                "naip": "NAIP (R, G, B, NIR)",
+                "custom": "Aangepast (stel hieronder bandnummers in)"
+              }
+            },
+            "red": {
+              "label": "Bandnummer rood"
+            },
+            "nir": {
+              "label": "Bandnummer NIR"
+            },
+            "output": {
+              "label": "Uitvoer",
+              "options": {
+                "difference": "NDVI-verschil",
+                "classified": "Klassen (-1 verlies, 0 stabiel, 1 winst)"
+              }
+            },
+            "threshold": {
+              "label": "NDVI-veranderingsdrempel",
+              "description": "Minimaal NDVI-verschil dat als verlies of winst telt."
+            }
+          }
+        },
+        "transition-matrix": {
+          "name": "Overgangsmatrix",
+          "description": "Kruistabelleer twee categorische (landbedekkings)rasters: log de overgangsmatrix van-/naarklasse en schrijf een raster dat de overgang van elke pixel codeert als van x 10^n + naar.",
+          "params": {
+            "after_path": {
+              "label": "Raster van na",
+              "description": "De latere afbeelding, op hetzelfde pixelraster als het raster van voor (herproject of resample het eerst indien nodig)."
+            },
+            "band": {
+              "label": "Band"
+            }
+          }
+        },
+        "sar-db": {
+          "name": "Lineaire / dB-conversie",
+          "description": "Converteer SAR-terugkaatsing tussen lineaire eenheden en decibel (10 log10 voor vermogen, 20 log10 voor amplitude). Bij het omzetten van lineaire eenheden naar dB hebben waarden van nul of lager geen dB-waarde en worden ze NoData.",
+          "params": {
+            "direction": {
+              "label": "Richting",
+              "options": {
+                "to-db": "Lineair naar dB",
+                "to-linear": "dB naar lineair"
+              }
+            },
+            "quantity": {
+              "label": "Grootheid",
+              "options": {
+                "power": "Vermogen / intensiteit (10 log10)",
+                "amplitude": "Amplitude (20 log10)"
+              }
+            }
+          }
+        },
+        "speckle-filter": {
+          "name": "Speckle-filter",
+          "description": "Verminder SAR-speckle met het Lee-filter of het randbehoudende verfijnde Lee-filter. Het filteren gebeurt op lineair vermogen; dB-invoer wordt omgezet en weer teruggezet.",
+          "params": {
+            "method": {
+              "label": "Filter",
+              "options": {
+                "refined-lee": "Verfijnd Lee (7x7, randgericht)",
+                "lee": "Lee"
+              }
+            },
+            "size": {
+              "label": "Venstergrootte",
+              "description": "Oneven venstergrootte in pixels."
+            },
+            "enl": {
+              "label": "Equivalent aantal looks",
+              "description": "Speckle-sterkte (ruisvariantie = 1 / ENL). Ongeveer 4,4 voor Sentinel-1 IW GRD hoge resolutie."
+            },
+            "units": {
+              "label": "Invoereenheden",
+              "options": {
+                "linear": "Lineair vermogen (sigma0 / gamma0)",
+                "db": "Decibel (dB)"
+              }
+            }
+          }
+        },
+        "sar-rgb": {
+          "name": "RGB-composiet met dubbele polarisatie",
+          "description": "Bouw een Sentinel-1-valsekleurencomposiet: rood = VV, groen = VH, blauw = VV/VH-verhouding, elk uitgerekt over een dB-bereik. VH komt uit een tweede raster of uit een andere band van de invoer.",
+          "params": {
+            "vh_path": {
+              "label": "VH-raster (optioneel)",
+              "description": "Een afzonderlijke VH-afbeelding op hetzelfde raster. Laat leeg om VH uit een band van de invoer te lezen."
+            },
+            "units": {
+              "label": "Invoereenheden",
+              "options": {
+                "linear": "Lineair vermogen (sigma0 / gamma0)",
+                "db": "Decibel (dB)"
+              }
+            },
+            "vv_band": {
+              "label": "VV-band"
+            },
+            "vh_band": {
+              "label": "VH-band",
+              "description": "Laat leeg voor band 1 van een afzonderlijk VH-raster, of band 2 van de gestapelde invoer. Voer een bandnummer in om dit te overschrijven."
+            },
+            "vv_min": {
+              "label": "VV min (dB)"
+            },
+            "vv_max": {
+              "label": "VV max (dB)"
+            },
+            "vh_min": {
+              "label": "VH min (dB)"
+            },
+            "vh_max": {
+              "label": "VH max (dB)"
+            },
+            "ratio_min": {
+              "label": "VV/VH min (dB)"
+            },
+            "ratio_max": {
+              "label": "VV/VH max (dB)"
+            }
+          }
+        },
+        "flood-map": {
+          "name": "Overstromingskartering (SAR-drempel)",
+          "description": "Karteer open water uit VV-terugkaatsing met een dB-drempel. Met een afbeelding van vóór de gebeurtenis scheidt u nieuwe overstroming van permanent water aan de hand van de daling in terugkaatsing.",
+          "params": {
+            "pre_path": {
+              "label": "Raster van vóór de gebeurtenis (optioneel)",
+              "description": "Een afbeelding van vóór de overstroming op hetzelfde raster. Uitvoer: 0 geen permanent water en geen nieuwe overstroming, 1 permanent water, 2 nieuwe overstroming. Zonder: 0 geen water, 1 water."
+            },
+            "units": {
+              "label": "Invoereenheden",
+              "options": {
+                "linear": "Lineair vermogen (sigma0 / gamma0)",
+                "db": "Decibel (dB)"
+              }
+            },
+            "band": {
+              "label": "VV-band"
+            },
+            "threshold_db": {
+              "label": "Waterdrempel (dB)",
+              "description": "VV-terugkaatsing onder deze waarde is water. Typische waarden zijn -15 tot -20 dB."
+            },
+            "change_db": {
+              "label": "Minimale daling (dB)",
+              "description": "Met een afbeelding van vóór de gebeurtenis: hoeveel donkerder een pixel moet worden om als nieuwe overstroming te tellen."
+            }
+          }
+        },
+        "cut-fill": {
+          "name": "Afgraving- en ophoogvolume",
+          "description": "Vergelijk een bestaand oppervlak met een referentievlak of een tweede oppervlak op hetzelfde raster, optioneel binnen een begrenzingspolygoon. Rapporteert afgravings-, ophoog- en nettovolume (m³) en hun oppervlakten, en schrijft het verschilraster (bestaand - referentie; positief = afgraving, negatief = ophoging).",
+          "params": {
+            "reference": {
+              "label": "Referentie",
+              "options": {
+                "plane": "Vlak op een vaste hoogte",
+                "surface": "Tweede oppervlak (ontwerp of latere opmeting)"
+              }
+            },
+            "plane_elevation": {
+              "label": "Vlakhoogte",
+              "description": "Hoogte van het referentievlak, in de hoogte-eenheden van het raster."
+            },
+            "surface_path": {
+              "label": "Referentieoppervlak",
+              "description": "Een ontwerpoppervlak of latere opmeting op hetzelfde pixelraster als het bestaande oppervlak (herproject of resample het eerst indien nodig)."
+            },
+            "boundary_path": {
+              "label": "Begrenzingspolygoon (optioneel)",
+              "description": "Alleen cellen waarvan het middelpunt binnen deze polygonen valt, worden meegeteld, en de uitvoer wordt erop bijgesneden."
+            },
+            "band": {
+              "label": "Band"
+            },
+            "z_units": {
+              "label": "Hoogte-eenheden",
+              "description": "Volumes worden altijd in kubieke meter gerapporteerd en oppervlakten in vierkante meter.",
+              "options": {
+                "m": "Meter",
+                "ft": "Voet",
+                "us-ft": "US survey feet"
+              }
+            }
+          }
+        },
+        "building-shadows": {
+          "name": "Gebouwschaduwen en zonuren",
+          "description": "Werp schaduwen van geëxtrudeerde gebouwcontouren (een hoogte- of bouwlagenattribuut) voor een datum en tijdstip, of simuleer een hele dag: uren directe zon, of directe instraling bij heldere hemel (kWh/m²), op de grond en op daken.",
+          "params": {
+            "mode": {
+              "label": "Uitvoer",
+              "options": {
+                "shadow": "Schaduwen op een datum en tijdstip",
+                "sun-hours": "Uren directe zon over de dag",
+                "insolation": "Directe instraling bij heldere hemel over de dag (kWh/m²)"
+              }
+            },
+            "date": {
+              "label": "Datum (JJJJ-MM-DD)"
+            },
+            "time": {
+              "label": "Lokale tijd (UU:MM)"
+            },
+            "utc_offset": {
+              "label": "UTC-verschil (uren)",
+              "description": "Lokale tijd min UTC, bijv. -4 voor Amerikaanse oostkust-zomertijd of 2 voor CEST."
+            },
+            "step_minutes": {
+              "label": "Tijdstap (minuten)",
+              "description": "Hoe vaak de zonpositie over de dag wordt bemonsterd."
+            },
+            "height_field": {
+              "label": "Hoogteattribuut",
+              "description": "Gebouwhoogte in meter."
+            },
+            "levels_field": {
+              "label": "Bouwlagenattribuut",
+              "description": "Gebruikt wanneer een gebouw geen hoogte heeft: bouwlagen maal de bouwlaaghoogte."
+            },
+            "level_height": {
+              "label": "Bouwlaaghoogte (m)"
+            },
+            "default_height": {
+              "label": "Standaardhoogte (m)",
+              "description": "Gebruikt wanneer een gebouw geen van beide attributen heeft."
+            },
+            "cell_size": {
+              "label": "Celgrootte (m)"
+            },
+            "margin": {
+              "label": "Grondmarge (m)",
+              "description": "Open grond die rond de gebouwen wordt toegevoegd zodat hun schaduwen ruimte hebben om te vallen."
+            }
+          }
         }
       }
     },
     "toolGroup": {
+      "3dTerrain": "3D-terrein",
       "analysis": "Analyse",
+      "changeDetection": "Veranderingsdetectie",
       "clip": "Knippen",
       "dataManagement": "Gegevensbeheer",
       "dataQuality": "Datakwaliteit",
+      "densityClustering": "Dichtheidsclustering",
       "dggs": "DGGS",
       "geometry": "Geometrie",
+      "geostatistics": "Geostatistiek",
       "join": "Join",
+      "linearReferencing": "Lineaire referentie",
+      "localNetwork": "Lokaal netwerk",
       "movementTime": "Beweging & tijd",
       "network": "Netwerk",
       "overlay": "Overlay",
       "rasterToVector": "Raster naar vector",
       "reproject": "Herprojecteren",
+      "sar": "SAR",
       "select": "Selecteren",
+      "spatialRegression": "Ruimtelijke regressie",
       "spatialStatistics": "Ruimtelijke statistiek",
       "terrain": "Terrein",
       "vectorToRaster": "Vector naar raster"
+    },
+    "ogcProcesses": {
+      "title": "OGC API - Processes",
+      "loadFailed": "Het dialoogvenster Processes kon niet worden geladen. Controleer uw verbinding en laad de app opnieuw om het nogmaals te proberen.",
+      "reloadApp": "App opnieuw laden",
+      "description": "Voer externe processen uit, volg taken en importeer resultaten.",
+      "serviceUrl": "Service-URL",
+      "retrieve": "Processen ophalen",
+      "process": "Proces",
+      "inputs": "Invoer",
+      "sendNotice": "Invoer en gegevens van geselecteerde lagen worden verzonden naar het hierboven getoonde uitvoereindpunt. De invoer voor uitvoering is beperkt tot 1 MiB.",
+      "executionDestination": "Uitvoereindpunt: {{url}}",
+      "syncNotice": "Synchrone uitvoering stopt met wachten na 120 seconden. Het dialoogvenster sluiten of stoppen annuleert het externe werk niet. Opnieuw proberen start een nieuwe uitvoering. Gebruik asynchrone uitvoering wanneer beschikbaar voor een herstelbare taak-URL.",
+      "jsonMode": "Alle invoer als JSON bewerken",
+      "inputsJson": "Invoer-JSON",
+      "executionMode": "Uitvoeringsmodus",
+      "synchronous": "Synchroon",
+      "asynchronous": "Asynchroon",
+      "job": "Taak",
+      "jobUrl": "Statuswebadres van de taak",
+      "jobNotice": "Het dialoogvenster sluiten of het volgen stoppen sluit de externe taak niet af. Gebruik Taak afsluiten om deze te stoppen of te verwijderen.",
+      "progress": "Voortgang van de taak",
+      "resume": "Volgen hervatten",
+      "dismiss": "Taak afsluiten",
+      "results": "Resultaten",
+      "outputBytes_one": "{{count}} byte",
+      "outputBytes_other": "{{count}} bytes",
+      "outputWarnings": {
+        "invalidReference": "De service heeft deze uitvoering voltooid maar gaf een onbruikbare uitvoerlink terug. Download dit item als metadata; andere uitvoer blijft beschikbaar.",
+        "invalidDocument": "De service heeft deze uitvoering voltooid maar gaf een onleesbaar resultaatdocument terug. Download het oorspronkelijke antwoord. Het proces opnieuw proberen start een nieuwe uitvoering."
+      },
+      "layerName": "OGC: {{id}}",
+      "download": "Downloaden",
+      "addToMap": "Aan kaart toevoegen",
+      "stopWaiting": "Niet meer wachten",
+      "run": "Proces uitvoeren",
+      "notSet": "Niet ingesteld",
+      "true": "Waar",
+      "false": "Onwaar",
+      "layerInput": "Laaginvoer voor {{name}}",
+      "insertLayer": "Laaggegevens invoegen",
+      "features": "GeoJSON-objecten",
+      "geometries": "GeoJSON-geometrieën",
+      "schema": "Invoerschema",
+      "resultFile": "Procesresultaat",
+      "phase": {
+        "idle": "Gereed",
+        "discovering": "Processen ophalen…",
+        "describing": "Procesbeschrijving laden…",
+        "executing": "Uitvoering indienen…",
+        "awaiting": "Wachten op het resultaat van de indiening…",
+        "monitoring": "Taak volgen…",
+        "dismissing": "Taak afsluiten…",
+        "output": "Resultaat laden…"
+      },
+      "status": {
+        "accepted": "Geaccepteerd",
+        "running": "Wordt uitgevoerd",
+        "successful": "Geslaagd",
+        "failed": "Mislukt",
+        "dismissed": "Afgesloten"
+      },
+      "errors": {
+        "invalidDocument": "De service gaf een ongeldig OGC-procesdocument terug.",
+        "invalidUrl": "OGC-proceslinks moeten HTTP(S)-URL's zijn zonder gebruikersinformatie.",
+        "responseLimit": "Ongeldige responslimiet voor OGC-proces.",
+        "inputLimit": "De invoer van het OGC-proces overschrijdt 1 MiB.",
+        "inputOccurrences": "Invoer {{name}} accepteert {{minimum}} tot {{maximum}} voorkomens; deze selectie heeft er {{count}}.",
+        "inputDepth": "De invoer van het OGC-proces overschrijdt de JSON-nestinglimiet van {{depth}} niveaus.",
+        "inputUnicode": "De invoer van het OGC-proces bevat ongeldige Unicode-tekens.",
+        "invalidBase64": "De service gaf een ongeldige base64-gecodeerde uitvoer terug.",
+        "responseInterrupted": "Het antwoord van de service werd onderbroken voordat de download voltooid was. Probeer het resultaat opnieuw te downloaden.",
+        "inputObject": "Procesinvoer moet een JSON-object zijn.",
+        "inputsJsonSyntax": "Invoer moet geldige JSON bevatten.",
+        "inputRepresentation": "Houd de JSON-modus aan voor referentie- of gekwalificeerde invoer die de schemavelden niet kunnen weergeven.",
+        "executionUncertain": "Het uitvoeringsantwoord werd onderbroken. De service draait mogelijk nog of heeft het werk mogelijk voltooid. Opnieuw proberen dient een nieuwe uitvoering in. Controleer de service voordat u het opnieuw probeert, of gebruik asynchrone uitvoering voor een herstelbare taak-URL wanneer beschikbaar. {{detail}}",
+        "requestBody": "Alleen een POST voor uitvoering van een OGC-proces mag een aanvraagbody hebben.",
+        "requestTimeout": "De aanvraag voor het OGC-proces is na 120 seconden verlopen.",
+        "redirectLimit": "De OGC-processervice gaf te veel omleidingen terug.",
+        "monitoringTimeout": "Het volgen is na 30 minuten gepauzeerd. Hervat het volgen met de bewaarde taak-URL.",
+        "submissionPending": "De vorige indiening wacht nog op haar resultaat. Wacht op de taak-URL ervan voordat u een andere uitvoering start.",
+        "responseTooLarge": "Het antwoord van het OGC-proces overschrijdt de downloadlimiet.",
+        "rasterUnreadable": "Het procesresultaat is geen leesbare GeoTIFF.",
+        "rasterPrecision": "De rasterconversie heeft de numerieke precisie niet behouden. Download in plaats daarvan het oorspronkelijke resultaat.",
+        "geodataOnly": "Alleen GeoJSON- en GeoTIFF-resultaten kunnen aan de kaart worden toegevoegd.",
+        "invalidGeometry": "Het procesresultaat bevat ongeldige GeoJSON-geometrie of -coördinaten.",
+        "missingInput": "Ontbrekende procesinvoer: {{name}}",
+        "inputNumber": "Procesinvoer {{name}} moet een getal zijn.",
+        "inputInteger": "Procesinvoer {{name}} moet een geheel getal zijn.",
+        "inputBoolean": "Procesinvoer {{name}} moet een booleaanse waarde zijn.",
+        "inputJson": "Procesinvoer {{name}} moet geldige JSON zijn.",
+        "unknownInputs": "Houd de JSON-modus aan voor invoer die niet in het aangeboden schema staat.",
+        "noIdentifier": "Het proces heeft geen identifier.",
+        "catalogCycle": "De OGC-proces-catalogus bevat een pagineringscyclus.",
+        "noService": "Deze service biedt OGC API Processes niet aan.",
+        "catalogLimit": "De OGC-proces-catalogus overschrijdt 5.000 processen.",
+        "noProcesses": "Er zijn geen OGC-processen gevonden.",
+        "pageLimit": "De OGC-proces-catalogus overschrijdt 50 pagina's.",
+        "unknownJobStatus": "De service gaf een onbekende OGC-taakstatus terug.",
+        "noStatusUrl": "De service heeft de taak geaccepteerd maar gaf geen status-URL terug. Deze draait mogelijk nog. Controleer de service voordat u een andere uitvoering start.",
+        "resultTooLarge": "Het resultaat van het OGC-proces overschrijdt de downloadlimiet.",
+        "jobFailed": "De OGC-proces-taak is niet succesvol voltooid.",
+        "http": "OGC-proces HTTP {{status}}{{detail}}"
+      },
+      "completeResponse": "Volledig JSON-antwoord",
+      "featureCollection": "GeoJSON FeatureCollection"
     }
   },
   "segmentation": {
@@ -8539,6 +10309,8 @@
     "refreshTitle": "Objecten opnieuw uit de bron lezen om elders aangebrachte wijzigingen op te halen",
     "refreshTitleLocalFile": "Objecten opnieuw laden uit het bestand op schijf",
     "refreshTitlePendingEdits": "Sla uw bewerkingen op of verwerp ze voordat u vernieuwt",
+    "discardDraftsConfirm_one": "De attributentabel heeft niet-opgeslagen bewerkingen op {{layers}}. Ze worden niet met het project opgeslagen en gaan verloren. Doorgaan?",
+    "discardDraftsConfirm_other": "De attributentabel heeft niet-opgeslagen bewerkingen op {{count}} lagen: {{layers}}. Ze worden niet met het project opgeslagen en gaan verloren. Doorgaan?",
     "title": "Attribuuttabel",
     "resize": "Grootte van attribuuttabel wijzigen",
     "editValues": "Attribuutwaarden bewerken",
@@ -8568,6 +10340,7 @@
     "charts": "Grafieken",
     "dashboardTitle": "Open het dashboard om grafiekwidgets te bouwen",
     "dashboard": "Dashboard",
+    "moreActions": "Meer tabelacties",
     "exportSelectedLayer": "Geselecteerde laag exporteren",
     "exportTitleDisabled": "Exporteren vereist een laag op basis van GeoJSON",
     "exportTitleCapabilityDisabled": "Exporteren is uitgeschakeld voor deze laag",
@@ -8688,7 +10461,40 @@
     "calcCouldNotApply": "Kon de berekening niet toepassen op deze laag.",
     "calcAppliedWithErrors": "Toegepast, maar {{errors}} van {{evaluated}} object(en) gaven een fout en zijn als null geschreven.",
     "exportFailed": "Kon de geselecteerde laag niet exporteren.",
-    "saveTitleFormErrors": "Los schendingen van het attributenformulier op voordat u opslaat"
+    "saveTitleFormErrors": "Los schendingen van het attributenformulier op voordat u opslaat",
+    "fieldReserved": "Deze veldnaam is gereserveerd voor GeoEditor.",
+    "multiSortHint": "Klik om te sorteren; Shift+klik om een secundaire sortering toe te voegen",
+    "columnFilter": {
+      "toggle": "Filters per kolom",
+      "column": "Kolom filteren",
+      "mode": "Filtermodus",
+      "contains": "Bevat",
+      "equals": "Is gelijk aan",
+      "range": "Numeriek bereik",
+      "isNull": "Is leeg",
+      "notNull": "Is niet leeg",
+      "valuePlaceholder": "Filterwaarde…",
+      "min": "Min",
+      "max": "Max",
+      "clearAll": "Filters wissen"
+    },
+    "bulkEdit": {
+      "title": "Zoeken en vervangen / Bulkvulling",
+      "description": "Werk meerdere rijen in één kolom bij via de wachtrij met conceptbewerkingen van de attributen.",
+      "findReplace": "Zoeken en vervangen",
+      "bulkFill": "Bulkvulling",
+      "column": "Kolom",
+      "scope": "Doelrijen",
+      "scopeSelected": "Geselecteerde rijen ({{count}})",
+      "scopeFiltered": "Gefilterde rijen ({{count}})",
+      "find": "Zoektekst",
+      "replaceWith": "Vervangen door",
+      "matchCase": "Hoofdlettergevoelig",
+      "wholeCell": "Hele cel moet overeenkomen",
+      "fillValue": "Vulwaarde",
+      "apply": "Toepassen op concepten",
+      "updatedCount": "{{count}} cel(len) bijgewerkt in concepten. Klik op Opslaan om vast te leggen."
+    }
   },
   "styleManager": {
     "title": "Stijlbeheer",
@@ -8734,6 +10540,11 @@
     "noLayer": "Selecteer een vectorlaag om stijlen op te slaan of toe te passen."
   },
   "style": {
+    "graduatedHistogram": {
+      "ariaLabel": "Histogram van de verdeling van attribuutwaarden",
+      "sampleCount": "n = {{count}}",
+      "binSummary": "{{min}} tot {{max}}: {{count}}"
+    },
     "i3sBuilding": {
       "heading": "Gebouw",
       "overview": "Overzicht",
@@ -8882,6 +10693,12 @@
       "placement": "Plaatsing",
       "placementPoint": "Zwaartepunt / punt",
       "placementLine": "Langs lijn / polygoonrand",
+      "lineGap": "De lijn onder elk label onderbreken",
+      "lineGapHint": "Drukt de tekst af in een opening in de lijn, zoals hoogtewaarden op een topografische kaart, zodat deze zonder halo leesbaar is. Stel de halobreedte in op 0 voor een schone opening.",
+      "lineGapPadding": "Openingsmarge (px)",
+      "onePerPolygon": "Eén label per polygoon",
+      "onePerPolygonHint": "Plaatst één label in het grootste deel van elke polygoon, zoals QGIS doet. Schakel uit om elk deel te labelen en het label over grote polygonen te herhalen. Heeft geen effect zolang een filter of labelexpressie het geometrietype, insluiting (within) of afstand test.",
+      "lineSpacing": "Labelafstand (px)",
       "textSize": "Tekstgrootte",
       "haloWidth": "Halobreedte",
       "textColor": "Tekstkleur",
@@ -9401,6 +11218,16 @@
       "blankName": "Veldnamen mogen niet leeg zijn.",
       "duplicateName": "Elk registratieveld heeft een eigen naam nodig.",
       "columnTaken": "‘{{name}}’ is al een attribuutkolom. De registratie zou de waarden ervan overschrijven."
+    },
+    "savedView": {
+      "heading": "Opgeslagen weergave",
+      "serverEnforcedBadge": "Door server afgedwongen",
+      "filterLabel": "Serverfilter",
+      "allowedFieldsLabel": "Toegestane velden",
+      "ownFeaturesActive": "Alleen eigen objecten: rijen zijn beperkt tot uw geauthenticeerde account ({{column}}).",
+      "ownFeaturesExempt": "Weergave met eigen objecten ({{column}}): uw rol is vrijgesteld en heeft toegang tot alle rijen in deze weergave.",
+      "enforcedNotice": "Dit filter wordt op de server opgeslagen en afgedwongen voor verzoeken via deze weergave. Regels aan de serverzijde voor verplichte weergaven en autorisatie van de aanroeper (plus controles op databaseinloggegevens) bepalen of ongefilterde toegang wordt geblokkeerd.",
+      "unfilteredNotice": "Aan deze PostGIS-laag is geen door de server afgedwongen opgeslagen weergave gekoppeld. Opgeslagen weergaven worden op de server geconfigureerd en gelden alleen voor door de server ondersteunde lagen per verzoek."
     }
   },
   "quickFilters": {
@@ -9430,6 +11257,7 @@
     },
     "searchValues": "Waarden zoeken",
     "noValues": "Dit veld heeft geen waarden om uit te kiezen.",
+    "blankValue": "(leeg)",
     "loadingValues": "Waarden lezen…",
     "noMatchingValues": "Geen enkele waarde komt overeen met uw zoekopdracht.",
     "selectAll": "Alles selecteren",
@@ -9440,6 +11268,11 @@
     "rangeMin": "Minimum",
     "rangeMax": "Maximum",
     "rangeSeparator": "tot",
+    "belowTypical_one": "{{formattedCount}} waarde onder {{value}}",
+    "belowTypical_other": "{{formattedCount}} waarden onder {{value}}",
+    "aboveTypical_one": "{{formattedCount}} waarde boven {{value}}",
+    "aboveTypical_other": "{{formattedCount}} waarden boven {{value}}",
+    "outliersHint": "De schuifregelaar omvat het 1e–99e percentiel. Zolang een greep aan het uiteinde staat, blijven de waarden daarbuiten meegerekend.",
     "dateFrom": "Van",
     "dateTo": "Tot",
     "textOperator": "Overeenkomst",
@@ -9486,6 +11319,7 @@
     "moveDown": "Omlaag verplaatsen",
     "zoomToLayer": "Zoomen naar laag",
     "zoomToLayerUnknownExtent": "De omvang van ‘{{name}}’ is onbekend. Verschuif de kaart naar de plek waar de gegevens staan en probeer Zoomen naar laag opnieuw.",
+    "zoomToLayerOutsideMapCrs": "‘{{name}}’ ligt buiten het gebied dat het coördinatenstelsel van deze kaart kan tonen. Kies een ander stelsel in Instellingen → Kaart om de laag te zien.",
     "layerActions": "Laagacties",
     "exportSketchesAsLayer": "Schetsen als nieuwe laag exporteren",
     "exportSketchesKeep": "Objecten in Schetsen behouden",
@@ -9509,6 +11343,7 @@
     "selectFeaturesRadius": "Objecten selecteren met een straal",
     "selectFeaturesModifiers": "Shift voegt toe, Alt verwijdert en Shift+Alt snijdt. Druk op Esc om te annuleren.",
     "exportGeoTiff": "GeoTIFF (COG)",
+    "exportShapefileZipped": "Shapefile (gezipt)",
     "exportLas": "LAS",
     "exportLaz": "LAZ (gecomprimeerd)",
     "exportCopc": "COPC (cloud-geoptimaliseerd)",
@@ -9574,6 +11409,9 @@
     "exportLidarSuccess": "Puntenwolk geëxporteerd.",
     "exportLidarError": "Kan deze puntenwolk niet exporteren.",
     "saveEditsToSource": "Bewerkingen opslaan naar bronbestand",
+    "saveEditsToImportedCopy": "Bewerkingen opslaan in geïmporteerde kopie",
+    "importedCopyDestination": "GeoLibre-kopie: {{name}}",
+    "saveEditsImportedCopySuccess": "{{count}} object(en) opgeslagen in de geïmporteerde kopie in GeoLibre. Het originele document is niet gewijzigd.",
     "saveEditsSuccess": "{{count}} object(en) opgeslagen naar het bronbestand.",
     "saveEditsNoFeatures": "Deze laag heeft geen objecten om op te slaan.",
     "saveEditsError": "Bewerkingen konden niet worden opgeslagen naar het bronbestand.",
@@ -9605,6 +11443,13 @@
     "searchPlacesGoToH3Cell": "Ga naar H3-cel {{cell}} (res. {{resolution}})",
     "searchPlacesGroup": "Plaatsen",
     "searchFeaturesPartial": "(gedeeltelijk)",
+    "searchStructuredToggle": "Gestructureerde locatorvelden",
+    "searchStructuredTitle": "Gestructureerd zoeken ({{name}})",
+    "searchStructuredSubmit": "Zoeken",
+    "searchStructuredClear": "Wissen",
+    "searchStructuredClose": "Gestructureerd zoeken sluiten",
+    "searchStructuredNotice": "Deze locator gebruikt gestructureerde velden.",
+    "searchStructuredOpen": "Veldzoekopdracht openen",
     "background": "Achtergrond",
     "typeBackground": "achtergrond",
     "backgroundCannotReorder": "De volgorde van de achtergrond kan niet worden gewijzigd",
@@ -9663,6 +11508,8 @@
     "showLayer": "Laag tonen",
     "editingGeometry": "Geometrie bewerken",
     "arcgisEditsUnsent": "De bewerkingen staan nog niet op de ArcGIS-service. Kies Laagacties → Bewerkingen opslaan naar ArcGIS-service om ze te verzenden.",
+    "savedViewBadge": "Door server afgedwongen opgeslagen weergave: {{name}}",
+    "savedViewBadgeWithSummary": "Door server afgedwongen opgeslagen weergave: {{name}} ({{summary}})",
     "rename": "Hernoemen",
     "materializeToEditable": "Omzetten naar bewerkbare laag",
     "finishEditingGeometry": "Geometriebewerking afronden",
@@ -9759,6 +11606,7 @@
     "export3dModelSkipped_one": "3D-model geëxporteerd. {{count}} object zonder hoogte boven de basis of zonder oppervlakte is weggelaten.",
     "export3dModelSkipped_other": "3D-model geëxporteerd. {{count}} objecten zonder hoogte boven de basis of zonder oppervlakte zijn weggelaten.",
     "exportPolyline": "Gecodeerde polylijn (precisie {{precision}})",
+    "exportFeatureImages": "Objectafbeeldingen exporteren…",
     "refreshIntervals": {
       "off": "Uit",
       "s15": "15 seconden",
@@ -9959,6 +11807,10 @@
     "cogConvertRemoteConfirm": "\"{{name}}\" is een gewone (striped) GeoTIFF, die niet rechtstreeks kan worden weergegeven. Om deze weer te geven moet het volledige bestand worden gedownload en in de browser worden omgezet naar een Cloud-Optimized GeoTIFF, wat traag en geheugenintensief kan zijn bij grote bestanden. Doorgaan?",
     "cogConvertLargeConfirm": "\"{{name}}\" is een grote GeoTIFF van {{width}}×{{height}} die geen Cloud-Optimized GeoTIFF is. Omzetten in de browser kan traag en geheugenintensief zijn. Toch omzetten en laden?",
     "cogConvertTooLarge": "‘{{name}}’ is te groot om veilig in de browser te converteren. Converteer het met gdal_translate of rio cogeo naar een Cloud-Optimized GeoTIFF en laad daarna het resultaat.",
+    "overviewlessNotice": "‘{{name}}’ heeft geen overzichten, dus verschijnt pas wanneer u inzoomt.",
+    "overviewlessConvertHint": "Converteer het naar een Cloud-Optimized GeoTIFF om het op elk zoomniveau te zien.",
+    "overviewlessGdalHint": "Om het op elk zoomniveau te zien, voegt u overzichten toe met gdaladdo of converteert u het met gdal_translate -of COG naar een Cloud-Optimized GeoTIFF en laadt u daarna het resultaat.",
+    "overviewlessConvertAction": "Converteren naar COG",
     "cogConvertFailed": "\"{{name}}\" kon niet worden omgezet naar een Cloud-Optimized GeoTIFF. Probeer het te converteren met gdal_translate of rio cogeo en laad vervolgens het resultaat.",
     "rasterDownloadFailed": "\"{{name}}\" kon niet worden gedownload. De server is mogelijk traag, onbereikbaar of blokkeert cross-origin-verzoeken, of het bestand is te groot om in het geheugen te laden. Controleer de URL en probeer het opnieuw.",
     "rasterNotGeotiff": "\"{{name}}\" leverde geen GeoTIFF op. De server heeft mogelijk een foutmelding of inlogpagina teruggestuurd. Controleer de URL en probeer het opnieuw.",
@@ -10040,8 +11892,17 @@
   },
   "commandPalette": {
     "title": "Opdrachtenpalet",
+    "searchAllAria": "Zoek opdrachten, lagen, objecten en plaatsen",
+    "searchPlaceholderAll": "Zoek opdrachten, lagen, objecten en plaatsen…",
     "listAria": "Opdrachten",
-    "noMatches": "Geen overeenkomende opdrachten"
+    "noMatches": "Geen overeenkomende opdrachten",
+    "layersGroup": "Lagen",
+    "featuresGroup": "Objecten in {{layer}}",
+    "featuresGroupPartial": "Objecten in {{layer}} (gedeeltelijk)",
+    "placesGroup": "Plaatsen",
+    "searchPlace": "Zoek plaatsen voor ‘{{query}}’",
+    "placeClosestMatch": "Beste overeenkomst: {{name}}",
+    "placeNotFound": "Geen plaatsen gevonden voor ‘{{query}}’"
   },
   "shortcuts": {
     "title": "Sneltoetsen",
@@ -10085,6 +11946,10 @@
     "emptyNetworkError": "Geen netwerkfoutdiagnostiek vastgelegd."
   },
   "notifications": {
+    "nativeDocumentCopiesFailed": "Sommige geïmporteerde bestanden konden niet worden hersteld. Open een nieuwe werkruimte of importeer de betreffende bestanden opnieuw. Details staan in Diagnostiek.",
+    "nativeDocumentCopiesInitFailed": "Kon de toegang tot geïmporteerde bestanden niet herstellen. Start GeoLibre opnieuw op om het nogmaals te proberen. Intussen kunt u een lege werkruimte gebruiken. Details staan in Diagnostiek.",
+    "liveMcpEnableRetry": "Live MCP-toegang kon niet worden ingeschakeld. Er wordt automatisch opnieuw geprobeerd.",
+    "liveMcpDisableRetry": "Live MCP-toegang is nog niet ingetrokken. Dit venster is losgekoppeld en GeoLibre probeert het opnieuw.",
     "regionLabel": "Meldingen",
     "dismiss": "Melding sluiten",
     "reportIssue": "Probleem melden",
@@ -10098,6 +11963,10 @@
     "tableLayerTruncated": "{{layer}} is te lang om volledig te laden: alleen de eerste {{count}} rijen worden getoond.",
     "localLayersDropped_one": "{{count}} laag verwijderd: het bestand kon niet worden gelezen ({{path}}).",
     "localLayersDropped_other": "{{count}} lagen verwijderd: het bestand kon niet worden gelezen ({{path}}).",
+    "remoteGeoJsonFetchFailed": "Laag ‘{{layer}}’ heeft geen gegevens: {{error}}",
+    "remoteGeoJsonNotFetchable": "{{reference}} is geen http(s)-URL of een pad dat met ‘/’ begint.",
+    "remoteGeoJsonNotFetchableDesktop": "{{reference}} is geen http(s)-URL.",
+    "remoteGeoJsonTimedOut": "{{url}} is niet binnen {{seconds}} seconden volledig gedownload.",
     "pluginActivateFailed": "De plug-in \"{{id}}\" uit de link kon niet worden gestart.",
     "pluginMenuActionFailed": "De menuactie \"{{name}}\" is mislukt.",
     "recordingOverlaysSkipped": "De kaartpanelen konden niet worden vastgelegd, dus de opname toont alleen de kaart.",
@@ -10107,6 +11976,12 @@
     "layerTilesMissingHint": "Elke tegelaanvraag tot nu toe kwam terug als niet gevonden. Controleer de URL-sjabloon van de laag.",
     "layerRateLimited": "De server voor laag ‘{{name}}’ beperkt het aantal verzoeken",
     "layerRateLimitedHint": "Hij antwoordde met HTTP 429 (te veel verzoeken), dus er kunnen tegels ontbreken. Ze worden opnieuw geladen wanneer u na een moment verschuift of zoomt.",
+    "layerBrokerCapReached": "Laag ‘{{name}}’ heeft de verzoeklimiet van de credentialbroker bereikt",
+    "layerBrokerCapReachedHint": "Het maandelijkse brokerquotum van de kaartauteur is op, dus deze laag kan niet laden totdat de limiet wordt verhoogd of volgende maand wordt gereset.",
+    "layerBrokerUnavailable": "Laag ‘{{name}}’ kon zich niet authenticeren via de credentialbroker",
+    "layerBrokerRevokedHint": "De via de broker beheerde inloggegevens voor deze laag zijn door de kaartauteur ingetrokken.",
+    "layerBrokerExpiredHint": "De via de broker beheerde inloggegevens voor deze laag zijn verlopen.",
+    "layerBrokerOriginDeniedHint": "De oorsprong van deze site staat niet op de toelatingslijst van de via de broker beheerde inloggegevens.",
     "projectHistoryLoadFailed": "Kan de projectgeschiedenis niet laden.",
     "projectRecoveryUnavailable": "Kan niet controleren op niet-opgeslagen werk uit een vorige sessie.",
     "autosaveFailed": "Automatisch opslaan is mislukt. Sla het project op om je wijzigingen te behouden.",
@@ -10124,7 +11999,9 @@
     "sharedSettingsFailed": "Kan de gedeelde instellingen uit de link niet laden, dus je eigen instellingen worden gebruikt.",
     "sharedLanguageFailed": "Kan niet overschakelen naar de taal die de gedeelde instellingen vragen.",
     "languageCatalogFailed": "Kan de vertaling voor {{language}} niet laden, dus GeoLibre toont Engels.",
-    "dataUrlLoadFailed": "Kan de gegevens-URL niet laden."
+    "dataUrlLoadFailed": "Kan de gegevens-URL niet laden.",
+    "groupPolicyLoadFailed": "Kon het implementatiebeleid van uw groep niet laden. De standaardimplementatie-instellingen worden gebruikt.",
+    "groupPolicyInvalid": "Het implementatiebeleid van uw groep is ongeldig en is genegeerd. De standaardimplementatie-instellingen worden gebruikt."
   },
   "shell": {
     "workspaceTitle": "GeoLibre-kaartwerkruimte",
@@ -10529,6 +12406,10 @@
       "showing": "{{shown}} van {{total}} items weergegeven."
     },
     "3d-tiles": {
+      "usePanel": "Open Google Photorealistic- en I3S-tiles via het paneel 3D Tiles toevoegen.",
+      "controlUnavailable": "Het 3D Tiles-bedieningselement kon niet aan de kaart worden toegevoegd.",
+      "extentUnavailable": "De uitsnede van de 3D Tiles kon niet worden gelezen voor batchkadrering.",
+      "styleTimeout": "De kaartstijl is niet op tijd geladen voor 3D Tiles.",
       "arcgisSourceUnsupported": "Gebruik een 3D Tiles-URL voor tileset.json in deze ArcGIS-weergave. Google Photorealistic- en I3S-tegels vereisen een andere renderer.",
       "globeGoogleKeyRequired": "Google Photorealistic 3D Tiles hebben een Google Maps API-sleutel in Instellingen nodig om op de globe te laden.",
       "headersHint": "Eén per regel als Naam: Waarde. Gebruik ${NAME} om een omgevingsvariabele uit Instellingen → Omgeving in te voegen; de waarde wordt niet met de laag opgeslagen.",
@@ -10537,7 +12418,11 @@
       "hideKey": "Sleutel verbergen",
       "showKeyAria": "Google Maps API-sleutel tonen",
       "hideKeyAria": "Google Maps API-sleutel verbergen",
-      "toggleLayerAria": "{{name}} in-/uitschakelen"
+      "toggleLayerAria": "{{name}} in-/uitschakelen",
+      "extentHttp": "Kon de uitsnede van de 3D Tiles niet lezen (HTTP {{status}}).",
+      "extentTooLarge": "Het uitsnedemanifest van de 3D Tiles overschrijdt de voorvertoningslimiet van 4 MiB.",
+      "extentEmpty": "Het uitsnedemanifest van de 3D Tiles is leeg.",
+      "extentNoVolume": "Het manifest van de 3D Tiles heeft geen bruikbaar omsluitend wortelvolume."
     },
     "geolibre-osm-downloader": {
       "title": "OSM-downloader",
@@ -10631,6 +12516,7 @@
       "overviewNote": "Weergegeven vanuit een 1/{{factor}}-overzicht; zoek in een kleiner gebied voor volledig detail van 10 m.",
       "downloadTooLarge": "De uitsnede zou {{size}} zijn; de limiet is {{limit}}. Teken een kleiner kader.",
       "downloadingBands": "Banden lezen: {{done}} van {{total}}…",
+      "saveCancelled": "Opslaan geannuleerd.",
       "downloaded": "{{name}} opgeslagen ({{size}}).",
       "loadingPoints": "Embeddings laden voor {{tile}}…",
       "pointsTooMany": "Het gebied vereist {{rows}} embeddingrijen. Zoom in of teken een kleiner kader.",
@@ -10732,6 +12618,7 @@
       "to": "Tot",
       "colorBy": "Tegels kleuren op",
       "showGrid": "Het tegelraster tonen",
+      "globeZoomIn": "Zoom in om het tegelraster op de globe te tekenen.",
       "timeSlider": "Tijdschuifregelaar",
       "timeSliderTitle": "Doorloop de scènes van de geselecteerde tegel in chronologische volgorde, één laag tegelijk",
       "timeSliderEmpty": "Geen scènes van deze tegel voldoen aan de filters.",
@@ -10976,6 +12863,9 @@
       "groupRegional": "Regionaal: tekent bij inzoomen",
       "groupUnsupported": "Niet beschikbaar in de browser",
       "regionalHint": "Deze dataset slaat in elk blok een lange tijdreeks op en tekent dus één regio tegelijk: vanaf zoom {{zoom}}. Bij het toevoegen zoomt de kaart zo nodig in.",
+      "globeProjected": "De 3D-globe kan het geprojecteerde raster van deze dataset niet plaatsen. Schakel over naar een 2D-kaart om het als laag toe te voegen; tijdreeksen voor punten werken hier nog steeds.",
+      "globeWrapped": "De 3D-globe kan de lengtegraden van 0 tot 360 graden van deze dataset niet tekenen. Schakel over naar een 2D-kaart om het als laag toe te voegen; tijdreeksen voor punten werken hier nog steeds.",
+      "globeRegional": "Deze dataset tekent telkens één regio, wat de 3D-globe niet kan beperken. Schakel over naar een 2D-kaart om het als laag toe te voegen; tijdreeksen voor punten werken hier nog steeds.",
       "docs": "Documentatie",
       "zoom": "Zoomen naar omvang",
       "validTime": "Geldig {{time}}",
@@ -11304,6 +13194,32 @@
       "startedAll": "{{count}} downloads gestart. Als uw browser vraagt om meerdere downloads toe te staan, sta dit dan toe.",
       "atl03NeedsToken": "Voeg een Earthdata Login-token toe om ATL03-fotonen te lezen.",
       "openAtl03Title": "De fotonen van deze granule voor de kaartweergave lezen"
+    },
+    "maplibre-gl-swipe": {
+      "dividerLabel": "Scheidingslijn van laagswipe",
+      "active": "Actief",
+      "resetPosition": "Herstel 50%",
+      "cesiumNote": "Cesium ondersteunt een verticale (links/rechts) splitsing voor beeld- en 3D Tiles-lagen. Vector-GeoJSON-lagen blijven over de hele globe.",
+      "layerColumn": "Laag",
+      "leftColumn": "Links",
+      "rightColumn": "Rechts",
+      "emptyState": "Geen beeld- of 3D Tiles-lagen om te swipen. Voeg een raster-, COG-, WMS/WMTS-, Zarr-, PMTiles-, afbeeldings- of 3D Tiles-laag toe om te vergelijken.",
+      "hiddenLayer": "{{name}} (verborgen)",
+      "showOnLeft": "{{name}} links tonen",
+      "showOnRight": "{{name}} rechts tonen"
+    },
+    "maplibre-gl-time-slider": {
+      "histogramAria": "Verdeling van het aantal objecten over tijd",
+      "enableWindow": "Filteren op tijdvenster",
+      "disableWindow": "Tijdvenstermodus verlaten",
+      "windowSelectionAria": "Geselecteerd tijdvenster: {{start}} tot {{end}} ({{count}} objecten)",
+      "windowStartHandleAria": "Begin van tijdvenster aanpassen",
+      "windowEndHandleAria": "Einde van tijdvenster aanpassen",
+      "windowRangeLabel": "{{start}} tot {{end}}",
+      "windowFeatureCount_one": "{{count}} object",
+      "windowFeatureCount_other": "{{count}} objecten",
+      "fullRange": "Volledig bereik",
+      "resetWindow": "Terug naar enkele stap"
     }
   },
   "arcgisService": {
@@ -11454,5 +13370,147 @@
     "updated": "Gerelateerd record {{id}} opgeslagen.",
     "unchanged": "Er is niets gewijzigd, dus er is niets verzonden.",
     "deleted": "Gerelateerd record {{id}} verwijderd."
+  },
+  "mobileShell": {
+    "topBarLabel": "Mobiele werkbalk",
+    "bottomNavLabel": "Werkruimtenavigatie",
+    "resizeSheet": "Paneelgrootte wijzigen",
+    "openMenu": "Menu openen",
+    "searchCommands": "Opdrachten zoeken",
+    "addData": "Gegevens toevoegen",
+    "tabs": {
+      "layers": "Lagen",
+      "style": "Stijl",
+      "add": "Toevoegen",
+      "field": "Veld",
+      "more": "Meer"
+    },
+    "sheet": {
+      "addTitle": "Gegevens en basiskaarten toevoegen",
+      "fieldTitle": "Veld- en GPS-tools",
+      "moreTitle": "Menu",
+      "pluginTitle": "Paneel",
+      "bottomPanelTitle": "Werkruimtepaneel",
+      "floatingTitle": "Toolpaneel"
+    },
+    "add": {
+      "localVector": "Lokaal vectorbestand…",
+      "localRaster": "Lokaal rasterbestand…",
+      "delimitedText": "CSV / tekst met scheidingstekens…",
+      "xyz": "XYZ-tegel-URL…",
+      "wms": "WMS / WMTS-service…",
+      "geoParquet": "GeoParquet-bestand…",
+      "basemaps": "Basiskaarten",
+      "gallery": "Projectgalerij…",
+      "allSources": "Alle gegevensbronnen…"
+    },
+    "field": {
+      "crosshairCapture": "Opname met trefkruis in kaartmidden",
+      "fieldCollection": "Veldverzameling…",
+      "gpsTracking": "GPS-tracking…",
+      "geoEditor": "Geometrie tekenen en bewerken",
+      "measure": "Afstand en oppervlakte meten",
+      "offlineBasemap": "Offline basiskaart…",
+      "addComment": "Kaartopmerking toevoegen",
+      "keepScreenAwake": "Scherm aan houden"
+    },
+    "more": {
+      "project": "Project",
+      "tools": "Tools en panelen",
+      "app": "App",
+      "newProject": "Nieuw project…",
+      "openFile": "Projectbestand openen…",
+      "openUrl": "Project openen vanaf URL…",
+      "save": "Project opslaan",
+      "share": "Project delen…",
+      "commandPalette": "Alle opdrachten zoeken…",
+      "processing": "Verwerkingstools…",
+      "managePlugins": "Plug-ins beheren…",
+      "settings": "Instellingen…",
+      "diagnostics": "Diagnostiek",
+      "about": "Over GeoLibre",
+      "switchToDesktopUi": "Overschakelen naar desktopindeling",
+      "switchToTouchUi": "Aanraakindeling"
+    },
+    "status": {
+      "gpsLabel": "GPS",
+      "diagnosticsLabel": "Diagnostiek openen ({{count}})"
+    },
+    "menu": {
+      "searchPlaceholder": "Zoek tools en opdrachten…",
+      "clearSearch": "Zoekopdracht wissen",
+      "noResults": "Geen overeenkomende acties gevonden.",
+      "backTo": "Terug naar {{title}}"
+    },
+    "layerActions": {
+      "quickActions": "Snelle acties",
+      "organize": "Ordenen en exporteren",
+      "manage": "Laaginfo"
+    },
+    "selectionBar": {
+      "label": "Selectieacties",
+      "undo": "Ongedaan maken",
+      "finish": "Voltooien"
+    },
+    "crosshair": {
+      "layerName": "Veldopnamen",
+      "dropPoint": "Punt plaatsen",
+      "useGps": "GPS gebruiken",
+      "done": "Klaar",
+      "pointCaptured": "Punt vastgelegd op {{coords}}."
+    },
+    "attributeCards": {
+      "empty": "Geen objecten komen overeen met het huidige filter.",
+      "featureIdOption": "#ID",
+      "zoomToFeature": "Zoomen naar object",
+      "switchToCards": "Kaartweergave",
+      "switchToTable": "Tabelweergave",
+      "sortBy": "Sorteren op",
+      "sortAscending": "Oplopend sorteren",
+      "sortDescending": "Aflopend sorteren"
+    }
+  },
+  "perFeatureExport": {
+    "title": "Objectafbeeldingen exporteren",
+    "description": "Sla voor elk object in een vectorlaag een bijgesneden kaartafbeelding, een optioneel geometriemasker en metadata van het omsluitende vak op als ZIP-archief.",
+    "layerLabel": "Vectorlaag",
+    "layerPlaceholder": "Selecteer een vectorlaag",
+    "noLayers": "Voeg een GeoJSON-vectorlaag toe om objectafbeeldingen te exporteren.",
+    "scopeLabel": "Te exporteren objecten",
+    "scopeAll": "Alle objecten ({{count}})",
+    "scopeSelected": "Geselecteerde objecten ({{count}})",
+    "filenameFieldLabel": "Attribuutveld voor bestandsnaam",
+    "filenameFieldDefault": "Standaard (feature_0001)",
+    "imageSizeLabel": "Afbeeldingsgrootte (px)",
+    "widthLabel": "Breedte",
+    "heightLabel": "Hoogte",
+    "paddingLabel": "Marge van omsluitend vak (%)",
+    "maxFeaturesLabel": "Max. objecten (optioneel)",
+    "maxFeaturesPlaceholder": "Alle",
+    "includeMask": "Masker-PNG opnemen (<name>_mask.png)",
+    "maskModeLabel": "Maskerstijl",
+    "maskModeBinary": "Binair masker (wit op zwart)",
+    "maskModeCutout": "RGBA-uitsnede (buiten transparant)",
+    "includeBboxJson": "Metadata van omsluitend vak opnemen (<name>_bbox.json)",
+    "summary_one": "Klaar om {{count}} object ({{width}} × {{height}} px) te exporteren naar een ZIP-archief.",
+    "summary_other": "Klaar om {{count}} objecten ({{width}} × {{height}} px) te exporteren naar een ZIP-archief.",
+    "skippedNote_one": "{{count}} object met ontbrekende of lege geometrie wordt overgeslagen.",
+    "skippedNote_other": "{{count}} objecten met ontbrekende of lege geometrie worden overgeslagen.",
+    "largeWarning": "Het exporteren van {{count}} objecten kan even duren en veel browsergeheugen gebruiken. Overweeg een deelverzameling te selecteren of een maximumaantal objecten in te stellen.",
+    "progress": "Exporteren {{current}} / {{total}}…",
+    "packaging": "ZIP-archief samenstellen…",
+    "exportButton": "ZIP exporteren",
+    "success_one": "{{count}} objectafbeelding geëxporteerd naar {{filename}}.",
+    "success_other": "{{count}} objectafbeeldingen geëxporteerd naar {{filename}}.",
+    "cancelled": "Export geannuleerd. Kaartweergave hersteld.",
+    "errors": {
+      "noLayer": "Selecteer een vectorlaag om te exporteren.",
+      "noFeatures": "De geselecteerde laag heeft geen geldige objecten om te exporteren.",
+      "mapNotReady": "Export van afbeeldingen per object vereist een 2D-kaartweergave.",
+      "invalidSize": "Voer afbeeldingsafmetingen in tussen {{min}} en {{max}} pixels.",
+      "invalidPadding": "Voer een margepercentage tussen 0 en {{max}} in.",
+      "invalidMaxFeatures": "Voer een positief geheel getal in voor het maximumaantal objecten, of laat het leeg.",
+      "exportFailed": "Kon objectafbeeldingen niet exporteren."
+    }
   }
 }
