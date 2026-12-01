@@ -71,6 +71,7 @@ import {
 import { DEFAULT_LAYER_GROUP_OPACITY, normalizeGroupContiguity } from "./layer-groups";
 import { normalizeStyleLibraryEntries } from "./style-library";
 import { normalizeLayerCapabilities } from "./capabilities";
+import { normalizeSavedViewMetadata, supportsServerSavedViews } from "./saved-views";
 import { withRasterSourceDefaults } from "./raster-source-defaults";
 import { validateMapExpression } from "./expressions";
 import { normalizeLayerDescriptiveMetadata } from "./layer-descriptive-metadata";
@@ -2058,12 +2059,16 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
   // back out on the next save.
   const {
     capabilities: rawCapabilities,
+    savedView: rawSavedView,
     filterExpression: rawFilterExpression,
     descriptiveMetadata: rawDescriptiveMetadata,
     geoarrow: _rawGeoarrow,
     ...rest
   } = layer;
   const capabilities = normalizeLayerCapabilities(rawCapabilities);
+  const savedView = supportsServerSavedViews(layer)
+    ? normalizeSavedViewMetadata(rawSavedView)
+    : undefined;
   // Same split for the user-authored catalog metadata: a block that cleans to
   // nothing (every field blank) is dropped rather than round-tripped.
   const descriptiveMetadata = normalizeLayerDescriptiveMetadata(rawDescriptiveMetadata);
@@ -2097,6 +2102,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     metadata: layer.metadata ?? {},
     source: layer.source ?? {},
     ...(capabilities ? { capabilities } : {}),
+    ...(savedView ? { savedView } : {}),
     ...(filterExpression ? { filterExpression } : {}),
     ...(descriptiveMetadata ? { descriptiveMetadata } : {}),
   };

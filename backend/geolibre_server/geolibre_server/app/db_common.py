@@ -9,7 +9,7 @@ import math
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from fastapi import HTTPException
 
@@ -357,6 +357,8 @@ def check_optimistic_concurrency(
     existing_rows: dict[Any, tuple[Any, dict[str, Any]]],
     expected_row_hashes: Optional[dict[str, str]],
     target_keys: Iterable[Any],
+    *,
+    hash_fn: Callable[[Any, dict[str, Any]], str] = row_state_hash,
 ) -> None:
     """Raise HTTP 409 when any modified or deleted row changed concurrently since read."""
     if not expected_row_hashes:
@@ -372,7 +374,7 @@ def check_optimistic_concurrency(
             conflicts.append(key_str)
             continue
         current_geom, current_props = current
-        if row_state_hash(current_geom, current_props) != expected:
+        if hash_fn(current_geom, current_props) != expected:
             conflicts.append(key_str)
     if conflicts:
         sample = ", ".join(conflicts[:5])

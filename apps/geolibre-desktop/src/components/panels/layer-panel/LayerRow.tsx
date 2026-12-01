@@ -12,6 +12,7 @@ import {
   hasActiveLayerFilter,
   isCesiumOnlyLayer,
   isDuckDBQueryLayer,
+  layerSavedViewRef,
   pluginOwnsPaint,
   rendererAppliesOpacity,
   resolveLayerCapabilities,
@@ -43,6 +44,7 @@ import {
   MousePointerClick,
   Palette,
   PencilRuler,
+  ShieldCheck,
   Trash2,
   ZoomIn,
 } from "lucide-react";
@@ -178,6 +180,7 @@ export function LayerRow({
   // `create`/`update`/`delete` the feature writes, `export` the
   // paths that copy the layer's data out.
   const layerCaps = resolveLayerCapabilities(layer);
+  const savedViewRef = layerSavedViewRef(layer);
   const canIdentify =
     layerCaps.query &&
     (layer.type === "geojson" ||
@@ -457,6 +460,32 @@ export function LayerRow({
             />
           </span>
         )}
+        {/* Server-enforced saved view indicator (issue #1675). Only shown on
+            server-backed per-request layers with an active view reference. */}
+        {savedViewRef &&
+          (() => {
+            const matchingSavedView =
+              layer.savedView?.name === savedViewRef ? layer.savedView : undefined;
+            const displayName = matchingSavedView?.label ?? savedViewRef;
+            return (
+              <span
+                title={
+                  matchingSavedView?.filterSummary
+                    ? t("layers.savedViewBadgeWithSummary", {
+                        name: displayName,
+                        summary: matchingSavedView.filterSummary,
+                      })
+                    : t("layers.savedViewBadge", { name: displayName })
+                }
+              >
+                <ShieldCheck
+                  className="h-3 w-3 shrink-0 text-primary"
+                  role="img"
+                  aria-label={t("layers.savedViewBadge", { name: displayName })}
+                />
+              </span>
+            );
+          })()}
         {/* The 3D globe renders a subset of the layer kinds the
             2D map does (#2217). An unsupported layer stays in the
             project and comes back when MapLibre does, so flag the

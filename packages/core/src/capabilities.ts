@@ -4,7 +4,9 @@ import type {
   AppRole,
   GeoLibreLayer,
   LayerCapabilities,
+  LayerCapabilityFlags,
 } from "./types";
+import { isValidSavedViewName, supportsServerSavedViews } from "./saved-views";
 
 /**
  * Default inferred capabilities for a layer based on its type and metadata.
@@ -16,7 +18,7 @@ import type {
  *   Sketches allow attribute updates; GeoEditor owns feature creation and deletion.
  * - `export`: true by default.
  */
-export function inferLayerCapabilities(layer: GeoLibreLayer): Required<LayerCapabilities> {
+export function inferLayerCapabilities(layer: GeoLibreLayer): LayerCapabilityFlags {
   const isVector = layer.type === "geojson";
   const isDuckDB =
     layer.metadata?.sourceKind === "duckdb-query" ||
@@ -41,11 +43,10 @@ export function inferLayerCapabilities(layer: GeoLibreLayer): Required<LayerCapa
 
 /**
  * Resolves the effective capabilities for a layer by overlaying any explicit
- * capability overrides on top of inferred defaults.
+ * capability overrides on top of inferred defaults, and narrowing further by
+ * any server-enforced saved view capability restrictions.
  */
-export function resolveLayerCapabilities(
-  layer: GeoLibreLayer | undefined,
-): Required<LayerCapabilities> {
+export function resolveLayerCapabilities(layer: GeoLibreLayer | undefined): LayerCapabilityFlags {
   if (!layer) {
     return {
       query: false,
@@ -57,16 +58,22 @@ export function resolveLayerCapabilities(
   }
 
   const defaults = inferLayerCapabilities(layer);
-  if (!layer.capabilities) {
-    return defaults;
-  }
+  const viewCaps = supportsServerSavedViews(layer) ? layer.savedView?.capabilities : undefined;
+  const declared = layer.capabilities;
+
+  const resolveFlag = (key: keyof LayerCapabilityFlags): boolean => {
+    if (viewCaps?.[key] === false) {
+      return false;
+    }
+    return declared?.[key] ?? viewCaps?.[key] ?? defaults[key];
+  };
 
   return {
-    query: layer.capabilities.query ?? defaults.query,
-    create: layer.capabilities.create ?? defaults.create,
-    update: layer.capabilities.update ?? defaults.update,
-    delete: layer.capabilities.delete ?? defaults.delete,
-    export: layer.capabilities.export ?? defaults.export,
+    query: resolveFlag("query"),
+    create: resolveFlag("create"),
+    update: resolveFlag("update"),
+    delete: resolveFlag("delete"),
+    export: resolveFlag("export"),
   };
 }
 
@@ -97,6 +104,10 @@ export function normalizeLayerCapabilities(raw: unknown): LayerCapabilities | un
   }
   if (typeof obj.export === "boolean") {
     caps.export = obj.export;
+    hasAny = true;
+  }
+  if (isValidSavedViewName(obj.view)) {
+    caps.view = obj.view.trim();
     hasAny = true;
   }
 
