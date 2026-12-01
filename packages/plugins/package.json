@@ -121,7 +121,7 @@
     "@geolibre/map": "*",
     "@geoman-io/maplibre-geoman-free": "^0.10.10",
     "@loaders.gl/i3s": "^4.5.5",
-    "@loaders.gl/tiles": "^4.5.4",
+    "@loaders.gl/tiles": "^5.0.2",
     "@luma.gl/core": "^9.4.2",
     "@luma.gl/engine": "^9.4.2",
     "@luma.gl/gltf": "^9.4.2",
