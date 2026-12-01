@@ -27,8 +27,12 @@ import { Map as MapLibreMap } from "maplibre-gl";
  *   `Cannot read properties of undefined (reading 'fov')`.
  *
  * The prototype getters below hand them the camera's transform, which carries
- * every property they read. Each is installed only when `Map` genuinely lacks
- * it, so it is inert on v5 and self-disabling if MapLibre restores it.
+ * every property they read. `Map#transform` is only installed when `Map` has no
+ * `transform` on its prototype. `Map#painter` is an instance property in both
+ * v5 and v6, so its prototype accessor intercepts `this.painter = ...` and only
+ * defines `painter.transform` when the assigned painter lacks one (leaving v5
+ * painters untouched); writing to `painter.transform` replaces the getter with
+ * a normal data property so strict-mode assignments never throw.
  *
  * MapLibre 6.19 removed the `Transform` classes too: the camera keeps its state
  * in a store and derives a read-only `projectedCamera` (`height`, `width`,
@@ -109,9 +113,7 @@ export function installMapTransformCompat(): boolean {
         const camera = this._camera;
         if (!camera) return undefined;
         if (camera.transform) return aliasNearFarZ(camera.transform);
-        return "projectedCamera" in camera
-          ? projectedCameraView(camera)
-          : undefined;
+        return "projectedCamera" in camera ? projectedCameraView(camera) : undefined;
       },
     });
     installed = true;
@@ -134,6 +136,14 @@ export function installMapTransformCompat(): boolean {
             configurable: true,
             get() {
               return host.transform;
+            },
+            set(next: unknown) {
+              Object.defineProperty(this, "transform", {
+                configurable: true,
+                enumerable: true,
+                writable: true,
+                value: next,
+              });
             },
           });
         }
@@ -163,9 +173,7 @@ function projectedCameraView(camera: CameraLike): object {
   let view = cameraViews.get(camera);
   if (view) return view;
   const read = (property: string | symbol): unknown => {
-    const projected = camera.projectedCamera as
-      | Record<string | symbol, unknown>
-      | undefined;
+    const projected = camera.projectedCamera as Record<string | symbol, unknown> | undefined;
     if (!projected) return undefined;
     if (property === "_nearZ") return projected.nearZ;
     if (property === "_farZ") return projected.farZ;
@@ -176,7 +184,7 @@ function projectedCameraView(camera: CameraLike): object {
     {
       get: (_target, property) => read(property),
       has: (_target, property) => read(property) !== undefined,
-    }
+    },
   );
   cameraViews.set(camera, view);
   return view;
@@ -190,26 +198,21 @@ function projectedCameraView(camera: CameraLike): object {
  * elevation by the camera distance. Returns `null` for a shape it cannot read.
  */
 export function cameraAltitudeFromProjectedCamera(
-  projectedCamera: ProjectedCameraLike | undefined
+  projectedCamera: ProjectedCameraLike | undefined,
 ): number | null {
   let camera = projectedCamera;
   if (camera?.projection === "globe") {
-    camera =
-      (camera.globeness ?? 0) > 0
-        ? camera.verticalPerspective
-        : camera.mercator;
+    camera = (camera.globeness ?? 0) > 0 ? camera.verticalPerspective : camera.mercator;
   }
   if (!camera) return null;
   if (camera.projection === "vertical-perspective") {
     const position = camera.cameraPosition;
     if (!position || position.length < 3) return null;
-    const altitude =
-      (Math.hypot(position[0], position[1], position[2]) - 1) * EARTH_RADIUS;
+    const altitude = (Math.hypot(position[0], position[1], position[2]) - 1) * EARTH_RADIUS;
     return Number.isFinite(altitude) ? altitude : null;
   }
   if (camera.projection !== "mercator") return null;
-  const { pitchInRadians, cameraToCenterDistance, pixelsPerMeter, elevation } =
-    camera;
+  const { pitchInRadians, cameraToCenterDistance, pixelsPerMeter, elevation } = camera;
   if (
     typeof pitchInRadians !== "number" ||
     typeof cameraToCenterDistance !== "number" ||
@@ -219,8 +222,6 @@ export function cameraAltitudeFromProjectedCamera(
   ) {
     return null;
   }
-  const altitude =
-    (Math.cos(pitchInRadians) * cameraToCenterDistance) / pixelsPerMeter +
-    elevation;
+  const altitude = (Math.cos(pitchInRadians) * cameraToCenterDistance) / pixelsPerMeter + elevation;
   return Number.isFinite(altitude) ? altitude : null;
 }

@@ -154,10 +154,7 @@ describe("installMapTransformCompat", () => {
     assert.equal(map.painter, painter);
     assert.equal(map.painter.transform, map.transform);
     assert.equal((map.painter.transform as Record<string, unknown>).fov, 36.87);
-    assert.equal(
-      (map.painter.transform as Record<string, unknown>).width,
-      1280
-    );
+    assert.equal((map.painter.transform as Record<string, unknown>).width, 1280);
 
     // Live getter tracks camera updates and survives painter replacement (e.g. context restore).
     projectedCamera = { ...projectedCamera, fov: 50, width: 800 };
@@ -206,13 +203,25 @@ describe("installMapTransformCompat", () => {
     assert.equal(mapB.painter.transform?.fov, 60);
   });
 
+  it("allows strict-mode writes to painter.transform by replacing the getter", () => {
+    installMapTransformCompat();
+
+    const map = Object.create(MapLibreMap.prototype) as {
+      _camera?: unknown;
+      painter?: { transform?: unknown };
+    };
+    map._camera = { transform: { fov: 36 } };
+    map.painter = {};
+    assert.equal((map.painter.transform as { fov: number }).fov, 36);
+
+    const custom = { fov: 75 };
+    map.painter.transform = custom;
+    assert.equal(map.painter.transform, custom);
+  });
+
   it("is idempotent and reports that it did nothing the second time", () => {
     installMapTransformCompat();
-    assert.equal(
-      installMapTransformCompat(),
-      false,
-      "Map#transform should already be defined"
-    );
+    assert.equal(installMapTransformCompat(), false, "Map#transform should already be defined");
   });
 });
 
@@ -227,9 +236,7 @@ describe("cameraAltitudeFromProjectedCamera", () => {
 
   it("lifts the center elevation by the camera distance on Mercator", () => {
     // cos(60°) * 1000 px / 0.5 px/m + 100 m
-    assert.ok(
-      Math.abs(cameraAltitudeFromProjectedCamera(mercator)! - 1100) < 1e-9
-    );
+    assert.ok(Math.abs(cameraAltitudeFromProjectedCamera(mercator)! - 1100) < 1e-9);
   });
 
   it("measures from the unit sphere in the vertical perspective", () => {
@@ -247,15 +254,10 @@ describe("cameraAltitudeFromProjectedCamera", () => {
     };
     const globe = { projection: "globe", mercator, verticalPerspective };
     assert.ok(
-      Math.abs(
-        cameraAltitudeFromProjectedCamera({ ...globe, globeness: 0 })! - 1100
-      ) < 1e-9
+      Math.abs(cameraAltitudeFromProjectedCamera({ ...globe, globeness: 0 })! - 1100) < 1e-9,
     );
     assert.ok(
-      Math.abs(
-        cameraAltitudeFromProjectedCamera({ ...globe, globeness: 1 })! -
-          6371008.8
-      ) < 1e-6
+      Math.abs(cameraAltitudeFromProjectedCamera({ ...globe, globeness: 1 })! - 6371008.8) < 1e-6,
     );
   });
 
@@ -280,20 +282,14 @@ describe("cameraAltitudeFromProjectedCamera", () => {
       assert.ok(actual !== null, `${projection} z${zoom}: no altitude`);
       assert.ok(
         Math.abs(actual - expected) <= 1e-6 * Math.max(1, Math.abs(expected)),
-        `${projection} z${zoom}: ${actual} vs MapLibre's ${expected}`
+        `${projection} z${zoom}: ${actual} vs MapLibre's ${expected}`,
       );
     }
   });
 
   it("returns null for a shape it cannot read", () => {
     assert.equal(cameraAltitudeFromProjectedCamera(undefined), null);
-    assert.equal(
-      cameraAltitudeFromProjectedCamera({ projection: "mercator" }),
-      null
-    );
-    assert.equal(
-      cameraAltitudeFromProjectedCamera({ projection: "something-new" }),
-      null
-    );
+    assert.equal(cameraAltitudeFromProjectedCamera({ projection: "mercator" }), null);
+    assert.equal(cameraAltitudeFromProjectedCamera({ projection: "something-new" }), null);
   });
 });
