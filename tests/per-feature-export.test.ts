@@ -17,6 +17,7 @@ const {
   clampChipDimension,
   computeFeatureBounds,
   computePaddedFeatureBounds,
+  computeViewportCropBounds,
   computeViewportCropFrame,
   drawGeometryMask,
   exportPerFeatureImages,
@@ -869,5 +870,340 @@ describe("PerFeatureExportDialog", () => {
     });
     assert.equal(saveCalls, 0);
     assert.equal(fake.restoredViews.length, 1);
+  });
+
+  it("clears stale features when switching to a source-backed layer until it resolves", async () => {
+    seedLayer();
+    const sourceBackedLayer = geojsonLayer({
+      id: "layer-source",
+      name: "Remote Source",
+      geojson: undefined,
+    });
+    useAppStore.getState().addLayer(sourceBackedLayer);
+
+    let finishResolve = (_fc: FeatureCollection | null) => {};
+    render(
+      createElement(PerFeatureExportDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef: { current: fakeMapEngine(true) },
+        initialLayerId: "layer-parcels",
+        services: {
+          createDriver: () => createFakeDriver().driver,
+          resolveGeojson: () =>
+            new Promise<FeatureCollection | null>((resolve) => {
+              finishResolve = resolve;
+            }),
+          saveZip: async (_bytes, name) => name,
+        },
+      }),
+    );
+
+    const submit = screen.getByRole("button", { name: "Export ZIP" }) as HTMLButtonElement;
+    assert.equal(submit.disabled, false);
+
+    // Switch to source-backed layer: Export must disable immediately (not reuse Parcels).
+    fireEvent.change(screen.getByLabelText("Vector layer"), {
+      target: { value: "layer-source" },
+    });
+    assert.equal(submit.disabled, true);
+
+    finishResolve({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          id: "remote-1",
+          geometry: { type: "Point", coordinates: [10, 20] },
+          properties: { label: "Remote" },
+        },
+      ],
+    });
+
+    await waitFor(() => {
+      assert.equal(submit.disabled, false);
+    });
+  });
+
+  it("strips excluded fields from filename choices, bbox JSON, and manifest.json", async () => {
+    const layer = geojsonLayer({
+      id: "layer-secret",
+      name: "Sensitive",
+      fieldVisibility: { secret_ssn: "excluded" },
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            id: "s-1",
+            geometry: { type: "Point", coordinates: [-84, 35.9] },
+            properties: { public_name: "Site Alpha", secret_ssn: "123-45-6789" },
+          },
+        ],
+      },
+    });
+    useAppStore.getState().addLayer(layer);
+
+    let savedBytes: Uint8Array | null = null;
+    render(
+      createElement(PerFeatureExportDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef: { current: fakeMapEngine(true) },
+        initialLayerId: "layer-secret",
+        services: {
+          createDriver: () => createFakeDriver().driver,
+          resolveGeojson: async (l) => l.geojson ?? null,
+          saveZip: async (bytes, name) => {
+            savedBytes = bytes;
+            return name;
+          },
+        },
+      }),
+    );
+
+    const fieldSelect = screen.getByLabelText("Filename attribute field") as HTMLSelectElement;
+    const optionValues = Array.from(fieldSelect.options).map((opt) => opt.value);
+    assert.ok(optionValues.includes("public_name"));
+    assert.ok(!optionValues.includes("secret_ssn"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Export ZIP" }));
+    await waitFor(() => {
+      assert.ok(savedBytes !== null);
+    });
+
+    const unzipped = unzipSync(savedBytes!);
+    const manifest = JSON.parse(strFromU8(unzipped["manifest.json"]));
+    const bboxMeta = JSON.parse(strFromU8(unzipped["feature_0001_bbox.json"]));
+    assert.deepEqual(manifest.items[0].properties, { public_name: "Site Alpha" });
+    assert.deepEqual(bboxMeta.properties, { public_name: "Site Alpha" });
+  });
+
+  it("disables export when deployment denies export:data", () => {
+    seedLayer();
+    useAppStore.getState().setDeploymentCapabilities(["project:edit"]);
+
+    render(
+      createElement(PerFeatureExportDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef: { current: fakeMapEngine(true) },
+        initialLayerId: "layer-parcels",
+      }),
+    );
+
+    const submit = screen.getByRole("button", { name: "Export ZIP" }) as HTMLButtonElement;
+    assert.equal(submit.disabled, true);
+  });
+
+  it("aborts export without restoring old camera when project is replaced mid-export", async () => {
+    seedLayer();
+    let releaseFirstCapture = () => {};
+    const fake = createFakeDriver({
+      onCapture: async (idx) => {
+        if (idx === 0) {
+          await new Promise<void>((resolve) => {
+            releaseFirstCapture = resolve;
+          });
+        }
+      },
+    });
+    let saveCalls = 0;
+
+    render(
+      createElement(PerFeatureExportDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef: { current: fakeMapEngine(true) },
+        initialLayerId: "layer-parcels",
+        services: {
+          createDriver: () => fake.driver,
+          resolveGeojson: async (l) => l.geojson ?? null,
+          saveZip: async (_bytes, name) => {
+            saveCalls += 1;
+            return name;
+          },
+        },
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Export ZIP" }));
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Exporting 1 / 2…"));
+    });
+
+    // Replace the project while export is running.
+    useAppStore.getState().newProject({ name: "Replacement" });
+    releaseFirstCapture();
+
+    await waitFor(() => {
+      assert.equal(useAppStore.getState().projectName, "Replacement");
+    });
+    // Give the aborted async export loop a microtask to run finally.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(saveCalls, 0);
+    assert.equal(fake.restoredViews.length, 0);
+  });
+});
+
+describe("review regression guards", () => {
+  it("prevents ZIP entry collisions between a feature mask and another feature image", () => {
+    const stemsForward = assignFeatureFileStems(
+      [
+        { sourceIndex: 0, properties: { name: "A" } },
+        { sourceIndex: 1, properties: { name: "A_mask" } },
+      ],
+      "name",
+      2,
+    );
+    assert.deepEqual(stemsForward, ["A", "A_mask_2"]);
+
+    const stemsReverse = assignFeatureFileStems(
+      [
+        { sourceIndex: 0, properties: { name: "A_mask" } },
+        { sourceIndex: 1, properties: { name: "A" } },
+      ],
+      "name",
+      2,
+    );
+    assert.deepEqual(stemsReverse, ["A_mask", "A_2"]);
+
+    // Ordinary non-colliding names stay unchanged.
+    const ordinary = assignFeatureFileStems(
+      [
+        { sourceIndex: 0, properties: { name: "River" } },
+        { sourceIndex: 1, properties: { name: "Lake" } },
+      ],
+      "name",
+      2,
+    );
+    assert.deepEqual(ordinary, ["River", "Lake"]);
+
+    // Defensive duplicate-key guard in packagePerFeatureZip throws on raw duplicates.
+    const dupMeta = buildFeatureBboxMetadata({
+      item: prepareFeatureExportPlan(makeSampleCollection(), {
+        scope: "all",
+        paddingPct: 10,
+      }).items[0],
+      chipBounds: [-84, 35.9, -83.9, 36],
+      width: 256,
+      height: 256,
+      includeMask: true,
+    });
+    const manifest = buildPerFeatureExportManifest({
+      layerId: "l",
+      layerName: "L",
+      width: 256,
+      height: 256,
+      paddingPct: 10,
+      maskMode: "binary",
+      totalFeatures: 2,
+      skippedCount: 0,
+      items: [],
+    });
+    assert.throws(
+      () =>
+        packagePerFeatureZip(
+          [
+            {
+              baseName: "A",
+              imagePng: SAMPLE_PNG_A,
+              maskPng: SAMPLE_MASK_PNG,
+              metadata: dupMeta,
+              includeBboxJson: false,
+            },
+            {
+              baseName: "A_mask",
+              imagePng: SAMPLE_PNG_B,
+              maskPng: null,
+              metadata: dupMeta,
+              includeBboxJson: false,
+            },
+          ],
+          manifest,
+        ),
+      /Duplicate ZIP entry filename/,
+    );
+  });
+
+  it("preserves wide >180 deg crops, antimeridian crossings, and full-world crops", () => {
+    // Wide 224 deg crop (-112 to +112) must not flip to [112, -112].
+    const wide = computeViewportCropBounds({
+      topLeft: [-112, 40],
+      topRight: [112, 40],
+      bottomRight: [112, -40],
+      bottomLeft: [-112, -40],
+      center: [0, 0],
+    })!;
+    assert.deepEqual(normalizeWgs84Bbox(wide), [-112, -40, 112, 40]);
+
+    // Unwrapped antimeridian crossing (MapLibre).
+    const antiUnwrapped = computeViewportCropBounds({
+      topLeft: [179.3, -17],
+      topRight: [180.7, -17],
+      bottomRight: [180.7, -18],
+      bottomLeft: [179.3, -18],
+      center: [180, -17.5],
+    })!;
+    const antiUnwrappedNorm = normalizeWgs84Bbox(antiUnwrapped);
+    assert.ok(Math.abs(antiUnwrappedNorm[0] - 179.3) < 1e-9);
+    assert.ok(Math.abs(antiUnwrappedNorm[2] - -179.3) < 1e-9);
+
+    // Wrapped antimeridian crossing (ArcGIS).
+    const antiWrapped = computeViewportCropBounds({
+      topLeft: [179.3, -17],
+      topRight: [-179.3, -17],
+      bottomRight: [-179.3, -18],
+      bottomLeft: [179.3, -18],
+      center: [180, -17.5],
+    })!;
+    const antiWrappedNorm = normalizeWgs84Bbox(antiWrapped);
+    assert.ok(Math.abs(antiWrappedNorm[0] - 179.3) < 1e-9);
+    assert.ok(Math.abs(antiWrappedNorm[2] - -179.3) < 1e-9);
+
+    // Full-world crop (>= 360 deg unwrapped).
+    const fullWorld = computeViewportCropBounds({
+      topLeft: [-250, 60],
+      topRight: [250, 60],
+      bottomRight: [250, -60],
+      bottomLeft: [-250, -60],
+      center: [0, 0],
+    })!;
+    assert.deepEqual(normalizeWgs84Bbox(fullWorld), [-180, -60, 180, 60]);
+  });
+
+  it("does not mask the original export error when restoreView rejects in finally", async () => {
+    const base = createFakeDriver({ failOnIndex: 0 });
+    const throwingRestoreDriver: PerFeatureCaptureDriver = {
+      ...base.driver,
+      restoreView: async () => {
+        throw new Error("Restore failed");
+      },
+    };
+    const origError = console.error;
+    const logged: unknown[] = [];
+    console.error = (...args: unknown[]) => logged.push(args);
+    try {
+      await assert.rejects(
+        () =>
+          exportPerFeatureImages({
+            driver: throwingRestoreDriver,
+            layer: { id: "l", name: "L" },
+            collection: makeSampleCollection(),
+            options: {
+              scope: "all",
+              width: 256,
+              height: 256,
+              paddingPct: 20,
+              includeMask: false,
+              includeBboxJson: false,
+            },
+          }),
+        /Simulated capture failure/,
+      );
+      assert.equal(logged.length, 1);
+    } finally {
+      console.error = origError;
+    }
   });
 });

@@ -12,6 +12,7 @@ import {
   isStyleLibraryTargetLayer,
   resolveLayerCapabilities,
   styleValue,
+  useAppCapability,
   useAppStore,
 } from "@geolibre/core";
 import type {
@@ -243,6 +244,10 @@ export function LayerActionsMenuItems({
   const setRasterAttributeTableOpen = useAppStore((s) => s.setRasterAttributeTableOpen);
   const setLoadEditorFeaturesOpen = useAppStore((s) => s.setLoadEditorFeaturesOpen);
   const setPerFeatureExportOpen = useAppStore((s) => s.setPerFeatureExportOpen);
+  const deploymentAllowsExportData = useAppStore((s) =>
+    s.deploymentCapabilities.has("export:data"),
+  );
+  const exportDataCapability = useAppCapability("export:data");
   const setSqlWorkspaceOpen = useAppStore((s) => s.setSqlWorkspaceOpen);
   const setVectorToolOpen = useAppStore((s) => s.setVectorToolOpen);
   const canEditGeometry = canEditLayerGeometry(layer) && layerCaps.update;
@@ -883,15 +888,20 @@ export function LayerActionsMenuItems({
                 </DropdownMenuItem>
               </>
             )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={() => {
-                setPerFeatureExportOpen(true, layer.id);
-              }}
-            >
-              <Images className="me-2 h-3.5 w-3.5" />
-              {t("layers.exportFeatureImages")}
-            </DropdownMenuItem>
+            {deploymentAllowsExportData && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  disabled={!exportDataCapability.granted}
+                  onSelect={() => {
+                    setPerFeatureExportOpen(true, layer.id);
+                  }}
+                >
+                  <Images className="me-2 h-3.5 w-3.5" />
+                  {t("layers.exportFeatureImages")}
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}

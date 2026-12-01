@@ -65,6 +65,7 @@ export function PerFeatureExportDialog({
     allPlan,
     selectedPlan,
     activePlan,
+    canExportData,
     mapSupportsFlatCapture,
     exporting,
     progress,
@@ -392,7 +393,13 @@ export function PerFeatureExportDialog({
             )}
             <Button
               type="submit"
-              disabled={exporting || !selectedLayer || exportCount === 0 || !mapSupportsFlatCapture}
+              disabled={
+                exporting ||
+                !canExportData ||
+                !selectedLayer ||
+                exportCount === 0 ||
+                !mapSupportsFlatCapture
+              }
             >
               <Download className="me-2 h-4 w-4" aria-hidden="true" />
               {t("perFeatureExport.exportButton")}

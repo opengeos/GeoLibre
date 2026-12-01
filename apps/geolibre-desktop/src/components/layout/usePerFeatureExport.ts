@@ -1,5 +1,7 @@
 import {
+  excludeHiddenFieldsFromGeojson,
   resolveLayerCapabilities,
+  useAppCapability,
   useAppStore,
   useLayersWhen,
   type GeoLibreLayer,
@@ -93,6 +95,11 @@ export function usePerFeatureExport(args: {
   const layers = useLayersWhen(open);
   const activeLayerId = useAppStore((s) => s.selectedLayerId);
   const selectedFeatureIds = useAppStore((s) => s.selectedFeatureIds);
+  const deploymentAllowsExportData = useAppStore((s) =>
+    s.deploymentCapabilities.has("export:data"),
+  );
+  const exportDataCapability = useAppCapability("export:data");
+  const canExportData = deploymentAllowsExportData && exportDataCapability.granted;
 
   const eligibleLayers = useMemo(
     () =>
@@ -101,7 +108,10 @@ export function usePerFeatureExport(args: {
   );
 
   const [form, setForm] = useState<PerFeatureExportFormState>(INITIAL_FORM);
-  const [resolvedCollection, setResolvedCollection] = useState<FeatureCollection | null>(null);
+  const [asyncResolved, setAsyncResolved] = useState<{
+    layerId: string;
+    collection: FeatureCollection;
+  } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<PerFeatureExportProgress | null>(null);
   const [status, setStatus] = useState<PerFeatureExportStatus | null>(null);
@@ -150,29 +160,45 @@ export function usePerFeatureExport(args: {
     [eligibleLayers, form.layerId],
   );
 
-  // Load features from layer.geojson or resolve source-backed GeoJSON layers asynchronously.
+  // Resolve source-backed GeoJSON layers asynchronously, clearing any previous
+  // layer's cached features before starting resolution so stale data can never
+  // be planned or exported under the newly selected layer.
   useEffect(() => {
-    if (!open || !selectedLayer) {
-      setResolvedCollection(null);
+    setAsyncResolved(null);
+    if (!open || !selectedLayer || selectedLayer.geojson) {
       return;
     }
-    if (selectedLayer.geojson) {
-      setResolvedCollection(selectedLayer.geojson);
-      return;
-    }
+    const targetLayerId = selectedLayer.id;
     let cancelled = false;
     void services
       .resolveGeojson(selectedLayer, mapControllerRef.current?.getMap() ?? undefined)
       .then((collection) => {
-        if (!cancelled) setResolvedCollection(collection);
+        if (!cancelled && collection) {
+          setAsyncResolved({ layerId: targetLayerId, collection });
+        }
       })
       .catch(() => {
-        if (!cancelled) setResolvedCollection(null);
+        if (!cancelled) setAsyncResolved(null);
       });
     return () => {
       cancelled = true;
     };
   }, [open, selectedLayer, mapControllerRef, services]);
+
+  const rawCollection = useMemo(() => {
+    if (!open || !selectedLayer) return null;
+    if (selectedLayer.geojson) return selectedLayer.geojson;
+    return asyncResolved?.layerId === selectedLayer.id ? asyncResolved.collection : null;
+  }, [open, selectedLayer, asyncResolved]);
+
+  // Strip excluded fields (GeoLibreLayer.fieldVisibility) before listing
+  // filename choices, planning, or writing metadata/manifest entries.
+  const resolvedCollection = useMemo(() => {
+    if (!rawCollection || !selectedLayer) return null;
+    return selectedLayer.fieldVisibility
+      ? excludeHiddenFieldsFromGeojson(rawCollection, selectedLayer.fieldVisibility)
+      : rawCollection;
+  }, [rawCollection, selectedLayer]);
 
   const layerSelectionIds = useMemo(
     () => (selectedLayer && selectedLayer.id === activeLayerId ? selectedFeatureIds : []),
@@ -218,6 +244,8 @@ export function usePerFeatureExport(args: {
         selectedFeatureIds: layerSelectionIds,
         nameField: form.nameField || undefined,
         paddingPct: Number.isFinite(parsed.paddingPct) ? parsed.paddingPct : DEFAULT_PADDING_PCT,
+        includeMask: form.includeMask,
+        includeBboxJson: form.includeBboxJson,
         maxFeatures:
           parsed.maxFeatures !== null &&
           Number.isFinite(parsed.maxFeatures) &&
@@ -225,7 +253,15 @@ export function usePerFeatureExport(args: {
             ? parsed.maxFeatures
             : null,
       }),
-    [resolvedCollection, effectiveScope, layerSelectionIds, form.nameField, parsed],
+    [
+      resolvedCollection,
+      effectiveScope,
+      layerSelectionIds,
+      form.nameField,
+      form.includeMask,
+      form.includeBboxJson,
+      parsed,
+    ],
   );
 
   const mapSupportsFlatCapture = Boolean(mapControllerRef.current?.capabilities.flatProjection);
@@ -245,6 +281,13 @@ export function usePerFeatureExport(args: {
   const handleExport = async (event: React.FormEvent) => {
     event.preventDefault();
     setStatus(null);
+    if (!canExportData) {
+      setStatus({
+        kind: "error",
+        message: exportDataCapability.reason ?? t("perFeatureExport.errors.exportFailed"),
+      });
+      return;
+    }
     if (!selectedLayer) {
       setStatus({ kind: "error", message: t("perFeatureExport.errors.noLayer") });
       return;
@@ -284,6 +327,16 @@ export function usePerFeatureExport(args: {
     const controller = new AbortController();
     abortRef.current?.abort();
     abortRef.current = controller;
+    const startProjectGeneration = useAppStore.getState().projectGeneration;
+    let projectReplaced = false;
+    // Abort synchronously if newProject() or loadProject() replaces the project
+    // while the dialog stays mounted, and skip restoring the old project's camera.
+    const unsubscribeProject = useAppStore.subscribe((state) => {
+      if (state.projectGeneration !== startProjectGeneration) {
+        projectReplaced = true;
+        controller.abort();
+      }
+    });
     setExporting(true);
     setProgress({ current: 0, total: activePlan.items.length, phase: "capturing" });
 
@@ -306,6 +359,8 @@ export function usePerFeatureExport(args: {
         },
         callbacks: {
           signal: controller.signal,
+          shouldRestoreView: () =>
+            !projectReplaced && useAppStore.getState().projectGeneration === startProjectGeneration,
           onProgress: (current, total) => setProgress({ current, total, phase: "capturing" }),
           onBeforeSave: () =>
             setProgress((prev) =>
@@ -313,8 +368,11 @@ export function usePerFeatureExport(args: {
             ),
         },
       });
+      if (projectReplaced || useAppStore.getState().projectGeneration !== startProjectGeneration) {
+        return;
+      }
       const savedPath = await services.saveZip(result.zipBytes, result.filename);
-      if (savedPath !== null) {
+      if (savedPath !== null && !projectReplaced) {
         setStatus({
           kind: "success",
           message: t("perFeatureExport.success", {
@@ -324,6 +382,9 @@ export function usePerFeatureExport(args: {
         });
       }
     } catch (error) {
+      if (projectReplaced || useAppStore.getState().projectGeneration !== startProjectGeneration) {
+        return;
+      }
       const cancelled =
         controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError");
       setStatus(
@@ -338,6 +399,7 @@ export function usePerFeatureExport(args: {
             },
       );
     } finally {
+      unsubscribeProject();
       if (abortRef.current === controller) abortRef.current = null;
       setExporting(false);
       setProgress(null);
@@ -357,6 +419,7 @@ export function usePerFeatureExport(args: {
     allPlan,
     selectedPlan,
     activePlan,
+    canExportData,
     mapSupportsFlatCapture,
     exporting,
     progress,

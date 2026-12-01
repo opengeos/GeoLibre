@@ -88,6 +88,11 @@ export function buildLayerTouchSubmenus(opts: {
   } = opts;
 
   const canExportVector = layer.type === "geojson" && layerCaps.export;
+  const appState = useAppStore.getState();
+  const canExportFeatureImages =
+    canExportVector &&
+    appState.deploymentCapabilities.has("export:data") &&
+    appState.capabilities.privileges.includes("export:data");
   const canExportRaster = canExportRasterLayer(layer) && layerCaps.export;
   const canExportLidar = canExportLidarLayer(layer) && layerCaps.export;
   const canSelect = layer.type === "geojson" && layerCaps.query;
@@ -112,7 +117,7 @@ export function buildLayerTouchSubmenus(opts: {
           onSelect: () => void actions.handleExportLayer(layer, format),
         }))
       : []),
-    ...(canExportVector
+    ...(canExportFeatureImages
       ? [
           {
             kind: "action" as const,

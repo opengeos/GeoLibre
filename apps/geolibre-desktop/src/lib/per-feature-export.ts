@@ -207,6 +207,12 @@ export interface PerFeatureCaptureDriver {
 export interface PerFeatureExportCallbacks {
   onProgress?: (current: number, total: number, featureName: string) => void;
   onBeforeSave?: () => void;
+  /**
+   * Optional predicate checked in `finally` before restoring `initialView`.
+   * Return `false` when the project was replaced mid-export so the previous
+   * project's camera is never applied over the newly loaded project.
+   */
+  shouldRestoreView?: () => boolean;
   signal?: AbortSignal;
   now?: () => string;
 }
@@ -498,17 +504,38 @@ function filenameCollisionKey(stem: string): string {
     .toLowerCase();
 }
 
+/** Options controlling which derived ZIP entry names are reserved during stem assignment. */
+export interface AssignFeatureFileStemsOptions {
+  includeMask?: boolean;
+  includeBboxJson?: boolean;
+}
+
+function generatedFilenamesForStem(
+  stem: string,
+  includeMask: boolean,
+  includeBboxJson: boolean,
+): string[] {
+  const names = [`${stem}.png`];
+  if (includeMask) names.push(`${stem}_mask.png`);
+  if (includeBboxJson) names.push(`${stem}_bbox.json`);
+  return names;
+}
+
 /**
  * Assign unique, deterministic, filesystem-safe file stems for a list of features.
- * Collisions (including case-insensitive collisions on Windows/macOS) receive
- * `_2`, `_3`, ... suffixes.
+ * Reserves every generated archive entry (`<stem>.png`, optional `<stem>_mask.png`,
+ * optional `<stem>_bbox.json`, plus `manifest.json`) case-insensitively so two
+ * features such as `A` and `A_mask` can never overwrite each other's ZIP entries.
  */
 export function assignFeatureFileStems(
   items: ReadonlyArray<{ sourceIndex: number; properties: Record<string, unknown> }>,
   nameField?: string,
   totalSourceCount = items.length,
+  options: AssignFeatureFileStemsOptions = {},
 ): string[] {
-  const used = new Set<string>();
+  const includeMask = options.includeMask ?? true;
+  const includeBboxJson = options.includeBboxJson ?? true;
+  const usedFiles = new Set<string>([filenameCollisionKey("manifest.json")]);
   const trimmedField = nameField?.trim() ?? "";
 
   return items.map((item) => {
@@ -518,10 +545,18 @@ export function assignFeatureFileStems(
       fallbackFeatureFileStem(item.sourceIndex + 1, Math.max(totalSourceCount, items.length));
 
     let candidate = base;
-    for (let suffix = 2; used.has(filenameCollisionKey(candidate)); suffix += 1) {
+    let suffix = 2;
+    while (
+      generatedFilenamesForStem(candidate, includeMask, includeBboxJson).some((name) =>
+        usedFiles.has(filenameCollisionKey(name)),
+      )
+    ) {
       candidate = `${base}_${suffix}`;
+      suffix += 1;
     }
-    used.add(filenameCollisionKey(candidate));
+    for (const name of generatedFilenamesForStem(candidate, includeMask, includeBboxJson)) {
+      usedFiles.add(filenameCollisionKey(name));
+    }
     return candidate;
   });
 }
@@ -559,7 +594,8 @@ export function prepareFeatureExportPlan(
   options: Pick<
     PerFeatureExportOptions,
     "scope" | "selectedFeatureIds" | "nameField" | "paddingPct" | "pointMinSpanDeg" | "maxFeatures"
-  >,
+  > &
+    Partial<Pick<PerFeatureExportOptions, "includeMask" | "includeBboxJson">>,
 ): PreparedFeatureExportPlan {
   const features = collection?.features ?? [];
   const selectedSet =
@@ -629,7 +665,10 @@ export function prepareFeatureExportPlan(
       : null;
   const limited = maxCap !== null && valid.length > maxCap ? valid.slice(0, maxCap) : valid;
   const truncated = valid.length - limited.length;
-  const stems = assignFeatureFileStems(limited, options.nameField, features.length);
+  const stems = assignFeatureFileStems(limited, options.nameField, features.length, {
+    includeMask: options.includeMask ?? true,
+    includeBboxJson: options.includeBboxJson ?? true,
+  });
 
   const items: PreparedFeatureExportItem[] = limited.map((entry, index) => ({
     index,
@@ -944,26 +983,37 @@ export function buildPerFeatureExportManifest(args: {
 /**
  * Package all rendered feature chips and `manifest.json` into a single ZIP archive.
  * PNG files are stored without re-compression (`level: 0`) for speed; JSON files
- * use standard deflate compression.
+ * use standard deflate compression. Throws if any two entries collide
+ * case-insensitively so an archive can never silently overwrite an entry.
  */
 export function packagePerFeatureZip(
   chips: ReadonlyArray<PackagedFeatureChip>,
   manifest: PerFeatureExportManifest,
 ): Uint8Array {
   const entries: Zippable = {};
+  const seenKeys = new Set<string>();
+  const addEntry = (filename: string, data: Zippable[string]): void => {
+    const key = filenameCollisionKey(filename);
+    if (seenKeys.has(key)) {
+      throw new Error(`Duplicate ZIP entry filename: ${filename}`);
+    }
+    seenKeys.add(key);
+    entries[filename] = data;
+  };
+
   for (const chip of chips) {
-    entries[`${chip.baseName}.png`] = [chip.imagePng, { level: 0 }];
+    addEntry(`${chip.baseName}.png`, [chip.imagePng, { level: 0 }]);
     if (chip.maskPng) {
-      entries[`${chip.baseName}_mask.png`] = [chip.maskPng, { level: 0 }];
+      addEntry(`${chip.baseName}_mask.png`, [chip.maskPng, { level: 0 }]);
     }
     if (chip.includeBboxJson) {
-      entries[`${chip.baseName}_bbox.json`] = [
+      addEntry(`${chip.baseName}_bbox.json`, [
         strToU8(`${JSON.stringify(chip.metadata, null, 2)}\n`),
         { level: 6 },
-      ];
+      ]);
     }
   }
-  entries["manifest.json"] = [strToU8(`${JSON.stringify(manifest, null, 2)}\n`), { level: 6 }];
+  addEntry("manifest.json", [strToU8(`${JSON.stringify(manifest, null, 2)}\n`), { level: 6 }]);
   return zipSync(entries);
 }
 
@@ -1043,6 +1093,65 @@ async function captureViewportCanvas(engine: MapEngine): Promise<HTMLCanvasEleme
   }
 }
 
+/** Unprojected geographic points of a north-up viewport crop rectangle. */
+export interface ViewportCropCorners {
+  topLeft: [number, number] | null;
+  topRight: [number, number] | null;
+  bottomRight: [number, number] | null;
+  bottomLeft: [number, number] | null;
+  center?: [number, number] | null;
+}
+
+/**
+ * Derive `[west, south, east, north]` bounds from a north-up viewport crop's
+ * ordered corners without flipping wide (> 180 deg) viewports onto their
+ * complementary interval. Preserves genuine antimeridian crossings (both
+ * unwrapped and wrapped) and collapses full-world (>= 360 deg) crops to
+ * `[-180, south, 180, north]`.
+ */
+export function computeViewportCropBounds(corners: ViewportCropCorners): FeatureBounds | null {
+  const valid = [corners.topLeft, corners.topRight, corners.bottomRight, corners.bottomLeft].filter(
+    (pt): pt is [number, number] => pt !== null && Number.isFinite(pt[0]) && Number.isFinite(pt[1]),
+  );
+  if (valid.length < 2) return null;
+
+  const leftPts = [corners.topLeft, corners.bottomLeft].filter(
+    (pt): pt is [number, number] => pt !== null && Number.isFinite(pt[0]) && Number.isFinite(pt[1]),
+  );
+  const rightPts = [corners.topRight, corners.bottomRight].filter(
+    (pt): pt is [number, number] => pt !== null && Number.isFinite(pt[0]) && Number.isFinite(pt[1]),
+  );
+  if (leftPts.length === 0 || rightPts.length === 0) return null;
+
+  const south = Math.min(...valid.map((pt) => pt[1]));
+  const north = Math.max(...valid.map((pt) => pt[1]));
+  const westRaw = Math.min(...leftPts.map((pt) => pt[0]));
+  const eastRaw = Math.max(...rightPts.map((pt) => pt[0]));
+
+  if (eastRaw - westRaw >= 360) {
+    return [-180, south, 180, north];
+  }
+  if (eastRaw < westRaw) {
+    // Wrapped antimeridian crossing (e.g. west = 179.3, east = -179.3).
+    return [westRaw, south, eastRaw + 360, north];
+  }
+
+  // Guard against a wrapped engine reporting a > 360 deg full-world crop where
+  // left and right wrap past each other (center falls outside [westRaw, eastRaw]).
+  const centerLng = corners.center?.[0];
+  if (
+    centerLng !== undefined &&
+    Number.isFinite(centerLng) &&
+    westRaw >= -180 &&
+    eastRaw <= 180 &&
+    (centerLng < westRaw - 1e-6 || centerLng > eastRaw + 1e-6)
+  ) {
+    return [-180, south, 180, north];
+  }
+
+  return [westRaw, south, eastRaw, north];
+}
+
 /**
  * Create a live {@link PerFeatureCaptureDriver} backed by a flat {@link MapEngine}.
  * Returns `null` when no flat map engine is available (e.g. before map init or on a globe).
@@ -1107,24 +1216,14 @@ export function createMapEngineCaptureDriver(
         maskPng = await canvasToPngBytes(maskCanvas);
       }
 
-      const cornerCoords = (
-        [
-          [crop.left, crop.top],
-          [crop.right, crop.top],
-          [crop.right, crop.bottom],
-          [crop.left, crop.bottom],
-        ] as const
-      )
-        .map(([x, y]) => camera.unproject(x, y))
-        .filter((pt): pt is [number, number] => pt !== null);
-
       const chipBounds =
-        cornerCoords.length >= 2
-          ? (computeFeatureBounds({
-              type: "MultiPoint",
-              coordinates: cornerCoords,
-            }) ?? item.paddedBounds)
-          : item.paddedBounds;
+        computeViewportCropBounds({
+          topLeft: camera.unproject(crop.left, crop.top),
+          topRight: camera.unproject(crop.right, crop.top),
+          bottomRight: camera.unproject(crop.right, crop.bottom),
+          bottomLeft: camera.unproject(crop.left, crop.bottom),
+          center: camera.unproject((crop.left + crop.right) / 2, (crop.top + crop.bottom) / 2),
+        }) ?? item.paddedBounds;
 
       return { imagePng, maskPng, chipBounds };
     },
@@ -1150,7 +1249,7 @@ export async function exportPerFeatureImages(args: {
   callbacks?: PerFeatureExportCallbacks;
 }): Promise<PerFeatureExportResult> {
   const { driver, layer, collection, options, callbacks } = args;
-  const { onProgress, onBeforeSave, signal, now } = callbacks ?? {};
+  const { onProgress, onBeforeSave, shouldRestoreView, signal, now } = callbacks ?? {};
 
   const width = clampChipDimension(options.width);
   const height = clampChipDimension(options.height);
@@ -1166,6 +1265,8 @@ export async function exportPerFeatureImages(args: {
     paddingPct,
     pointMinSpanDeg: options.pointMinSpanDeg,
     maxFeatures: options.maxFeatures,
+    includeMask: options.includeMask,
+    includeBboxJson: options.includeBboxJson,
   });
 
   if (plan.items.length === 0) {
@@ -1225,7 +1326,14 @@ export async function exportPerFeatureImages(args: {
       });
     }
   } finally {
-    await driver.restoreView(initialView);
+    if (!shouldRestoreView || shouldRestoreView()) {
+      try {
+        await driver.restoreView(initialView);
+      } catch (restoreError) {
+        // Log restore failures without masking an export error or cancellation.
+        console.error("Failed to restore map view after per-feature export", restoreError);
+      }
+    }
   }
 
   throwIfAborted(signal);
