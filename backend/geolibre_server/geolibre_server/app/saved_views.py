@@ -22,10 +22,13 @@ server predicate.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
 import os
 import re
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -37,6 +40,7 @@ from .caller_identity import CallerIdentity
 SAVED_VIEWS_FILE_ENV = "GEOLIBRE_SAVED_VIEWS_FILE"
 SAVED_VIEWS_JSON_ENV = "GEOLIBRE_SAVED_VIEWS"
 POSTGIS_REQUIRE_VIEW_ENV = "GEOLIBRE_POSTGIS_REQUIRE_VIEW"
+ROW_HASH_SECRET_ENV = "GEOLIBRE_ROW_HASH_SECRET"
 
 VIEW_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -44,6 +48,7 @@ _MAX_PREDICATE_DEPTH = 8
 _MAX_PREDICATE_NODES = 64
 _MAX_IN_LIST_ITEMS = 1000
 _MAX_GEOMETRY_POSITIONS = 100_000
+_MAX_FILE_CACHE_ENTRIES = 8
 
 _LOGICAL_OPS = frozenset({"and", "or", "not"})
 _EQUALITY_OPS = frozenset({"eq", "neq"})
@@ -69,6 +74,8 @@ _ALLOWED_VIEW_KEYS = frozenset(
         "own_features_only",
         "creator_column",
         "exempt_roles",
+        "allowed_roles",
+        "allowed_users",
         "capabilities",
     }
 )
@@ -101,6 +108,8 @@ class SavedViewDefinition:
     creator_column: str
     exempt_roles: frozenset[str]
     capabilities: Optional[dict[str, bool]]
+    allowed_roles: Optional[frozenset[str]] = None
+    allowed_users: Optional[frozenset[str]] = None
 
 
 @dataclass(frozen=True)
@@ -111,11 +120,14 @@ class SavedViewStore:
     require_view: bool
     require_view_for_tables: frozenset[str]
 
+    @property
+    def effective_require_view(self) -> bool:
+        """Return True when global view enforcement is active via config or env."""
+        return self.require_view or _env_flag(POSTGIS_REQUIRE_VIEW_ENV)
+
     def requires_view_for(self, schema_name: str, table: str) -> bool:
         """Return True when direct unfiltered access to *schema_name.table* is disallowed."""
-        if self.require_view:
-            return True
-        if _env_flag(POSTGIS_REQUIRE_VIEW_ENV):
+        if self.effective_require_view:
             return True
         return f"{schema_name}.{table}" in self.require_view_for_tables
 
@@ -131,9 +143,38 @@ class CompiledViewPredicate:
     filter_summary: str
 
 
-# Simple file-mtime cache so repeated requests do not re-parse the JSON file
-# unless the file path or mtime changes.
+# Bounded file-mtime cache and inline-JSON cache so repeated requests do not
+# re-parse configuration unless the file path/mtime or inline JSON changes.
 _FILE_CACHE: dict[str, tuple[int, int, SavedViewStore]] = {}
+_INLINE_CACHE: Optional[tuple[str, SavedViewStore]] = None
+_EPHEMERAL_ROW_HASH_KEY = secrets.token_bytes(32)
+
+
+def _row_hash_key() -> bytes:
+    configured = (
+        os.environ.get(ROW_HASH_SECRET_ENV, "").strip()
+        or os.environ.get("GEOLIBRE_SIDECAR_TOKEN", "").strip()
+    )
+    if configured:
+        return hashlib.sha256(
+            b"geolibre-saved-view-row-hash:" + configured.encode("utf-8")
+        ).digest()
+    return _EPHEMERAL_ROW_HASH_KEY
+
+
+def keyed_row_state_hash(geometry: Any, properties: dict[str, Any], *, view_name: str) -> str:
+    """Compute a server-keyed HMAC-SHA256 token for full-row conflict detection.
+
+    Used when a saved view hides columns so low-entropy hidden values cannot be
+    recovered by brute-forcing an unkeyed SHA-256 digest offline.
+    """
+    canonical = json.dumps(
+        {"view": view_name, "geometry": geometry, "properties": properties},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    digest = hmac.new(_row_hash_key(), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"sv1:{digest}"
 
 
 def _env_flag(name: str) -> bool:
@@ -145,11 +186,12 @@ def _config_error(message: str) -> HTTPException:
 
 
 def _is_finite_number(value: Any) -> bool:
-    return (
-        not isinstance(value, bool)
-        and isinstance(value, (int, float))
-        and math.isfinite(float(value))
-    )
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 def _is_scalar_value(value: Any) -> bool:
@@ -185,9 +227,8 @@ def _validate_spatial_filter(raw: Any, view_name: str) -> SpatialFilter:
         raise _config_error(f"view '{view_name}' spatial_filter must be an object")
     unknown = set(raw) - _ALLOWED_SPATIAL_KEYS
     if unknown:
-        raise _config_error(
-            f"view '{view_name}' spatial_filter has unsupported key(s): {', '.join(sorted(unknown))}"
-        )
+        keys = ", ".join(sorted(unknown))
+        raise _config_error(f"view '{view_name}' spatial_filter has unsupported key(s): {keys}")
     if not raw:
         raise _config_error(
             f"view '{view_name}' spatial_filter must specify 'bbox' and/or 'geometry'"
@@ -198,7 +239,8 @@ def _validate_spatial_filter(raw: Any, view_name: str) -> SpatialFilter:
         raw_bbox = raw["bbox"]
         if not isinstance(raw_bbox, list) or len(raw_bbox) != 4:
             raise _config_error(
-                f"view '{view_name}' spatial_filter.bbox must contain 4 numbers: [min_x, min_y, max_x, max_y]"
+                f"view '{view_name}' spatial_filter.bbox must contain 4 numbers: "
+                "[min_x, min_y, max_x, max_y]"
             )
         if not all(_is_finite_number(v) for v in raw_bbox):
             raise _config_error(
@@ -231,18 +273,21 @@ def _validate_spatial_filter(raw: Any, view_name: str) -> SpatialFilter:
         elif geom_type == "MultiPolygon":
             if not isinstance(coords, list) or not coords:
                 raise _config_error(
-                    f"view '{view_name}' spatial_filter.geometry MultiPolygon requires non-empty polygons"
+                    f"view '{view_name}' spatial_filter.geometry MultiPolygon requires "
+                    "non-empty polygons"
                 )
             for polygon in coords:
                 if not isinstance(polygon, list) or not polygon:
                     raise _config_error(
-                        f"view '{view_name}' spatial_filter.geometry MultiPolygon contains an empty polygon"
+                        f"view '{view_name}' spatial_filter.geometry MultiPolygon contains "
+                        "an empty polygon"
                     )
                 for ring in polygon:
                     _validate_ring(ring, f"view '{view_name}' MultiPolygon", counter)
         else:
             raise _config_error(
-                f"view '{view_name}' spatial_filter.geometry must be a GeoJSON Polygon or MultiPolygon"
+                f"view '{view_name}' spatial_filter.geometry must be a GeoJSON "
+                "Polygon or MultiPolygon"
             )
         geometry_obj = {"type": geom_type, "coordinates": coords}
 
@@ -262,12 +307,14 @@ def _validate_predicate_node(
 ) -> dict[str, Any]:
     if depth > _MAX_PREDICATE_DEPTH:
         raise _config_error(
-            f"view '{view_name}' where predicate exceeds maximum nesting depth ({_MAX_PREDICATE_DEPTH})"
+            f"view '{view_name}' where predicate exceeds maximum nesting depth "
+            f"({_MAX_PREDICATE_DEPTH})"
         )
     node_count[0] += 1
     if node_count[0] > _MAX_PREDICATE_NODES:
         raise _config_error(
-            f"view '{view_name}' where predicate exceeds maximum node count ({_MAX_PREDICATE_NODES})"
+            f"view '{view_name}' where predicate exceeds maximum node count "
+            f"({_MAX_PREDICATE_NODES})"
         )
     if not isinstance(node, dict):
         raise _config_error(f"view '{view_name}' where predicate node must be an object")
@@ -279,9 +326,8 @@ def _validate_predicate_node(
     if op in ("and", "or"):
         unknown = set(node) - {"op", "conditions"}
         if unknown:
-            raise _config_error(
-                f"view '{view_name}' '{op}' node has unexpected key(s): {', '.join(sorted(unknown))}"
-            )
+            keys = ", ".join(sorted(unknown))
+            raise _config_error(f"view '{view_name}' '{op}' node has unexpected key(s): {keys}")
         raw_conditions = node.get("conditions")
         if not isinstance(raw_conditions, list) or not raw_conditions:
             raise _config_error(
@@ -298,9 +344,8 @@ def _validate_predicate_node(
     if op == "not":
         unknown = set(node) - {"op", "condition"}
         if unknown:
-            raise _config_error(
-                f"view '{view_name}' 'not' node has unexpected key(s): {', '.join(sorted(unknown))}"
-            )
+            keys = ", ".join(sorted(unknown))
+            raise _config_error(f"view '{view_name}' 'not' node has unexpected key(s): {keys}")
         return {
             "op": "not",
             "condition": _validate_predicate_node(
@@ -319,18 +364,16 @@ def _validate_predicate_node(
     if op in _NULL_OPS:
         unknown = set(node) - {"op", "field", "value"}
         if unknown:
-            raise _config_error(
-                f"view '{view_name}' '{op}' node has unexpected key(s): {', '.join(sorted(unknown))}"
-            )
+            keys = ", ".join(sorted(unknown))
+            raise _config_error(f"view '{view_name}' '{op}' node has unexpected key(s): {keys}")
         if node.get("value") is not None:
             raise _config_error(f"view '{view_name}' '{op}' node must not supply a 'value'")
         return {"op": op, "field": field_name}
 
     unknown = set(node) - {"op", "field", "value"}
     if unknown:
-        raise _config_error(
-            f"view '{view_name}' '{op}' node has unexpected key(s): {', '.join(sorted(unknown))}"
-        )
+        keys = ", ".join(sorted(unknown))
+        raise _config_error(f"view '{view_name}' '{op}' node has unexpected key(s): {keys}")
     if "value" not in node:
         raise _config_error(f"view '{view_name}' '{op}' node requires a 'value'")
     value = node["value"]
@@ -345,7 +388,8 @@ def _validate_predicate_node(
     if op in _ORDERING_OPS:
         if isinstance(value, bool) or not (isinstance(value, str) or _is_finite_number(value)):
             raise _config_error(
-                f"view '{view_name}' '{op}' on '{field_name}' requires a finite number or string value"
+                f"view '{view_name}' '{op}' on '{field_name}' requires a finite number or "
+                "string value"
             )
         return {"op": op, "field": field_name, "value": value}
 
@@ -359,7 +403,8 @@ def _validate_predicate_node(
     # in / not_in
     if not isinstance(value, list) or not value or len(value) > _MAX_IN_LIST_ITEMS:
         raise _config_error(
-            f"view '{view_name}' '{op}' on '{field_name}' requires a non-empty list of 1..{_MAX_IN_LIST_ITEMS} scalars"
+            f"view '{view_name}' '{op}' on '{field_name}' requires a non-empty list of "
+            f"1..{_MAX_IN_LIST_ITEMS} scalars"
         )
     if not all(_is_scalar_value(item) for item in value):
         raise _config_error(
@@ -460,6 +505,39 @@ def _parse_view_definition(raw: Any) -> SavedViewDefinition:
             raise _config_error(f"view '{name}' exempt_roles entries must be non-empty strings")
         exempt_set.add(role.strip().lower())
 
+    raw_allowed_roles = raw.get("allowed_roles")
+    allowed_roles: Optional[frozenset[str]] = None
+    if raw_allowed_roles is not None:
+        if not isinstance(raw_allowed_roles, list) or not raw_allowed_roles:
+            raise _config_error(
+                f"view '{name}' allowed_roles must be a non-empty list of role names"
+            )
+        parsed_allowed_roles: set[str] = set()
+        for role in raw_allowed_roles:
+            if not isinstance(role, str) or not role.strip():
+                raise _config_error(
+                    f"view '{name}' allowed_roles entries must be non-empty strings"
+                )
+            parsed_allowed_roles.add(role.strip().lower())
+        allowed_roles = frozenset(parsed_allowed_roles)
+
+    raw_allowed_users = raw.get("allowed_users")
+    allowed_users: Optional[frozenset[str]] = None
+    if raw_allowed_users is not None:
+        if not isinstance(raw_allowed_users, list) or not raw_allowed_users:
+            raise _config_error(
+                f"view '{name}' allowed_users must be a non-empty list of user names"
+            )
+        parsed_allowed_users: set[str] = set()
+        for user in raw_allowed_users:
+            if not isinstance(user, str) or not user or user != user.strip():
+                raise _config_error(
+                    f"view '{name}' allowed_users entries must be non-empty strings "
+                    "without leading or trailing whitespace"
+                )
+            parsed_allowed_users.add(user)
+        allowed_users = frozenset(parsed_allowed_users)
+
     raw_caps = raw.get("capabilities")
     capabilities: Optional[dict[str, bool]] = None
     if raw_caps is not None:
@@ -491,6 +569,8 @@ def _parse_view_definition(raw: Any) -> SavedViewDefinition:
         creator_column=creator_column,
         exempt_roles=frozenset(exempt_set),
         capabilities=capabilities,
+        allowed_roles=allowed_roles,
+        allowed_users=allowed_users,
     )
 
 
@@ -546,6 +626,7 @@ def load_saved_view_store() -> SavedViewStore:
     neither is configured, returns an empty store (which still honors
     ``GEOLIBRE_POSTGIS_REQUIRE_VIEW``).
     """
+    global _INLINE_CACHE
     file_path_raw = os.environ.get(SAVED_VIEWS_FILE_ENV, "").strip()
     inline_json_raw = os.environ.get(SAVED_VIEWS_JSON_ENV, "").strip()
     if file_path_raw and inline_json_raw:
@@ -568,22 +649,70 @@ def load_saved_view_store() -> SavedViewStore:
         except Exception as exc:  # noqa: BLE001
             raise _config_error(f"could not parse {SAVED_VIEWS_FILE_ENV} as JSON") from exc
         store = parse_saved_view_store(decoded)
+        if len(_FILE_CACHE) >= _MAX_FILE_CACHE_ENTRIES and cache_key not in _FILE_CACHE:
+            _FILE_CACHE.pop(next(iter(_FILE_CACHE)))
         _FILE_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, store)
         return store
 
     if inline_json_raw:
+        if _INLINE_CACHE is not None and _INLINE_CACHE[0] == inline_json_raw:
+            return _INLINE_CACHE[1]
         try:
             decoded = json.loads(inline_json_raw)
         except Exception as exc:  # noqa: BLE001
             raise _config_error(f"could not parse {SAVED_VIEWS_JSON_ENV} as JSON") from exc
-        return parse_saved_view_store(decoded)
+        store = parse_saved_view_store(decoded)
+        _INLINE_CACHE = (inline_json_raw, store)
+        return store
 
     return SavedViewStore(views={}, require_view=False, require_view_for_tables=frozenset())
 
 
 def clear_saved_view_cache() -> None:
-    """Clear the file-mtime cache (intended for tests)."""
+    """Clear the file-mtime and inline-JSON caches (intended for tests)."""
+    global _INLINE_CACHE
     _FILE_CACHE.clear()
+    _INLINE_CACHE = None
+
+
+def is_caller_authorized_for_view(
+    view: SavedViewDefinition,
+    caller: Optional[CallerIdentity],
+) -> bool:
+    """Return True when *caller* is permitted to access *view*.
+
+    Views without ``allowed_roles`` or ``allowed_users`` remain open to any
+    caller who can reach the endpoint; views that specify either restriction
+    require an authenticated caller matching at least one configured user or
+    role.
+    """
+    if view.allowed_roles is None and view.allowed_users is None:
+        return True
+    if caller is None:
+        return False
+    if view.allowed_users is not None and caller.user in view.allowed_users:
+        return True
+    if view.allowed_roles is not None and caller.has_any_role(view.allowed_roles):
+        return True
+    return False
+
+
+def require_caller_authorized_for_view(
+    view: SavedViewDefinition,
+    caller: Optional[CallerIdentity],
+) -> None:
+    """Raise HTTP 401/403 when *caller* is not authorized to use *view*."""
+    if is_caller_authorized_for_view(view, caller):
+        return
+    if caller is None:
+        raise HTTPException(
+            status_code=401,
+            detail=f"Authentication is required to access saved view '{view.name}'.",
+        )
+    raise HTTPException(
+        status_code=403,
+        detail=f"Caller is not authorized to access saved view '{view.name}'.",
+    )
 
 
 def resolve_saved_view(
@@ -592,12 +721,14 @@ def resolve_saved_view(
     schema_name: str,
     table: str,
     geometry_column: Optional[str] = None,
+    caller: Optional[CallerIdentity] = None,
 ) -> Optional[SavedViewDefinition]:
     """Resolve and validate the active saved view for a PostGIS request.
 
     Enforces ``require_view`` / ``require_view_for_tables`` when *view_name* is
-    omitted, and verifies that a named view exists and targets the requested
-    schema, table, and geometry column.
+    omitted, and verifies that a named view exists, authorizes *caller* against
+    ``allowed_roles`` / ``allowed_users``, and targets the requested schema,
+    table, and geometry column.
     """
     store = load_saved_view_store()
     cleaned_name = view_name.strip() if isinstance(view_name, str) else ""
@@ -619,6 +750,8 @@ def resolve_saved_view(
     view = store.views.get(cleaned_name)
     if view is None:
         raise HTTPException(status_code=404, detail=f"Saved view not found: {cleaned_name}")
+
+    require_caller_authorized_for_view(view, caller)
 
     if view.schema_name != schema_name or view.table != table:
         raise HTTPException(
@@ -720,21 +853,27 @@ def build_view_filter_summary(
     is_exempt: bool = False,
 ) -> str:
     """Build a human-readable summary of all predicates enforced by *view*."""
-    parts: list[str] = []
-    if view.where is not None:
-        parts.append(format_predicate_summary(view.where))
+    other_parts: list[str] = []
     if view.spatial_filter is not None:
         if view.spatial_filter.bbox is not None:
             min_x, min_y, max_x, max_y = view.spatial_filter.bbox
-            parts.append(f"intersects bbox [{min_x:g}, {min_y:g}, {max_x:g}, {max_y:g}]")
+            other_parts.append(f"intersects bbox [{min_x:g}, {min_y:g}, {max_x:g}, {max_y:g}]")
         if view.spatial_filter.geometry is not None:
             geom_type = view.spatial_filter.geometry["type"]
-            parts.append(f"intersects clip {geom_type.lower()}")
+            other_parts.append(f"intersects clip {geom_type.lower()}")
     if view.own_features_only:
         if is_exempt:
-            parts.append(f"own features ({view.creator_column}, exempt by role)")
+            other_parts.append(f"own features ({view.creator_column}, exempt by role)")
         else:
-            parts.append(f"own features only ({view.creator_column} = current user)")
+            other_parts.append(f"own features only ({view.creator_column} = current user)")
+
+    parts: list[str] = []
+    if view.where is not None:
+        where_text = format_predicate_summary(view.where)
+        if view.where.get("op") == "or" and other_parts:
+            where_text = f"({where_text})"
+        parts.append(where_text)
+    parts.extend(other_parts)
     if not parts:
         return "All rows (field or capability view)"
     return " AND ".join(parts)
@@ -744,8 +883,14 @@ def serialize_view_summary(
     view: SavedViewDefinition,
     *,
     is_exempt: bool = False,
+    capabilities_override: Optional[dict[str, bool]] = None,
 ) -> dict[str, Any]:
     """Serialize non-authoritative view metadata for client display."""
+    effective_caps = (
+        dict(capabilities_override)
+        if capabilities_override is not None
+        else (dict(view.capabilities) if view.capabilities else None)
+    )
     return {
         "name": view.name,
         "label": view.label,
@@ -759,9 +904,8 @@ def serialize_view_summary(
         "own_features_only": view.own_features_only,
         "own_features_exempt": is_exempt,
         "creator_column": view.creator_column if view.own_features_only else None,
-        "exempt_roles": sorted(view.exempt_roles) if view.own_features_only else [],
         "fields": list(view.fields) if view.fields is not None else None,
-        "capabilities": dict(view.capabilities) if view.capabilities else None,
+        "capabilities": effective_caps,
         "enforced_server_side": True,
     }
 

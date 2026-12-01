@@ -97,6 +97,10 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
   const [availableViews, setAvailableViews] = useState<PostgisSavedViewSummary[]>([]);
   const [selectedViewName, setSelectedViewName] = useState("");
   const [viewRequiredForSelectedTable, setViewRequiredForSelectedTable] = useState(false);
+  const [viewsDiscoveryKey, setViewsDiscoveryKey] = useState<string | null>(null);
+  const [viewsStatus, setViewsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [viewsError, setViewsError] = useState<string | null>(null);
+  const [viewsRetryCounter, setViewsRetryCounter] = useState(0);
   const [postgisStatus, setPostgisStatus] = useState<string | null>(null);
   // The connection string the table list was fetched with. The submit uses
   // this snapshot (not the live input) so editing the field after a Connect
@@ -479,6 +483,9 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
       if (!selectedTableKey) {
         throw new Error(t("addData.postgres.errorSelectTable"));
       }
+      if (!viewsReadyForCurrentSelection) {
+        throw new Error(viewsError ?? t("addData.postgres.savedViewDiscoveryPending"));
+      }
       await addEditableTable(selectedTableKey);
       return;
     }
@@ -505,17 +512,31 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
     [postgisTables, selectedTableKey, selectedGeometryColumn],
   );
 
+  const currentViewsKey =
+    loadMode === "editable" && postgisConnection && selectedEditableTable
+      ? `${postgisConnection}\0${selectedEditableTable.schema}.${selectedEditableTable.table}\0${selectedEditableTable.geometry_column}`
+      : null;
+  const viewsReadyForCurrentSelection =
+    currentViewsKey !== null && viewsDiscoveryKey === currentViewsKey && viewsStatus === "ready";
+  const viewsFailedForCurrentSelection =
+    currentViewsKey !== null && viewsDiscoveryKey === currentViewsKey && viewsStatus === "error";
+
   // Discover any server-configured saved views for the selected PostGIS table.
   // Only runs in editable (sidecar per-request) mode; Martin vector tiles use
   // published PostgreSQL views/functions instead of sidecar runtime predicates.
   useEffect(() => {
     const token = ++viewsRequestRef.current;
-    if (loadMode !== "editable" || !postgisConnection || !selectedEditableTable) {
-      setAvailableViews([]);
-      setSelectedViewName("");
-      setViewRequiredForSelectedTable(false);
+    setAvailableViews([]);
+    setSelectedViewName("");
+    setViewRequiredForSelectedTable(false);
+    setViewsError(null);
+    if (!currentViewsKey || !selectedEditableTable) {
+      setViewsDiscoveryKey(null);
+      setViewsStatus("idle");
       return;
     }
+    setViewsDiscoveryKey(currentViewsKey);
+    setViewsStatus("loading");
     const { schema, table, geometry_column } = selectedEditableTable;
     void listPostgisViews({ schema_name: schema, table })
       .then((res) => {
@@ -527,24 +548,26 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
           res.require_view || res.require_view_for_tables.includes(`${schema}.${table}`);
         setAvailableViews(matching);
         setViewRequiredForSelectedTable(required);
-        setSelectedViewName((current) => {
-          if (current && matching.some((view) => view.name === current)) {
-            return current;
-          }
-          return required && matching.length > 0 ? matching[0].name : "";
-        });
+        setSelectedViewName(required && matching.length > 0 ? matching[0].name : "");
+        setViewsError(null);
+        setViewsStatus("ready");
       })
-      .catch(() => {
+      .catch((err) => {
         if (viewsRequestRef.current !== token) return;
         setAvailableViews([]);
         setSelectedViewName("");
         setViewRequiredForSelectedTable(false);
+        setViewsError(errorMessage(err, t("addData.postgres.savedViewDiscoveryError")));
+        setViewsStatus("error");
       });
-  }, [loadMode, postgisConnection, selectedEditableTable]);
+  }, [currentViewsKey, selectedEditableTable, t, viewsRetryCounter]);
 
   const selectedViewSummary = useMemo(
-    () => availableViews.find((view) => view.name === selectedViewName),
-    [availableViews, selectedViewName],
+    () =>
+      viewsReadyForCurrentSelection
+        ? availableViews.find((view) => view.name === selectedViewName)
+        : undefined,
+    [availableViews, selectedViewName, viewsReadyForCurrentSelection],
   );
 
   return (
@@ -558,7 +581,9 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
       submitDisabled={
         source.isSubmitting ||
         (loadMode === "editable"
-          ? !selectedTableKey || (viewRequiredForSelectedTable && !selectedViewName)
+          ? !selectedTableKey ||
+            !viewsReadyForCurrentSelection ||
+            (viewRequiredForSelectedTable && !selectedViewName)
           : !martin.server || !martin.selectedSourceId)
       }
     >
@@ -679,8 +704,22 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
             </Select>
           </div>
         ) : null}
+        {loadMode === "editable" && selectedEditableTable && viewsFailedForCurrentSelection ? (
+          <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+            <p>{viewsError ?? t("addData.postgres.savedViewDiscoveryError")}</p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setViewsRetryCounter((count) => count + 1)}
+            >
+              {t("addData.postgres.savedViewRetry")}
+            </Button>
+          </div>
+        ) : null}
         {loadMode === "editable" &&
         selectedEditableTable &&
+        viewsReadyForCurrentSelection &&
         (availableViews.length > 0 || viewRequiredForSelectedTable) ? (
           <div className="space-y-1.5">
             <Label htmlFor="postgis-saved-view">{t("addData.postgres.savedView")}</Label>

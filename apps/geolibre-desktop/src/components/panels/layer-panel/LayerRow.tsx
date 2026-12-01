@@ -462,25 +462,30 @@ export function LayerRow({
         )}
         {/* Server-enforced saved view indicator (issue #1675). Only shown on
             server-backed per-request layers with an active view reference. */}
-        {savedViewRef && (
-          <span
-            title={
-              layer.savedView?.filterSummary
-                ? t("layers.savedViewBadgeWithSummary", {
-                    name: layer.savedView.label ?? savedViewRef,
-                    summary: layer.savedView.filterSummary,
-                  })
-                : t("layers.savedViewBadge", { name: savedViewRef })
-            }
-          >
-            <ShieldCheck
-              className="h-3 w-3 shrink-0 text-primary"
-              aria-label={t("layers.savedViewBadge", {
-                name: layer.savedView?.label ?? savedViewRef,
-              })}
-            />
-          </span>
-        )}
+        {savedViewRef &&
+          (() => {
+            const matchingSavedView =
+              layer.savedView?.name === savedViewRef ? layer.savedView : undefined;
+            const displayName = matchingSavedView?.label ?? savedViewRef;
+            return (
+              <span
+                title={
+                  matchingSavedView?.filterSummary
+                    ? t("layers.savedViewBadgeWithSummary", {
+                        name: displayName,
+                        summary: matchingSavedView.filterSummary,
+                      })
+                    : t("layers.savedViewBadge", { name: displayName })
+                }
+              >
+                <ShieldCheck
+                  className="h-3 w-3 shrink-0 text-primary"
+                  role="img"
+                  aria-label={t("layers.savedViewBadge", { name: displayName })}
+                />
+              </span>
+            );
+          })()}
         {/* The 3D globe renders a subset of the layer kinds the
             2D map does (#2217). An unsupported layer stays in the
             project and comes back when MapLibre does, so flag the

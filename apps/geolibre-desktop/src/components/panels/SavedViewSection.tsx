@@ -22,7 +22,7 @@ export function SavedViewSection({ layer }: SavedViewSectionProps) {
   }
 
   const viewRef = layerSavedViewRef(layer);
-  const view = layer.savedView;
+  const view = viewRef && layer.savedView?.name === viewRef ? layer.savedView : undefined;
 
   return (
     <div className="space-y-2.5" data-testid="saved-view-section">
@@ -39,12 +39,16 @@ export function SavedViewSection({ layer }: SavedViewSectionProps) {
             </span>
           </div>
           {view?.description ? <p className="text-muted-foreground">{view.description}</p> : null}
-          <div className="space-y-1">
-            <p className="font-medium text-muted-foreground">{t("style.savedView.filterLabel")}</p>
-            <p className="break-words rounded bg-background px-2 py-1 font-mono text-[11px] text-foreground">
-              {view?.filterSummary ?? viewRef}
-            </p>
-          </div>
+          {view?.filterSummary ? (
+            <div className="space-y-1">
+              <p className="font-medium text-muted-foreground">
+                {t("style.savedView.filterLabel")}
+              </p>
+              <p className="break-words rounded bg-background px-2 py-1 font-mono text-[11px] text-foreground">
+                {view.filterSummary}
+              </p>
+            </div>
+          ) : null}
           {view?.ownFeaturesOnly ? (
             <p className="text-muted-foreground">
               {view.ownFeaturesExempt

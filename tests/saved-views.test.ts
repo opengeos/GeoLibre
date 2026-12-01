@@ -70,7 +70,6 @@ function makeServerSummary(
     own_features_only: false,
     own_features_exempt: false,
     creator_column: null,
-    exempt_roles: [],
     fields: ["id", "county"],
     capabilities: { create: false, update: false, delete: false },
     enforced_server_side: true,
@@ -238,7 +237,7 @@ describe("saved view definitions (@geolibre/core)", () => {
 });
 
 describe("saved view metadata mapping and PostGIS edit sync", () => {
-  it("maps server view summary and merges capabilities without widening", () => {
+  it("maps server view summary and keeps server capability restrictions separate from user declarations", () => {
     const summary = makeServerSummary();
     const mapped = mapServerSavedViewMetadata(summary);
     assert.equal(mapped?.name, "knox-public");
@@ -246,11 +245,38 @@ describe("saved view metadata mapping and PostGIS edit sync", () => {
     assert.equal(mapped?.enforcedServerSide, true);
     assert.deepEqual(mapped?.fields, ["id", "county"]);
 
+    // Server capability restrictions stay on savedView.capabilities rather than
+    // being copied into layer.capabilities, so refreshed server permissions can
+    // relax later while independent user declarations stay intact.
     const merged = mergeSavedViewCapabilities({ create: true, export: false }, summary);
     assert.deepEqual(merged, {
       view: "knox-public",
+      create: true,
+      export: false,
+    });
+
+    const restrictedLayer = makePostgisLayer({
+      capabilities: merged,
+      savedView: mapped,
+    });
+    assert.deepEqual(resolveLayerCapabilities(restrictedLayer), {
+      query: true,
       create: false,
       update: false,
+      delete: false,
+      export: false,
+    });
+
+    const relaxedLayer = makePostgisLayer({
+      capabilities: merged,
+      savedView: mapServerSavedViewMetadata(
+        makeServerSummary({ capabilities: { create: true, update: true, delete: false } }),
+      ),
+    });
+    assert.deepEqual(resolveLayerCapabilities(relaxedLayer), {
+      query: true,
+      create: true,
+      update: true,
       delete: false,
       export: false,
     });

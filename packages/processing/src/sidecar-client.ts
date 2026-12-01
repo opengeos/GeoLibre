@@ -965,7 +965,6 @@ export interface PostgisSavedViewSummary {
   own_features_only: boolean;
   own_features_exempt: boolean;
   creator_column: string | null;
-  exempt_roles: string[];
   fields: string[] | null;
   capabilities: Partial<LayerCapabilityFlags> | null;
   enforced_server_side: true;

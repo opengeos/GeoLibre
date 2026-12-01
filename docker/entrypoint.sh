@@ -589,20 +589,31 @@ if auth0_domain:
         )
     auth0_frame_src = f" https://{auth0_host}"
 
-def _trusted_header_value(env_name, example):
+def _trusted_header_value(env_name, example, allow_underscores=True):
     header = os.environ.get(env_name, "").strip()
     if not header:
         return "\"\""
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", header):
+    pattern = r"[A-Za-z][A-Za-z0-9_-]{0,63}" if allow_underscores else r"[A-Za-z][A-Za-z0-9-]{0,63}"
+    if not re.fullmatch(pattern, header):
+        if not allow_underscores:
+            raise SystemExit(
+                f"ERROR: {env_name} must be a hyphenated HTTP header name without underscores "
+                f"(nginx ignores underscored headers by default; for example {example})."
+            )
         raise SystemExit(
             f"ERROR: {env_name} must be a valid HTTP header name "
             f"(for example {example})."
         )
     return "$http_" + header.lower().replace("-", "_")
 
+if os.environ.get("GEOLIBRE_TRUSTED_ROLES_HEADER", "").strip() and not os.environ.get("GEOLIBRE_TRUSTED_USER_HEADER", "").strip():
+    raise SystemExit(
+        "ERROR: GEOLIBRE_TRUSTED_ROLES_HEADER requires GEOLIBRE_TRUSTED_USER_HEADER."
+    )
+
 tenant_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_TENANT_HEADER", "X-Auth-Request-User")
-user_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_USER_HEADER", "X-Auth-Request-User")
-roles_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_ROLES_HEADER", "X-Auth-Request-Groups")
+user_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_USER_HEADER", "X-Auth-Request-User", allow_underscores=False)
+roles_header_value = _trusted_header_value("GEOLIBRE_TRUSTED_ROLES_HEADER", "X-Auth-Request-Groups", allow_underscores=False)
 
 src = open("/etc/nginx/nginx.conf.template").read()
 open("/etc/nginx/conf.d/default.conf", "w").write(
@@ -683,6 +694,9 @@ if [ "${GEOLIBRE_DISABLE_SIDECAR:-0}" = "1" ]; then
   echo "Sidecar disabled: GEOLIBRE_DISABLE_SIDECAR=1."
 elif [ "$SIDECAR_START" = "1" ]; then
   echo "Sidecar starting: deployment capabilities permit sidecar routes."
+  if [ -n "${GEOLIBRE_TRUSTED_USER_HEADER:-}" ] && [ -z "${GEOLIBRE_IDENTITY_JWT_SECRET:-}" ]; then
+    export GEOLIBRE_TRUST_IDENTITY_HEADERS=1
+  fi
   python -m uvicorn geolibre_server.app.main:app \
     --host 127.0.0.1 --port 8765 &
 else

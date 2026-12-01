@@ -76,6 +76,8 @@ def _clean_saved_view_env(monkeypatch):
         "GEOLIBRE_IDENTITY_JWT_SECRET",
         "GEOLIBRE_IDENTITY_JWT_ISSUER",
         "GEOLIBRE_IDENTITY_JWT_AUDIENCE",
+        "GEOLIBRE_TRUST_IDENTITY_HEADERS",
+        "GEOLIBRE_ROW_HASH_SECRET",
     ):
         monkeypatch.delenv(var, raising=False)
     token = set_current_caller(None)
@@ -91,7 +93,16 @@ def _clean_saved_view_env(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_caller_from_trusted_headers() -> None:
+def test_resolve_caller_from_trusted_headers(monkeypatch) -> None:
+    # Fails closed by default when neither JWT secret nor trusted-header opt-in is set.
+    assert (
+        resolve_caller_from_headers(
+            {"x-geolibre-user": "alice@example.org", "x-geolibre-roles": "Supervisor"}
+        )
+        is None
+    )
+
+    monkeypatch.setenv("GEOLIBRE_TRUST_IDENTITY_HEADERS", "1")
     caller = resolve_caller_from_headers(
         {"x-geolibre-user": "alice@example.org", "x-geolibre-roles": "Field_Editor, Supervisor"}
     )
@@ -104,11 +115,13 @@ def test_resolve_caller_from_trusted_headers() -> None:
     assert not caller.has_any_role({"admin"})
 
 
-def test_roles_header_without_user_is_ignored() -> None:
+def test_roles_header_without_user_is_ignored(monkeypatch) -> None:
+    monkeypatch.setenv("GEOLIBRE_TRUST_IDENTITY_HEADERS", "1")
     assert resolve_caller_from_headers({"x-geolibre-roles": "admin,supervisor"}) is None
 
 
-def test_invalid_user_or_role_header_rejected() -> None:
+def test_invalid_user_or_role_header_rejected(monkeypatch) -> None:
+    monkeypatch.setenv("GEOLIBRE_TRUST_IDENTITY_HEADERS", "1")
     with pytest.raises(HTTPException) as exc:
         resolve_caller_from_headers({"x-geolibre-user": "alice\nbob"})
     assert exc.value.status_code == 400
@@ -172,6 +185,21 @@ def test_jwt_verification_valid_and_rejections(monkeypatch) -> None:
     future_tok = _make_hs256_jwt({"sub": "alice", "exp": now + 300, "nbf": now + 60}, secret)
     with pytest.raises(HTTPException) as exc:
         verify_identity_jwt(future_tok, secret, now=now)
+    assert exc.value.status_code == 401
+
+    # Oversized integer exp/nbf does not raise OverflowError
+    huge_exp_tok = _make_hs256_jwt({"sub": "alice", "exp": 10**400}, secret)
+    assert verify_identity_jwt(huge_exp_tok, secret, now=now).user == "alice"
+
+    huge_nbf_tok = _make_hs256_jwt({"sub": "alice", "exp": 10**400, "nbf": 10**400}, secret)
+    with pytest.raises(HTTPException) as exc:
+        verify_identity_jwt(huge_nbf_tok, secret, now=now)
+    assert exc.value.status_code == 401
+
+    # JWT subjects with leading/trailing whitespace are rejected rather than colliding
+    ws_sub_tok = _make_hs256_jwt({"sub": "alice ", "exp": now + 300}, secret)
+    with pytest.raises(HTTPException) as exc:
+        verify_identity_jwt(ws_sub_tok, secret, now=now)
     assert exc.value.status_code == 401
 
     # Issuer / audience mismatch rejected
@@ -289,6 +317,13 @@ def test_parse_and_load_views_from_file_and_env(tmp_path, monkeypatch) -> None:
         },
         {"views": [{"name": "v1", "table": "t", "spatial_filter": {"bbox": [10, 0, -10, 10]}}]},
         {"views": [{"name": "v1", "table": "t", "spatial_filter": {"bbox": [-200, 0, 10, 10]}}]},
+        {
+            "views": [
+                {"name": "v1", "table": "t", "spatial_filter": {"bbox": [-(10**400), 0, 10, 10]}}
+            ]
+        },
+        {"views": [{"name": "v1", "table": "t", "allowed_roles": []}]},
+        {"views": [{"name": "v1", "table": "t", "allowed_users": [" alice "]}]},
         {
             "views": [
                 {
@@ -487,6 +522,7 @@ def test_views_endpoints_list_and_detail_with_jwt_and_headers(monkeypatch) -> No
         ],
     }
     monkeypatch.setenv(SAVED_VIEWS_JSON_ENV, json.dumps(cfg))
+    monkeypatch.setenv("GEOLIBRE_TRUST_IDENTITY_HEADERS", "1")
     client = TestClient(app)
 
     res = client.get(
@@ -496,13 +532,22 @@ def test_views_endpoints_list_and_detail_with_jwt_and_headers(monkeypatch) -> No
     )
     assert res.status_code == 200
     body = res.json()
+    assert body["require_view"] is False
     assert body["require_view_for_tables"] == ["public.reports"]
     assert len(body["views"]) == 1
     assert body["views"][0]["name"] == "reports-mine"
     assert body["views"][0]["own_features_only"] is True
     assert body["views"][0]["own_features_exempt"] is True
     assert body["views"][0]["enforced_server_side"] is True
+    assert "exempt_roles" not in body["views"][0]
     assert "status != 'archived'" in body["views"][0]["filter_summary"]
+
+    # GEOLIBRE_POSTGIS_REQUIRE_VIEW=1 is reflected in discovery require_view
+    monkeypatch.setenv("GEOLIBRE_POSTGIS_REQUIRE_VIEW", "1")
+    req_res = client.get("/postgis/views")
+    assert req_res.status_code == 200
+    assert req_res.json()["require_view"] is True
+    monkeypatch.delenv("GEOLIBRE_POSTGIS_REQUIRE_VIEW")
 
     detail = client.get("/postgis/views/parcels-knox")
     assert detail.status_code == 200
@@ -547,23 +592,29 @@ class _FakePostgisConn:
         columns: list[tuple[str, str]],
         pk: str = "id",
         geom_col: str = "geom",
+        geom_cols: list[tuple[str, int]] | None = None,
         srid: int = 4326,
         read_rows: list[tuple[Any, ...]] | None = None,
         existing_rows: list[tuple[Any, ...]] | None = None,
         outside_keys: list[Any] | None = None,
         post_write_violations: list[Any] | None = None,
+        missing_verified_keys: list[Any] | None = None,
         update_returns_none: bool = False,
-        next_insert_id: int = 100,
+        delete_rowcount: int | None = None,
+        next_insert_id: Any = 100,
     ) -> None:
         self.columns = columns
         self.pk = pk
         self.geom_col = geom_col
+        self.geom_cols = geom_cols
         self.srid = srid
         self.read_rows = read_rows or []
         self.existing_rows = existing_rows or []
         self.outside_keys = outside_keys or []
         self.post_write_violations = post_write_violations or []
+        self.missing_verified_keys = missing_verified_keys or []
         self.update_returns_none = update_returns_none
+        self.delete_rowcount = delete_rowcount
         self.next_insert_id = next_insert_id
         self.executed: list[tuple[str, Any]] = []
         self.committed = False
@@ -587,15 +638,22 @@ class _FakePostgisConn:
     def dispatch(self, sql_text: str, params: Any) -> tuple[list[tuple[Any, ...]], int]:
         normalized = " ".join(sql_text.split())
         if "FROM geometry_columns" in normalized:
-            return [(self.geom_col, self.srid)], 1
+            rows = (
+                list(self.geom_cols) if self.geom_cols is not None else [(self.geom_col, self.srid)]
+            )
+            return rows, len(rows)
         if "FROM pg_index" in normalized:
             return [(self.pk, True, False)], 1
         if "FROM information_schema.columns" in normalized:
             return list(self.columns), len(self.columns)
         if normalized.startswith("SELECT count(*) FROM"):
             return [(len(self.existing_rows),)], 1
-        if "NOT COALESCE(" in normalized:
-            return [(key,) for key in self.post_write_violations], len(self.post_write_violations)
+        if "COALESCE(" in normalized and "= ANY(%s)" in normalized:
+            requested = list(params[-1]) if params else []
+            violation_set = set(self.post_write_violations)
+            missing_set = set(self.missing_verified_keys)
+            rows = [(key, key not in violation_set) for key in requested if key not in missing_set]
+            return rows, len(rows)
         if normalized.startswith(f'SELECT "{self.pk}" FROM') and "= ANY(%s)" in normalized:
             requested = set(params[0]) if params else set()
             hits = [(k,) for k in self.outside_keys if str(k) in requested]
@@ -612,9 +670,12 @@ class _FakePostgisConn:
             return [(key_val,)], 1
         if normalized.startswith("INSERT INTO "):
             key_val = self.next_insert_id
-            self.next_insert_id += 1
+            if isinstance(self.next_insert_id, int):
+                self.next_insert_id += 1
             return [(key_val,)], 1
         if normalized.startswith("DELETE FROM "):
+            if self.delete_rowcount is not None:
+                return [], self.delete_rowcount
             count = len(params[0]) if params and isinstance(params[0], list) else 0
             return [], count
         return [], 0
@@ -666,9 +727,14 @@ def test_postgis_read_enforces_saved_view_predicates_and_field_allowlist(monkeyp
     select_calls = [item for item in fake_conn.executed if "SELECT ST_AsGeoJSON" in item[0]]
     assert len(select_calls) == 1
     sql_text, params = select_calls[0]
-    assert '("county" = %s)' in sql_text
-    assert sql_text.count("ST_Intersects") == 2
+    where_segment = sql_text.split(" WHERE ", 1)[1].split(" LIMIT ", 1)[0]
+    assert " OR " not in where_segment
+    assert '("county" = %s) AND ST_Intersects(' in where_segment
+    assert where_segment.count("ST_Intersects") == 2
+    assert where_segment.count(" AND ") == 2
     assert params[:9] == ("Knox", -84.2, 35.8, -83.7, 36.1, -84.0, 35.9, -83.8, 36.0)
+    # Field-restricted view uses server-keyed HMAC row hash rather than raw SHA-256
+    assert res["row_hashes"]["1"].startswith("sv1:")
 
 
 @requires_psycopg
@@ -718,6 +784,37 @@ def test_postgis_read_blocks_query_capability_false_and_hides_pk_when_not_allowe
     assert "id" not in feat
     assert res["primary_key"] is None
     assert res["row_hashes"] == {}
+    assert res["view"]["capabilities"] == {"create": False, "update": False, "delete": False}
+
+    # Attempting to write through a PK-excluded view fails closed with HTTP 403
+    write_conn = _FakePostgisConn(
+        columns=[("id", "integer"), ("county", "text")],
+        existing_rows=[(7, '{"type":"Point","coordinates":[-83.9,35.95]}', 7, "Knox")],
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: write_conn)
+    with pytest.raises(HTTPException) as write_exc:
+        postgis_write(
+            PostgisWriteRequest(
+                connection="postgresql://ignored",
+                table="parcels",
+                view_name="no-pk-view",
+                geojson={
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
+                            "properties": {"county": "Knox"},
+                        }
+                    ],
+                },
+            )
+        )
+    assert write_exc.value.status_code == 403
+    assert "excludes the primary key" in write_exc.value.detail
+    assert not any(
+        stmt.startswith(("INSERT", "UPDATE", "DELETE")) for stmt, _ in write_conn.executed
+    )
 
 
 @requires_psycopg
@@ -849,7 +946,7 @@ def test_postgis_write_enforces_own_features_creator_stamping_and_anti_tampering
         assert "alice" in insert_params
 
         # Post-write verification query ran before commit
-        verify_calls = [item for item in fake_conn_insert.executed if "NOT COALESCE(" in item[0]]
+        verify_calls = [item for item in fake_conn_insert.executed if "COALESCE(" in item[0]]
         assert len(verify_calls) == 1
     finally:
         reset_current_caller(tok)
@@ -1090,14 +1187,30 @@ def test_compile_all_operators_and_multipolygon_clip_geometry() -> None:
 
 
 def test_http_middleware_rejects_bad_jwt_and_require_view_env(monkeypatch) -> None:
+    import geolibre_server.app.main as main_module
+
     monkeypatch.setenv("GEOLIBRE_IDENTITY_JWT_SECRET", "top-secret")
     client = TestClient(app)
     res = client.get("/postgis/views", headers={"X-GeoLibre-Identity-Token": "not.a.jwt"})
     assert res.status_code == 401
 
+    # Trusted headers are ignored by default when GEOLIBRE_TRUST_IDENTITY_HEADERS is unset
     monkeypatch.delenv("GEOLIBRE_IDENTITY_JWT_SECRET")
+    ignored_hdr = client.get("/postgis/views", headers={"X-GeoLibre-User": "bad\x01user"})
+    assert ignored_hdr.status_code == 200
+
+    # When trusted header mode is enabled, malformed user headers return 400
+    monkeypatch.setenv("GEOLIBRE_TRUST_IDENTITY_HEADERS", "1")
     bad_hdr = client.get("/postgis/views", headers={"X-GeoLibre-User": "bad\x01user"})
     assert bad_hdr.status_code == 400
+
+    # Sidecar token gate runs before caller identity resolution (missing token -> 401, not 400)
+    monkeypatch.setattr(main_module, "SIDECAR_TOKEN", "launch-secret")
+    monkeypatch.setattr(main_module, "_SIDECAR_TOKEN_BYTES", b"launch-secret")
+    missing_tok = client.get("/postgis/views", headers={"X-GeoLibre-User": "bad\x01user"})
+    assert missing_tok.status_code == 401
+    health_ok = client.get("/health", headers={"X-GeoLibre-User": "bad\x01user"})
+    assert health_ok.status_code == 200
 
     monkeypatch.setenv("GEOLIBRE_POSTGIS_REQUIRE_VIEW", "1")
     with pytest.raises(HTTPException) as exc:
@@ -1175,3 +1288,475 @@ def test_supervisor_exempt_role_can_update_and_insert_on_own_features_view(monke
         assert "chief" in insert_calls[0][1]
     finally:
         reset_current_caller(tok)
+
+
+def test_filter_summary_parenthesizes_root_or_when_combined() -> None:
+    from geolibre_server.app.saved_views import build_view_filter_summary
+
+    store = parse_saved_view_store(
+        {
+            "views": [
+                {
+                    "name": "or-only",
+                    "schema_name": "public",
+                    "table": "parcels",
+                    "where": {
+                        "op": "or",
+                        "conditions": [
+                            {"field": "county", "op": "eq", "value": "Knox"},
+                            {"field": "county", "op": "eq", "value": "Blount"},
+                        ],
+                    },
+                },
+                {
+                    "name": "or-plus-own",
+                    "schema_name": "public",
+                    "table": "parcels",
+                    "own_features_only": True,
+                    "where": {
+                        "op": "or",
+                        "conditions": [
+                            {"field": "county", "op": "eq", "value": "Knox"},
+                            {"field": "county", "op": "eq", "value": "Blount"},
+                        ],
+                    },
+                },
+            ]
+        }
+    )
+    assert (
+        build_view_filter_summary(store.views["or-only"]) == "county = 'Knox' OR county = 'Blount'"
+    )
+    assert build_view_filter_summary(store.views["or-plus-own"]) == (
+        "(county = 'Knox' OR county = 'Blount') AND own features only (created_by = current user)"
+    )
+
+
+def test_allowed_roles_and_users_block_view_switching(monkeypatch) -> None:
+    cfg = {
+        "require_view_for_tables": ["public.parcels"],
+        "views": [
+            {
+                "name": "parcels-public",
+                "schema_name": "public",
+                "table": "parcels",
+                "where": {"field": "county", "op": "eq", "value": "Knox"},
+            },
+            {
+                "name": "parcels-supervisors",
+                "schema_name": "public",
+                "table": "parcels",
+                "allowed_roles": ["supervisor"],
+                "allowed_users": ["auditor-1"],
+            },
+        ],
+    }
+    monkeypatch.setenv(SAVED_VIEWS_JSON_ENV, json.dumps(cfg))
+    monkeypatch.setenv("GEOLIBRE_TRUST_IDENTITY_HEADERS", "1")
+    client = TestClient(app)
+
+    # Unauthenticated caller sees only public view and receives 401 on restricted view
+    anon_list = client.get("/postgis/views")
+    assert [v["name"] for v in anon_list.json()["views"]] == ["parcels-public"]
+    assert client.get("/postgis/views/parcels-supervisors").status_code == 401
+    with pytest.raises(HTTPException) as exc:
+        resolve_saved_view(
+            "parcels-supervisors", schema_name="public", table="parcels", caller=None
+        )
+    assert exc.value.status_code == 401
+
+    # Field editor cannot switch to supervisor view (HTTP 403)
+    editor = CallerIdentity(user="alice", roles=frozenset({"field_editor"}))
+    editor_list = client.get(
+        "/postgis/views",
+        headers={"X-GeoLibre-User": "alice", "X-GeoLibre-Roles": "field_editor"},
+    )
+    assert [v["name"] for v in editor_list.json()["views"]] == ["parcels-public"]
+    assert (
+        client.get(
+            "/postgis/views/parcels-supervisors",
+            headers={"X-GeoLibre-User": "alice", "X-GeoLibre-Roles": "field_editor"},
+        ).status_code
+        == 403
+    )
+    with pytest.raises(HTTPException) as exc:
+        resolve_saved_view(
+            "parcels-supervisors", schema_name="public", table="parcels", caller=editor
+        )
+    assert exc.value.status_code == 403
+
+    # Supervisor role or explicitly listed user is authorized
+    sup = CallerIdentity(user="chief", roles=frozenset({"supervisor"}))
+    assert (
+        resolve_saved_view("parcels-supervisors", schema_name="public", table="parcels", caller=sup)
+        is not None
+    )
+    auditor = CallerIdentity(user="auditor-1", roles=frozenset())
+    assert (
+        resolve_saved_view(
+            "parcels-supervisors", schema_name="public", table="parcels", caller=auditor
+        )
+        is not None
+    )
+
+
+@requires_psycopg
+def test_spatial_view_binds_catalog_default_geometry_column(monkeypatch) -> None:
+    import geolibre_server.app.postgis as postgis_module
+
+    cfg = {
+        "views": [
+            {
+                "name": "spatial-default",
+                "schema_name": "public",
+                "table": "parcels",
+                "spatial_filter": {"bbox": [-84.2, 35.8, -83.7, 36.1]},
+            }
+        ]
+    }
+    monkeypatch.setenv(SAVED_VIEWS_JSON_ENV, json.dumps(cfg))
+    conn = _FakePostgisConn(
+        columns=[("id", "integer"), ("county", "text")],
+        geom_cols=[("alt_geom", 4326), ("geom", 4326)],
+        read_rows=[('{"type":"Point","coordinates":[-83.9,35.95]}', 1, "Knox")],
+        existing_rows=[(1, '{"type":"Point","coordinates":[-83.9,35.95]}', 1, "Knox")],
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: conn)
+
+    # Requesting non-default geometry column is rejected on read and write
+    with pytest.raises(HTTPException) as read_exc:
+        postgis_read(
+            PostgisReadRequest(
+                connection="postgresql://ignored",
+                table="parcels",
+                geometry_column="geom",
+                view_name="spatial-default",
+            )
+        )
+    assert read_exc.value.status_code == 403
+
+    with pytest.raises(HTTPException) as write_exc:
+        postgis_write(
+            PostgisWriteRequest(
+                connection="postgresql://ignored",
+                table="parcels",
+                geometry_column="geom",
+                view_name="spatial-default",
+                geojson={
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "id": 1,
+                            "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
+                            "properties": {"id": 1, "county": "Knox"},
+                        }
+                    ],
+                },
+            )
+        )
+    assert write_exc.value.status_code == 403
+
+    # Matching catalog-default geometry column succeeds
+    ok = postgis_read(
+        PostgisReadRequest(
+            connection="postgresql://ignored",
+            table="parcels",
+            geometry_column="alt_geom",
+            view_name="spatial-default",
+        )
+    )
+    assert ok["geometry_column"] == "alt_geom"
+
+
+@requires_psycopg
+def test_keyed_row_hash_hides_low_entropy_columns_and_detects_conflicts(monkeypatch) -> None:
+    import geolibre_server.app.postgis as postgis_module
+    from geolibre_server.app.db_common import row_state_hash
+
+    cfg = {
+        "views": [
+            {
+                "name": "public-cols",
+                "schema_name": "public",
+                "table": "parcels",
+                "fields": ["id", "county"],
+            }
+        ]
+    }
+    monkeypatch.setenv(SAVED_VIEWS_JSON_ENV, json.dumps(cfg))
+    monkeypatch.setenv("GEOLIBRE_ROW_HASH_SECRET", "unit-test-hmac-secret")
+
+    geom_json = '{"type":"Point","coordinates":[-83.9,35.95]}'
+    read_conn = _FakePostgisConn(
+        columns=[("id", "integer"), ("county", "text"), ("is_vip", "boolean")],
+        read_rows=[(geom_json, 1, "Knox", True)],
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: read_conn)
+    res = postgis_read(
+        PostgisReadRequest(
+            connection="postgresql://ignored", table="parcels", view_name="public-cols"
+        )
+    )
+    token = res["row_hashes"]["1"]
+    unkeyed = row_state_hash(
+        {"type": "Point", "coordinates": [-83.9, 35.95]},
+        {"id": 1, "county": "Knox", "is_vip": True},
+    )
+    assert token.startswith("sv1:")
+    assert token != unkeyed
+
+    # Write with matching server-issued token succeeds
+    write_ok_conn = _FakePostgisConn(
+        columns=[("id", "integer"), ("county", "text"), ("is_vip", "boolean")],
+        existing_rows=[(1, geom_json, 1, "Knox", True)],
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: write_ok_conn)
+    ok = postgis_write(
+        PostgisWriteRequest(
+            connection="postgresql://ignored",
+            table="parcels",
+            view_name="public-cols",
+            baseline_keys=[1],
+            expected_row_hashes={"1": token},
+            geojson={
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "id": 1,
+                        "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
+                        "properties": {"id": 1, "county": "Blount"},
+                    }
+                ],
+            },
+        )
+    )
+    assert ok["updated"] == 1
+
+    # Changing hidden column invalidates keyed token -> HTTP 409
+    write_conflict_conn = _FakePostgisConn(
+        columns=[("id", "integer"), ("county", "text"), ("is_vip", "boolean")],
+        existing_rows=[(1, geom_json, 1, "Knox", False)],
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: write_conflict_conn)
+    with pytest.raises(HTTPException) as exc:
+        postgis_write(
+            PostgisWriteRequest(
+                connection="postgresql://ignored",
+                table="parcels",
+                view_name="public-cols",
+                baseline_keys=[1],
+                expected_row_hashes={"1": token},
+                geojson={
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "id": 1,
+                            "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
+                            "properties": {"id": 1, "county": "Blount"},
+                        }
+                    ],
+                },
+            )
+        )
+    assert exc.value.status_code == 409
+
+
+@requires_psycopg
+def test_baseline_delete_disappearing_from_view_raises_409(monkeypatch) -> None:
+    import geolibre_server.app.postgis as postgis_module
+
+    cfg = {
+        "views": [
+            {
+                "name": "knox-editable",
+                "schema_name": "public",
+                "table": "parcels",
+                "where": {"field": "county", "op": "eq", "value": "Knox"},
+            }
+        ]
+    }
+    monkeypatch.setenv(SAVED_VIEWS_JSON_ENV, json.dumps(cfg))
+    # Row 5 moved out of the view before save, so filtered existing_rows is empty
+    conn = _FakePostgisConn(
+        columns=[("id", "integer"), ("county", "text")],
+        existing_rows=[],
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: conn)
+    with pytest.raises(HTTPException) as exc:
+        postgis_write(
+            PostgisWriteRequest(
+                connection="postgresql://ignored",
+                table="parcels",
+                view_name="knox-editable",
+                baseline_keys=[5],
+                expected_row_hashes={"5": "stale-hash"},
+                geojson={"type": "FeatureCollection", "features": []},
+            )
+        )
+    assert exc.value.status_code == 409
+
+
+@requires_psycopg
+def test_native_bytea_pk_verification_and_missing_row_fail_closed(monkeypatch) -> None:
+    import geolibre_server.app.postgis as postgis_module
+
+    cfg = {
+        "views": [
+            {
+                "name": "knox-only",
+                "schema_name": "public",
+                "table": "parcels",
+                "where": {"field": "county", "op": "eq", "value": "Knox"},
+            }
+        ]
+    }
+    monkeypatch.setenv(SAVED_VIEWS_JSON_ENV, json.dumps(cfg))
+    bytea_pk = b"\xde\xad\xbe\xef"
+
+    # 1) Native bytea PK passed directly (no ::text cast) to verification query
+    conn_ok = _FakePostgisConn(
+        columns=[("id", "bytea"), ("county", "text")],
+        existing_rows=[],
+        next_insert_id=bytea_pk,
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: conn_ok)
+    res = postgis_write(
+        PostgisWriteRequest(
+            connection="postgresql://ignored",
+            table="parcels",
+            view_name="knox-only",
+            geojson={
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
+                        "properties": {"county": "Knox"},
+                    }
+                ],
+            },
+        )
+    )
+    assert res["inserted"] == 1
+    verify_calls = [item for item in conn_ok.executed if "COALESCE(" in item[0]]
+    assert len(verify_calls) == 1
+    assert "::text" not in verify_calls[0][0]
+    assert verify_calls[0][1][-1] == [bytea_pk]
+
+    # 2) Missing verification row fails closed with HTTP 403 and rollback
+    conn_missing = _FakePostgisConn(
+        columns=[("id", "bytea"), ("county", "text")],
+        existing_rows=[],
+        next_insert_id=bytea_pk,
+        missing_verified_keys=[bytea_pk],
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: conn_missing)
+    with pytest.raises(HTTPException) as exc:
+        postgis_write(
+            PostgisWriteRequest(
+                connection="postgresql://ignored",
+                table="parcels",
+                view_name="knox-only",
+                geojson={
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
+                            "properties": {"county": "Knox"},
+                        }
+                    ],
+                },
+            )
+        )
+    assert exc.value.status_code == 403
+    assert conn_missing.rolled_back is True
+    assert conn_missing.committed is False
+
+
+@requires_psycopg
+def test_unhashed_delete_moved_outside_view_rolls_back_with_403(monkeypatch) -> None:
+    import geolibre_server.app.postgis as postgis_module
+
+    cfg = {
+        "views": [
+            {
+                "name": "knox-editable",
+                "schema_name": "public",
+                "table": "parcels",
+                "where": {"field": "county", "op": "eq", "value": "Knox"},
+            }
+        ]
+    }
+    monkeypatch.setenv(SAVED_VIEWS_JSON_ENV, json.dumps(cfg))
+
+    # Row 3 moved outside the view between read and DELETE: rowcount=0, row still exists -> 403
+    conn_moved = _FakePostgisConn(
+        columns=[("id", "integer"), ("county", "text")],
+        existing_rows=[
+            (1, '{"type":"Point","coordinates":[-83.9,35.95]}', 1, "Knox"),
+            (3, '{"type":"Point","coordinates":[-83.9,35.95]}', 3, "Knox"),
+        ],
+        delete_rowcount=0,
+        outside_keys=[3],
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: conn_moved)
+    with pytest.raises(HTTPException) as exc:
+        postgis_write(
+            PostgisWriteRequest(
+                connection="postgresql://ignored",
+                table="parcels",
+                view_name="knox-editable",
+                baseline_keys=[1, 3],
+                geojson={
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "id": 1,
+                            "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
+                            "properties": {"id": 1, "county": "Knox"},
+                        }
+                    ],
+                },
+            )
+        )
+    assert exc.value.status_code == 403
+    assert conn_moved.rolled_back is True
+    assert conn_moved.committed is False
+
+    # Row 3 already deleted by another writer: rowcount=0, row no longer exists -> commits cleanly
+    conn_gone = _FakePostgisConn(
+        columns=[("id", "integer"), ("county", "text")],
+        existing_rows=[
+            (1, '{"type":"Point","coordinates":[-83.9,35.95]}', 1, "Knox"),
+            (3, '{"type":"Point","coordinates":[-83.9,35.95]}', 3, "Knox"),
+        ],
+        delete_rowcount=0,
+        outside_keys=[],
+    )
+    monkeypatch.setattr(postgis_module, "_connect", lambda _dsn: conn_gone)
+    res = postgis_write(
+        PostgisWriteRequest(
+            connection="postgresql://ignored",
+            table="parcels",
+            view_name="knox-editable",
+            baseline_keys=[1, 3],
+            geojson={
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "id": 1,
+                        "geometry": {"type": "Point", "coordinates": [-83.9, 35.95]},
+                        "properties": {"id": 1, "county": "Knox"},
+                    }
+                ],
+            },
+        )
+    )
+    assert res["deleted"] == 0
+    assert conn_gone.committed is True

@@ -1561,6 +1561,7 @@ widen or bypass server enforcement.
       "table": "field_reports",
       "own_features_only": true,
       "creator_column": "created_by",
+      "allowed_roles": ["field_editor", "supervisor", "admin"],
       "exempt_roles": ["supervisor", "admin"],
       "where": { "field": "status", "op": "neq", "value": "archived" },
       "spatial_filter": {
@@ -1583,10 +1584,28 @@ widen or bypass server enforcement.
 - **Spatial predicates (`spatial_filter`):** Accepts a WGS84 `bbox`
   (`[min_x, min_y, max_x, max_y]`) and/or a WGS84 GeoJSON `Polygon` or
   `MultiPolygon` (`geometry`), compiled with parameterized `ST_Intersects`
-  and `ST_Transform` into the table's stored SRID.
+  and `ST_Transform` into the table's stored SRID. When `geometry_column` is
+  omitted on a spatial view, the server binds the predicate to the table's
+  catalog-default geometry column and rejects request overrides targeting a
+  different geometry column with HTTP 403 on both read and write.
 - **Field allowlist (`fields`):** Restricts both returned properties on
   `/postgis/read` and writable columns on `/postgis/write` (writes referencing
-  disallowed table columns fail with HTTP 403).
+  disallowed table columns fail with HTTP 403). Views whose `fields` omit the
+  table's primary key are reported as read-only (`create`/`update`/`delete` set
+  to `false`) and rejected on `/postgis/write` with HTTP 403. Optimistic
+  concurrency row tokens for field-restricted views use a server-keyed
+  HMAC-SHA256 (`GEOLIBRE_ROW_HASH_SECRET`, falling back to the sidecar token or
+  an ephemeral process key) so hidden low-entropy columns cannot be guessed
+  offline from `row_hashes`.
+- **Caller view authorization (`allowed_roles`, `allowed_users`):** Optional
+  allowlists binding a saved view to authenticated callers holding a listed
+  role or exact username. When either is set, unauthenticated callers receive
+  HTTP 401 and unauthorized callers receive HTTP 403 on `/postgis/read`,
+  `/postgis/write`, and `/postgis/views/{view_name}`, and `/postgis/views`
+  omits views the caller cannot use. Use these alongside `require_view` /
+  `require_view_for_tables` whenever a table defines multiple views with
+  different access levels so editing `capabilities.view` in a project file
+  cannot widen access.
 - **Own-features-only mode (`own_features_only`):** Resolves to
   `creator_column = <authenticated caller>` (default `created_by`, matching
   GeoLibre's editor tracking column). Callers holding any role in `exempt_roles`
@@ -1602,28 +1621,40 @@ widen or bypass server enforcement.
   HTTP 403 and rolls the transaction back.
 - **Caller identity:** Configure `GEOLIBRE_IDENTITY_JWT_SECRET` (HS256 JWT in
   `X-GeoLibre-Identity-Token`, with optional `GEOLIBRE_IDENTITY_JWT_ISSUER` and
-  `GEOLIBRE_IDENTITY_JWT_AUDIENCE`), or run behind an authenticating reverse
-  proxy using `GEOLIBRE_TRUSTED_USER_HEADER` and
-  `GEOLIBRE_TRUSTED_ROLES_HEADER` (nginx strips client-supplied
-  `X-GeoLibre-User` and `X-GeoLibre-Roles` by default).
+  `GEOLIBRE_IDENTITY_JWT_AUDIENCE`), or opt into trusted reverse-proxy header
+  mode by setting `GEOLIBRE_TRUST_IDENTITY_HEADERS=1` behind an authenticating
+  gateway (Docker's `entrypoint.sh` enables this automatically when
+  `GEOLIBRE_TRUSTED_USER_HEADER` is set and JWT mode is off). When neither mode
+  is enabled, unsigned `X-GeoLibre-User` and `X-GeoLibre-Roles` headers are
+  ignored (fail closed). For `GEOLIBRE_TRUSTED_USER_HEADER` and
+  `GEOLIBRE_TRUSTED_ROLES_HEADER`: use hyphenated header names without
+  underscores (nginx drops underscored headers by default), ensure clients
+  cannot reach nginx directly without passing through the authenticating
+  gateway, and configure the gateway to unconditionally overwrite the
+  configured roles header on every request (sending an empty value when the
+  user has no roles).
 
 ### Sidecar endpoints
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/postgis/views` | List non-authoritative saved view summaries (optional `schema_name`, `table` query filters) plus `require_view` and `require_view_for_tables`. |
-| `GET` | `/postgis/views/{view_name}` | Return non-authoritative metadata for one saved view. |
-| `POST` | `/postgis/read` | Accepts optional `view_name`. Enforces view predicates, field allowlist, and `query` capability, and returns `view` summary metadata in the response. |
-| `POST` | `/postgis/write` | Accepts optional `view_name`. Enforces view predicates, field allowlist, server capabilities, own-features creator ownership, and post-write view compliance inside one transaction. |
+| `GET` | `/postgis/views` | List non-authoritative saved view summaries accessible to the current caller (optional `schema_name`, `table` query filters; omits `exempt_roles`) plus effective `require_view` and `require_view_for_tables`. |
+| `GET` | `/postgis/views/{view_name}` | Return non-authoritative metadata for one saved view (enforcing `allowed_roles` / `allowed_users`). |
+| `POST` | `/postgis/read` | Accepts optional `view_name`. Enforces view predicates, caller authorization, field allowlist, and `query` capability, and returns `view` summary metadata in the response. |
+| `POST` | `/postgis/write` | Accepts optional `view_name`. Enforces view predicates, caller authorization, field allowlist (rejecting PK-excluded views), server capabilities, own-features creator ownership, and post-write view compliance inside one transaction. |
 
-### Scope and Martin distinction
+### Scope, DSN boundary, and Martin distinction
 
 Saved view definitions apply only to server-backed per-request endpoints.
 Client-resident layers (local files, embedded GeoJSON, COG, PMTiles, MBTiles,
 Zarr, DuckDB/SQL queries) cannot be subset securely by a client-side filter;
 publish physically derived subsets for those layers instead. For Martin vector
 tiles, create a dedicated PostgreSQL `VIEW` or `ST_AsMVT` function rather than
-relying on sidecar runtime predicates.
+relying on sidecar runtime predicates. Note also that `/postgis/read` and
+`/postgis/write` currently accept the libpq connection string from the client
+and hold no database credentials on the server, so saved views are not a
+security boundary against a caller who holds a direct database DSN; enforce
+PostgreSQL roles and grants for untrusted credential holders.
 
 ## Compatibility
 

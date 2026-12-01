@@ -10,11 +10,12 @@ Two authentication modes are supported:
    clients cannot bypass token verification.
 
 2. **Trusted reverse-proxy header mode** (when ``GEOLIBRE_IDENTITY_JWT_SECRET``
-   is unset):
+   is unset and ``GEOLIBRE_TRUST_IDENTITY_HEADERS=1`` is explicitly enabled):
    An authenticating proxy or gateway strips untrusted client headers (see
    ``docker/nginx.conf`` and ``GEOLIBRE_TRUSTED_USER_HEADER`` /
    ``GEOLIBRE_TRUSTED_ROLES_HEADER``) and injects ``X-GeoLibre-User`` and
-   optionally ``X-GeoLibre-Roles`` (comma-separated role names).
+   optionally ``X-GeoLibre-Roles`` (comma-separated role names). When neither
+   mode is configured, unsigned headers are ignored (fail closed).
 """
 
 from __future__ import annotations
@@ -35,10 +36,20 @@ from fastapi import HTTPException
 _IDENTITY_JWT_SECRET_ENV = "GEOLIBRE_IDENTITY_JWT_SECRET"
 _IDENTITY_JWT_ISSUER_ENV = "GEOLIBRE_IDENTITY_JWT_ISSUER"
 _IDENTITY_JWT_AUDIENCE_ENV = "GEOLIBRE_IDENTITY_JWT_AUDIENCE"
+_TRUST_IDENTITY_HEADERS_ENV = "GEOLIBRE_TRUST_IDENTITY_HEADERS"
 
 _MAX_USER_LENGTH = 255
 _MAX_ROLE_LENGTH = 64
 _MAX_ROLES = 32
+
+
+def is_trusted_header_mode_enabled() -> bool:
+    """Return True when trusted reverse-proxy identity headers are explicitly opted in."""
+    return os.environ.get(_TRUST_IDENTITY_HEADERS_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
 
 @dataclass(frozen=True)
@@ -75,16 +86,38 @@ def reset_current_caller(token: Token[CallerIdentity | None]) -> None:
     _CURRENT_CALLER.reset(token)
 
 
-def _validate_user_string(raw: Any, label: str) -> str:
+def _validate_user_string(raw: Any, label: str, *, allow_strip: bool = True) -> str:
     if not isinstance(raw, str):
         raise HTTPException(status_code=400, detail=f"Invalid {label}: expected string.")
-    cleaned = raw.strip()
-    if not cleaned or len(cleaned) > _MAX_USER_LENGTH or any(ord(ch) < 32 for ch in cleaned):
+    if allow_strip:
+        cleaned = raw.strip()
+    else:
+        if raw != raw.strip():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid {label}: must not have leading or trailing whitespace.",
+            )
+        cleaned = raw
+    if (
+        not cleaned
+        or len(cleaned) > _MAX_USER_LENGTH
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+    ):
         raise HTTPException(
             status_code=400,
             detail=f"Invalid {label}: must be 1-{_MAX_USER_LENGTH} printable characters.",
         )
     return cleaned
+
+
+def _is_valid_jwt_timestamp(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
 
 
 def _normalize_roles(raw_roles: Any, label: str) -> frozenset[str]:
@@ -110,10 +143,13 @@ def _normalize_roles(raw_roles: Any, label: str) -> frozenset[str]:
 
     normalized: set[str] = set()
     for role in parts:
-        if len(role) > _MAX_ROLE_LENGTH or any(ord(ch) < 32 for ch in role):
+        if len(role) > _MAX_ROLE_LENGTH or any(ord(ch) < 32 or ord(ch) == 127 for ch in role):
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid {label}: role names must be printable and <= {_MAX_ROLE_LENGTH} chars.",
+                detail=(
+                    f"Invalid {label}: role names must be printable and "
+                    f"<= {_MAX_ROLE_LENGTH} chars."
+                ),
             )
         normalized.add(role.lower())
     return frozenset(normalized)
@@ -165,14 +201,14 @@ def verify_identity_jwt(
 
     current_time = time.time() if now is None else now
     exp = payload.get("exp")
-    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or not math.isfinite(exp):
+    if not _is_valid_jwt_timestamp(exp):
         raise HTTPException(status_code=401, detail="Caller identity token is missing exp.")
     if current_time >= exp:
         raise HTTPException(status_code=401, detail="Caller identity token has expired.")
 
     if "nbf" in payload:
         nbf = payload["nbf"]
-        if isinstance(nbf, bool) or not isinstance(nbf, (int, float)) or not math.isfinite(nbf):
+        if not _is_valid_jwt_timestamp(nbf):
             raise HTTPException(status_code=401, detail="Caller identity token has invalid nbf.")
         if current_time < nbf:
             raise HTTPException(status_code=401, detail="Caller identity token is not yet valid.")
@@ -192,7 +228,7 @@ def verify_identity_jwt(
     if raw_user is None:
         raw_user = payload.get("username")
     try:
-        user = _validate_user_string(raw_user, "identity token subject")
+        user = _validate_user_string(raw_user, "identity token subject", allow_strip=False)
     except HTTPException as exc:
         raise HTTPException(
             status_code=401, detail="Caller identity token is missing a valid subject."
@@ -216,7 +252,9 @@ def resolve_caller_from_headers(headers: Mapping[str, str]) -> CallerIdentity | 
 
     When ``GEOLIBRE_IDENTITY_JWT_SECRET`` is configured, only verified HS256
     tokens supplied in ``X-GeoLibre-Identity-Token`` are accepted; unsigned
-    ``X-GeoLibre-User`` / ``X-GeoLibre-Roles`` headers are ignored.
+    ``X-GeoLibre-User`` / ``X-GeoLibre-Roles`` headers are ignored. Otherwise,
+    trusted proxy headers are accepted only when
+    ``GEOLIBRE_TRUST_IDENTITY_HEADERS=1`` is explicitly enabled.
     """
     jwt_secret = os.environ.get(_IDENTITY_JWT_SECRET_ENV, "").strip()
     if jwt_secret:
@@ -227,10 +265,13 @@ def resolve_caller_from_headers(headers: Mapping[str, str]) -> CallerIdentity | 
         audience = os.environ.get(_IDENTITY_JWT_AUDIENCE_ENV, "").strip() or None
         return verify_identity_jwt(token, jwt_secret, issuer=issuer, audience=audience)
 
+    if not is_trusted_header_mode_enabled():
+        return None
+
     raw_user = headers.get("x-geolibre-user")
     if raw_user is None or not raw_user.strip():
         return None
-    user = _validate_user_string(raw_user, "X-GeoLibre-User header")
+    user = _validate_user_string(raw_user, "X-GeoLibre-User header", allow_strip=True)
     raw_roles = headers.get("x-geolibre-roles")
     roles = _normalize_roles(raw_roles, "X-GeoLibre-Roles header")
     return CallerIdentity(user=user, roles=roles, source="header")

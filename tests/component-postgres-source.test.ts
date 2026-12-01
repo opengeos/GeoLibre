@@ -57,8 +57,16 @@ const TABLES = [
 ];
 
 /** Serve the sidecar's /postgis endpoints and record request bodies. */
-function sidecar(options: { available?: boolean; tables?: unknown[] } = {}) {
+function sidecar(
+  options: {
+    available?: boolean;
+    tables?: unknown[];
+    views?: unknown[];
+    failViewsOnce?: boolean;
+  } = {},
+) {
   const calls: Array<{ path: string; body: Record<string, unknown> | null }> = [];
+  let viewsAttempts = 0;
   mockFetch(async (input, init) => {
     const url = new URL(String(input));
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
@@ -67,6 +75,19 @@ function sidecar(options: { available?: boolean; tables?: unknown[] } = {}) {
     if (url.pathname.endsWith("/postgis/status"))
       return json({ available: options.available ?? true, message: "" });
     if (url.pathname.endsWith("/postgis/tables")) return json({ tables: options.tables ?? TABLES });
+    if (url.pathname.endsWith("/postgis/views")) {
+      viewsAttempts += 1;
+      if (options.failViewsOnce && viewsAttempts === 1) {
+        return new Response(JSON.stringify({ detail: "Saved views store unavailable" }), {
+          status: 500,
+        });
+      }
+      return json({
+        views: options.views ?? [],
+        require_view: false,
+        require_view_for_tables: [],
+      });
+    }
     if (url.pathname.endsWith("/postgis/read")) {
       return json({
         geojson: {
@@ -125,7 +146,9 @@ describe("PostgresSource", () => {
     const readOnly = Array.from(table.options).find((o) => o.textContent?.includes("audit_log"));
     assert.equal(readOnly?.disabled, true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Add layer" }));
+    const addButton = screen.getByRole("button", { name: "Add layer" });
+    await waitFor(() => assert.equal(addButton.hasAttribute("disabled"), false));
+    fireEvent.click(addButton);
     await waitFor(() => assert.equal(added.length, 1));
     const layer = added[0]!;
     // The default layer name is kept unless the user types one.
@@ -163,5 +186,18 @@ describe("PostgresSource", () => {
     await waitFor(() =>
       assert.ok(text().includes("No spatial tables were found in this database.")),
     );
+  });
+
+  it("shows an error and retry action when saved-view discovery fails", async () => {
+    asDesktop();
+    sidecar({ failViewsOnce: true });
+    renderAddDataSource(createElement(PostgresSource));
+    connectEditable();
+    await waitFor(() => assert.ok(text().includes("Saved views store unavailable")));
+    const addButton = screen.getByRole("button", { name: "Add layer" });
+    assert.equal(addButton.hasAttribute("disabled"), true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry saved view lookup" }));
+    await waitFor(() => assert.equal(addButton.hasAttribute("disabled"), false));
   });
 });

@@ -1317,7 +1317,10 @@
       "savedView": "Saved view (server-enforced)",
       "savedViewNone": "None (full table)",
       "savedViewRequiredUnavailable": "This table requires a server-configured saved view, but none is configured for it.",
-      "savedViewEnforcedHint": "This filter is stored and enforced on the server for both reads and writes."
+      "savedViewEnforcedHint": "This filter is stored and enforced on the server for reads and writes using this view.",
+      "savedViewDiscoveryPending": "Checking server-configured saved views for the selected table…",
+      "savedViewDiscoveryError": "Could not load server-configured saved views for this table.",
+      "savedViewRetry": "Retry saved view lookup"
     },
     "iceberg": {
       "defaultName": "Iceberg layer",
@@ -11050,7 +11053,7 @@
       "allowedFieldsLabel": "Allowed fields",
       "ownFeaturesActive": "Own features only: rows are scoped to your authenticated account ({{column}}).",
       "ownFeaturesExempt": "Own-features view ({{column}}): your role is exempt and can access all rows in this view.",
-      "enforcedNotice": "This filter is stored and enforced on the server. Changing local project settings cannot widen access.",
+      "enforcedNotice": "This filter is stored and enforced on the server for requests using this view. Server-side required-view and caller-authorization rules (plus database credential controls) determine whether unfiltered access is blocked.",
       "unfilteredNotice": "No server-enforced saved view is attached to this PostGIS layer. Saved views are configured on the server and apply only to server-backed per-request layers."
     }
   },

@@ -29,8 +29,13 @@ export function mapServerSavedViewMetadata(
 }
 
 /**
- * Merges a server-reported saved view reference and capability restrictions
- * onto a layer's declared capabilities without widening any false flags.
+ * Attaches a server-reported saved view reference to a layer's declared
+ * capabilities while keeping server capability restrictions strictly in
+ * `layer.savedView.capabilities`.
+ *
+ * Keeping server flags separate from user-declared `layer.capabilities` ensures
+ * refreshed server permissions take effect immediately while independent user
+ * capability declarations remain preserved.
  */
 export function mergeSavedViewCapabilities(
   existing: LayerCapabilities | undefined,
@@ -39,19 +44,8 @@ export function mergeSavedViewCapabilities(
   if (!summary || !summary.name) {
     return existing;
   }
-  const merged: LayerCapabilities = {
+  return {
     ...(existing ?? {}),
     view: summary.name,
   };
-  if (summary.capabilities) {
-    for (const key of ["query", "create", "update", "delete", "export"] as const) {
-      const serverVal = summary.capabilities[key];
-      if (serverVal === false) {
-        merged[key] = false;
-      } else if (serverVal === true && merged[key] === undefined) {
-        merged[key] = true;
-      }
-    }
-  }
-  return merged;
 }
