@@ -41,7 +41,15 @@ describe("persistent layer filters", () => {
           quickFilters: [{ id: "score", field: "score", kind: "range", min: 10, max: null }],
         }),
       ),
-      ["all", expression, ["all", ["has", "score"], [">=", ["to-number", ["get", "score"]], 10]]],
+      [
+        "all",
+        expression,
+        [
+          "all",
+          ["!=", ["to-string", ["get", "score"]], ""],
+          [">=", ["to-number", ["get", "score"]], 10],
+        ],
+      ],
     );
   });
 

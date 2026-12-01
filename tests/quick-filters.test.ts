@@ -197,6 +197,17 @@ describe("compileQuickFilters", () => {
     );
   });
 
+  it("excludes blanks from numeric ranges that include zero", () => {
+    const rows = [{}, { pop: null }, { pop: "" }, { pop: 0 }, { pop: "0" }];
+    const kept = keptRows([{ id: "a", field: "pop", kind: "range", min: 0, max: 0 }], rows);
+    assert.deepEqual(kept, [{ pop: 0 }, { pop: "0" }]);
+    // One-sided bounds carry the same guard.
+    for (const bound of [{ min: 0 }, { max: 0 }]) {
+      const oneSided = keptRows([{ id: "a", field: "pop", kind: "range", ...bound }], rows);
+      assert.deepEqual(oneSided, [{ pop: 0 }, { pop: "0" }]);
+    }
+  });
+
   it("leaves an open side open", () => {
     const kept = keptRows([{ id: "a", field: "pop", kind: "range", min: 700_000 }], CITIES);
     assert.deepEqual(

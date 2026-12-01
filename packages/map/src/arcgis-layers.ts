@@ -690,6 +690,13 @@ export function filterToSql(filter: unknown): string | null {
       }
       const field = sqlField(left);
       if (!field) return null;
+      // The numeric quick filter's blank guard (`quick-filters.ts`):
+      // `to-string` turns null into "", which SQL does not, and `<> ''` on a
+      // numeric column is a type error (PostgreSQL) or reads '' as 0 (SQL
+      // Server). A numeric column cannot hold '', so IS NOT NULL is the guard.
+      if (op === "!=" && right === "" && Array.isArray(left) && left[0] === "to-string") {
+        return `${field} IS NOT NULL`;
+      }
       if (right === null) {
         if (op === "==") return `${field} IS NULL`;
         if (op === "!=") return `${field} IS NOT NULL`;
