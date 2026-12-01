@@ -662,6 +662,23 @@
     "links": []
   },
   {
+    "id": "ecmwf-forecast-0p1",
+    "type": "Collection",
+    "title": "ECMWF Open Data (real-time, 0.1 degree)",
+    "description": "ECMWF Open Data real-time forecasts from the Integrated Forecasting System (IFS) at 0.1-degree resolution. This collection contains assets under the `ifs/0p1/` source path. The `ecmwf-forecast` collection remains the destination for 0.25-degree and legacy 0.4-degree forecasts. The data are provided…",
+    "keywords": ["ECMWF", "forecast", "weather"],
+    "license": "CC-BY-4.0",
+    "extent": {
+      "spatial": { "bbox": [[-180, -90, 180, 90]] },
+      "temporal": { "interval": [[null, null]] }
+    },
+    "item_assets": {
+      "data": { "type": "application/wmo-GRIB2" },
+      "index": { "type": "application/x-ndjson" }
+    },
+    "links": []
+  },
+  {
     "id": "era5-pds",
     "type": "Collection",
     "title": "ERA5 - PDS",
@@ -2623,40 +2640,6 @@
     "item_assets": {
       "metadata": { "type": "application/json" },
       "landcover": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" }
-    },
-    "links": []
-  },
-  {
-    "id": "planet-nicfi-analytic",
-    "type": "Collection",
-    "title": "Planet-NICFI Basemaps (Analytic)",
-    "description": "*Note: Assets in this collection are only available to winners of the [GEO-Microsoft Planetary Computer RFP](https://www.earthobservations.org/geo_blog_obs.php?id=528). Others wishing to use the data can sign up and access it from Planet at [https://www.planet.com/nicfi/](https://www.planet.com/nicf…",
-    "keywords": ["Planet", "NICFI", "Satellite", "Tropics", "Imagery"],
-    "license": "proprietary",
-    "extent": {
-      "spatial": { "bbox": [[-180, -34.1618, 180, 30.1451]] },
-      "temporal": { "interval": [["2015-12-01T00:00:00Z", null]] }
-    },
-    "item_assets": {
-      "data": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
-      "thumbnail": { "type": "image/png" }
-    },
-    "links": []
-  },
-  {
-    "id": "planet-nicfi-visual",
-    "type": "Collection",
-    "title": "Planet-NICFI Basemaps (Visual)",
-    "description": "*Note: Assets in this collection are only available to winners of the [GEO-Microsoft Planetary Computer RFP](https://www.earthobservations.org/geo_blog_obs.php?id=528). Others wishing to use the data can sign up and access it from Planet at [https://www.planet.com/nicfi/](https://www.planet.com/nicf…",
-    "keywords": ["Planet", "NICFI", "Satellite", "Tropics", "Imagery"],
-    "license": "proprietary",
-    "extent": {
-      "spatial": { "bbox": [[-180, -34.1618, 180, 30.1451]] },
-      "temporal": { "interval": [["2015-12-01T00:00:00Z", null]] }
-    },
-    "item_assets": {
-      "data": { "type": "image/tiff; application=geotiff; profile=cloud-optimized" },
-      "thumbnail": { "type": "image/png" }
     },
     "links": []
   },
