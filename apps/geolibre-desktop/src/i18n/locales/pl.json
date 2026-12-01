@@ -2756,10 +2756,10 @@
     }
   },
   "terrainSettings":   {
-    "title": "Wzmocnienie rzeźby terenu",
-    "description": "Dostosuj wzmocnienie pionowe terenu 3D. Wyższe wartości sprawiają, że wzgórza i góry wydają się bardziej strome.",
-    "label": "Wzmocnienie pionowe",
-    "controlLabel": "Przełącz teren (dwuklik, aby ustawić wzmocnienie)",
+    "title": "Wyolbrzymienie rzeźby terenu",
+    "description": "Dostosuj wyolbrzymienie pionowe terenu 3D. Wyższe wartości sprawiają, że wzgórza i góry wydają się bardziej strome.",
+    "label": "Wyolbrzymienie pionowe",
+    "controlLabel": "Przełącz teren (dwuklik, aby ustawić wyolbrzymienie)",
     "sourceLabel": "Źródło terenu",
     "sourceDescription": "Użyj jednopasmowego COG w układzie EPSG:3857 lub EPSG:4326 jako źródła wysokości. Plik musi zezwalać na CORS i żądania HTTP range.",
     "sourceUnsupported": "Ten renderer używa własnego globalnego terenu. Niestandardowe źródło wysokości z COG lub warstwy rastrowej wymaga renderera MapLibre, globusa 3D albo ArcGIS.",
