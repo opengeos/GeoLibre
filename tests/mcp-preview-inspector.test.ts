@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, parseProject, type GeoLibreLayer } from "@geolibre/core";
-import { sourceId } from "@geolibre/map/headless";
+import { getRegisteredPMTilesArchive, sourceId } from "@geolibre/map/headless";
 import { cogPreviewStyle } from "../apps/geolibre-mcp-app/src/cog-preview";
 import {
   collectClickedFeatures,
@@ -39,6 +40,7 @@ import {
   isCompactViewport,
   parsePreviewResponse,
   parseToolResultPath,
+  preserveContainerFocus,
   renderPreviewToolbar,
   resolveHostHeight,
   updatePreviewLandmarks,
@@ -48,9 +50,15 @@ import {
   fitMapToBounds,
   formatErrorSource,
   planPreviewLayers,
+  registerConsentPMTiles,
+  resetFailedPMTilesArchive,
   safeErrorMessage,
 } from "../apps/geolibre-mcp-app/src/render-helpers";
-import { hasVisibleStatus, renderStatusBanner } from "../apps/geolibre-mcp-app/src/status-banner";
+import {
+  formatStatusAnnouncement,
+  hasVisibleStatus,
+  renderStatusBanner,
+} from "../apps/geolibre-mcp-app/src/status-banner";
 import "./helpers/dom";
 
 afterEach(() => {
@@ -676,9 +684,14 @@ describe("MCP preview toolbar and render helpers", () => {
     assert.equal(isCompactViewport(800, 300), true);
     assert.equal(isCompactViewport(800, 500), false);
     assert.equal(resolveHostHeight({ containerDimensions: { height: 420, width: 640 } }), 420);
+    assert.equal(resolveHostHeight({ containerDimensions: { height: 640, width: 640 } }), 640);
     assert.equal(
       resolveHostHeight({ containerDimensions: { maxHeight: 360, maxWidth: 640 } }),
       360,
+    );
+    assert.equal(
+      resolveHostHeight({ containerDimensions: { maxHeight: 1200, maxWidth: 640 } }),
+      480,
     );
     assert.equal(resolveHostHeight({}), undefined);
     assert.equal(escapeSelectorValue('a"b'), CSS.escape('a"b'));
@@ -948,5 +961,124 @@ describe("MCP preview toolbar and render helpers", () => {
     assert.equal(previewI18n.t("mcpPreview.layers.title"), "Capas");
     assert.equal(extractPreviewSessionId({ previewId: "abc" }), "abc");
     assert.equal(parsePreviewResponse({ isError: true }).ok, false);
+  });
+
+  it("resets failed PMTiles archive registrations on retry only when unused by mounted layers", () => {
+    const pmtilesLayer1 = makeLayer("pm-1", "pmtiles", {
+      source: {
+        type: "vector",
+        url: "https://tiles.example.test/world.pmtiles",
+        sourceLayers: [],
+      },
+      metadata: { sourceKind: "pmtiles-url", externalNativeLayer: true },
+    });
+    const pmtilesLayer2 = makeLayer("pm-2", "pmtiles", {
+      source: {
+        type: "vector",
+        url: "https://tiles.example.test/world.pmtiles",
+        sourceLayers: [],
+      },
+      metadata: { sourceKind: "pmtiles-url", externalNativeLayer: true },
+    });
+    const { plannedLayers } = planPreviewLayers([pmtilesLayer1, pmtilesLayer2]);
+    const pmtilesKeys = new Set<string>();
+    const abort = new AbortController();
+    const fakeFetch = async () => ({ data: new ArrayBuffer(0) });
+
+    registerConsentPMTiles(plannedLayers[0].layer, pmtilesKeys, fakeFetch, abort.signal);
+    const key = [...pmtilesKeys][0];
+    assert.ok(key);
+    assert.ok(getRegisteredPMTilesArchive(key));
+
+    // Another layer sharing the same archive is still mounted: keep the archive.
+    assert.equal(
+      resetFailedPMTilesArchive(
+        plannedLayers[0].layer,
+        plannedLayers,
+        new Set(["pm-2"]),
+        pmtilesKeys,
+      ),
+      false,
+    );
+    assert.equal(pmtilesKeys.has(key), true);
+
+    // No mounted layer uses the archive: unregister and clear key so retry builds a fresh cache.
+    const firstArchive = getRegisteredPMTilesArchive(key);
+    assert.equal(
+      resetFailedPMTilesArchive(plannedLayers[0].layer, plannedLayers, new Set(), pmtilesKeys),
+      true,
+    );
+    assert.equal(pmtilesKeys.has(key), false);
+    assert.equal(getRegisteredPMTilesArchive(key), undefined);
+
+    registerConsentPMTiles(plannedLayers[0].layer, pmtilesKeys, fakeFetch, abort.signal);
+    const rebuiltArchive = getRegisteredPMTilesArchive(key);
+    assert.ok(rebuiltArchive);
+    assert.notEqual(rebuiltArchive, firstArchive);
+    resetFailedPMTilesArchive(plannedLayers[0].layer, plannedLayers, new Set(), pmtilesKeys);
+  });
+
+  it("preserves container focus across DOM rebuilds, formats status announcements, and localizes feature id", () => {
+    // preserveContainerFocus keeps keyboard focus on a keyed button across rebuilds.
+    const drawer = document.createElement("aside");
+    document.body.append(drawer);
+    const buildDrawer = () => {
+      drawer.replaceChildren();
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.layerToggle = "layer-a";
+      drawer.append(btn);
+    };
+    buildDrawer();
+    const initialBtn = drawer.querySelector<HTMLButtonElement>('[data-layer-toggle="layer-a"]')!;
+    initialBtn.focus();
+    assert.equal(document.activeElement, initialBtn);
+    preserveContainerFocus(drawer, buildDrawer);
+    const rebuiltBtn = drawer.querySelector<HTMLButtonElement>('[data-layer-toggle="layer-a"]')!;
+    assert.notEqual(rebuiltBtn, initialBtn);
+    assert.equal(document.activeElement, rebuiltBtn);
+
+    // Status banner delegates live announcements to formatStatusAnnouncement instead of transient role="status".
+    const statusHost = document.createElement("section");
+    document.body.append(statusHost);
+    const statusState = {
+      loading: "",
+      blockedOrigins: ["https://tiles.example.test"],
+      failures: [{ source: "Layer A", message: "HTTP 500", count: 1 }],
+      notices: [],
+      detailsExpanded: false,
+      noticesDismissed: false,
+      canRetry: true,
+    };
+    renderStatusBanner(statusHost, statusState, {
+      onReviewConnections: () => {},
+      onRetry: () => {},
+      onToggleDetails: () => {},
+      onDismissNotices: () => {},
+    });
+    assert.equal(statusHost.querySelector('[role="status"]'), null);
+    const announcement = formatStatusAnnouncement(statusState);
+    assert.match(announcement, /External connections blocked/i);
+    assert.match(announcement, /1 loading failure/i);
+
+    // Feature ID row uses the localized mcpPreview.feature.idLabel key.
+    const layer = makeLayer("pts", "geojson");
+    const popupEl = createFeatureInspectorElement(
+      [
+        {
+          layer,
+          feature: { type: "Feature", id: 42, geometry: { type: "Point", coordinates: [0, 0] }, properties: {} },
+          featureId: 42,
+          properties: { name: "Station" },
+        },
+      ],
+      { onClose: () => {} },
+    );
+    const rowLabels = Array.from(popupEl.querySelectorAll("tbody th")).map((th) => th.textContent);
+    assert.equal(rowLabels[0], previewI18n.t("mcpPreview.feature.idLabel"));
+
+    // preview-i18n.ts must not guard import.meta.glob behind a runtime typeof check.
+    const i18nSource = readFileSync("apps/geolibre-mcp-app/src/preview-i18n.ts", "utf8");
+    assert.equal(/typeof\s+import\.meta\.glob/.test(i18nSource), false);
   });
 });

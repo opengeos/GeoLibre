@@ -13,16 +13,20 @@ const CATALOGS: Record<string, Record<string, unknown>> = { en };
 // Load non-English `mcpPreview` subtrees via Vite glob so TypeScript does not
 // type-check all 24 full desktop locale JSON files during `tsc` runs, while
 // Vite still tree-shakes only `mcpPreview` into the single-file bundle.
-const globCatalogs =
-  typeof import.meta.glob === "function"
-    ? import.meta.glob<Record<string, unknown>>(
-        [
-          "../../geolibre-desktop/src/i18n/locales/*.json",
-          "!../../geolibre-desktop/src/i18n/locales/en.json",
-        ],
-        { eager: true, import: "mcpPreview" },
-      )
-    : {};
+// Use try/catch instead of a runtime feature check on `import.meta.glob`, since
+// Vite rewrites only the call expression and leaves property checks intact.
+let globCatalogs: Record<string, Record<string, unknown>> = {};
+try {
+  globCatalogs = import.meta.glob<Record<string, unknown>>(
+    [
+      "../../geolibre-desktop/src/i18n/locales/*.json",
+      "!../../geolibre-desktop/src/i18n/locales/en.json",
+    ],
+    { eager: true, import: "mcpPreview" },
+  );
+} catch {
+  // Non-Vite runtimes (such as Node tsx unit tests) do not provide import.meta.glob.
+}
 
 for (const [path, catalog] of Object.entries(globCatalogs)) {
   const code = path

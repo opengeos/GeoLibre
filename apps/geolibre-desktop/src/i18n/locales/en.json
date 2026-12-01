@@ -138,6 +138,7 @@
       "coordinates": "Coordinates",
       "fieldColumn": "Field",
       "valueColumn": "Value",
+      "idLabel": "ID",
       "announced": "Showing feature {{current}} of {{total}} from {{layer}}: {{title}}."
     },
     "status": {

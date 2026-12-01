@@ -356,7 +356,7 @@ export function createFeatureInspectorElement(
       if (showFeatureId) {
         rows.push({
           field: "id",
-          label: "id",
+          label: t("idLabel"),
           value: item.featureId,
           text: stringifyPopupValue(item.featureId),
           kind: "auto",

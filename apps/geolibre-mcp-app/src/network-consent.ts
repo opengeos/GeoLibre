@@ -33,13 +33,6 @@ export interface PreviewRange {
 
 export type PreviewToolTransport = App["callServerTool"];
 
-export type OriginDecisionStatus = "allowed" | "blocked" | "pending";
-
-export interface OriginStatus {
-  origin: string;
-  status: OriginDecisionStatus;
-}
-
 export interface NetworkConsent {
   transformRequest: RequestTransformFunction;
   load: AddProtocolAction;
@@ -57,8 +50,6 @@ export interface NetworkConsent {
   ): Promise<PreviewRange>;
   /** Origins currently declined by the user in this preview session. */
   getBlockedOrigins(): string[];
-  /** Current decision state for every origin known to this preview session. */
-  getOriginStatuses(): OriginStatus[];
   /**
    * Open the consent dialog to let the user review and optionally allow
    * previously blocked origins in this session. Returns true if blocked
@@ -195,16 +186,6 @@ export function createNetworkConsent(
       if (decisions.get(origin) === false) blocked.push(origin);
     }
     return blocked;
-  }
-
-  function getOriginStatuses(): OriginStatus[] {
-    return [...origins].map((origin) => {
-      const decision = decisions.get(origin);
-      return {
-        origin,
-        status: decision === true ? "allowed" : decision === false ? "blocked" : "pending",
-      };
-    });
   }
 
   function decideAll(allowed: boolean): void {
@@ -621,7 +602,6 @@ export function createNetworkConsent(
     load,
     fetchRange,
     getBlockedOrigins,
-    getOriginStatuses,
     reviewBlockedOrigins,
     dispose(): Promise<void> {
       if (disposal) return disposal;

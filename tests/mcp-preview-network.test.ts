@@ -478,10 +478,6 @@ describe("MCP preview network consent", () => {
     await click(view.panel, 0);
     assert.equal(await allowReview, true);
     assert.deepEqual(view.consent.getBlockedOrigins(), []);
-    assert.deepEqual(
-      view.consent.getOriginStatuses().map((item) => item.status),
-      ["allowed", "allowed"],
-    );
 
     const loaded = await view.load("https://tiles.example.test/tile.json");
     assert.deepEqual(loaded.data, { served: true });

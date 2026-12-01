@@ -18,13 +18,18 @@ import {
   isCompactViewport,
   parsePreviewResponse,
   parseToolResultPath,
+  preserveContainerFocus,
   renderPreviewDrawers,
   renderPreviewToolbar,
   resolveHostHeight,
   updatePreviewLandmarks,
 } from "./preview-toolbar";
 import { renderProject, type PreviewMapController } from "./render";
-import { renderStatusBanner, type StatusFailureEntry } from "./status-banner";
+import {
+  formatStatusAnnouncement,
+  renderStatusBanner,
+  type StatusFailureEntry,
+} from "./status-banner";
 import { previewOrigins, unsupportedContent } from "./unsupported-content";
 
 const tLayers = previewI18n.getFixedT(null, "translation", "mcpPreview.layers");
@@ -56,6 +61,7 @@ let statusDetailsExpanded = false;
 let noticesDismissed = false;
 let compactViewport = false;
 let statusFrame: number | undefined;
+let lastStatusAnnouncement = "";
 
 const announce = createScreenReaderAnnouncer(announcerEl);
 
@@ -73,18 +79,17 @@ function renderStatus(): void {
   for (const [source, failure] of failures) {
     failureEntries.push({ source, message: failure.message, count: failure.count });
   }
-  renderStatusBanner(
-    statusEl,
-    {
-      loading,
-      blockedOrigins: consent?.getBlockedOrigins() ?? [],
-      failures: failureEntries,
-      notices,
-      detailsExpanded: statusDetailsExpanded,
-      noticesDismissed,
-      canRetry: Boolean(controller || lastProjectPath),
-    },
-    {
+  const bannerState = {
+    loading,
+    blockedOrigins: consent?.getBlockedOrigins() ?? [],
+    failures: failureEntries,
+    notices,
+    detailsExpanded: statusDetailsExpanded,
+    noticesDismissed,
+    canRetry: Boolean(controller || lastProjectPath),
+  };
+  preserveContainerFocus(statusEl, () =>
+    renderStatusBanner(statusEl, bannerState, {
       onReviewConnections: () => {
         void handleReviewConnections();
       },
@@ -99,61 +104,68 @@ function renderStatus(): void {
         noticesDismissed = true;
         statusDetailsExpanded = false;
         renderStatusAndToolbar();
+        focusToolbarButton(toolbarEl, "notices");
       },
-    },
+    }),
   );
+  const summary = formatStatusAnnouncement(bannerState);
+  if (summary && summary !== lastStatusAnnouncement) {
+    lastStatusAnnouncement = summary;
+    announce(summary);
+  } else if (!summary) {
+    lastStatusAnnouncement = "";
+  }
   mapEl.setAttribute("aria-busy", String(Boolean(loading)));
 }
 
 function renderToolbar(hasLegend: boolean): void {
-  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const focusedAction =
-    activeEl && toolbarEl.contains(activeEl) ? activeEl.dataset.toolbarAction : undefined;
-
-  renderPreviewToolbar(
-    toolbarEl,
-    {
-      visible: Boolean(activeProject && controller),
-      layerCount: activeProject?.layers.length ?? 0,
-      layersOpen,
-      hasLegend,
-      legendOpen,
-      blockedOriginCount: consent?.getBlockedOrigins().length ?? 0,
-      dismissedNoticeCount: noticesDismissed ? notices.length : 0,
-      compact: compactViewport,
-    },
-    {
-      onToggleLayers: () => {
-        layersOpen = !layersOpen;
-        if (layersOpen && compactViewport) legendOpen = false;
-        renderUi();
-        if (layersOpen) inspectorEl.querySelector<HTMLButtonElement>("button")?.focus();
+  preserveContainerFocus(toolbarEl, () =>
+    renderPreviewToolbar(
+      toolbarEl,
+      {
+        visible: Boolean(activeProject && controller),
+        layerCount: activeProject?.layers.length ?? 0,
+        layersOpen,
+        hasLegend,
+        legendOpen,
+        blockedOriginCount: consent?.getBlockedOrigins().length ?? 0,
+        dismissedNoticeCount: noticesDismissed ? notices.length : 0,
+        compact: compactViewport,
       },
-      onToggleLegend: () => {
-        legendOpen = !legendOpen;
-        if (legendOpen) {
-          legendCollapsed = false;
-          if (compactViewport) layersOpen = false;
-        }
-        renderUi();
-        if (legendOpen) legendEl.querySelector<HTMLButtonElement>("button")?.focus();
+      {
+        onToggleLayers: () => {
+          layersOpen = !layersOpen;
+          if (layersOpen && compactViewport) legendOpen = false;
+          renderUi();
+          if (layersOpen) inspectorEl.querySelector<HTMLButtonElement>("button")?.focus();
+        },
+        onToggleLegend: () => {
+          legendOpen = !legendOpen;
+          if (legendOpen) {
+            legendCollapsed = false;
+            if (compactViewport) layersOpen = false;
+          }
+          renderUi();
+          if (legendOpen) legendEl.querySelector<HTMLButtonElement>("button")?.focus();
+        },
+        onResetView: () => {
+          controller?.resetView();
+          announce(tLayers("announcedResetView"));
+        },
+        onReviewConnections: () => {
+          void handleReviewConnections();
+        },
+        onShowNotices: () => {
+          noticesDismissed = false;
+          statusDetailsExpanded = true;
+          renderStatusAndToolbar();
+          statusEl
+            .querySelector<HTMLButtonElement>('button[data-status-action="toggle-details"]')
+            ?.focus();
+        },
       },
-      onResetView: () => {
-        controller?.resetView();
-        announce(tLayers("announcedResetView"));
-      },
-      onReviewConnections: () => {
-        void handleReviewConnections();
-      },
-      onShowNotices: () => {
-        noticesDismissed = false;
-        statusDetailsExpanded = true;
-        renderStatusAndToolbar();
-      },
-    },
+    ),
   );
-
-  if (focusedAction) focusToolbarButton(toolbarEl, focusedAction);
 }
 
 function currentLegendModel() {
@@ -192,38 +204,38 @@ function renderUi(): void {
     legendModel && (legendModel.hasContent || legendModel.hasExplicitContent),
   );
   renderToolbar(hasLegend);
-  renderPreviewDrawers({
-    inspectorEl,
-    legendEl,
-    toolbarEl,
-    project: activeProject,
-    visibilityById: controller?.getVisibilityMap(),
-    discoveredBounds: controller?.getDiscoveredBounds(),
-    legendModel,
-    layersOpen,
-    legendOpen,
-    legendCollapsed,
-    onToggleVisibility: (layerId, visible) => {
-      const ok = controller?.setLayerVisible(layerId, visible) ?? false;
-      if (ok) renderUi();
-      return ok;
-    },
-    onZoomToLayer: (layerId) => controller?.zoomToLayer(layerId) ?? false,
-    onResetView: () => controller?.resetView(),
-    onCloseLayers: () => {
-      layersOpen = false;
-      renderUi();
-    },
-    onToggleLegendCollapsed: () => {
-      legendCollapsed = !legendCollapsed;
-      renderUi();
-    },
-    onCloseLegend: () => {
-      legendOpen = false;
-      renderUi();
-    },
-    onAnnounce: announce,
-  });
+  preserveContainerFocus(inspectorEl, () =>
+    preserveContainerFocus(legendEl, () =>
+      renderPreviewDrawers({
+        inspectorEl,
+        legendEl,
+        toolbarEl,
+        project: activeProject,
+        visibilityById: controller?.getVisibilityMap(),
+        discoveredBounds: controller?.getDiscoveredBounds(),
+        legendModel,
+        layersOpen,
+        legendOpen,
+        legendCollapsed,
+        onToggleVisibility: (layerId, visible) => controller?.setLayerVisible(layerId, visible) ?? false,
+        onZoomToLayer: (layerId) => controller?.zoomToLayer(layerId) ?? false,
+        onResetView: () => controller?.resetView(),
+        onCloseLayers: () => {
+          layersOpen = false;
+          renderUi();
+        },
+        onToggleLegendCollapsed: () => {
+          legendCollapsed = !legendCollapsed;
+          renderUi();
+        },
+        onCloseLegend: () => {
+          legendOpen = false;
+          renderUi();
+        },
+        onAnnounce: announce,
+      }),
+    ),
+  );
   renderStatus();
 }
 

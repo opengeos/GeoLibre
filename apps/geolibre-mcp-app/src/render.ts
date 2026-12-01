@@ -35,6 +35,7 @@ import {
   moveNewLayersBeforeAnchor,
   planPreviewLayers,
   registerConsentPMTiles,
+  resetFailedPMTilesArchive,
   resetMapCamera,
   safeErrorMessage,
   type PlannedPreviewLayer,
@@ -95,6 +96,7 @@ export function renderProject(
   const failedLayerIds = new Set<string>();
   const pmtilesKeys = new Set<string>();
   const ownCogUrls = new Set<string>();
+  const cogUrlByLayer = new Map<string, string>();
 
   for (const { layer, kind } of plannedLayers) {
     if (kind === "pmtiles" && layer.visible) {
@@ -156,6 +158,7 @@ export function renderProject(
       const png = await encodeRgbaPng(image.rgba, image.width, image.height);
       if (lifecycle.signal.aborted || currentStyleGen !== styleGeneration) return;
       const url = `${COG_PROTOCOL}://${(cogImageSequence += 1)}`;
+      const previousUrl = cogUrlByLayer.get(layer.id);
       cogImages.set(url, png);
       ownCogUrls.add(url);
       attachCogPreviewLayer(
@@ -166,6 +169,11 @@ export function renderProject(
         visibilityById.get(layer.id) !== false,
         anchorId,
       );
+      if (previousUrl) {
+        cogImages.delete(previousUrl);
+        ownCogUrls.delete(previousUrl);
+      }
+      cogUrlByLayer.set(layer.id, url);
       mountedLayers.add(layer.id);
       options.onStateChange?.();
     } catch (error) {
@@ -351,6 +359,7 @@ export function renderProject(
     mountedLayers.clear();
     for (const key of pmtilesKeys) unregisterPMTilesArchive(key);
     for (const url of ownCogUrls) cogImages.delete(url);
+    cogUrlByLayer.clear();
     maplibregl.removeProtocol(COG_PROTOCOL);
   });
 
@@ -420,6 +429,9 @@ export function renderProject(
       layerSyncs.clear();
       mountedLayers.clear();
       pendingAsync.clear();
+      for (const id of toRetry) discoveredLayers.delete(id);
+      for (const key of pmtilesKeys) unregisterPMTilesArchive(key);
+      pmtilesKeys.clear();
       map.setStyle(resolveMapStyle(project.basemapStyleUrl));
       return true;
     }
@@ -435,18 +447,19 @@ export function renderProject(
         void addCogLayer(planned, styleGeneration);
         continue;
       }
-      if (planned.kind === "pmtiles") {
-        registerConsentPMTiles(planned.layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
-        if (needsPMTilesDiscovery(planned.layer) && !discoveredLayers.has(id)) {
-          void addDiscoveredPMTilesLayer(planned, styleGeneration);
-          continue;
-        }
-      }
       const existingSync = layerSyncs.get(id);
       if (existingSync) {
         existingSync.dispose();
         layerSyncs.delete(id);
         mountedLayers.delete(id);
+      }
+      if (planned.kind === "pmtiles") {
+        resetFailedPMTilesArchive(planned.layer, plannedLayers, mountedLayers, pmtilesKeys);
+        registerConsentPMTiles(planned.layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
+        if (needsPMTilesDiscovery(planned.layer) && !discoveredLayers.has(id)) {
+          void addDiscoveredPMTilesLayer(planned, styleGeneration);
+          continue;
+        }
       }
       mountLayer(planned);
     }

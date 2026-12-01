@@ -181,16 +181,27 @@ export function createScreenReaderAnnouncer(el: HTMLElement): (message: string) 
   };
 }
 
-/** Extract a usable container height in pixels from host context dimensions. */
+const DEFAULT_PREVIEW_HEIGHT = 480;
+
+/**
+ * Extract a usable container height in pixels from host context dimensions.
+ * Fixed `height` is applied directly; `maxHeight` caps the 480px default without
+ * stretching the preview beyond it.
+ */
 export function resolveHostHeight(context: McpUiHostContext): number | undefined {
   const dimensions = context.containerDimensions;
-  const height =
-    dimensions && "height" in dimensions
-      ? dimensions.height
-      : dimensions && "maxHeight" in dimensions
-        ? dimensions.maxHeight
-        : undefined;
-  return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : undefined;
+  if (!dimensions) return undefined;
+  if ("height" in dimensions) {
+    const height = dimensions.height;
+    return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : undefined;
+  }
+  if ("maxHeight" in dimensions) {
+    const maxHeight = dimensions.maxHeight;
+    return typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0
+      ? Math.min(DEFAULT_PREVIEW_HEIGHT, maxHeight)
+      : undefined;
+  }
+  return undefined;
 }
 
 /** Escape a layer id safely for CSS attribute selectors. */
@@ -203,6 +214,35 @@ export function escapeSelectorValue(value: string): string {
 /** Focus the toolbar button matching `action`, if present. */
 export function focusToolbarButton(toolbar: HTMLElement, action: string): void {
   toolbar.querySelector<HTMLButtonElement>(`button[data-toolbar-action="${action}"]`)?.focus();
+}
+
+/** Preserve keyboard focus on a keyed control across a container DOM rebuild. */
+export function preserveContainerFocus(container: HTMLElement, render: () => void): void {
+  const active =
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  let selector: string | null = null;
+  if (active && container.contains(active)) {
+    const keyedAttrs: Array<[string, string | undefined]> = [
+      ["data-layer-toggle", active.dataset.layerToggle],
+      ["data-layer-zoom", active.dataset.layerZoom],
+      ["data-inspector-action", active.dataset.inspectorAction],
+      ["data-legend-action", active.dataset.legendAction],
+      ["data-status-action", active.dataset.statusAction],
+      ["data-toolbar-action", active.dataset.toolbarAction],
+    ];
+    for (const [attr, value] of keyedAttrs) {
+      if (value) {
+        selector = `[${attr}="${escapeSelectorValue(value)}"]`;
+        break;
+      }
+    }
+  }
+  render();
+  if (selector) {
+    container.querySelector<HTMLElement>(selector)?.focus();
+  }
 }
 
 /** Apply localized ARIA landmark labels to the preview shell elements. */

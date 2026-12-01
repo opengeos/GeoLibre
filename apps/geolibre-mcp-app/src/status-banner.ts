@@ -45,6 +45,19 @@ export function hasVisibleStatus(state: StatusBannerState): boolean {
   );
 }
 
+/** Build a concise announcement for the persistent live region when status changes. */
+export function formatStatusAnnouncement(state: StatusBannerState): string {
+  const parts: string[] = [];
+  if (state.loading) parts.push(state.loading);
+  if (state.blockedOrigins.length > 0) {
+    parts.push(t("blockedSummary", { count: state.blockedOrigins.length }));
+  }
+  if (state.failures.length > 0) {
+    parts.push(t("failuresSummary", { count: state.failures.length }));
+  }
+  return parts.join(" ");
+}
+
 /** Render the structured status, recovery, and notice UI into `container`. */
 export function renderStatusBanner(
   container: HTMLElement,
@@ -64,7 +77,6 @@ export function renderStatusBanner(
   if (state.loading) {
     const row = document.createElement("div");
     row.className = "status-bar status-bar-loading";
-    row.setAttribute("role", "status");
     const spinner = document.createElement("span");
     spinner.className = "status-spinner";
     spinner.setAttribute("aria-hidden", "true");
@@ -78,7 +90,6 @@ export function renderStatusBanner(
   if (state.blockedOrigins.length > 0) {
     const row = document.createElement("div");
     row.className = "status-bar status-bar-blocked";
-    row.setAttribute("role", "status");
 
     const icon = createElement(ShieldAlert, {
       width: 15,

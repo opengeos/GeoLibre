@@ -1,5 +1,10 @@
 import type { GeoLibreLayer, GeoLibreProject } from "@geolibre/core";
-import { registerPMTilesSource, sourceId, styleLayerZoomRange } from "@geolibre/map/headless";
+import {
+  registerPMTilesSource,
+  sourceId,
+  styleLayerZoomRange,
+  unregisterPMTilesArchive,
+} from "@geolibre/map/headless";
 import type * as maplibregl from "maplibre-gl";
 import { SharedPromiseCache } from "pmtiles";
 import type { CogPreviewImage } from "./cog-preview";
@@ -199,6 +204,30 @@ export function registerConsentPMTiles(
     ),
   });
   pmtilesKeys.add(key);
+}
+
+/**
+ * Evict a failed PMTiles archive registration when no mounted layer still uses
+ * it so a subsequent retry recreates the archive with a fresh SharedPromiseCache.
+ */
+export function resetFailedPMTilesArchive(
+  layer: GeoLibreLayer,
+  plannedLayers: readonly PlannedPreviewLayer[],
+  mountedLayers: ReadonlySet<string>,
+  pmtilesKeys: Set<string>,
+): boolean {
+  const key = pmtilesArchiveKey(layer);
+  if (!key || !pmtilesKeys.has(key)) return false;
+  const stillMounted = plannedLayers.some(
+    (other) =>
+      other.kind === "pmtiles" &&
+      mountedLayers.has(other.layer.id) &&
+      pmtilesArchiveKey(other.layer) === key,
+  );
+  if (stillMounted) return false;
+  unregisterPMTilesArchive(key);
+  pmtilesKeys.delete(key);
+  return true;
 }
 
 /** Add or replace one decoded COG raster image layer below its reserved anchor. */
