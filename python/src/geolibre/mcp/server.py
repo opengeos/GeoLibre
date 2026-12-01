@@ -187,7 +187,13 @@ class _StaleProjectConflict(Exception):
 
 
 def _preview_style_mode(layer: dict[str, Any]) -> str | None:
-    """Match the preview UI's supported style editing mode for one layer."""
+    """Return the project-schema style mode (`vector` or `opacity`) for one layer.
+
+    This enforces schema-level style compatibility (preventing vector-only keys on
+    raster layers or styling non-stylable types like vector tiles or 3D tiles).
+    Iframe sandbox renderability gates (e.g. auth tokens or desktop-local paths)
+    are enforced separately in the preview app UI.
+    """
     layer_type = str(layer.get("type", ""))
     source = layer.get("source") if isinstance(layer.get("source"), dict) else {}
     metadata = layer.get("metadata") if isinstance(layer.get("metadata"), dict) else {}
@@ -202,7 +208,9 @@ def _preview_style_mode(layer: dict[str, Any]) -> str | None:
         source_kind = str(metadata.get("sourceKind", "")).lower()
         url = str(source.get("arcgisQueryUrl") or source.get("url") or "")
         if (
-            arcgis_type == "vector-tile"
+            metadata.get("arcgisRawTiles") is True
+            or metadata.get("arcgisSourceType") == "portal-item"
+            or arcgis_type == "vector-tile"
             or source_kind == "arcgis-vector-tile"
             or source.get("arcgisSources") is not None
             or source.get("arcgisLayers") is not None

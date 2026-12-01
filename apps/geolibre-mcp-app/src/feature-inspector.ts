@@ -465,19 +465,25 @@ export function createFeatureInspectorElement(
         );
         shareBtn.addEventListener("click", () => {
           shareBtn.disabled = true;
-          void Promise.resolve(options.onShareFeature?.(item, titleText, "context")).then((ok) => {
-            shareBtn.disabled = false;
-            if (ok !== false) {
-              shareBtn.replaceChildren(
-                createElement(Check, { width: 12, height: 12, "aria-hidden": "true" }),
-                document.createTextNode(t("sharedWithAi")),
-              );
-              shareBtn.classList.add("feature-action-btn-done");
-              options.onAnnounce?.(
-                t("announcedShared", { layer: item.layer.name, title: titleText }),
-              );
-            }
-          });
+          void new Promise<boolean | void>((resolve) =>
+            resolve(options.onShareFeature?.(item, titleText, "context")),
+          )
+            .then((ok) => {
+              if (ok !== false) {
+                shareBtn.replaceChildren(
+                  createElement(Check, { width: 12, height: 12, "aria-hidden": "true" }),
+                  document.createTextNode(t("sharedWithAi")),
+                );
+                shareBtn.classList.add("feature-action-btn-done");
+                options.onAnnounce?.(
+                  t("announcedShared", { layer: item.layer.name, title: titleText }),
+                );
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              shareBtn.disabled = false;
+            });
         });
         actionBar.append(shareBtn);
       }
@@ -493,14 +499,20 @@ export function createFeatureInspectorElement(
         );
         askBtn.addEventListener("click", () => {
           askBtn.disabled = true;
-          void Promise.resolve(options.onShareFeature?.(item, titleText, "message")).then((ok) => {
-            askBtn.disabled = false;
-            if (ok !== false) {
-              options.onAnnounce?.(
-                t("announcedAsked", { layer: item.layer.name, title: titleText }),
-              );
-            }
-          });
+          void new Promise<boolean | void>((resolve) =>
+            resolve(options.onShareFeature?.(item, titleText, "message")),
+          )
+            .then((ok) => {
+              if (ok !== false) {
+                options.onAnnounce?.(
+                  t("announcedAsked", { layer: item.layer.name, title: titleText }),
+                );
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              askBtn.disabled = false;
+            });
         });
         actionBar.append(askBtn);
       }

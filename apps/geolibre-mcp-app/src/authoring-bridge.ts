@@ -750,30 +750,30 @@ export async function shareFeatureWithAi(
   input: SelectedFeatureContextInput,
   mode: "context" | "message",
 ): Promise<{ ok: boolean; unsupported?: boolean; error?: string }> {
-  const caps = host.getHostCapabilities();
-  const payload = buildSelectedFeatureContext(input);
-
-  if (mode === "context") {
-    return syncModelContext(host, payload);
-  }
-
-  if (!caps?.message) {
-    return { ok: false, unsupported: true };
-  }
-
-  let contextUpdated = false;
-  if (caps.updateModelContext) {
-    const ctxOutcome = await syncModelContext(host, payload);
-    contextUpdated = ctxOutcome.ok;
-  }
-
-  const prompt = tFeature("askAiPrompt", {
-    title: redactContextString(input.title, 100),
-    layer: redactContextString(input.item.layer.name, 100),
-  });
-  const messageText = contextUpdated ? prompt : `${prompt}\n\n${payload.text}`;
-
   try {
+    const caps = host.getHostCapabilities();
+    const payload = buildSelectedFeatureContext(input);
+
+    if (mode === "context") {
+      return syncModelContext(host, payload);
+    }
+
+    if (!caps?.message) {
+      return { ok: false, unsupported: true };
+    }
+
+    let contextUpdated = false;
+    if (caps.updateModelContext) {
+      const ctxOutcome = await syncModelContext(host, payload);
+      contextUpdated = ctxOutcome.ok;
+    }
+
+    const prompt = tFeature("askAiPrompt", {
+      title: redactContextString(input.title, 100),
+      layer: redactContextString(input.item.layer.name, 100),
+    });
+    const messageText = contextUpdated ? prompt : `${prompt}\n\n${payload.text}`;
+
     const result = await host.sendMessage({
       role: "user",
       content: [{ type: "text", text: messageText }],

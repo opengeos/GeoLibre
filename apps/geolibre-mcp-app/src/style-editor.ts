@@ -9,8 +9,12 @@ export type LayerStyleEditMode = "vector" | "opacity" | null;
 export interface LayerStyleDraft {
   opacity: number;
   fillColor?: string;
+  /** Original saved fillColor when it is not a 3- or 6-digit hex (e.g. `#rrggbbaa`, `rgb(...)`). */
+  rawFillColor?: string;
   fillOpacity?: number;
   strokeColor?: string;
+  /** Original saved strokeColor when it is not a 3- or 6-digit hex. */
+  rawStrokeColor?: string;
   strokeWidth?: number;
   strokeOpacity?: number;
   circleRadius?: number;
@@ -80,6 +84,13 @@ export function normalizeHexColor(value: unknown, fallback: string): string {
   return fallback;
 }
 
+function rawNonHexColor(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || HEX_6_RE.test(trimmed) || HEX_3_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 /** Read a layer's canonical style properties into a bounded editable draft. */
 export function extractLayerStyleDraft(
   layer: GeoLibreLayer,
@@ -90,17 +101,20 @@ export function extractLayerStyleDraft(
     return { opacity };
   }
   const style = layer.style ?? DEFAULT_LAYER_STYLE;
+  const rawFill = styleValue(style, "fillColor");
+  const rawStroke = styleValue(style, "strokeColor");
+  const rawFillColor = rawNonHexColor(rawFill);
+  const rawStrokeColor = rawNonHexColor(rawStroke);
   return {
     opacity,
-    fillColor: normalizeHexColor(styleValue(style, "fillColor"), DEFAULT_LAYER_STYLE.fillColor),
+    fillColor: normalizeHexColor(rawFill, DEFAULT_LAYER_STYLE.fillColor),
+    ...(rawFillColor !== undefined ? { rawFillColor } : {}),
     fillOpacity: round(
       clamp(Number(styleValue(style, "fillOpacity")), 0, 1, DEFAULT_LAYER_STYLE.fillOpacity),
       2,
     ),
-    strokeColor: normalizeHexColor(
-      styleValue(style, "strokeColor"),
-      DEFAULT_LAYER_STYLE.strokeColor,
-    ),
+    strokeColor: normalizeHexColor(rawStroke, DEFAULT_LAYER_STYLE.strokeColor),
+    ...(rawStrokeColor !== undefined ? { rawStrokeColor } : {}),
     strokeWidth: round(
       clamp(Number(styleValue(style, "strokeWidth")), 0, 32, DEFAULT_LAYER_STYLE.strokeWidth),
       1,
@@ -128,7 +142,9 @@ export function diffLayerStyleDraft(
   }
   if (mode === "opacity") return patch;
 
-  if (draft.fillColor && draft.fillColor !== baseline.fillColor) {
+  const draftFill = draft.rawFillColor ?? draft.fillColor;
+  const baselineFill = baseline.rawFillColor ?? baseline.fillColor;
+  if (draft.fillColor && draftFill !== baselineFill) {
     patch.fillColor = normalizeHexColor(draft.fillColor, DEFAULT_LAYER_STYLE.fillColor);
   }
   if (
@@ -138,7 +154,9 @@ export function diffLayerStyleDraft(
   ) {
     patch.fillOpacity = round(clamp(draft.fillOpacity, 0, 1, baseline.fillOpacity), 2);
   }
-  if (draft.strokeColor && draft.strokeColor !== baseline.strokeColor) {
+  const draftStroke = draft.rawStrokeColor ?? draft.strokeColor;
+  const baselineStroke = baseline.rawStrokeColor ?? baseline.strokeColor;
+  if (draft.strokeColor && draftStroke !== baselineStroke) {
     patch.strokeColor = normalizeHexColor(draft.strokeColor, DEFAULT_LAYER_STYLE.strokeColor);
   }
   if (
@@ -420,7 +438,7 @@ export function renderLayerStyleEditor(opts: LayerStyleEditorRenderOptions): HTM
         label: t("fillColor"),
         value: liveDraft.fillColor ?? DEFAULT_LAYER_STYLE.fillColor,
         disabled: opts.saving,
-        onInput: (fillColor) => emitChange({ fillColor }),
+        onInput: (fillColor) => emitChange({ fillColor, rawFillColor: undefined }),
       }),
       createColorRow({
         layerId: opts.layerId,
@@ -428,7 +446,7 @@ export function renderLayerStyleEditor(opts: LayerStyleEditorRenderOptions): HTM
         label: t("strokeColor"),
         value: liveDraft.strokeColor ?? DEFAULT_LAYER_STYLE.strokeColor,
         disabled: opts.saving,
-        onInput: (strokeColor) => emitChange({ strokeColor }),
+        onInput: (strokeColor) => emitChange({ strokeColor, rawStrokeColor: undefined }),
       }),
     );
     panel.append(

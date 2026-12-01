@@ -1062,4 +1062,79 @@ describe("Phase 4 model-visible feature context and AI sharing", () => {
       bbox: [10, 20, 10, 20],
     });
   });
+
+  it("re-enables feature inspector action buttons if onShareFeature rejects and catches host throws", async () => {
+    const layer = makeLayer("pts");
+    const item = {
+      layer,
+      feature: {
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [0, 0] },
+        properties: { name: "Alpha" },
+      } as unknown as maplibregl.MapGeoJSONFeature,
+      properties: { name: "Alpha" },
+    };
+    const popupEl = createFeatureInspectorElement([item], {
+      canShareContext: true,
+      canSendMessage: true,
+      onShareFeature: () => Promise.reject(new Error("boom")),
+    });
+    const shareBtn = popupEl.querySelector<HTMLButtonElement>(
+      'button[data-feature-action="share-context"]',
+    )!;
+    const askBtn = popupEl.querySelector<HTMLButtonElement>(
+      'button[data-feature-action="ask-ai"]',
+    )!;
+    shareBtn.click();
+    askBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(shareBtn.disabled, false);
+    assert.equal(askBtn.disabled, false);
+
+    const throwingHost: PreviewModelContextHost = {
+      getHostCapabilities: () => {
+        throw new Error("host capabilities exploded");
+      },
+      updateModelContext: async () => ({}),
+      sendMessage: async () => ({}),
+    };
+    const outcome = await shareFeatureWithAi(
+      throwingHost,
+      {
+        item,
+        title: "Alpha",
+        camera: { center: [0, 0], zoom: 5, bearing: 0, pitch: 0 },
+      },
+      "context",
+    );
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.error ?? "", /host capabilities exploded/);
+  });
+
+  it("preserves non-6-digit saved colors unless the user explicitly picks a new color", () => {
+    const layer = makeLayer("alpha-fill", "geojson", {
+      opacity: 1,
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        fillColor: "#ff000080",
+        strokeColor: "rgb(10, 20, 30)",
+      },
+    });
+    const baseline = extractLayerStyleDraft(layer, "vector");
+    assert.equal(baseline.fillColor, DEFAULT_LAYER_STYLE.fillColor);
+    assert.equal(baseline.rawFillColor, "#ff000080");
+    assert.equal(baseline.rawStrokeColor, "rgb(10, 20, 30)");
+
+    // Changing only opacity must not overwrite the saved non-hex fill/stroke colors.
+    const opacityOnly = diffLayerStyleDraft({ ...baseline, opacity: 0.6 }, baseline, "vector");
+    assert.deepEqual(opacityOnly, { opacity: 0.6 });
+
+    // Explicitly picking the default 6-digit hex clears rawFillColor and produces a real patch.
+    const explicitDefault = diffLayerStyleDraft(
+      { ...baseline, fillColor: DEFAULT_LAYER_STYLE.fillColor, rawFillColor: undefined },
+      baseline,
+      "vector",
+    );
+    assert.deepEqual(explicitDefault, { fillColor: DEFAULT_LAYER_STYLE.fillColor });
+  });
 });

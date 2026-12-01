@@ -584,3 +584,28 @@ def test_write_back_validation_rejects_malicious_malformed_and_overflow_inputs(
         style={"fillColor": "#112233", "strokeColor": "#445566", "strokeWidth": 12.5},
     )
     assert project_with_layers["file"].read_bytes() == before_bytes
+
+
+def test_preview_style_mode_rejects_raw_tiles_and_portal_items():
+    from geolibre.mcp.server import _preview_style_mode
+
+    assert (
+        _preview_style_mode(
+            {
+                "type": "arcgis",
+                "metadata": {"arcgisRawTiles": True},
+                "source": {"url": "https://example.com/arcgis/rest/services/Foo/MapServer"},
+            }
+        )
+        is None
+    )
+    assert (
+        _preview_style_mode(
+            {
+                "type": "arcgis",
+                "metadata": {"arcgisSourceType": "portal-item"},
+                "source": {"itemId": "abc123"},
+            }
+        )
+        is None
+    )
