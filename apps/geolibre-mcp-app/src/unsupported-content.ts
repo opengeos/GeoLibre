@@ -64,9 +64,12 @@ function missingData(layer: GeoLibreLayer): string | undefined {
   const source = layer.source as Record<string, unknown> | undefined;
   switch (layer.type) {
     case "geojson":
+      // Remote public and credentialed URLs are classified before this check.
+      // Let desktop-local and plugin-owned layers keep their specific reasons.
       return layer.geojson ||
-        (typeof source?.data === "string" && source.data.trim().length > 0) ||
-        (typeof source?.url === "string" && source.url.trim().length > 0)
+        isDesktopOnly(layer) ||
+        layer.metadata?.externalNativeLayer === true ||
+        layer.metadata?.sourceKind === "maplibre-gl-vector"
         ? undefined
         : "missing inline GeoJSON data";
     case "raster":

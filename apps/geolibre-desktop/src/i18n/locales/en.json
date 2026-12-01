@@ -20,7 +20,11 @@
       "arcgisUnsupportedService": "this ArcGIS service type is not supported in this preview",
       "arcgisInvalidStyle": "ArcGIS vector tile style contains unsupported or non-public sources",
       "remoteGeoJsonCredentials": "remote GeoJSON URLs with embedded credentials or tokens are not supported in this preview",
+      "desktopLocalSource": "requires a desktop-local source",
+      "missingTileSourceUrl": "missing a tile source URL",
       "graticuleFallback": "Active graticule ({{gridType}}) is shown as a geographic lat/lon grid in this preview.",
+      "graticuleLabelsUnavailable": "Graticule labels are hidden because the active map style provides no text glyphs.",
+      "graticuleSpacingCoarsened": "Graticule spacing was widened from {{requested}}° to {{effective}}° to stay within the preview line limit.",
       "unrenderedPlugins": "Some active plugins are not loaded in this preview: {{plugins}}.",
       "unrenderedControls": "Some configured map controls are not shown in this preview: {{controls}}."
     },

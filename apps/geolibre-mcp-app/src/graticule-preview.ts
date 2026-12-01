@@ -1,6 +1,9 @@
 import type { GeoLibreProject } from "@geolibre/core";
 import type { Feature, FeatureCollection, LineString, Point } from "geojson";
 import type * as maplibregl from "maplibre-gl";
+import { previewI18n } from "./preview-i18n";
+
+const tContent = previewI18n.getFixedT(null, "translation", "mcpPreview.content");
 
 export const GRATICULE_PREVIEW_LINE_SOURCE_ID = "geolibre-preview-graticule-lines";
 export const GRATICULE_PREVIEW_LINE_LAYER_ID = "geolibre-preview-graticule-lines-layer";
@@ -215,9 +218,20 @@ function labelFeature(
   };
 }
 
+function coarsenStepToCap(requestedStep: number, maxSpan: number): number {
+  const minStep = maxSpan / (MAX_GRATICULE_LINES - 1);
+  if (requestedStep >= minStep) return requestedStep;
+  for (let index = NICE_STEPS.length - 1; index >= 0; index -= 1) {
+    if (NICE_STEPS[index] >= minStep) return NICE_STEPS[index];
+  }
+  return Math.ceil(minStep * 1000) / 1000;
+}
+
 /**
  * Pure-math geographic meridian and parallel grid generator for a viewport.
  * Produces zero network requests and handles antimeridian-crossing bounds.
+ * When a small fixed spacing would exceed the line cap, widens the effective
+ * step so the full viewport stays evenly covered instead of stopping partway.
  */
 export function buildGraticuleGeoJson(
   bounds: { west: number; south: number; east: number; north: number },
@@ -226,15 +240,22 @@ export function buildGraticuleGeoJson(
   lines: FeatureCollection<LineString>;
   labels: FeatureCollection<Point>;
   step: number;
+  coarsened: boolean;
 } {
   const west = bounds.west;
   const east = bounds.east < west ? bounds.east + 360 : bounds.east;
   const south = Math.max(bounds.south, -85);
   const north = Math.min(bounds.north, 85);
-  const step =
+  const maxSpan = Math.max(Math.abs(east - west), Math.abs(north - south));
+  const requestedStep =
     settings.spacingMode === "fixed"
       ? Math.max(0.001, settings.spacingDegrees)
       : autoStep(east - west, north - south);
+  const step =
+    settings.spacingMode === "fixed" && maxSpan > 0
+      ? coarsenStepToCap(requestedStep, maxSpan)
+      : requestedStep;
+  const coarsened = step > requestedStep;
 
   const lineFeatures: Feature<LineString>[] = [];
   const labelFeatures: Feature<Point>[] = [];
@@ -243,6 +264,7 @@ export function buildGraticuleGeoJson(
       lines: { type: "FeatureCollection", features: lineFeatures },
       labels: { type: "FeatureCollection", features: labelFeatures },
       step,
+      coarsened: false,
     };
   }
 
@@ -284,6 +306,7 @@ export function buildGraticuleGeoJson(
     lines: { type: "FeatureCollection", features: lineFeatures },
     labels: { type: "FeatureCollection", features: labelFeatures },
     step,
+    coarsened,
   };
 }
 
@@ -304,19 +327,42 @@ function findStyleTextFont(map: maplibregl.Map): string[] | null {
   return null;
 }
 
+export interface AttachGraticuleOptions {
+  onNotice?(message: string): void;
+}
+
 /** Attach a read-only GeoJSON graticule overlay to a loaded MapLibre map. */
 export function attachGraticulePreview(
   map: maplibregl.Map,
   settings: PreviewGraticuleSettings,
+  options: AttachGraticuleOptions = {},
 ): { refresh(): void; dispose(): void } {
+  let disposed = false;
+  let idlePending = false;
+  let reportedNoLabels = false;
+  let lastCoarsenedStep: number | null = null;
+
   const readBounds = (): { west: number; south: number; east: number; north: number } => {
     const b = map.getBounds();
     return { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() };
   };
 
-  const apply = (): void => {
-    if (!map.isStyleLoaded?.()) return;
-    const { lines, labels } = buildGraticuleGeoJson(readBounds(), settings);
+  const apply = (): boolean => {
+    // Check style-definition readiness instead of `isStyleLoaded()`, which also
+    // waits on pending tiles/sources in MapLibre 6.20 and can skip initial draws
+    // or pan refreshes while remote sources are still loading.
+    const style = map.getStyle?.();
+    if (!style || !Array.isArray(style.layers)) return false;
+    const { lines, labels, step, coarsened } = buildGraticuleGeoJson(readBounds(), settings);
+    if (coarsened && lastCoarsenedStep !== step) {
+      lastCoarsenedStep = step;
+      options.onNotice?.(
+        tContent("graticuleSpacingCoarsened", {
+          requested: settings.spacingDegrees,
+          effective: step,
+        }),
+      );
+    }
     const existingLines = map.getSource(GRATICULE_PREVIEW_LINE_SOURCE_ID) as
       | maplibregl.GeoJSONSource
       | undefined;
@@ -367,24 +413,46 @@ export function attachGraticulePreview(
           },
         });
       }
+    } else if (settings.showLabels && !reportedNoLabels) {
+      reportedNoLabels = true;
+      options.onNotice?.(tContent("graticuleLabelsUnavailable"));
     }
+    return true;
+  };
+
+  const onIdleRetry = (): void => {
+    idlePending = false;
+    map.off("idle", onIdleRetry);
+    if (!disposed) onMoveEnd();
+  };
+
+  const scheduleDeferredRefresh = (): void => {
+    if (disposed || idlePending) return;
+    idlePending = true;
+    map.on("idle", onIdleRetry);
   };
 
   const onMoveEnd = (): void => {
+    if (disposed) return;
     try {
-      apply();
+      if (!apply()) scheduleDeferredRefresh();
     } catch {
-      // Ignore transient style-swap states; registerLayers re-attaches on style.load.
+      scheduleDeferredRefresh();
     }
   };
 
-  apply();
+  onMoveEnd();
   map.on("moveend", onMoveEnd);
 
   return {
     refresh: onMoveEnd,
     dispose() {
+      disposed = true;
       map.off("moveend", onMoveEnd);
+      if (idlePending) {
+        idlePending = false;
+        map.off("idle", onIdleRetry);
+      }
       try {
         if (map.getLayer(GRATICULE_PREVIEW_LABEL_LAYER_ID)) {
           map.removeLayer(GRATICULE_PREVIEW_LABEL_LAYER_ID);

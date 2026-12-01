@@ -107,21 +107,22 @@ export function publicHttpUrl(value: unknown): string | null {
   return url.href;
 }
 
-function candidateRemoteGeoJsonRawUrl(layer: GeoLibreLayer): unknown {
-  if (layer.type !== "geojson" || layer.geojson) return null;
+function candidateRemoteGeoJsonUrls(layer: GeoLibreLayer): string[] {
+  if (layer.type !== "geojson" || layer.geojson) return [];
   if (
     layer.metadata?.externalNativeLayer === true ||
     layer.metadata?.sourceKind === "maplibre-gl-vector"
   ) {
-    return null;
+    return [];
   }
   const source = layer.source as Record<string, unknown> | undefined;
   if (typeof source?.arcgisQueryUrl === "string" && source.arcgisQueryUrl.trim().length > 0) {
-    return null;
+    return [];
   }
-  if (typeof source?.data === "string" && source.data.trim().length > 0) return source.data;
-  if (typeof source?.url === "string" && source.url.trim().length > 0) return source.url;
-  return null;
+  const urls: string[] = [];
+  if (typeof source?.data === "string" && source.data.trim().length > 0) urls.push(source.data);
+  if (typeof source?.url === "string" && source.url.trim().length > 0) urls.push(source.url);
+  return urls;
 }
 
 /**
@@ -129,15 +130,24 @@ function candidateRemoteGeoJsonRawUrl(layer: GeoLibreLayer): unknown {
  * null if the layer has inline data, is plugin-owned, or has no public URL.
  */
 export function remoteGeoJsonUrl(layer: GeoLibreLayer): string | null {
-  const raw = candidateRemoteGeoJsonRawUrl(layer);
-  return publicHttpUrl(raw);
+  const candidates = candidateRemoteGeoJsonUrls(layer);
+  for (const raw of candidates) {
+    const parsed = parseHttpUrl(raw);
+    if (parsed && !isPublicNonCredentialedUrl(parsed)) return null;
+  }
+  for (const raw of candidates) {
+    const url = publicHttpUrl(raw);
+    if (url) return url;
+  }
+  return null;
 }
 
 /** Whether a remote GeoJSON layer carries an HTTP(S) URL with credentials or token params. */
 export function hasCredentialedRemoteGeoJsonUrl(layer: GeoLibreLayer): boolean {
-  const raw = candidateRemoteGeoJsonRawUrl(layer);
-  const url = parseHttpUrl(raw);
-  return url !== null && !isPublicNonCredentialedUrl(url);
+  return candidateRemoteGeoJsonUrls(layer).some((raw) => {
+    const url = parseHttpUrl(raw);
+    return url !== null && !isPublicNonCredentialedUrl(url);
+  });
 }
 
 /** Whether this layer should be loaded asynchronously as a remote GeoJSON URL. */
@@ -145,19 +155,43 @@ export function isPreviewRemoteGeoJsonLayer(layer: GeoLibreLayer): boolean {
   return remoteGeoJsonUrl(layer) !== null;
 }
 
-function isValidGeometry(value: unknown): value is Geometry {
+const GEOMETRY_DEPTH: Record<string, number> = {
+  Point: 0,
+  MultiPoint: 1,
+  LineString: 1,
+  MultiLineString: 2,
+  Polygon: 2,
+  MultiPolygon: 3,
+};
+
+function isPosition(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length >= 2 &&
+    value.every((coord) => typeof coord === "number" && Number.isFinite(coord))
+  );
+}
+
+function isNestedPositions(value: unknown, depth: number): boolean {
+  if (depth === 0) return isPosition(value);
+  return Array.isArray(value) && value.every((item) => isNestedPositions(item, depth - 1));
+}
+
+function isValidGeometry(value: unknown, collectionDepth = 0): value is Geometry {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
   if (typeof candidate.type !== "string" || !GEOJSON_GEOMETRY_TYPES.has(candidate.type)) {
     return false;
   }
   if (candidate.type === "GeometryCollection") {
+    if (collectionDepth >= 8) return false;
     return (
       Array.isArray(candidate.geometries) &&
-      candidate.geometries.every((geom) => isValidGeometry(geom))
+      candidate.geometries.every((geom) => isValidGeometry(geom, collectionDepth + 1))
     );
   }
-  return Array.isArray(candidate.coordinates);
+  const depth = GEOMETRY_DEPTH[candidate.type];
+  return depth !== undefined && isNestedPositions(candidate.coordinates, depth);
 }
 
 function isValidFeature(value: unknown): value is Feature {

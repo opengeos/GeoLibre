@@ -137,8 +137,9 @@ ImageServer, VectorTileServer, and bounded FeatureServer GeoJSON queries up to
 2,000 features), remote PMTiles archives (vector or raster), and Cloud Optimized
 GeoTIFFs. All remote JSON, tile, style, and byte-range reads go through the same
 origin approval gate and the Python server's 4 MiB per-resource limit. PMTiles
-and COG archives are read by HTTP byte range, so their server must support
-`Range` requests. Vector PMTiles layers without saved source-layer names
+and COG archives are read by HTTP byte range. For resources larger than 4 MiB,
+their server must support `Range` requests; smaller resources also load without
+`Range`, though each read downloads the whole resource. Vector PMTiles layers without saved source-layer names
 discover them from the archive after approval. Discovery preserves the project
 and its layer order, and Identify uses the discovered layers. The preview
 accepts at most 1 MiB of compressed discovery metadata, 128 source layers with

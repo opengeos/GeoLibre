@@ -274,7 +274,7 @@ export function renderProject(
     }
     graticuleHandle?.dispose();
     graticuleHandle = graticuleConfig
-      ? attachGraticulePreview(map, graticuleConfig.settings)
+      ? attachGraticulePreview(map, graticuleConfig.settings, { onNotice: options.onNotice })
       : null;
     if (!notifiedReady) {
       notifiedReady = true;

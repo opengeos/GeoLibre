@@ -976,4 +976,226 @@ describe("MCP preview Phase 3: controls, coordinates, bookmarks, and graticule",
       ),
     );
   });
+
+  it("handles review edge cases across remote GeoJSON, ArcGIS snapshots, coordinates, and graticule", async () => {
+    // 1. Non-HTTP(S) GeoJSON URLs (relative path, ftp://) report missing inline GeoJSON data, not native.
+    const relativeGeo = makeLayer("geojson", {
+      id: "rel-geo",
+      name: "Relative GeoJSON",
+      source: { type: "geojson", data: "cities.geojson" },
+    });
+    const ftpGeo = makeLayer("geojson", {
+      id: "ftp-geo",
+      name: "FTP GeoJSON",
+      source: { type: "geojson", url: "ftp://files.example.test/cities.geojson" },
+    });
+    assert.equal(classifyPreviewLayer(relativeGeo).kind, null);
+    assert.match(
+      classifyPreviewLayer(relativeGeo).unsupportedReason ?? "",
+      /missing inline GeoJSON/,
+    );
+    assert.equal(classifyPreviewLayer(ftpGeo).kind, null);
+    assert.match(classifyPreviewLayer(ftpGeo).unsupportedReason ?? "", /missing inline GeoJSON/);
+
+    // 2. Non-URL source.data does not shadow a valid public source.url.
+    const fallbackUrlGeo = makeLayer("geojson", {
+      id: "fallback-geo",
+      name: "Fallback GeoJSON",
+      source: {
+        type: "geojson",
+        data: "cities.geojson",
+        url: "https://data.example.test/cities.geojson",
+      },
+    });
+    assert.equal(remoteGeoJsonUrl(fallbackUrlGeo), "https://data.example.test/cities.geojson");
+    assert.equal(classifyPreviewLayer(fallbackUrlGeo).kind, "remote-geojson");
+
+    // 3. Malformed remote GeoJSON geometries are rejected before mounting.
+    assert.throws(
+      () => normalizeGeoJsonPayload({ type: "Polygon", coordinates: ["a"] }),
+      /not a valid GeoJSON/,
+    );
+    assert.throws(
+      () => normalizeGeoJsonPayload({ type: "Point", coordinates: [] }),
+      /not a valid GeoJSON/,
+    );
+    assert.throws(
+      () => normalizeGeoJsonPayload({ type: "Point", coordinates: [Number.NaN, 1] }),
+      /not a valid GeoJSON/,
+    );
+
+    // 4. Saved inline GeoJSON with ArcGIS metadata but no arcgisQueryUrl renders natively.
+    const inlineArcgisSnapshot = makeLayer("geojson", {
+      id: "arcgis-inline-snap",
+      name: "Saved ArcGIS Snapshot",
+      source: { type: "geojson" },
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { name: "Oak" },
+            geometry: { type: "Point", coordinates: [0, 0] },
+          },
+        ],
+      },
+      metadata: { sourceKind: "arcgis-feature-query", arcgisLayerType: "feature" },
+    });
+    assert.equal(classifyArcGISPreviewLayer(inlineArcgisSnapshot), null);
+    assert.equal(classifyPreviewLayer(inlineArcgisSnapshot).kind, "native");
+
+    // 5. FeatureServer exact maxFeatures count is not misreported as truncated; maxFeatures+1 slices and flags truncation.
+    const cappedFeatureLayer = makeLayer("geojson", {
+      id: "fs-exact",
+      name: "Exact Parcels",
+      source: {
+        type: "geojson",
+        arcgisQueryUrl:
+          "https://fs.example.test/arcgis/rest/services/Parcels/FeatureServer/0/query",
+        maxFeatures: 2,
+      },
+      geojson: { type: "FeatureCollection", features: [] },
+      metadata: { sourceKind: "arcgis-feature-query" },
+    });
+    const exactQuery = buildArcGISFeatureQueryUrl(cappedFeatureLayer);
+    assert.ok(exactQuery?.url.includes("resultRecordCount=3"));
+    const pt = (x: number) => ({
+      type: "Feature",
+      properties: { id: x },
+      geometry: { type: "Point", coordinates: [x, x] },
+    });
+    const exactResult = await loadArcGISFeatureLayer(
+      cappedFeatureLayer,
+      async () => ({ type: "FeatureCollection", features: [pt(1), pt(2)] }),
+      new AbortController().signal,
+    );
+    assert.equal(exactResult.truncated, false);
+    assert.equal(exactResult.featureCount, 2);
+
+    const overResult = await loadArcGISFeatureLayer(
+      cappedFeatureLayer,
+      async () => ({ type: "FeatureCollection", features: [pt(1), pt(2), pt(3)] }),
+      new AbortController().signal,
+    );
+    assert.equal(overResult.truncated, true);
+    assert.equal(overResult.featureCount, 2);
+    assert.equal(overResult.layer.geojson?.features.length, 2);
+
+    // 6. CoordinatesPreviewControl keeps center updates working across moveend and mouseleave.
+    let center = { lng: 10, lat: 20 };
+    const coordListeners = new Map<string, (...args: unknown[]) => void>();
+    const coordCanvas = document.createElement("canvas");
+    const coordsCtrl = new CoordinatesPreviewControl();
+    const coordEl = coordsCtrl.onAdd({
+      getCenter: () => center,
+      getCanvas: () => coordCanvas,
+      on: (evt: string, fn: (...args: unknown[]) => void) => coordListeners.set(evt, fn),
+      off: (evt: string) => coordListeners.delete(evt),
+    } as never);
+    assert.equal(coordEl.textContent, formatCoordinateReadout(10, 20));
+    center = { lng: 15, lat: 25 };
+    coordListeners.get("moveend")?.();
+    assert.equal(coordEl.textContent, formatCoordinateReadout(15, 25));
+    coordListeners.get("mousemove")?.({ lngLat: { lng: 1, lat: 2 } });
+    assert.equal(coordEl.textContent, formatCoordinateReadout(1, 2));
+    center = { lng: 30, lat: 40 };
+    coordListeners.get("moveend")?.();
+    assert.equal(coordEl.textContent, formatCoordinateReadout(1, 2));
+    coordCanvas.dispatchEvent(new Event("mouseleave"));
+    assert.equal(coordEl.textContent, formatCoordinateReadout(30, 40));
+    center = { lng: 50, lat: 60 };
+    coordListeners.get("moveend")?.();
+    assert.equal(coordEl.textContent, formatCoordinateReadout(50, 60));
+    coordsCtrl.onRemove();
+
+    // 7. Graticule widens tiny fixed spacing evenly across the viewport, emits notices, and renders while isStyleLoaded() is false.
+    const tinyFixed = buildGraticuleGeoJson(
+      { west: 0, south: 0, east: 10, north: 10 },
+      {
+        gridType: "geographic",
+        spacingMode: "fixed",
+        spacingDegrees: 0.001,
+        lineColor: "#6b7280",
+        lineWidth: 1,
+        lineOpacity: 0.75,
+        lineDashed: false,
+        showLabels: true,
+        labelFormat: "dd",
+        labelEdges: "left-bottom",
+        labelColor: "#374151",
+        labelSize: 11,
+      },
+    );
+    assert.equal(tinyFixed.coarsened, true);
+    assert.ok(tinyFixed.step > 0.001);
+    const maxLon = Math.max(
+      ...tinyFixed.lines.features
+        .filter((f) => f.properties?.axis === "meridian")
+        .map((f) => Number(f.properties?.value)),
+    );
+    assert.ok(
+      maxLon >= 9.9,
+      `expected meridians to span full 0..10 viewport, got maxLon=${maxLon}`,
+    );
+
+    const graticuleNotices: string[] = [];
+    const gSources = new Map<string, { setData: (d: unknown) => void; data: unknown }>();
+    const gLayers = new Map<string, unknown>();
+    const gListeners = new Map<string, () => void>();
+    let styleReady = false;
+    const deferredMap = {
+      isStyleLoaded: () => false,
+      getStyle: () => (styleReady ? { layers: [] } : undefined),
+      getBounds: () => ({
+        getWest: () => 0,
+        getSouth: () => 0,
+        getEast: () => 10,
+        getNorth: () => 10,
+      }),
+      getSource: (id: string) => gSources.get(id),
+      addSource: (id: string, spec: { data: unknown }) => {
+        const src = {
+          data: spec.data,
+          setData(next: unknown) {
+            src.data = next;
+          },
+        };
+        gSources.set(id, src);
+      },
+      removeSource: (id: string) => gSources.delete(id),
+      getLayer: (id: string) => gLayers.get(id),
+      addLayer: (spec: { id: string }) => gLayers.set(spec.id, spec),
+      removeLayer: (id: string) => gLayers.delete(id),
+      on: (evt: string, fn: () => void) => gListeners.set(evt, fn),
+      off: (evt: string) => gListeners.delete(evt),
+    };
+    const deferredHandle = attachGraticulePreview(
+      deferredMap as never,
+      {
+        gridType: "geographic",
+        spacingMode: "fixed",
+        spacingDegrees: 0.001,
+        lineColor: "#6b7280",
+        lineWidth: 1,
+        lineOpacity: 0.75,
+        lineDashed: false,
+        showLabels: true,
+        labelFormat: "dd",
+        labelEdges: "left-bottom",
+        labelColor: "#374151",
+        labelSize: 11,
+      },
+      { onNotice: (msg) => graticuleNotices.push(msg) },
+    );
+    assert.equal(gLayers.size, 0);
+    assert.ok(gListeners.has("idle"));
+    styleReady = true;
+    gListeners.get("idle")?.();
+    assert.ok(gLayers.has(GRATICULE_PREVIEW_LINE_LAYER_ID));
+    assert.equal(gListeners.has("idle"), false);
+    assert.ok(graticuleNotices.some((n) => n.includes("spacing was widened")));
+    assert.ok(graticuleNotices.some((n) => n.includes("no text glyphs")));
+    deferredHandle.dispose();
+    assert.equal(gListeners.size, 0);
+  });
 });

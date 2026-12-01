@@ -87,6 +87,11 @@ export function isArcGISLayer(layer: GeoLibreLayer): boolean {
   if (typeof source?.arcgisQueryUrl === "string" && source.arcgisQueryUrl.trim().length > 0) {
     return true;
   }
+  // A populated inline GeoJSON snapshot with ArcGIS provenance metadata but no
+  // live query URL renders natively from its saved features.
+  if (layer.type === "geojson" && layer.geojson && layer.geojson.features.length > 0) {
+    return false;
+  }
   if (typeof layer.metadata?.arcgisLayerType === "string") return true;
   if (typeof layer.metadata?.sourceKind === "string") {
     return layer.metadata.sourceKind.startsWith("arcgis-");
@@ -184,7 +189,7 @@ export function classifyArcGISPreviewLayer(
     return { kind: null, unsupportedReason: tContent("arcgisPortalUnsupported") };
   }
   if (candidateUrls.some(isDesktopLocalString)) {
-    return { kind: null, unsupportedReason: "requires a desktop-local source" };
+    return { kind: null, unsupportedReason: tContent("desktopLocalSource") };
   }
   if (candidateUrls.some(hasCredentialedTemplateUrl)) {
     return { kind: null, unsupportedReason: tContent("arcgisAuthRequired") };
@@ -196,7 +201,7 @@ export function classifyArcGISPreviewLayer(
     if (tiles.length > 0 && tiles.every(isPublicTemplateUrl)) return null;
     const rawUrl = publicHttpUrl(source?.url) ?? publicHttpUrl(layer.sourcePath);
     if (rawUrl) return { kind: "arcgis-raster" };
-    return { kind: null, unsupportedReason: "missing a tile source URL" };
+    return { kind: null, unsupportedReason: tContent("missingTileSourceUrl") };
   }
 
   // Saved FeatureServer GeoJSON layers: render inline features natively if populated,
@@ -378,7 +383,8 @@ export function buildArcGISFeatureQueryUrl(
   url.searchParams.set("outFields", "*");
   url.searchParams.set("returnGeometry", "true");
   url.searchParams.set("outSR", "4326");
-  url.searchParams.set("resultRecordCount", String(maxFeatures));
+  // Request one extra feature so exact-limit layers are not misreported as truncated.
+  url.searchParams.set("resultRecordCount", String(maxFeatures + 1));
   return { url: url.href, maxFeatures };
 }
 
@@ -419,10 +425,12 @@ export async function loadArcGISFeatureLayer(
   }
   const rawRecord = payload as Record<string, unknown>;
   const properties = rawRecord.properties as Record<string, unknown> | undefined;
+  const overLimit = geojson.features.length > query.maxFeatures;
+  const features = overLimit ? geojson.features.slice(0, query.maxFeatures) : geojson.features;
   const truncated =
+    overLimit ||
     rawRecord.exceededTransferLimit === true ||
-    properties?.exceededTransferLimit === true ||
-    geojson.features.length >= query.maxFeatures;
+    properties?.exceededTransferLimit === true;
   const nextMetadata: Record<string, unknown> = { ...layer.metadata };
   delete nextMetadata.externalNativeLayer;
   delete nextMetadata.nativeLayerIds;
@@ -430,11 +438,11 @@ export async function loadArcGISFeatureLayer(
     layer: {
       ...layer,
       type: "geojson",
-      geojson,
+      geojson: { type: "FeatureCollection", features },
       metadata: nextMetadata,
     },
     truncated,
-    featureCount: geojson.features.length,
+    featureCount: features.length,
   };
 }
 

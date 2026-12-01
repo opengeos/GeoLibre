@@ -122,7 +122,7 @@ export function formatCoordinateReadout(
 export class CoordinatesPreviewControl implements maplibregl.IControl {
   private container: HTMLDivElement | null = null;
   private map: maplibregl.Map | null = null;
-  private lastLngLat: { lng: number; lat: number } | null = null;
+  private pointerLngLat: { lng: number; lat: number } | null = null;
   private onMouseMove: ((event: maplibregl.MapMouseEvent) => void) | null = null;
   private onMoveEnd: (() => void) | null = null;
   private onMouseLeave: (() => void) | null = null;
@@ -138,17 +138,18 @@ export class CoordinatesPreviewControl implements maplibregl.IControl {
 
     const showCenter = (): void => {
       const center = map.getCenter();
-      this.update(center.lng, center.lat);
+      this.renderCoords(center.lng, center.lat);
     };
 
     this.onMouseMove = (event) => {
-      this.update(event.lngLat.lng, event.lngLat.lat);
+      this.pointerLngLat = { lng: event.lngLat.lng, lat: event.lngLat.lat };
+      this.renderCoords(event.lngLat.lng, event.lngLat.lat);
     };
     this.onMoveEnd = () => {
-      if (!this.lastLngLat) showCenter();
+      if (!this.pointerLngLat) showCenter();
     };
     this.onMouseLeave = () => {
-      this.lastLngLat = null;
+      this.pointerLngLat = null;
       showCenter();
     };
 
@@ -170,6 +171,7 @@ export class CoordinatesPreviewControl implements maplibregl.IControl {
     this.container?.remove();
     this.container = null;
     this.map = null;
+    this.pointerLngLat = null;
     this.onMouseMove = null;
     this.onMoveEnd = null;
     this.onMouseLeave = null;
@@ -178,12 +180,11 @@ export class CoordinatesPreviewControl implements maplibregl.IControl {
   updateLocale(): void {
     if (!this.container) return;
     this.container.setAttribute("aria-label", tControls("coordinatesRegion"));
-    const target = this.lastLngLat ?? this.map?.getCenter();
-    if (target) this.container.textContent = formatCoordinateReadout(target.lng, target.lat);
+    const target = this.pointerLngLat ?? this.map?.getCenter();
+    if (target) this.renderCoords(target.lng, target.lat);
   }
 
-  private update(lng: number, lat: number): void {
-    this.lastLngLat = { lng, lat };
+  private renderCoords(lng: number, lat: number): void {
     if (this.container) {
       this.container.textContent = formatCoordinateReadout(lng, lat);
     }
