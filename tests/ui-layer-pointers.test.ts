@@ -39,6 +39,16 @@ describe("UI layer pointer cleanup", () => {
       assert.equal(useAppStore.getState().ui.loadEditorFeaturesLayerId, null);
     });
 
+    it("clears perFeatureExportLayerId", () => {
+      const store = useAppStore.getState();
+      store.addLayer(geojsonLayer({ id: "target" }));
+      store.setPerFeatureExportOpen(true, "target");
+      assert.equal(useAppStore.getState().ui.perFeatureExportLayerId, "target");
+
+      useAppStore.getState().removeLayer("target");
+      assert.equal(useAppStore.getState().ui.perFeatureExportLayerId, null);
+    });
+
     it("does not clear pointers for unrelated layers", () => {
       const store = useAppStore.getState();
       store.addLayer(geojsonLayer({ id: "keep", name: "Keep" }));

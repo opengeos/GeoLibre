@@ -61,7 +61,8 @@ type HookSuppliedContext =
   | "setConversionOpen"
   | "setVectorToolOpen"
   | "setRasterToolOpen"
-  | "setStyleManagerOpen";
+  | "setStyleManagerOpen"
+  | "setPerFeatureExportOpen";
 
 export interface UseToolbarCommandsOptions extends Omit<
   ToolbarCommandContext,
@@ -107,6 +108,7 @@ export function useToolbarCommands(options: UseToolbarCommandsOptions): Command[
   const setBatchToolsOpen = useAppStore((s) => s.setBatchToolsOpen);
   const setOgcProcessesOpen = useAppStore((s) => s.setOgcProcessesOpen);
   const setStyleManagerOpen = useAppStore((s) => s.setStyleManagerOpen);
+  const setPerFeatureExportOpen = useAppStore((s) => s.setPerFeatureExportOpen);
   const setRasterToolOpen = useAppStore((s) => s.setRasterToolOpen);
   const setSegmentationOpen = useAppStore((s) => s.setSegmentationOpen);
   const setObjectDetectionOpen = useAppStore((s) => s.setObjectDetectionOpen);
@@ -140,6 +142,7 @@ export function useToolbarCommands(options: UseToolbarCommandsOptions): Command[
     setVectorToolOpen,
     setRasterToolOpen,
     setStyleManagerOpen,
+    setPerFeatureExportOpen,
   };
 
   // Most of the context is handlers rebuilt on every toolbar render, so building

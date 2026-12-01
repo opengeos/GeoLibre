@@ -51,6 +51,7 @@ function uiSetterCalls(layerId: string): Array<[string, () => void]> {
     ["setGeocodeOpen", () => store().setGeocodeOpen(true)],
     ["setSqlWorkspaceOpen", () => store().setSqlWorkspaceOpen(true)],
     ["setLoadEditorFeaturesOpen", () => store().setLoadEditorFeaturesOpen(true, layerId)],
+    ["setPerFeatureExportOpen", () => store().setPerFeatureExportOpen(true, layerId)],
     ["setPythonConsoleOpen", () => store().setPythonConsoleOpen(true)],
     ["setNotebookOpen", () => store().setNotebookOpen(true)],
     ["setAssistantOpen", () => store().setAssistantOpen(true)],

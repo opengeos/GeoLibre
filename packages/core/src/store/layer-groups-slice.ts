@@ -179,6 +179,11 @@ export const createLayerGroupsSlice: SliceCreator<LayerGroupsSlice> = (set, get)
                 removedIds.has(s.ui.loadEditorFeaturesLayerId)
                   ? null
                   : s.ui.loadEditorFeaturesLayerId,
+              perFeatureExportLayerId:
+                s.ui.perFeatureExportLayerId !== null &&
+                removedIds.has(s.ui.perFeatureExportLayerId)
+                  ? null
+                  : s.ui.perFeatureExportLayerId,
             }
           : s.ui,
         isDirty: true,

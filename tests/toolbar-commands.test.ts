@@ -66,6 +66,7 @@ const FULL_REGISTRY_IDS = [
   "project.save-as",
   "project.save-layer-edits",
   "project.export-geojson-zip",
+  "project.export-feature-images",
   "project.share",
   "project.collaborate",
   "project.print-layout",

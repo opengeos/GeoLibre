@@ -31,6 +31,7 @@ import {
   ManagePluginsDialog,
   MountWhenOpened,
   NewProjectDialog,
+  PerFeatureExportDialog,
   ProjectGalleryDialog,
   RecordTourDialog,
   RecordVideoDialog,
@@ -57,6 +58,9 @@ export interface ToolbarDialogsHostProps {
   loadEditorFeaturesOpen: boolean;
   loadEditorFeaturesLayerId: string | null;
   setLoadEditorFeaturesOpen: (open: boolean) => void;
+  perFeatureExportOpen: boolean;
+  perFeatureExportLayerId: string | null;
+  setPerFeatureExportOpen: (open: boolean) => void;
   allowedCommands: ComponentProps<typeof KeyboardShortcutsDialog>["commands"];
   paletteCommands: ReturnType<typeof usePaletteCommands>;
   onProjectCreated: () => void;
@@ -82,6 +86,9 @@ export function ToolbarDialogsHost({
   loadEditorFeaturesOpen,
   loadEditorFeaturesLayerId,
   setLoadEditorFeaturesOpen,
+  perFeatureExportOpen,
+  perFeatureExportLayerId,
+  setPerFeatureExportOpen,
   allowedCommands,
   paletteCommands,
   onProjectCreated,
@@ -179,6 +186,14 @@ export function ToolbarDialogsHost({
           onOpenChange={setLoadEditorFeaturesOpen}
           mapControllerRef={mapControllerRef}
           initialLayerId={loadEditorFeaturesLayerId}
+        />
+      </MountWhenOpened>
+      <MountWhenOpened open={perFeatureExportOpen}>
+        <PerFeatureExportDialog
+          open={perFeatureExportOpen}
+          onOpenChange={setPerFeatureExportOpen}
+          mapControllerRef={mapControllerRef}
+          initialLayerId={perFeatureExportLayerId}
         />
       </MountWhenOpened>
       <MountWhenOpened open={dialogs.shareDialogOpen}>

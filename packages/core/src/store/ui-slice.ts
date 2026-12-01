@@ -160,6 +160,10 @@ export interface UiSlice {
     // Store layer preselected in the "Load Features into Editor" dialog when it
     // is opened from a layer's context menu, or null when opened without a target.
     loadEditorFeaturesLayerId: string | null;
+    /** Per-feature image export dialog visibility (GH #3456). */
+    perFeatureExportOpen: boolean;
+    /** Store layer preselected in the Per-Feature Image Export dialog, or null. */
+    perFeatureExportLayerId: string | null;
     pythonConsoleOpen: boolean;
     notebookOpen: boolean;
     assistantOpen: boolean;
@@ -248,6 +252,8 @@ export interface UiSlice {
   setGeocodeOpen: (open: boolean) => void;
   setSqlWorkspaceOpen: (open: boolean) => void;
   setLoadEditorFeaturesOpen: (open: boolean, layerId?: string | null) => void;
+  /** Open/close the Per-Feature Image Export dialog, optionally preselecting a layer. */
+  setPerFeatureExportOpen: (open: boolean, layerId?: string | null) => void;
   setPythonConsoleOpen: (open: boolean) => void;
   setNotebookOpen: (open: boolean) => void;
   setAssistantOpen: (open: boolean) => void;
@@ -309,6 +315,8 @@ export const createUiSlice: SliceCreator<UiSlice> = (set) => ({
     sqlWorkspaceOpen: false,
     loadEditorFeaturesOpen: false,
     loadEditorFeaturesLayerId: null,
+    perFeatureExportOpen: false,
+    perFeatureExportLayerId: null,
     pythonConsoleOpen: false,
     notebookOpen: false,
     assistantOpen: false,
@@ -370,6 +378,14 @@ export const createUiSlice: SliceCreator<UiSlice> = (set) => ({
         ...s.ui,
         loadEditorFeaturesOpen: open,
         loadEditorFeaturesLayerId: open ? (layerId ?? null) : null,
+      },
+    })),
+  setPerFeatureExportOpen: (open, layerId) =>
+    set((s) => ({
+      ui: {
+        ...s.ui,
+        perFeatureExportOpen: open,
+        perFeatureExportLayerId: open ? (layerId ?? null) : null,
       },
     })),
   setPythonConsoleOpen: (open) => set((s) => ({ ui: { ...s.ui, pythonConsoleOpen: open } })),

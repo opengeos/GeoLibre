@@ -345,6 +345,8 @@ export const createLayersSlice: SliceCreator<LayersSlice> = (set, get) => ({
           s.ui.selectByLocationLayerId === id ? null : s.ui.selectByLocationLayerId,
         loadEditorFeaturesLayerId:
           s.ui.loadEditorFeaturesLayerId === id ? null : s.ui.loadEditorFeaturesLayerId,
+        perFeatureExportLayerId:
+          s.ui.perFeatureExportLayerId === id ? null : s.ui.perFeatureExportLayerId,
       },
       isDirty: true,
     })),
