@@ -1,12 +1,28 @@
+/// <reference path="./turf-jsts.d.ts" />
 import bboxPolygon from "@turf/bbox-polygon";
 import bbox from "@turf/bbox";
 import centroid from "@turf/centroid";
 import convex from "@turf/convex";
+import { featureCollection, polygon as turfPolygon } from "@turf/helpers";
+import intersect from "@turf/intersect";
 import jsts from "@turf/jsts";
 import mask from "@turf/mask";
-import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
+import type {
+  Feature,
+  FeatureCollection,
+  Geometry,
+  MultiPolygon,
+  Polygon,
+  Position,
+} from "geojson";
 import type { Ellipsoid, GeometryGeneratorType, LayerStyle } from "@geolibre/core";
-import { getActiveEllipsoid, horizontalBbox, styleValue } from "@geolibre/core";
+import {
+  contiguousCenterLongitude,
+  getActiveEllipsoid,
+  horizontalBbox,
+  splitPolygonalAtAntimeridian,
+  styleValue,
+} from "@geolibre/core";
 import { projectBufferGeometry } from "@geolibre/core/geodesic";
 
 const { BufferOp, GeoJSONReader, GeoJSONWriter } = jsts;
@@ -23,16 +39,30 @@ function jstsPlanarBuffer(
   return jstsWriter.write(buffered);
 }
 
+function turfIntersectPolygons(
+  subject: Position[][],
+  clipBox: Position[][],
+): Polygon | MultiPolygon | null | undefined {
+  return intersect(featureCollection([turfPolygon(subject), turfPolygon(clipBox)]))?.geometry;
+}
+
 /**
  * Buffer `geometry` by `distanceMeters` on `ellipsoid` (defaulting to the
- * active celestial body). Shared by derived geometry symbology and plugins.
+ * active celestial body), splitting rings that cross ±180° into RFC 7946 parts
+ * while leaving non-crossing outputs unchanged. Shared by derived geometry
+ * symbology and plugins.
  */
 export function bufferGeometryEllipsoidal(
   geometry: Geometry,
   distanceMeters: number,
   options?: { steps?: number; ellipsoid?: Ellipsoid },
 ): Polygon | MultiPolygon | null {
-  return projectBufferGeometry(geometry, distanceMeters, jstsPlanarBuffer, options);
+  const raw = projectBufferGeometry(geometry, distanceMeters, jstsPlanarBuffer, options);
+  if (!raw) return null;
+  const referenceLon = contiguousCenterLongitude(geometry) ?? 0;
+  const split = splitPolygonalAtAntimeridian(raw, referenceLon, turfIntersectPolygons);
+  if (split.type === "MultiPolygon" && split.coordinates.length === 0) return null;
+  return split;
 }
 
 /**

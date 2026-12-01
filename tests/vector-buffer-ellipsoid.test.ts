@@ -17,7 +17,7 @@ import {
 } from "@geolibre/core";
 import { buildGeneratedGeometry } from "@geolibre/map/derived-geometry";
 import { getVectorTool, runAlgorithmCapture } from "@geolibre/processing";
-import type { Feature, FeatureCollection, Polygon, Position } from "geojson";
+import type { Feature, FeatureCollection, Geometry, Polygon, Position } from "geojson";
 
 afterEach(() => setActiveEllipsoidId("earth"));
 
@@ -242,6 +242,28 @@ describe("ellipsoidal cell-site coverage (#3267)", () => {
 });
 
 describe("ellipsoidal derived-geometry buffer (#3267)", () => {
+  function assertNoAntimeridianJump(geometry: Geometry): void {
+    const rings =
+      geometry.type === "Polygon"
+        ? geometry.coordinates
+        : geometry.type === "MultiPolygon"
+          ? geometry.coordinates.flat()
+          : [];
+    assert.ok(rings.length > 0, `expected polygonal geometry, got ${geometry.type}`);
+    for (const ring of rings) {
+      for (let i = 0; i < ring.length; i += 1) {
+        const [lon] = ring[i];
+        assert.ok(lon >= -180 && lon <= 180, `longitude ${lon} out of [-180, 180]`);
+        if (i > 0) {
+          assert.ok(
+            Math.abs(lon - ring[i - 1][0]) <= 180,
+            `ring jumps across antimeridian: ${ring[i - 1][0]} -> ${lon}`,
+          );
+        }
+      }
+    }
+  }
+
   it("renders a 10 km Roma buffer at true WGS 84 radius", () => {
     const roma: Position = [12.4964, 41.9028];
     const derived = buildGeneratedGeometry(
@@ -258,6 +280,66 @@ describe("ellipsoidal derived-geometry buffer (#3267)", () => {
     const ring = (derived.features[0].geometry as Polygon).coordinates[0];
     for (const vertex of ring) {
       assertClose(geodesicDistance(roma, vertex), 10_000, 1e-4, "derived Roma buffer");
+    }
+  });
+
+  it("splits derived buffers crossing ±180° for points, lines, and split MultiPolygons", () => {
+    const crossingPoint: Feature = {
+      type: "Feature",
+      properties: {},
+      geometry: { type: "Point", coordinates: [179.99, 0] },
+    };
+    const crossingLine: Feature = {
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [179, 0],
+          [-179, 0],
+        ],
+      },
+    };
+    const splitFiji: Feature = {
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "MultiPolygon",
+        coordinates: [
+          [
+            [
+              [178, -17],
+              [180, -17],
+              [180, -16],
+              [178, -16],
+              [178, -17],
+            ],
+          ],
+          [
+            [
+              [-180, -17],
+              [-179, -17],
+              [-179, -16],
+              [-180, -16],
+              [-180, -17],
+            ],
+          ],
+        ],
+      },
+    };
+    const derived = buildGeneratedGeometry(
+      {
+        type: "FeatureCollection",
+        features: [crossingPoint, crossingLine, splitFiji],
+      },
+      "buffer",
+      10_000,
+    );
+    assert.ok(derived);
+    assert.equal(derived.features.length, 3);
+    for (const feature of derived.features) {
+      assert.equal(feature.geometry.type, "MultiPolygon");
+      assertNoAntimeridianJump(feature.geometry);
     }
   });
 });

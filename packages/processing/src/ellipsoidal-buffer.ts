@@ -1,3 +1,4 @@
+/// <reference path="./turf-jsts.d.ts" />
 /**
  * Ellipsoidal geometry buffering backed by `@geolibre/core/geodesic` and JSTS.
  *

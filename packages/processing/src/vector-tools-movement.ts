@@ -276,7 +276,7 @@ export const cellSectorsTool: ProcessingAlgorithm = {
     }
     if (skipped) {
       // Covers both skip reasons above: non-positive radius/beamwidth, and a
-      // degenerate geometry returned by turf's sector.
+      // degenerate geometry returned by geodesicCircle/geodesicSector.
       ctx.log(
         `Skipped ${skipped} site(s) with a non-positive radius/beamwidth or degenerate geometry`,
       );

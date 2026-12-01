@@ -137,6 +137,7 @@
     "@turf/centroid": "^7.4.0",
     "@turf/convex": "^7.4.0",
     "@turf/helpers": "^7.4.0",
+    "@turf/intersect": "^7.4.0",
     "@turf/jsts": "^2.7.2",
     "@turf/mask": "^7.4.0",
     "cesium": "^1.147.0",

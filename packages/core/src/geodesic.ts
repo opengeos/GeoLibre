@@ -20,6 +20,7 @@
  */
 import geographiclib from "geographiclib-geodesic";
 import type { Geometry, MultiPolygon, Polygon, Position } from "geojson";
+import { wrapLongitude } from "./antimeridian";
 import { getActiveEllipsoid, type Ellipsoid } from "./ellipsoids";
 
 type GeodesicSolver = InstanceType<typeof geographiclib.Geodesic.Geodesic>;
@@ -455,6 +456,7 @@ export type PlanarBufferFn = (
 function scanGeometryBounds(
   geometry: Geometry,
   bounds: {
+    refLon: number;
     minLon: number;
     minLat: number;
     maxLon: number;
@@ -478,8 +480,19 @@ function scanGeometryBounds(
         bounds.invalid = true;
         return;
       }
-      if (pos[0] < bounds.minLon) bounds.minLon = pos[0];
-      if (pos[0] > bounds.maxLon) bounds.maxLon = pos[0];
+      // Unwrap each longitude relative to the first scanned vertex so features
+      // spanning ±180° (split or unsplit) centre on their contiguous extent
+      // rather than on the far side of the globe.
+      if (bounds.count === 0) {
+        bounds.refLon = pos[0];
+      }
+      const delta = pos[0] - bounds.refLon;
+      const lon =
+        Math.abs(delta) <= 180
+          ? pos[0]
+          : bounds.refLon + ((((delta + 180) % 360) + 360) % 360) - 180;
+      if (lon < bounds.minLon) bounds.minLon = lon;
+      if (lon > bounds.maxLon) bounds.maxLon = lon;
       if (pos[1] < bounds.minLat) bounds.minLat = pos[1];
       if (pos[1] > bounds.maxLat) bounds.maxLat = pos[1];
       bounds.count += 1;
@@ -566,6 +579,7 @@ export function projectBufferGeometry(
   }
 
   const bounds = {
+    refLon: 0,
     minLon: Number.POSITIVE_INFINITY,
     minLat: Number.POSITIVE_INFINITY,
     maxLon: Number.NEGATIVE_INFINITY,
@@ -577,7 +591,7 @@ export function projectBufferGeometry(
   if (bounds.invalid || bounds.count === 0) return null;
 
   const center: Position = [
-    (bounds.minLon + bounds.maxLon) / 2,
+    wrapLongitude((bounds.minLon + bounds.maxLon) / 2),
     Math.max(-90, Math.min(90, (bounds.minLat + bounds.maxLat) / 2)),
   ];
   const projection = createAzimuthalEquidistant(center, ellipsoid);

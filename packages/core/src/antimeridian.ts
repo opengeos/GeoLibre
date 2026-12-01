@@ -15,7 +15,7 @@
  * `east` (see {@link toRfc7946Bbox}).
  */
 
-import type { Geometry, GeoJSON, Position } from "geojson";
+import type { Geometry, GeoJSON, MultiPolygon, Polygon, Position } from "geojson";
 
 import { horizontalBbox } from "./geojson-z";
 
@@ -300,4 +300,259 @@ export function wrapLongitude(lng: number): number {
   // a floating-point ulp, and the popup echoes the coordinate back.
   if (lng >= -180 && lng < 180) return lng;
   return ((((lng + 180) % 360) + 360) % 360) - 180;
+}
+
+/**
+ * Midpoint of a geometry's longitude extent after unwrapping every vertex
+ * continuously relative to the first finite vertex. Handles unsplit features
+ * crossing ±180 (such as `[[179, 0], [-179, 0]]`) as well as features already
+ * split at the antimeridian, while keeping ordinary longitude ranges unchanged.
+ */
+export function contiguousCenterLongitude(geometry: Geometry): number | null {
+  let refLon = Number.NaN;
+  let minLon = Number.POSITIVE_INFINITY;
+  let maxLon = Number.NEGATIVE_INFINITY;
+  const walk = (g: Geometry): void => {
+    if (g.type === "GeometryCollection") {
+      for (const child of g.geometries) walk(child);
+      return;
+    }
+    const visit = (coords: unknown): void => {
+      if (!Array.isArray(coords) || coords.length === 0) return;
+      if (typeof coords[0] === "number") {
+        const raw = coords[0];
+        if (!Number.isFinite(raw)) return;
+        if (Number.isNaN(refLon)) refLon = raw;
+        const delta = raw - refLon;
+        const lon =
+          Math.abs(delta) <= 180 ? raw : refLon + ((((delta + 180) % 360) + 360) % 360) - 180;
+        if (lon < minLon) minLon = lon;
+        if (lon > maxLon) maxLon = lon;
+        return;
+      }
+      for (const item of coords) visit(item);
+    };
+    visit(g.coordinates);
+  };
+  walk(geometry);
+  return Number.isNaN(refLon) ? null : (minLon + maxLon) / 2;
+}
+
+/** A longitude step larger than this between neighbours is read as a wrap. */
+const WRAP_JUMP = 180;
+
+/** Planar polygon intersection callback used to clip rings at world copies. */
+export type PlanarPolygonIntersectFn = (
+  subject: Position[][],
+  clipBox: Position[][],
+) => Polygon | MultiPolygon | null | undefined;
+
+/**
+ * Make a ring's longitudes continuous: each step to the next position takes the
+ * short way round, so a ring that crosses the antimeridian runs past ±180
+ * instead of jumping to the other side. The first position is placed within
+ * half a turn of `referenceLon`, so every ring of one buffer lands on the same
+ * side.
+ */
+function unwrapRing(ring: readonly Position[], referenceLon: number): Position[] {
+  const out: Position[] = [];
+  let previous = Number.NaN;
+  for (const position of ring) {
+    let lon = position[0];
+    if (Number.isNaN(previous)) {
+      lon += Math.round((referenceLon - lon) / 360) * 360;
+    } else {
+      lon += Math.round((previous - lon) / 360) * 360;
+    }
+    previous = lon;
+    out.push([lon, ...position.slice(1)]);
+  }
+  return out;
+}
+
+/**
+ * Restart an unwrapped ring that winds once round a pole where it crosses an
+ * antimeridian (a longitude of 180° plus a whole number of turns), so it runs
+ * from that antimeridian to the same one a turn later.
+ */
+function rotateOntoAntimeridian(ring: Position[], turn: number): Position[] {
+  for (let i = 0; i < ring.length - 1; i++) {
+    const a = ring[i];
+    const b = ring[i + 1];
+    const low = Math.min(a[0], b[0]);
+    const high = Math.max(a[0], b[0]);
+    const meridian = Math.floor((high - 180) / 360) * 360 + 180;
+    if (meridian <= low || meridian > high) continue;
+    const t = (meridian - a[0]) / (b[0] - a[0]);
+    const lat = a[1] + t * (b[1] - a[1]);
+    const crossing: Position = [meridian, lat];
+    const shift = Math.round(turn / 360) * 360;
+    const head = ring.slice(i + 1, ring.length - 1);
+    const tail = ring.slice(0, i + 1).map((p) => [p[0] + shift, ...p.slice(1)]);
+    return [crossing, ...head, ...tail, [meridian + shift, lat]];
+  }
+  return ring;
+}
+
+/**
+ * Close a ring that went once round a pole. Unwrapped, such a ring ends a full
+ * turn east or west of where it started; it bounds the cap around the pole, so
+ * it is closed on an antimeridian by running down to the pole, back along it,
+ * and up again (#3492).
+ */
+function closeAroundPole(ring: Position[]): Position[] {
+  if (ring.length < 2) return ring;
+  const first = ring[0];
+  const last = ring[ring.length - 1];
+  const turn = last[0] - first[0];
+  if (Math.abs(turn) < WRAP_JUMP) return ring;
+  let latitudeSum = 0;
+  for (const position of ring) latitudeSum += position[1];
+  const pole = latitudeSum < 0 ? -90 : 90;
+  const rotated = rotateOntoAntimeridian(ring, turn);
+  const start = rotated[0];
+  const end = rotated[rotated.length - 1];
+  return [...rotated, [end[0], pole], [start[0], pole], [start[0], start[1]]];
+}
+
+/**
+ * Whether an edge runs along a pole, where its longitudes are arbitrary: a cap
+ * around a pole is closed by such an edge, and it is not a wrap.
+ */
+function alongPole(a: Position, b: Position): boolean {
+  return Math.abs(a[1]) === 90 && a[1] === b[1];
+}
+
+/** Whether any ring of a polygonal geometry needs unwrapping or cutting. */
+function crossesAntimeridian(polygons: readonly Position[][][]): boolean {
+  for (const rings of polygons) {
+    for (const ring of rings) {
+      for (let i = 0; i < ring.length; i++) {
+        const lon = ring[i][0];
+        if (lon < -180 || lon > 180) return true;
+        if (
+          i > 0 &&
+          Math.abs(lon - ring[i - 1][0]) > WRAP_JUMP &&
+          !alongPole(ring[i - 1], ring[i])
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/** The middle of a ring's longitude range. */
+function longitudeMiddle(ring: readonly Position[], fallback: number): number {
+  if (ring.length === 0) return fallback;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const position of ring) {
+    if (position[0] < min) min = position[0];
+    if (position[0] > max) max = position[0];
+  }
+  return (min + max) / 2;
+}
+
+/**
+ * Make a buffered polygon continuous across the antimeridian. The result is
+ * still unwrapped (it may run past ±180), so two buffers of one feature, such
+ * as the grown and eroded shapes of a two-sided buffer, can be combined in the
+ * plane before {@link splitPolygonalAtAntimeridian} cuts them.
+ */
+export function unwrapPolygonal(
+  geometry: Polygon | MultiPolygon,
+  referenceLon: number,
+): Polygon | MultiPolygon {
+  const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+  const onReferenceSide = polygons.every((rings) =>
+    rings.every((ring) => ring.length === 0 || Math.abs(ring[0][0] - referenceLon) <= 180),
+  );
+  if (!crossesAntimeridian(polygons) && onReferenceSide) return geometry;
+  const unwrapped = polygons.map((rings) => {
+    const outer = closeAroundPole(unwrapRing(rings[0] ?? [], referenceLon));
+    const middle = longitudeMiddle(outer, referenceLon);
+    return [outer, ...rings.slice(1).map((ring) => closeAroundPole(unwrapRing(ring, middle)))];
+  });
+  return geometry.type === "Polygon"
+    ? { type: "Polygon", coordinates: unwrapped[0] }
+    : { type: "MultiPolygon", coordinates: unwrapped };
+}
+
+/**
+ * Cut an unwrapped polygon into the world copies it overlaps and shift each
+ * piece back into ±180.
+ */
+function cutIntoWorld(
+  rings: Position[][],
+  intersectPolygons: PlanarPolygonIntersectFn,
+  out: Position[][][],
+): void {
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const position of rings[0]) {
+    if (position[0] < min) min = position[0];
+    if (position[0] > max) max = position[0];
+  }
+  if (min >= -180 && max <= 180) {
+    out.push(rings);
+    return;
+  }
+  for (let copy = Math.floor((min + 180) / 360); copy <= Math.floor((max + 180) / 360); copy++) {
+    const offset = copy * 360;
+    const clipBox: Position[][] = [
+      [
+        [offset - 180, -90],
+        [offset + 180, -90],
+        [offset + 180, 90],
+        [offset - 180, 90],
+        [offset - 180, -90],
+      ],
+    ];
+    const piece = intersectPolygons(rings, clipBox);
+    if (!piece) continue;
+    const pieces = piece.type === "Polygon" ? [piece.coordinates] : piece.coordinates;
+    for (const part of pieces) {
+      out.push(
+        part.map((ring) =>
+          ring.map((position) => [
+            // Clamp the cut edge exactly onto ±180 after shifting back.
+            Math.max(-180, Math.min(180, position[0] - offset)),
+            ...position.slice(1),
+          ]),
+        ),
+      );
+    }
+  }
+}
+
+/**
+ * Cut a polygonal geometry whose rings run past ±180 (or jump across it) into
+ * parts that each stay within ±180, the RFC 7946 form every renderer and tool
+ * draws correctly. Geometry that already stays within ±180 without a jump is
+ * returned unchanged.
+ */
+export function splitPolygonalAtAntimeridian(
+  geometry: Polygon | MultiPolygon,
+  referenceLon: number,
+  intersectPolygons: PlanarPolygonIntersectFn,
+): Polygon | MultiPolygon {
+  const continuous = unwrapPolygonal(geometry, referenceLon);
+  if (continuous === geometry) return geometry;
+  const polygons =
+    continuous.type === "Polygon" ? [continuous.coordinates] : continuous.coordinates;
+  const out: Position[][][] = [];
+  for (const rings of polygons) {
+    // A ring needs four positions; anything shorter is a degenerate leftover,
+    // and a polygon whose outer ring is one has nothing left to cut.
+    if ((rings[0]?.length ?? 0) < 4) continue;
+    cutIntoWorld(
+      rings.filter((ring) => ring.length >= 4),
+      intersectPolygons,
+      out,
+    );
+  }
+  if (out.length === 1) return { type: "Polygon", coordinates: out[0] };
+  return { type: "MultiPolygon", coordinates: out };
 }

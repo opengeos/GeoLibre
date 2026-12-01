@@ -443,4 +443,50 @@ describe("projectBufferGeometry", () => {
       null,
     );
   });
+
+  it("centres the azimuthal projection on contiguous longitudes across ±180°", () => {
+    let seenCoords: Position[] = [];
+    const capture = (projected: { type: string; coordinates?: unknown }) => {
+      if (projected.type === "LineString") {
+        seenCoords = projected.coordinates as Position[];
+      }
+      return null;
+    };
+
+    // A 2° segment crossing the antimeridian projects to roughly ±111 km
+    // around ±180°, not ±19,900 km around 0°.
+    projectBufferGeometry(
+      {
+        type: "LineString",
+        coordinates: [
+          [179, 0],
+          [-179, 0],
+        ],
+      },
+      10_000,
+      capture,
+    );
+    assert.equal(seenCoords.length, 2);
+    assertClose(seenCoords[0][0], -111_319.49, 1);
+    assertClose(seenCoords[1][0], 111_319.49, 1);
+    assertClose(seenCoords[0][1], 0, 1e-6);
+    assertClose(seenCoords[1][1], 0, 1e-6);
+
+    // An ordinary longitude range keeps its midpoint unchanged (11° here).
+    seenCoords = [];
+    projectBufferGeometry(
+      {
+        type: "LineString",
+        coordinates: [
+          [10, 0],
+          [12, 0],
+        ],
+      },
+      10_000,
+      capture,
+    );
+    assert.equal(seenCoords.length, 2);
+    assertClose(seenCoords[0][0], -111_319.49, 1);
+    assertClose(seenCoords[1][0], 111_319.49, 1);
+  });
 });
