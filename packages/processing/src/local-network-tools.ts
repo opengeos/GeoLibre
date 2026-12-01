@@ -21,7 +21,7 @@ import {
   unwrapPolygonal,
   splitPolygonalAtAntimeridian,
 } from "./antimeridian-buffer";
-import { bufferGeometryEllipsoidal } from "./ellipsoidal-buffer";
+import { bufferGeometryEllipsoidalRaw } from "./ellipsoidal-buffer";
 import type { AlgorithmParameter, ProcessingAlgorithm, ProcessingContext } from "./types";
 
 /**
@@ -926,7 +926,9 @@ export const localServiceAreaTool: ProcessingAlgorithm = {
           const { feature: input, referenceLon } = prepareAntimeridianInput(lineFeat);
           await yieldToHost(ctx);
           if (ctx.signal?.aborted) return;
-          const rawArea = input.geometry ? bufferGeometryEllipsoidal(input.geometry, width) : null;
+          const rawArea = input.geometry
+            ? bufferGeometryEllipsoidalRaw(input.geometry, width)
+            : null;
           const areaGeometry = rawArea
             ? splitPolygonalAtAntimeridian(unwrapPolygonal(rawArea, referenceLon), referenceLon)
             : null;

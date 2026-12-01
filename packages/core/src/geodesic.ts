@@ -20,7 +20,7 @@
  */
 import geographiclib from "geographiclib-geodesic";
 import type { Geometry, MultiPolygon, Polygon, Position } from "geojson";
-import { wrapLongitude } from "./antimeridian";
+import { contiguousGeometryBounds, wrapLongitude } from "./antimeridian";
 import { getActiveEllipsoid, type Ellipsoid } from "./ellipsoids";
 
 type GeodesicSolver = InstanceType<typeof geographiclib.Geodesic.Geodesic>;
@@ -453,59 +453,6 @@ export type PlanarBufferFn = (
   steps: number,
 ) => Geometry | null | undefined;
 
-function scanGeometryBounds(
-  geometry: Geometry,
-  bounds: {
-    refLon: number;
-    minLon: number;
-    minLat: number;
-    maxLon: number;
-    maxLat: number;
-    count: number;
-    invalid: boolean;
-  },
-): void {
-  if (geometry.type === "GeometryCollection") {
-    for (const child of geometry.geometries) {
-      scanGeometryBounds(child, bounds);
-      if (bounds.invalid) return;
-    }
-    return;
-  }
-  const visit = (coords: unknown): void => {
-    if (bounds.invalid || !Array.isArray(coords) || coords.length === 0) return;
-    if (typeof coords[0] === "number") {
-      const pos = coords as Position;
-      if (!isLonLat(pos)) {
-        bounds.invalid = true;
-        return;
-      }
-      // Unwrap each longitude relative to the first scanned vertex so features
-      // spanning ±180° (split or unsplit) centre on their contiguous extent
-      // rather than on the far side of the globe.
-      if (bounds.count === 0) {
-        bounds.refLon = pos[0];
-      }
-      const delta = pos[0] - bounds.refLon;
-      const lon =
-        Math.abs(delta) <= 180
-          ? pos[0]
-          : bounds.refLon + ((((delta + 180) % 360) + 360) % 360) - 180;
-      if (lon < bounds.minLon) bounds.minLon = lon;
-      if (lon > bounds.maxLon) bounds.maxLon = lon;
-      if (pos[1] < bounds.minLat) bounds.minLat = pos[1];
-      if (pos[1] > bounds.maxLat) bounds.maxLat = pos[1];
-      bounds.count += 1;
-      return;
-    }
-    for (const item of coords) {
-      visit(item);
-      if (bounds.invalid) return;
-    }
-  };
-  visit(geometry.coordinates);
-}
-
 function mapGeometryPositions(
   geometry: Geometry,
   fn: (position: Position) => Position,
@@ -537,7 +484,7 @@ function mapGeometryPositions(
 }
 
 /**
- * Buffer a GeoJSON geometry in true metres on `ellipsoid`:
+ * Buffer a GeoJSON geometry in local ellipsoidal metres on `ellipsoid`:
  * - a `Point` with a positive distance uses {@link geodesicCircle} directly
  *   (GeographicLib's direct problem, exact to nanometres);
  * - lines, polygons, multi-part geometries, and geometry collections project
@@ -578,16 +525,7 @@ export function projectBufferGeometry(
     return null;
   }
 
-  const bounds = {
-    refLon: 0,
-    minLon: Number.POSITIVE_INFINITY,
-    minLat: Number.POSITIVE_INFINITY,
-    maxLon: Number.NEGATIVE_INFINITY,
-    maxLat: Number.NEGATIVE_INFINITY,
-    count: 0,
-    invalid: false,
-  };
-  scanGeometryBounds(geometry, bounds);
+  const bounds = contiguousGeometryBounds(geometry);
   if (bounds.invalid || bounds.count === 0) return null;
 
   const center: Position = [

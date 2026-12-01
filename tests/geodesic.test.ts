@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
   centralAngle,
+  contiguousCenterLongitude,
   createAzimuthalEquidistant,
   geodesicCircle,
   geodesicDestination,
@@ -488,5 +489,44 @@ describe("projectBufferGeometry", () => {
     assert.equal(seenCoords.length, 2);
     assertClose(seenCoords[0][0], -111_319.49, 1);
     assertClose(seenCoords[1][0], 111_319.49, 1);
+
+    // Connected lines wider than 180° keep their connected centre (0°)
+    // regardless of traversal direction instead of wrapping against the first vertex.
+    const wideLine = {
+      type: "LineString" as const,
+      coordinates: [
+        [-100, 0],
+        [0, 0],
+        [100, 0],
+      ],
+    };
+    seenCoords = [];
+    projectBufferGeometry(wideLine, 10_000, capture);
+    assert.equal(seenCoords.length, 3);
+    assertClose(seenCoords[1][0], 0, 1e-6);
+    assertClose(seenCoords[0][0], -seenCoords[2][0], 1e-3);
+
+    assert.equal(
+      contiguousCenterLongitude({
+        type: "LineString",
+        coordinates: [
+          [-170, 0],
+          [0, 0],
+          [170, 0],
+        ],
+      }),
+      0,
+    );
+    assert.equal(
+      contiguousCenterLongitude({
+        type: "LineString",
+        coordinates: [
+          [170, 0],
+          [0, 0],
+          [-170, 0],
+        ],
+      }),
+      0,
+    );
   });
 });

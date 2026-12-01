@@ -8,7 +8,12 @@ import { featureCollection } from "@turf/helpers";
 import { reprojectFeatureCollectionToWgs84 } from "./crs-proj4";
 import type { BBox, Feature, Geometry, Point, Position } from "geojson";
 import { getActiveEllipsoid, horizontalBbox } from "@geolibre/core/worker-safe";
-import { geodesicLine, isLonLat, type GeodesicSegment } from "@geolibre/core/geodesic";
+import {
+  geodesicDistance,
+  geodesicLine,
+  isLonLat,
+  type GeodesicSegment,
+} from "@geolibre/core/geodesic";
 import type { ProcessingAlgorithm } from "./types";
 import {
   getLayer,
@@ -483,15 +488,16 @@ const POINTS_ALONG_HARD_CAP = 1_000_000;
 /**
  * Forward-only cursor that yields a point every `intervalMeters` along an open
  * coordinate ring on the active body's ellipsoid, together with the interval
- * multiple it sits on. Each segment is precomputed once with GeographicLib's
- * `InverseLine`, so the measured `distance` attribute and the emitted
- * coordinate agree to nanometres even on long high-latitude segments. Each
- * segment is visited once, so a walk is O(points + vertices).
+ * multiple it sits on. Only segments that receive an interior sample point
+ * build a GeographicLib `GeodesicLine` (and build it once), keeping dense
+ * inputs light in memory while keeping the measured `distance` attribute and
+ * emitted coordinates exact to nanometres.
  */
 function* walkAlong(
   positions: Position[],
   intervalMeters: number,
-  segments: GeodesicSegment[],
+  segmentLengths: Float64Array,
+  ellipsoid = getActiveEllipsoid(),
 ): Generator<{ position: Position; step: number }> {
   let travelled = 0;
   let atDistance = 0;
@@ -499,14 +505,14 @@ function* walkAlong(
   for (let i = 1; i < positions.length; i += 1) {
     const start = positions[i - 1];
     const end = positions[i];
-    const line = segments[i - 1];
-    const segment = line.length;
+    const segment = segmentLengths[i - 1];
     if (!(segment > 0)) continue;
     // A step landing within float noise of a vertex snaps to the vertex itself
     // (exact coordinates), so the caller's endpoint dedup never sees a point a
     // few ulps short of the end vertex. The tolerance scales with accumulated
     // distance so it stays proportional to running-sum noise.
     const epsilon = (travelled + segment) * 1e-12;
+    let line: GeodesicSegment | null = null;
     while (atDistance <= travelled + segment + epsilon) {
       const offset = atDistance - travelled;
       let position: Position;
@@ -515,6 +521,7 @@ function* walkAlong(
       if (offset <= epsilon) position = [...start] as Position;
       else if (offset >= segment - epsilon) position = [...end] as Position;
       else {
+        line ??= geodesicLine(start, end, ellipsoid);
         position = line.positionAt(offset);
         if (typeof start[2] === "number" && typeof end[2] === "number") {
           position = [
@@ -532,16 +539,20 @@ function* walkAlong(
   }
 }
 
-/** Precomputed ellipsoidal geodesic lines for each segment of an open ring. */
-function ringGeodesicSegments(
+/** Ellipsoidal geodesic lengths in metres for each segment of an open ring. */
+function ringGeodesicLengths(
   positions: Position[],
   ellipsoid = getActiveEllipsoid(),
-): GeodesicSegment[] {
-  const segments: GeodesicSegment[] = [];
+): { segmentLengths: Float64Array; lengthMeters: number } {
+  const segmentLengths = new Float64Array(Math.max(0, positions.length - 1));
+  let lengthMeters = 0;
   for (let i = 1; i < positions.length; i += 1) {
-    segments.push(geodesicLine(positions[i - 1], positions[i], ellipsoid));
+    const length = geodesicDistance(positions[i - 1], positions[i], ellipsoid);
+    const validLength = Number.isFinite(length) ? length : 0;
+    segmentLengths[i - 1] = validLength;
+    lengthMeters += validLength;
   }
-  return segments;
+  return { segmentLengths, lengthMeters };
 }
 
 export const pointsAlongGeometryTool: ProcessingAlgorithm = {
@@ -601,7 +612,7 @@ export const pointsAlongGeometryTool: ProcessingAlgorithm = {
       feature: Feature;
       part: Position[];
       lengthMeters: number;
-      segments: GeodesicSegment[];
+      segmentLengths: Float64Array;
     }[] = [];
     let skipped = 0;
     let estimated = 0;
@@ -612,13 +623,9 @@ export const pointsAlongGeometryTool: ProcessingAlgorithm = {
       for (const part of linear) {
         if (part.length < 2 || !part.every(isLonLat)) continue;
         // Interval multiples plus the closing end vertex.
-        const segments = ringGeodesicSegments(part, ellipsoid);
-        const lengthMeters = segments.reduce(
-          (total, seg) => total + (Number.isFinite(seg.length) ? seg.length : 0),
-          0,
-        );
+        const { segmentLengths, lengthMeters } = ringGeodesicLengths(part, ellipsoid);
         estimated += Math.floor(lengthMeters / intervalMeters) + 2;
-        parts.push({ feature, part, lengthMeters, segments });
+        parts.push({ feature, part, lengthMeters, segmentLengths });
         usable += 1;
       }
       // A feature with no line or polygon geometry at all and one whose every
@@ -637,11 +644,11 @@ export const pointsAlongGeometryTool: ProcessingAlgorithm = {
     // measured endpoint length both read cleanly.
     const roundDistance = (value: number) => Number(value.toFixed(6));
     const points: Feature<Point>[] = [];
-    for (const { feature, part, lengthMeters, segments } of parts) {
+    for (const { feature, part, lengthMeters, segmentLengths } of parts) {
       // Walk every interval multiple, then always close with the part's
       // final vertex so endpoints survive rounding of the total length.
       let lastPushed: Feature<Point> | undefined;
-      for (const { position, step } of walkAlong(part, intervalMeters, segments)) {
+      for (const { position, step } of walkAlong(part, intervalMeters, segmentLengths, ellipsoid)) {
         lastPushed = {
           type: "Feature",
           properties: { ...(feature.properties ?? {}), distance: roundDistance(step * interval) },

@@ -21,10 +21,12 @@ export { horizontalBbox } from "./geojson-z";
 export {
   antimeridianAwareBbox,
   contiguousCenterLongitude,
+  contiguousGeometryBounds,
   partLongitudeIntervals,
   shortestLongitudeExtent,
   splitPolygonalAtAntimeridian,
   unwrapPolygonal,
+  type ContiguousGeometryBounds,
   type PlanarPolygonIntersectFn,
 } from "./antimeridian";
 export { layerJoinKey } from "./joins";

@@ -250,16 +250,22 @@ export const cellSectorsTool: ProcessingAlgorithm = {
       }
       if (angle > 360) angle = 360;
       const radiusMeters = radius * metersPerUnit;
-      const ring =
-        angle === 360
-          ? geodesicCircle(point.geometry.coordinates, radiusMeters, { ellipsoid })
-          : geodesicSector(
-              point.geometry.coordinates,
-              radiusMeters,
-              azimuth - angle / 2,
-              azimuth + angle / 2,
-              { ellipsoid },
-            );
+      let ring: Position[];
+      if (angle === 360) {
+        ring = geodesicCircle(point.geometry.coordinates, radiusMeters, { ellipsoid });
+      } else {
+        const bearing1 = azimuth - angle / 2;
+        const bearing2 = azimuth + angle / 2;
+        // Reject a sub-ULP beamwidth whose endpoints round equal so it cannot
+        // silently turn into a full 360° circle inside geodesicSector.
+        if (((bearing1 % 360) + 360) % 360 === ((bearing2 % 360) + 360) % 360) {
+          skipped += 1;
+          continue;
+        }
+        ring = geodesicSector(point.geometry.coordinates, radiusMeters, bearing1, bearing2, {
+          ellipsoid,
+        });
+      }
       if (ring.length < 4) {
         skipped += 1;
         continue;
@@ -268,6 +274,10 @@ export const cellSectorsTool: ProcessingAlgorithm = {
         { type: "Polygon", coordinates: [ring] },
         point.geometry.coordinates[0],
       );
+      if (geometry.coordinates.length === 0) {
+        skipped += 1;
+        continue;
+      }
       sectors.push({
         type: "Feature",
         properties: { ...props, azimuth, radius, beamwidth: angle },
@@ -275,10 +285,10 @@ export const cellSectorsTool: ProcessingAlgorithm = {
       });
     }
     if (skipped) {
-      // Covers both skip reasons above: non-positive radius/beamwidth, and a
-      // degenerate geometry returned by geodesicCircle/geodesicSector.
+      // Covers every skip reason above: invalid coordinates, non-positive
+      // radius/beamwidth, and degenerate or empty sector geometry.
       ctx.log(
-        `Skipped ${skipped} site(s) with a non-positive radius/beamwidth or degenerate geometry`,
+        `Skipped ${skipped} site(s) with invalid coordinates, a non-positive radius/beamwidth, or a degenerate geometry`,
       );
     }
     ctx.log(`Cell-site coverage: built ${sectors.length} sector(s) from ${points.length} site(s)`);

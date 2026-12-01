@@ -27,11 +27,13 @@ function jstsPlanarBuffer(
 
 /**
  * Buffer `geometry` by `distanceMeters` on `ellipsoid` (defaulting to the
- * active celestial body). Positive distances grow; negative distances erode
- * polygons; returns `null` when nothing remains or input coordinates are
+ * active celestial body), returning the raw unsplit polygonal geometry so
+ * callers (such as two-sided buffers) can unwrap and combine rings before
+ * splitting at the antimeridian. Positive distances grow; negative distances
+ * erode polygons; returns `null` when nothing remains or input coordinates are
  * invalid.
  */
-export function bufferGeometryEllipsoidal(
+export function bufferGeometryEllipsoidalRaw(
   geometry: Geometry,
   distanceMeters: number,
   options?: ProjectBufferOptions,

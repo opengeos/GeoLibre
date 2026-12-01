@@ -18,7 +18,7 @@ import {
   splitPolygonalAtAntimeridian,
   unwrapPolygonal,
 } from "./antimeridian-buffer";
-import { bufferGeometryEllipsoidal } from "./ellipsoidal-buffer";
+import { bufferGeometryEllipsoidalRaw } from "./ellipsoidal-buffer";
 import {
   MAX_CLIENT_PAIRS,
   requireFeatures,
@@ -96,7 +96,7 @@ type BufferSide = "outside" | "inside" | "both";
 
 const BUFFER_SIDES = new Set<BufferSide>(["outside", "inside", "both"]);
 
-/** Distance units {@link bufferTool} accepts, in turf's own vocabulary. */
+/** Distance units {@link bufferTool} accepts. */
 const BUFFER_UNITS = new Set<LinearUnit>(["kilometers", "meters", "miles"]);
 
 /**
@@ -148,7 +148,7 @@ function bufferOneFeature(
   const { feature: input, referenceLon } = prepareAntimeridianInput(feature);
   const grow = (distanceMeters: number): Feature | null => {
     if (!input.geometry) return null;
-    const raw = bufferGeometryEllipsoidal(input.geometry, distanceMeters);
+    const raw = bufferGeometryEllipsoidalRaw(input.geometry, distanceMeters);
     if (!raw) return null;
     const result = nonEmptyBuffer({
       type: "Feature",

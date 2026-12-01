@@ -239,6 +239,30 @@ describe("ellipsoidal cell-site coverage (#3267)", () => {
     assert.equal(output.features.length, 1);
     assert.equal(output.features[0].geometry.type, "MultiPolygon");
   });
+
+  it("skips sub-ULP narrow beams and out-of-range latitudes with an accurate skip log", async () => {
+    const tool = getVectorTool("cell-sectors");
+    assert.ok(tool);
+    const logs: string[] = [];
+    const output = (await runAlgorithmCapture(
+      tool,
+      { layer: "input", azimuth: 90, radius: 10, beamwidth: 1e-15, units: "kilometers" },
+      {
+        layers: [
+          layer([
+            { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [10, 45] } },
+            { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [10, 91] } },
+          ]),
+        ],
+        log: (msg) => logs.push(msg),
+      },
+    )) as FeatureCollection;
+    assert.equal(output.features.length, 0);
+    assert.ok(
+      logs.some((line) => /Skipped 2 site\(s\).*invalid coordinates/i.test(line)),
+      `expected skip log mentioning invalid coordinates, got: ${logs.join(" | ")}`,
+    );
+  });
 });
 
 describe("ellipsoidal derived-geometry buffer (#3267)", () => {

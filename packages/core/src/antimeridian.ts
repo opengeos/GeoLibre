@@ -303,39 +303,149 @@ export function wrapLongitude(lng: number): number {
 }
 
 /**
- * Midpoint of a geometry's longitude extent after unwrapping every vertex
- * continuously relative to the first finite vertex. Handles unsplit features
- * crossing ±180 (such as `[[179, 0], [-179, 0]]`) as well as features already
- * split at the antimeridian, while keeping ordinary longitude ranges unchanged.
+ * Connected-part-aware bounds of a geometry, taking the short way round ±180°
+ * for antimeridian-crossing paths and split multi-part geometries while
+ * preserving the true span of connected paths wider than 180°.
  */
-export function contiguousCenterLongitude(geometry: Geometry): number | null {
-  let refLon = Number.NaN;
-  let minLon = Number.POSITIVE_INFINITY;
-  let maxLon = Number.NEGATIVE_INFINITY;
-  const walk = (g: Geometry): void => {
-    if (g.type === "GeometryCollection") {
-      for (const child of g.geometries) walk(child);
-      return;
-    }
-    const visit = (coords: unknown): void => {
-      if (!Array.isArray(coords) || coords.length === 0) return;
-      if (typeof coords[0] === "number") {
-        const raw = coords[0];
-        if (!Number.isFinite(raw)) return;
-        if (Number.isNaN(refLon)) refLon = raw;
-        const delta = raw - refLon;
-        const lon =
-          Math.abs(delta) <= 180 ? raw : refLon + ((((delta + 180) % 360) + 360) % 360) - 180;
-        if (lon < minLon) minLon = lon;
-        if (lon > maxLon) maxLon = lon;
+export interface ContiguousGeometryBounds {
+  minLon: number;
+  minLat: number;
+  maxLon: number;
+  maxLat: number;
+  count: number;
+  invalid: boolean;
+}
+
+/**
+ * Scan every position of `geometry`, unwrapping consecutive vertices within
+ * each connected part (line or ring) and combining separate parts with
+ * {@link shortestLongitudeExtent}. Sets `invalid: true` when any coordinate is
+ * non-finite or has `|lat| > 90°`.
+ */
+export function contiguousGeometryBounds(geometry: Geometry): ContiguousGeometryBounds {
+  const intervals: Array<[number, number]> = [];
+  let minLat = Number.POSITIVE_INFINITY;
+  let maxLat = Number.NEGATIVE_INFINITY;
+  let count = 0;
+  let invalid = false;
+
+  const visitRun = (positions: readonly Position[]): void => {
+    if (invalid || positions.length === 0) return;
+    let prevLon = Number.NaN;
+    let runMin = Number.POSITIVE_INFINITY;
+    let runMax = Number.NEGATIVE_INFINITY;
+    for (const pos of positions) {
+      if (!Array.isArray(pos) || pos.length < 2) {
+        invalid = true;
         return;
       }
-      for (const item of coords) visit(item);
-    };
-    visit(g.coordinates);
+      const [rawLon, lat] = pos;
+      if (!Number.isFinite(rawLon) || !Number.isFinite(lat) || Math.abs(lat) > 90) {
+        invalid = true;
+        return;
+      }
+      let lon: number;
+      if (Number.isNaN(prevLon)) {
+        lon = rawLon;
+      } else {
+        const delta = rawLon - prevLon;
+        lon =
+          Math.abs(delta) <= 180 ? rawLon : prevLon + ((((delta + 180) % 360) + 360) % 360) - 180;
+      }
+      prevLon = lon;
+      if (lon < runMin) runMin = lon;
+      if (lon > runMax) runMax = lon;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      count += 1;
+    }
+    if (runMin <= runMax) intervals.push([runMin, runMax]);
   };
+
+  const walk = (g: Geometry): void => {
+    if (invalid) return;
+    switch (g.type) {
+      case "Point":
+        visitRun([g.coordinates]);
+        break;
+      case "MultiPoint":
+        for (const position of g.coordinates) {
+          visitRun([position]);
+          if (invalid) return;
+        }
+        break;
+      case "LineString":
+        visitRun(g.coordinates);
+        break;
+      case "MultiLineString":
+        for (const line of g.coordinates) {
+          visitRun(line);
+          if (invalid) return;
+        }
+        break;
+      case "Polygon":
+        for (const ring of g.coordinates) {
+          visitRun(ring);
+          if (invalid) return;
+        }
+        break;
+      case "MultiPolygon":
+        for (const polygon of g.coordinates) {
+          for (const ring of polygon) {
+            visitRun(ring);
+            if (invalid) return;
+          }
+        }
+        break;
+      case "GeometryCollection":
+        for (const child of g.geometries) {
+          walk(child);
+          if (invalid) return;
+        }
+        break;
+    }
+  };
+
   walk(geometry);
-  return Number.isNaN(refLon) ? null : (minLon + maxLon) / 2;
+  if (invalid || count === 0) {
+    return {
+      minLon: Number.POSITIVE_INFINITY,
+      minLat,
+      maxLon: Number.NEGATIVE_INFINITY,
+      maxLat,
+      count,
+      invalid,
+    };
+  }
+  const lonExtent = shortestLongitudeExtent(intervals);
+  if (!lonExtent) {
+    return {
+      minLon: Number.POSITIVE_INFINITY,
+      minLat,
+      maxLon: Number.NEGATIVE_INFINITY,
+      maxLat,
+      count: 0,
+      invalid: true,
+    };
+  }
+  return {
+    minLon: lonExtent[0],
+    minLat,
+    maxLon: lonExtent[1],
+    maxLat,
+    count,
+    invalid: false,
+  };
+}
+
+/**
+ * Midpoint of a geometry's longitude extent after unwrapping consecutive
+ * vertices in each connected part and combining parts across ±180°.
+ */
+export function contiguousCenterLongitude(geometry: Geometry): number | null {
+  const bounds = contiguousGeometryBounds(geometry);
+  if (bounds.invalid || bounds.count === 0) return null;
+  return (bounds.minLon + bounds.maxLon) / 2;
 }
 
 /** A longitude step larger than this between neighbours is read as a wrap. */
