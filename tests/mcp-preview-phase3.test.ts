@@ -362,6 +362,12 @@ describe("MCP preview Phase 3: public ArcGIS REST services", () => {
       }),
       /\/exportImage\?.*renderingRule=/,
     );
+    const indexedMapUrl = buildArcGISExportTileUrl(
+      "https://gis.example.test/arcgis/rest/services/Hydro/MapServer/3",
+      { image: false },
+    );
+    assert.match(indexedMapUrl, /\/MapServer\/export\?/);
+    assert.match(indexedMapUrl, /layers=show%3A3/);
 
     const preResolvedVts = makeLayer("arcgis", {
       id: "vts-saved",

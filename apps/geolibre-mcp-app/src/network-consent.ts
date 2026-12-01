@@ -551,7 +551,7 @@ export function createNetworkConsent(
       try {
         return JSON.parse(new TextDecoder().decode(bytes));
       } catch {
-        throw new Error("The server resource is not valid JSON. Check the public resource URL.");
+        throw new Error(t("invalidJsonResource"));
       }
     } catch (error) {
       signal.throwIfAborted();
@@ -574,7 +574,7 @@ export function createNetworkConsent(
         try {
           data = JSON.parse(new TextDecoder().decode(bytes));
         } catch {
-          throw new Error("The server resource is not valid JSON. Check the public resource URL.");
+          throw new Error(t("invalidJsonResource"));
         }
       }
       // MapLibre video sources assign <source src> directly and bypass request

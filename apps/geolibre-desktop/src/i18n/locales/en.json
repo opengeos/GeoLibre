@@ -91,7 +91,8 @@
       "keepBlocked": "Keep blocked",
       "invalidByteRange": "The preview byte range is invalid.",
       "unexpectedByteRange": "The server returned a different byte range. Update the GeoLibre MCP server to preview PMTiles or COG layers.",
-      "excessRangeBytes": "The server returned more bytes than the preview requested."
+      "excessRangeBytes": "The server returned more bytes than the preview requested.",
+      "invalidJsonResource": "The server resource is not valid JSON. Check the public resource URL."
     },
     "toolbar": {
       "landmark": "Map inspection tools",

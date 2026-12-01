@@ -98,6 +98,22 @@ export function planPreviewControls(project: GeoLibreProject): PreviewControlsPl
   };
 }
 
+const coordinateFormatters = new Map<string, Intl.NumberFormat>();
+
+function getCoordinateFormatter(locale: string): Intl.NumberFormat {
+  let formatter = coordinateFormatters.get(locale);
+  if (!formatter) {
+    if (coordinateFormatters.size >= 16) coordinateFormatters.clear();
+    formatter = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 4,
+      maximumFractionDigits: 4,
+      useGrouping: false,
+    });
+    coordinateFormatters.set(locale, formatter);
+  }
+  return formatter;
+}
+
 /** Format a longitude/latitude pair with locale-aware decimal formatting. */
 export function formatCoordinateReadout(
   lng: number,
@@ -107,11 +123,7 @@ export function formatCoordinateReadout(
   let wrappedLng = ((((lng + 180) % 360) + 360) % 360) - 180;
   if (Object.is(wrappedLng, -0)) wrappedLng = 0;
   const clampedLat = Math.max(-90, Math.min(90, lat));
-  const fmt = new Intl.NumberFormat(locale, {
-    minimumFractionDigits: 4,
-    maximumFractionDigits: 4,
-    useGrouping: false,
-  });
+  const fmt = getCoordinateFormatter(locale);
   return tControls("coordinatesFormat", {
     lng: fmt.format(wrappedLng),
     lat: fmt.format(clampedLat),

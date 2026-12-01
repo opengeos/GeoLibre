@@ -282,6 +282,15 @@ export function buildArcGISExportTileUrl(
   options: { image: boolean; sublayers?: string; renderingRule?: string },
 ): string {
   const base = stripQueryAndSlash(serviceUrl);
+  let exportBase = base;
+  let effectiveSublayers = options.sublayers;
+  if (!options.image) {
+    const layerMatch = /^(.*\/MapServer)\/(\d+)$/i.exec(base);
+    if (layerMatch) {
+      exportBase = layerMatch[1];
+      if (!effectiveSublayers) effectiveSublayers = layerMatch[2];
+    }
+  }
   const params: Array<[string, string]> = [
     ["bbox", "{bbox-epsg-3857}"],
     ["bboxSR", "3857"],
@@ -292,7 +301,7 @@ export function buildArcGISExportTileUrl(
   ];
   if (!options.image) {
     params.push(["dpi", "96"]);
-    if (options.sublayers) params.push(["layers", `show:${options.sublayers}`]);
+    if (effectiveSublayers) params.push(["layers", `show:${effectiveSublayers}`]);
   } else if (options.renderingRule) {
     params.push(["renderingRule", options.renderingRule]);
   }
@@ -303,7 +312,7 @@ export function buildArcGISExportTileUrl(
         `${key}=${value === "{bbox-epsg-3857}" ? value : encodeURIComponent(value)}`,
     )
     .join("&");
-  return `${base}/${options.image ? "exportImage" : "export"}?${query}`;
+  return `${exportBase}/${options.image ? "exportImage" : "export"}?${query}`;
 }
 
 /** Normalize an ArcGIS MapServer / ImageServer layer into a raster tile layer for layer sync. */
