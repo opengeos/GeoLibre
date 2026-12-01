@@ -413,6 +413,18 @@ describe("locatorAcceptsPortalToken", () => {
       await locatorAcceptsPortalToken(agolLocator, "https://enterprise.example.org/portal"),
       false,
     );
+    // A non-ArcGIS-Online host claiming www.arcgis.com still requires device
+    // approval before resolveLocatorToken will send an org portal's token.
+    const unapprovedThirdParty: GeocodingLocator = {
+      id: "unapproved",
+      name: "Unapproved",
+      url: "https://untrusted.example.org/arcgis/rest/services/L/GeocodeServer",
+      portalUrl: "https://myutk.maps.arcgis.com",
+    };
+    await assert.rejects(
+      resolveLocatorToken(unapprovedThirdParty),
+      /Check this locator in Settings/,
+    );
   });
 });
 
@@ -856,6 +868,15 @@ describe("structured multi-field locators (#3123)", () => {
     assert.equal(url.searchParams.get("outFields"), "*");
     assert.equal(url.searchParams.get("maxLocations"), "3");
     assert.equal(matches.length, 1);
+  });
+
+  it("refuses single-string forward search on structured-only locators", async () => {
+    const urls = stubFetch({ candidates: [] });
+    await assert.rejects(
+      geocodeForward("222 W Hargett St", { config: locatorConfig(MULTI_ONLY) }),
+      GeocoderUnsupportedError,
+    );
+    assert.equal(urls.length, 0);
   });
 
   it("keeps portal token auth working for structured requests", async () => {

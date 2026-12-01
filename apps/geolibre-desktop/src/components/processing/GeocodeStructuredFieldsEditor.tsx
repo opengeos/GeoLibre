@@ -1,6 +1,6 @@
 import type { GeocodingLocator } from "@geolibre/core";
 import { Label, Select } from "@geolibre/ui";
-import type { ReactElement, ReactNode } from "react";
+import { type ReactElement, type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
 
 interface GeocodeStructuredFieldsEditorProps {
@@ -20,6 +20,11 @@ interface GeocodeStructuredFieldsEditorProps {
   onToggleStructured: (checked: boolean) => void;
   onToggleKeepAttributes: (checked: boolean) => void;
   onChangeMapping: (field: string, column: string) => void;
+}
+
+/** Read an own mapping value safely (immune to Object.prototype field names). */
+function readOwnMapping(mapping: Readonly<Record<string, string>>, field: string): string {
+  return Object.hasOwn(mapping, field) ? mapping[field] : "";
 }
 
 /**
@@ -46,16 +51,20 @@ export function GeocodeStructuredFieldsEditor({
   onChangeMapping,
 }: GeocodeStructuredFieldsEditorProps): ReactElement {
   const { t } = useTranslation();
-  const structuredActive =
-    structuredFields.length > 0 && (requiresStructured || useStructuredFields);
-  const hasMapped = structuredFields.some((field) => Boolean(fieldMapping[field]));
+  const baseId = useId();
+  const locatorSelectId = `${baseId}-locator`;
+  const structuredActive = structuredFields.length > 0 && (requiresStructured || useStructuredFields);
+  const hasMapped = structuredFields.some((field) => Boolean(readOwnMapping(fieldMapping, field)));
 
   return (
     <>
       {locators.length > 1 ? (
         <div className="flex flex-col gap-1">
-          <Label className="text-xs">{t("geocode.locator")}</Label>
+          <Label htmlFor={locatorSelectId} className="text-xs">
+            {t("geocode.locator")}
+          </Label>
           <Select
+            id={locatorSelectId}
             value={selectedLocatorId}
             onChange={(event) => onSelectLocator(event.target.value)}
             disabled={disabled}
@@ -94,28 +103,32 @@ export function GeocodeStructuredFieldsEditor({
             <p className="text-xs text-muted-foreground">{t("geocode.structuredFieldsHint")}</p>
           ) : null}
           <div className="max-h-44 space-y-1.5 overflow-auto rounded-md border p-2">
-            {structuredFields.map((field) => (
-              <div
-                key={field}
-                className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] items-center gap-2"
-              >
-                <Label className="truncate text-xs" title={field}>
-                  {field}
-                </Label>
-                <Select
-                  value={fieldMapping[field] ?? ""}
-                  onChange={(event) => onChangeMapping(field, event.target.value)}
-                  disabled={disabled}
+            {structuredFields.map((field, index) => {
+              const selectId = `${baseId}-field-${index}`;
+              return (
+                <div
+                  key={field}
+                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] items-center gap-2"
                 >
-                  <option value="">{t("geocode.unmappedField")}</option>
-                  {csvColumns.map((column) => (
-                    <option key={column} value={column}>
-                      {column}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            ))}
+                  <Label htmlFor={selectId} className="truncate text-xs" title={field}>
+                    {field}
+                  </Label>
+                  <Select
+                    id={selectId}
+                    value={readOwnMapping(fieldMapping, field)}
+                    onChange={(event) => onChangeMapping(field, event.target.value)}
+                    disabled={disabled}
+                  >
+                    <option value="">{t("geocode.unmappedField")}</option>
+                    {csvColumns.map((column) => (
+                      <option key={column} value={column}>
+                        {column}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              );
+            })}
           </div>
           {!hasMapped ? (
             <p className="text-xs text-amber-600 dark:text-amber-500">

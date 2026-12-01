@@ -130,7 +130,9 @@ export function LayerPanelPlaceSearch({
   const abortRef = useRef<AbortController | null>(null);
   const searchDisposeRef = useRef<(() => void) | null>(null);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const structuredToggleRef = useRef<HTMLButtonElement>(null);
   // `open` read by the local scan's gate. It is a ref rather than a dependency
   // because the scan is also what opens the dropdown: as a dependency, the
   // first match would re-run the effect and schedule a second, identical scan.
@@ -595,8 +597,14 @@ export function LayerPanelPlaceSearch({
   /** Row index of the first place row: every feature row precedes them. */
   const placeOffset = rows.length - placeRows.length;
 
+  const scheduleClose = useCallback((relatedTarget: EventTarget | null) => {
+    if (containerRef.current?.contains(relatedTarget as Node | null)) return;
+    if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+    blurTimerRef.current = setTimeout(() => setOpen(false), 150);
+  }, []);
+
   return (
-    <div className="relative p-2">
+    <div ref={containerRef} className="relative p-2">
       {structuredOpen && structuredFields.length > 0 ? (
         <StructuredLocatorSearchPopover
           locatorName={activeLocator?.name || activeLocator?.url || ""}
@@ -604,7 +612,10 @@ export function LayerPanelPlaceSearch({
           config={geocoderConfig}
           maxResults={MAX_RESULTS}
           onSelectMatch={(match) => handleSelect({ kind: "place", match })}
-          onClose={() => setStructuredOpen(false)}
+          onClose={() => {
+            setStructuredOpen(false);
+            structuredToggleRef.current?.focus();
+          }}
         />
       ) : open ? (
         <div className="absolute bottom-full start-2 end-2 z-20 mb-1 overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md">
@@ -657,8 +668,12 @@ export function LayerPanelPlaceSearch({
                 <button
                   type="button"
                   className="shrink-0 font-medium text-primary hover:underline"
-                  onMouseDown={(event) => {
-                    event.preventDefault();
+                  onFocus={() => {
+                    if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+                  }}
+                  onBlur={(event) => scheduleClose(event.relatedTarget)}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
                     setOpen(false);
                     setStructuredOpen(true);
                   }}
@@ -697,14 +712,10 @@ export function LayerPanelPlaceSearch({
             setQuery(event.target.value);
           }}
           onFocus={() => {
+            if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
             if (hasRows || status !== "idle" || showStructuredPrompt) setOpen(true);
           }}
-          onBlur={() => {
-            // Defer so a click/mousedown on a result still resolves first.
-            // Clear any pending timer so rapid focus/blur cycles don't leak.
-            if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
-            blurTimerRef.current = setTimeout(() => setOpen(false), 150);
-          }}
+          onBlur={(event) => scheduleClose(event.relatedTarget)}
           onKeyDown={(event) => {
             if (event.key === "ArrowDown" && hasRows) {
               event.preventDefault();
@@ -736,6 +747,7 @@ export function LayerPanelPlaceSearch({
           ) : null}
           {structuredFields.length > 0 ? (
             <button
+              ref={structuredToggleRef}
               type="button"
               className={`rounded p-0.5 hover:bg-muted hover:text-foreground ${
                 structuredOpen ? "bg-muted text-foreground" : "text-muted-foreground"

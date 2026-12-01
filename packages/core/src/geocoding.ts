@@ -1056,6 +1056,10 @@ const arcgisLocatorProvider: GeocodingProvider = {
       for (const [field, value] of structuredEntries) {
         url.searchParams.set(field, value);
       }
+    } else if (arcgisLocatorRequiresStructuredInput(locator)) {
+      throw new GeocoderUnsupportedError(
+        "This locator uses structured input fields. Use the structured search form or choose a search field in Settings → Geocoding.",
+      );
     } else {
       url.searchParams.set(arcgisLocatorInputField(locator), query);
     }

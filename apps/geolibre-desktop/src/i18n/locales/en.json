@@ -3885,7 +3885,7 @@
         "searchField": "Search field",
         "searchFieldStructured": "All structured fields (form)",
         "searchFieldHint": "The published input that the search box, Geocode addresses and address import fill. Pick a structured field, such as a parcel or asset ID, to search by it. Suggestions are offered only for the single-line field.",
-        "searchFieldStructuredHint": "This locator has no single-line field. Searches use its structured fields by default, or pick one published field to search directly from the search box.",
+        "searchFieldStructuredHint": "This locator has no single-line field. Use the structured search form in the Layers panel or map columns in Geocode addresses, or pick one published field here for single-box search.",
         "approvalsTitle": "Servers allowed to receive a portal sign-in",
         "approvalsDescription": "Approved on this device when a locator was checked while signed in and Settings was saved. Revoking stops sending the sign-in until the locator is checked and saved again.",
         "approvalEntry": "{{portalHost}} sign-in to {{locatorHost}}",

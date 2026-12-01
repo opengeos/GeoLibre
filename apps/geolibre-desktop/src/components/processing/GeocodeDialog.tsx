@@ -36,51 +36,11 @@ import { useTranslation } from "react-i18next";
 import { parseDelimitedTextRows } from "../../lib/delimited-text";
 import { sniffDelimiter } from "../../lib/deck-viz-input";
 import { openLocalDataFileWithFallback } from "../../lib/tauri-io";
+import { isAbortError, layerNameFromFile, sleep, type ParsedCsv } from "./geocode-dialog-helpers";
 import { GeocodeStructuredFieldsEditor } from "./GeocodeStructuredFieldsEditor";
 
 interface GeocodeDialogProps {
   mapControllerRef: React.RefObject<MapEngine | null>;
-}
-
-interface ParsedCsv {
-  fileName: string;
-  fields: string[];
-  rows: Record<string, string>[];
-}
-
-/** Resolve a layer name from a CSV file name, dropping the extension. */
-function layerNameFromFile(fileName: string): string {
-  const leaf = fileName.split(/[\\/]/).pop() ?? fileName;
-  const base = leaf.replace(/\.[^.]+$/, "");
-  return `${base || "addresses"} (geocoded)`;
-}
-
-/** A cancellable delay that rejects with an AbortError when the signal fires. */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (ms <= 0) {
-      resolve();
-      return;
-    }
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-    };
-    const onAbort = () => {
-      cleanup();
-      reject(new DOMException("Aborted", "AbortError"));
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort);
-  });
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
 }
 
 /**
@@ -120,18 +80,21 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
   const [keepAttributes, setKeepAttributes] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
+  const runningRef = useRef(false);
+  runningRef.current = running;
 
   const locators = geocodingPrefs.locators ?? [];
 
   // Default the run to the configured provider and active locator: reset on
   // open (so a prior one-off choice does not persist into the next session)
-  // and follow a settings change while the dialog is open and idle.
+  // and follow a settings change while the dialog is open and idle. Read
+  // `runningRef` so finishing/cancelling a run never resets user choices.
   useEffect(() => {
-    if (open && !running) {
+    if (open && !runningRef.current) {
       setProviderId(normalizeGeocodingProviderId(geocodingPrefs.providerId));
       setSelectedLocatorId(geocodingPrefs.locatorId ?? geocodingPrefs.locators?.[0]?.id ?? "");
     }
-  }, [open, geocodingPrefs.providerId, geocodingPrefs.locatorId, geocodingPrefs.locators, running]);
+  }, [open, geocodingPrefs.providerId, geocodingPrefs.locatorId, geocodingPrefs.locators]);
 
   const config = useMemo(
     () =>
@@ -151,6 +114,8 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
     () => (providerId === "arcgis-locator" ? arcgisLocatorStructuredFields(config.locator) : []),
     [providerId, config.locator],
   );
+  const structuredFieldsRef = useRef(structuredFields);
+  structuredFieldsRef.current = structuredFields;
   const requiresStructured =
     providerId === "arcgis-locator" && arcgisLocatorRequiresStructuredInput(config.locator);
   const structuredActive =
@@ -158,12 +123,15 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
   const structuredFieldsKey = `${config.locator?.id ?? ""}:${structuredFields.join(",")}`;
 
   // Default to structured column mapping when the chosen locator has no
-  // single-line field, and auto-map matching CSV column names. Do not depend
-  // on `running` so finishing a batch run preserves the user's mode/mapping.
+  // single-line field, and auto-map matching CSV column names. Keyed only on
+  // locator fields and loaded CSV so finishing a run or unrelated store
+  // updates preserve manual mappings.
   useEffect(() => {
     setUseStructuredFields(requiresStructured);
-    setFieldMapping(csv ? matchCsvColumnsToLocatorFields(structuredFields, csv.fields) : {});
-  }, [structuredFieldsKey, requiresStructured, csv, structuredFields]);
+    setFieldMapping(
+      csv ? matchCsvColumnsToLocatorFields(structuredFieldsRef.current, csv.fields) : {},
+    );
+  }, [structuredFieldsKey, requiresStructured, csv]);
 
   const hasMappedStructuredField = structuredFields.some((field) => Boolean(fieldMapping[field]));
   const cap = rowCap(config.forwardEndpoint);
