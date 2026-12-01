@@ -14,8 +14,12 @@ import {
   useDesktopSettingsStore,
 } from "../apps/geolibre-desktop/src/hooks/useDesktopSettings";
 import {
+  getLastReconciledDeploymentPolicyRevision,
+  getUiProfilePolicyRevision,
+  isUiProfileReconcilePending,
   reconcileUiProfileForActivePolicy,
   resetUiProfileReconcileForTests,
+  subscribeUiProfilePolicyRevision,
 } from "../apps/geolibre-desktop/src/lib/ui-profile-reconcile";
 import {
   getBaseDeploymentPolicy,
@@ -725,5 +729,42 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
     setGroupDeploymentPolicy(null);
     await reconcileUiProfileForActivePolicy(["viewer-plugin"]);
     assert.equal(useDesktopSettingsStore.getState().desktopSettings.uiProfile.level, "advanced");
+  });
+
+  it("notifies uiProfilePolicyRevision subscribers after policy reconciliation finishes", async () => {
+    let notifications = 0;
+    const unsubscribe = subscribeUiProfilePolicyRevision(() => {
+      notifications += 1;
+    });
+    try {
+      const startRev = getUiProfilePolicyRevision();
+      setDeploymentPolicy(BASE_POLICY);
+      await reconcileUiProfileForActivePolicy(["viewer-plugin"]);
+      assert.equal(isUiProfileReconcilePending(), false);
+      assert.equal(getUiProfilePolicyRevision(), startRev + 1);
+      assert.equal(getLastReconciledDeploymentPolicyRevision(), getDeploymentPolicyRevision());
+      assert.equal(notifications, 1);
+
+      // Async path (group policy without interface) notifies after applying.
+      setGroupDeploymentPolicy({ version: 1, branding: { appName: "Async Group" } });
+      const pendingPromise = reconcileUiProfileForActivePolicy(["viewer-plugin"]);
+      assert.equal(isUiProfileReconcilePending(), true);
+      await pendingPromise;
+      assert.equal(isUiProfileReconcilePending(), false);
+      assert.equal(getUiProfilePolicyRevision(), startRev + 2);
+      assert.equal(getLastReconciledDeploymentPolicyRevision(), getDeploymentPolicyRevision());
+      assert.equal(notifications, 2);
+
+      // Unrelated settings edits must NOT bump uiProfilePolicyRevision.
+      const current = useDesktopSettingsStore.getState().desktopSettings;
+      useDesktopSettingsStore.getState().setDesktopSettings({
+        ...current,
+        layout: { ...current.layout, browserPanelVisible: !current.layout.browserPanelVisible },
+      });
+      assert.equal(getUiProfilePolicyRevision(), startRev + 2);
+      assert.equal(notifications, 2);
+    } finally {
+      unsubscribe();
+    }
   });
 });

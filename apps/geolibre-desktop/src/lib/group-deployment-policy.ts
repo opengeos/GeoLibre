@@ -86,10 +86,12 @@ export function applyConfiguredDocumentTitle(): void {
 /**
  * Apply deployment capabilities for the active policy (startup or dynamic switch).
  *
- * Precedence: active policy `capabilities` > base `deployment.json` `capabilities`
- * (so a group policy that omits `capabilities` cannot accidentally lift an
- * operator's startup restriction) > runtime/build `VITE_GEOLIBRE_CAPABILITIES`
- * > default full grant (`ALL_DEPLOYMENT_CAPABILITIES`).
+ * Precedence: active policy `capabilities` (an explicit list in a group policy
+ * replaces the base list so signed-in groups can widen or narrow a restrictive
+ * pre-sign-in policy) > base `deployment.json` `capabilities` (so a group
+ * policy that omits `capabilities` keeps the startup restriction instead of
+ * resetting to the default full grant) > runtime/build
+ * `VITE_GEOLIBRE_CAPABILITIES` > default full grant (`ALL_DEPLOYMENT_CAPABILITIES`).
  */
 export function applyDeploymentCapabilities(policy: DeploymentPolicy | null): void {
   if (policy?.capabilities !== undefined) {

@@ -233,7 +233,7 @@ def _validate_service_url(
         _fail(path, "has an invalid port")
     if parsed.scheme in loopback_schemes and parsed.hostname in loopback_hosts:
         return value
-    if parsed.scheme not in schemes or not parsed.netloc:
+    if parsed.scheme not in schemes or not parsed.hostname:
         allowed_hosts = "/".join(loopback_hosts)
         _fail(
             path,

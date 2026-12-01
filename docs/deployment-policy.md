@@ -353,15 +353,26 @@ Lifecycle on both web and desktop:
   GeoLibre organization and group memberships (including memberships populated
   by OIDC group mappings or SCIM) and returns the single highest-priority
   matching group policy (never merging competing policies).
-- **Dynamic application:** When a valid group policy matches, GeoLibre applies
-  it dynamically across capabilities, interface profile (hidden menus, items,
-  and data-source types), external plugin allow/block/sideload controls and
-  registry URL, curated service catalogs, regional basemaps, branding, and
-  endpoints. When a group policy omits `capabilities`, any startup
-  `deployment.json` capability restriction remains in force rather than being
-  lifted. `plugins.fileAccess` is never honoured from remote group policies,
-  and remote `sharing.shareUrl` overrides are ignored except for `"off"` so
-  group policies cannot redirect member credentials to another host.
+- **Dynamic application:** When a valid group policy matches, it replaces the
+  active deployment policy as a complete `deployment.json` document (not merged
+  with the startup policy) across capabilities, interface profile (hidden menus,
+  items, and data-source types), external plugin controls (`allowed`, `blocked`,
+  `sideload`, `registryUrl`, `bundled`, `defaultActive`), curated service
+  catalogs, regional basemaps, branding, and endpoints. Because each group
+  policy is complete:
+  - an explicit `capabilities` list replaces the startup list (allowing a
+    signed-in group such as Analysts to receive wider capabilities than a
+    locked-down pre-sign-in policy), while omitting `capabilities` retains any
+    startup `deployment.json` capability restriction rather than resetting to
+    the default full grant;
+  - plugin controls (`allowed`, `blocked`, `sideload`) come strictly from the
+    group policy's `plugins` section, so any base plugin restriction you want
+    enforced for a group must be declared in that group's policy;
+  - two security invariants are never overridden by remote group policies:
+    `plugins.fileAccess` is always ignored (machine-wide `deployment.json`
+    only), and remote `sharing.shareUrl` overrides are ignored except for
+    `"off"` so group policies cannot redirect member credentials to another
+    host.
 - **Unmatched users or older servers:** When no group assignment matches
   (`policy: null`) or the server does not implement the endpoint (`404`),
   GeoLibre keeps the normal startup policy unchanged.

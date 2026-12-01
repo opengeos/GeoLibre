@@ -191,6 +191,7 @@ def test_validate_policy_accepts_complete_document_and_strips_schema():
         ({"version": 1, "plugins": {"fileAccess": {"p": ["/etc/a"]}}}, "fileAccess"),
         ({"version": 1, "plugins": {"registryUrl": "   "}}, "whitespace"),
         ({"version": 1, "plugins": {"registryUrl": "http://evil.example/reg.json"}}, "https://"),
+        ({"version": 1, "plugins": {"registryUrl": "https://:443/registry.json"}}, "https://"),
         ({"version": 1, "plugins": {"registryUrl": "javascript:alert(1)"}}, "https://"),
         (
             {"version": 1, "plugins": {"registryUrl": "https://user:pass@plugins.example/r.json"}},

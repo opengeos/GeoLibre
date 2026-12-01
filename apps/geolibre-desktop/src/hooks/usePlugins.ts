@@ -1169,14 +1169,20 @@ async function runEnsureExternalPluginsLoadedWithSettings(
       if (activeExternalPluginsScanAbort === scanAbort) {
         activeExternalPluginsScanAbort = null;
       }
-      // A settings change can start a new load while this one is in flight.
-      // Only the load that still owns the current key may mark plugins ready.
-      if (externalPluginsLoadKey !== loadKey) return;
-      // A forced re-scan (install) chains a second load onto this one under the
-      // SAME key, so guard the clear by identity: only null the slot when it
-      // still points at this promise, never at the newer in-flight load.
+      // Always release our own promise slot when this scan settles so no
+      // completed promise is left behind, even if aborted or superseded.
       if (externalPluginsLoadPromise === loadPromise) {
         externalPluginsLoadPromise = null;
+      }
+      // A settings or policy change can abort this scan or start a newer load
+      // (even under the same loadKey). Never mark plugins ready for an aborted
+      // scan or while a replacement scan is still in flight.
+      if (
+        scanAbort.signal.aborted ||
+        externalPluginsLoadKey !== loadKey ||
+        externalPluginsLoadPromise !== null
+      ) {
+        return;
       }
       setExternalPluginsLoaded(true);
     });

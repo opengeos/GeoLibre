@@ -42,7 +42,7 @@ import {
   Settings,
   SlidersHorizontal,
 } from "lucide-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import {
   EXPERIENCE_LEVELS,
@@ -59,9 +59,16 @@ import { BROWSER_PANEL_ID } from "../../hooks/useRegisterBrowserPanel";
 import { COMMENTS_PANEL_ID } from "../../hooks/useRegisterCommentsPanel";
 import { useRightPanelState } from "../../hooks/useRightPanels";
 import type { ThemeMode } from "../../hooks/useThemeMode";
+import { getDeploymentPolicyRevision } from "../../lib/deployment-env";
 import { isTauri } from "../../lib/is-tauri";
 import { applyRightPanelVisibility } from "../../lib/persisted-right-panel";
 import { THEME_SCHEMES, type ThemeScheme } from "../../lib/theme-schemes";
+import {
+  getLastReconciledDeploymentPolicyRevision,
+  getUiProfilePolicyRevision,
+  isUiProfileReconcilePending,
+  subscribeUiProfilePolicyRevision,
+} from "../../lib/ui-profile-reconcile";
 import { IS_MAS_BUILD } from "../../lib/build-flags";
 import { IS_STORE_BUILD } from "../../lib/updates";
 import { ensureStartupProjectSnapshot } from "../../lib/tauri-io";
@@ -235,7 +242,14 @@ export function SettingsDialog({
   const setPreferences = useAppStore((s) => s.setPreferences);
   const desktopSettings = useDesktopSettingsStore((s) => s.desktopSettings);
   const setDesktopSettings = useDesktopSettingsStore((s) => s.setDesktopSettings);
-  const deploymentPolicyRevision = useDeploymentPolicyRevision();
+  useDeploymentPolicyRevision();
+  const uiProfilePolicyRevision = useSyncExternalStore(
+    subscribeUiProfilePolicyRevision,
+    getUiProfilePolicyRevision,
+    getUiProfilePolicyRevision,
+  );
+  const syncedUiProfilePolicyRevisionRef = useRef<number>(getUiProfilePolicyRevision());
+  const syncedDeploymentPolicyRevisionRef = useRef<number>(getDeploymentPolicyRevision());
   // Visibility of the Settings dropdown items under the active UI profile. The
   // Language/Layout/Interface entries are always shown so the profile UI stays
   // reachable.
@@ -331,16 +345,20 @@ export function SettingsDialog({
     };
   }, []);
 
-  // Keep the Interface draft aligned if a sign-in or sign-out inside Settings
-  // applies or clears a group deployment policy while the dialog is open.
+  // Keep the Interface draft aligned whenever policy reconciliation finishes
+  // writing a UI profile (synchronously or after an async admin-profile load)
+  // while the dialog is open, without resetting on unrelated settings writes.
   useEffect(() => {
     if (!open) return;
     const storedUiProfile = useDesktopSettingsStore.getState().desktopSettings.uiProfile;
+    syncedUiProfilePolicyRevisionRef.current = uiProfilePolicyRevision;
+    syncedDeploymentPolicyRevisionRef.current =
+      getLastReconciledDeploymentPolicyRevision() ?? getDeploymentPolicyRevision();
     setDraftDesktopSettings((prev) => ({
       ...prev,
       uiProfile: storedUiProfile,
     }));
-  }, [open, deploymentPolicyRevision]);
+  }, [open, uiProfilePolicyRevision]);
 
   // Seed the draft from the store only when the dialog opens. Depending on
   // preferences would reset in-progress edits if the store changed while the
@@ -361,6 +379,8 @@ export function SettingsDialog({
     }
     const storePreferences = overlayStoredPreferenceCredentials(useAppStore.getState().preferences);
     seededCredentialPreferencesRef.current = storePreferences;
+    syncedUiProfilePolicyRevisionRef.current = getUiProfilePolicyRevision();
+    syncedDeploymentPolicyRevisionRef.current = getDeploymentPolicyRevision();
     setDraftPreferences(clonePreferences(storePreferences));
     setDraftDesktopSettings(
       cloneDesktopSettings(useDesktopSettingsStore.getState().desktopSettings, storePreferences),
@@ -556,17 +576,24 @@ export function SettingsDialog({
     // (level === null) carries the user's explicit toggles through unchanged.
     const liveUiProfile = useDesktopSettingsStore.getState().desktopSettings.uiProfile;
     const draftProfile = draftDesktopSettings.uiProfile;
-    const committedUiProfile = liveUiProfile.locked
-      ? liveUiProfile
-      : draftProfile.level !== null
-        ? {
-            ...draftProfile,
-            ...presetHiddenSets(
-              draftProfile.level,
-              profilePlugins.map((plugin) => plugin.id),
-            ),
-          }
-        : draftProfile;
+    // Never overwrite the live UI profile with a draft captured before an
+    // active or pending policy reconciliation has been synced into the dialog.
+    const uiProfileStale =
+      syncedUiProfilePolicyRevisionRef.current !== getUiProfilePolicyRevision() ||
+      syncedDeploymentPolicyRevisionRef.current !== getDeploymentPolicyRevision() ||
+      isUiProfileReconcilePending();
+    const committedUiProfile =
+      liveUiProfile.locked || uiProfileStale
+        ? liveUiProfile
+        : draftProfile.level !== null
+          ? {
+              ...draftProfile,
+              ...presetHiddenSets(
+                draftProfile.level,
+                profilePlugins.map((plugin) => plugin.id),
+              ),
+            }
+          : draftProfile;
     // Plugin sources are managed live in the Manage Plugins dialog; preserve the
     // current store values and only update the layout from this dialog.
     setDesktopSettings({
