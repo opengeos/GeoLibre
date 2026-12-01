@@ -26,7 +26,10 @@ import {
   normalizeCoordinateFormat,
   parseEpsgCodeInput,
 } from "../../../lib/coordinate-format";
-import { collectLayerRelationFields } from "../../../lib/offscreen-indicators";
+import {
+  collectLayerRelationFields,
+  selectActiveOffscreenLayer,
+} from "../../../lib/offscreen-indicators";
 import { CrsPickerInput } from "../../processing/CrsPickerInput";
 import { roundCoordinate } from "./settings-draft";
 import { useSettingsDraft } from "./SettingsDraftContext";
@@ -61,12 +64,7 @@ interface MapSectionProps {
 export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps) {
   const { t } = useTranslation();
   const { draftPreferences, setDraftPreferences, setError } = useSettingsDraft();
-  const activeLayerFeatures = useAppStore((s) => {
-    const layer = s.selectedLayerId
-      ? s.layers.find((candidate) => candidate.id === s.selectedLayerId)
-      : s.layers.find((candidate) => Boolean(candidate.geojson?.features?.length));
-    return layer?.geojson?.features;
-  });
+  const activeLayerFeatures = useAppStore((s) => selectActiveOffscreenLayer(s)?.geojson?.features);
   const suggestedRelationFields = useMemo(
     () => (activeLayerFeatures ? collectLayerRelationFields(activeLayerFeatures) : []),
     [activeLayerFeatures],

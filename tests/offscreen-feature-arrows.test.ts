@@ -21,6 +21,7 @@ const {
   featureRepresentativeLocation,
   isBehindGlobeHorizon,
   nearestWrappedLongitude,
+  selectActiveOffscreenLayer,
 } = await import("../apps/geolibre-desktop/src/lib/offscreen-indicators");
 const { normalizePreferences } =
   await import("../apps/geolibre-desktop/src/components/layout/settings/settings-draft");
@@ -316,6 +317,131 @@ describe("offscreen-indicators pure math", () => {
       null,
     );
   });
+
+  it("confirms geometry visibility rather than suppressing off-screen diagonal lines whose bbox overlaps", () => {
+    // Square 100x100 viewport covering [-50, -50] to [50, 50] at 1 px/deg.
+    const viewport = { width: 100, height: 100 };
+    const center: [number, number] = [0, 0];
+    const project = linearProjector(center, viewport, 1);
+
+    const diagonalOffscreen: Feature = {
+      type: "Feature",
+      id: "diag-off",
+      properties: {},
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [40, 80],
+          [80, 40],
+        ],
+      },
+    };
+    const crossingLine: Feature = {
+      type: "Feature",
+      id: "line-on",
+      properties: {},
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [40, 80],
+          [40, -80],
+        ],
+      },
+    };
+    // Donut polygon whose outer ring encloses the viewport, but the viewport lies entirely inside its hole.
+    const donutHoleCoversViewport: Feature = {
+      type: "Feature",
+      id: "donut-hole",
+      properties: {},
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [-80, -80],
+            [80, -80],
+            [80, 80],
+            [-80, 80],
+            [-80, -80],
+          ],
+          [
+            [-60, -60],
+            [60, -60],
+            [60, 60],
+            [-60, 60],
+            [-60, -60],
+          ],
+        ],
+      },
+    };
+
+    const targets = collectTargetFeatures(
+      [diagonalOffscreen, crossingLine, donutHoleCoversViewport],
+      ["diag-off", "line-on", "donut-hole"],
+    );
+    const indicators = computeOffscreenIndicators(targets, {
+      viewport,
+      viewCenter: center,
+      project,
+    });
+
+    // Crossing line is suppressed; off-screen diagonal line keeps its arrow.
+    // Donut has its bbox center at [0,0] (inside viewport), so only diag-off produces an arrow.
+    const ids = indicators.flatMap((ind) => ind.featureIds);
+    assert.ok(ids.includes("diag-off"), "off-screen diagonal line should keep its indicator");
+    assert.ok(!ids.includes("line-on"), "crossing line should be suppressed");
+  });
+
+  it("caps related features via maxRelatedFeatures and shares the active layer selector", () => {
+    const features: Feature[] = [pointFeature("sel", 0, 0, { group: "A" })];
+    for (let i = 0; i < 20; i++) {
+      features.push(pointFeature(`rel-${i}`, 20 + i * 0.1, 0, { group: "A" }));
+    }
+    const capped = collectTargetFeatures(features, ["sel"], {
+      relationField: "group",
+      maxRelatedFeatures: 5,
+    });
+    assert.equal(capped.length, 6);
+    assert.equal(capped.filter((t) => t.kind === "selected").length, 1);
+    assert.equal(capped.filter((t) => t.kind === "related").length, 5);
+
+    const visibleLayer = { id: "a", visible: true };
+    const hiddenLayer = { id: "b", visible: false };
+    assert.equal(
+      selectActiveOffscreenLayer({ selectedLayerId: "a", layers: [visibleLayer, hiddenLayer] })?.id,
+      "a",
+    );
+    assert.equal(
+      selectActiveOffscreenLayer({ selectedLayerId: "b", layers: [visibleLayer, hiddenLayer] }),
+      null,
+    );
+    assert.equal(
+      selectActiveOffscreenLayer({ selectedLayerId: null, layers: [visibleLayer, hiddenLayer] }),
+      null,
+    );
+  });
+
+  it("computes geographic compassDirection independently of rotated screen bearing", () => {
+    const viewport = { width: 800, height: 600 };
+    // Map rotated 90 degrees clockwise (east is up, north is to the left).
+    const bearingDeg = 90;
+    const rotatedProject = ([lng, lat]: [number, number]) => ({
+      // At bearing 90: +lat maps to -x (left), +lng maps to -y (up).
+      x: viewport.width / 2 - lat * 50,
+      y: viewport.height / 2 - lng * 50,
+    });
+    const targets = collectTargetFeatures([pointFeature("north-pt", 0, 20)], ["north-pt"]);
+    const indicators = computeOffscreenIndicators(targets, {
+      viewport,
+      viewCenter: [0, 0],
+      bearingDeg,
+      project: rotatedProject,
+    });
+
+    assert.equal(indicators.length, 1);
+    assert.equal(indicators[0].edge, "left");
+    assert.equal(Math.abs(Math.round(indicators[0].angleDeg)), 180);
+    assert.equal(indicators[0].compassDirection, "n");
+  });
 });
 
 describe("offscreenFeatureArrows preference defaults and normalization", () => {
@@ -535,5 +661,39 @@ describe("OffscreenFeatureArrows component", () => {
       assert.equal(button.getAttribute("data-related-only"), "true");
       assert.equal(button.getAttribute("data-count"), "1");
     }
+  });
+
+  it("updates click bounds when a selected feature moves along the same ray", () => {
+    const mock = createMockEngine([0, 0]);
+    const mapControllerRef = { current: mock.engine };
+    const layerId = seedParcelLayer();
+
+    const store = useAppStore.getState();
+    store.selectLayer(layerId);
+    store.selectFeatures(["p2"]);
+    store.setPreferences({
+      ...store.preferences,
+      map: { ...store.preferences.map, offscreenFeatureArrows: true },
+    });
+
+    render(createElement(OffscreenFeatureArrows, { mapControllerRef, mapReadyGeneration: 1 }));
+
+    const initialBtn = screen.getByRole("button");
+    fireEvent.click(initialBtn);
+    assert.deepEqual(mock.fitBoundsCalls[0], [20, 0, 20, 0]);
+
+    // Move p2 farther east along the exact same ray (same id, edge, x, y, and angle).
+    act(() => {
+      useAppStore.getState().updateLayer(layerId, {
+        geojson: {
+          type: "FeatureCollection",
+          features: [pointFeature("p2", 45, 0, { owner: "Alice" })],
+        },
+      });
+    });
+
+    const updatedBtn = screen.getByRole("button");
+    fireEvent.click(updatedBtn);
+    assert.deepEqual(mock.fitBoundsCalls[1], [45, 0, 45, 0]);
   });
 });

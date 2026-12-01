@@ -4,7 +4,7 @@ import {
   unionLonLatExtents,
   wrapLongitude,
 } from "@geolibre/core";
-import type { Feature } from "geojson";
+import type { Feature, Geometry, Position } from "geojson";
 
 export type IndicatorEdge = "top" | "right" | "bottom" | "left";
 
@@ -36,6 +36,8 @@ export interface OffscreenTargetFeature {
   point: [number, number];
   /** Antimeridian-aware bounding box `[west, south, east, north]`. */
   bbox: [number, number, number, number];
+  /** Source geometry used to confirm viewport intersection when the bbox overlaps. */
+  geometry?: Geometry;
 }
 
 export interface ClampedEdgePoint {
@@ -52,6 +54,8 @@ export interface ClampedEdgePoint {
 export interface OffscreenEdgeIndicator extends ClampedEdgePoint {
   /** Stable deterministic cluster id derived from member feature ids. */
   id: string;
+  /** Geographic compass direction (compensated for map bearing) for accessible labels. */
+  compassDirection: CardinalDirection;
   /** Total off-screen features represented by this indicator. */
   count: number;
   /** Number of explicitly selected off-screen features in this cluster. */
@@ -87,8 +91,28 @@ export interface ComputeOffscreenIndicatorsParams {
 
 const DEFAULT_EDGE_PADDING = 28;
 const DEFAULT_CLUSTER_RADIUS_PX = 48;
+/** Cap unselected related-feature targets so low-cardinality columns stay responsive while panning. */
+export const DEFAULT_MAX_RELATED_FEATURES = 1000;
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
+
+/**
+ * Shared store selector for the active layer used by off-screen feature arrows
+ * and Settings relation-field suggestions. Only a currently selected, visible
+ * layer participates.
+ */
+export function selectActiveOffscreenLayer<TLayer extends { id: string; visible: boolean }>(state: {
+  selectedLayerId: string | null;
+  layers: readonly TLayer[];
+}): TLayer | null {
+  if (!state.selectedLayerId) return null;
+  const layer = state.layers.find((candidate) => candidate.id === state.selectedLayerId);
+  return layer && layer.visible ? layer : null;
+}
+
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 /**
  * Shift `lng` by whole 360-degree turns so it sits within 180 degrees of
@@ -161,15 +185,19 @@ function normalizeRelationValue(value: unknown): string | number | boolean | nul
 export function collectTargetFeatures(
   features: readonly Feature[],
   selectedFeatureIds: readonly string[],
-  options: { relationField?: string } = {},
+  options: { relationField?: string; maxRelatedFeatures?: number } = {},
 ): OffscreenTargetFeature[] {
   if (features.length === 0 || selectedFeatureIds.length === 0) return [];
 
   const selectedSet = new Set(selectedFeatureIds);
   const relationField = options.relationField?.trim() ?? "";
+  const maxRelatedFeatures =
+    typeof options.maxRelatedFeatures === "number" && Number.isFinite(options.maxRelatedFeatures)
+      ? Math.max(0, Math.floor(options.maxRelatedFeatures))
+      : DEFAULT_MAX_RELATED_FEATURES;
   const relationValues = new Set<string | number | boolean>();
 
-  if (relationField) {
+  if (relationField && maxRelatedFeatures > 0) {
     for (let index = 0; index < features.length; index++) {
       const feature = features[index];
       const id = featureSelectionId(feature, index);
@@ -182,13 +210,19 @@ export function collectTargetFeatures(
   }
 
   const targets: OffscreenTargetFeature[] = [];
+  let relatedCollected = 0;
   for (let index = 0; index < features.length; index++) {
     const feature = features[index];
     const id = featureSelectionId(feature, index);
     const isSelected = selectedSet.has(id);
     let isRelated = false;
 
-    if (!isSelected && relationField && relationValues.size > 0) {
+    if (
+      !isSelected &&
+      relationField &&
+      relationValues.size > 0 &&
+      relatedCollected < maxRelatedFeatures
+    ) {
       const value = normalizeRelationValue(feature.properties?.[relationField]);
       isRelated = value !== null && relationValues.has(value);
     }
@@ -198,11 +232,13 @@ export function collectTargetFeatures(
     const location = featureRepresentativeLocation(feature);
     if (!location) continue;
 
+    if (isRelated) relatedCollected++;
     targets.push({
       id,
       kind: isSelected ? "selected" : "related",
       point: location.point,
       bbox: location.bbox,
+      geometry: feature.geometry ?? undefined,
     });
   }
 
@@ -401,7 +437,166 @@ function isPointInViewport(point: ScreenPoint, viewport: ViewportSize): boolean 
   return point.x >= 0 && point.x <= viewport.width && point.y >= 0 && point.y <= viewport.height;
 }
 
-function doesFeatureBboxIntersectViewport(
+function segmentIntersectsViewport(
+  a: ScreenPoint,
+  b: ScreenPoint,
+  viewport: ViewportSize,
+): boolean {
+  if (isPointInViewport(a, viewport) || isPointInViewport(b, viewport)) return true;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let t0 = 0;
+  let t1 = 1;
+  const clip = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return (
+    clip(-dx, a.x) &&
+    clip(dx, viewport.width - a.x) &&
+    clip(-dy, a.y) &&
+    clip(dy, viewport.height - a.y)
+  );
+}
+
+function isPointInProjectedRing(point: ScreenPoint, ring: readonly ScreenPoint[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i].x;
+    const yi = ring[i].y;
+    const xj = ring[j].x;
+    const yj = ring[j].y;
+    const intersects =
+      yi > point.y !== yj > point.y && point.x < ((xj - xi) * (point.y - yi)) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+function projectPositions(
+  positions: readonly Position[],
+  referenceLng: number,
+  project: ComputeOffscreenIndicatorsParams["project"],
+): Array<ScreenPoint | null> {
+  const projected: Array<ScreenPoint | null> = [];
+  for (const position of positions) {
+    if (!Array.isArray(position) || position.length < 2) {
+      projected.push(null);
+      continue;
+    }
+    const [lng, lat] = position;
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
+      projected.push(null);
+      continue;
+    }
+    projected.push(safeProject(project, [nearestWrappedLongitude(lng, referenceLng), lat]));
+  }
+  return projected;
+}
+
+function polylineIntersectsViewport(
+  points: readonly (ScreenPoint | null)[],
+  viewport: ViewportSize,
+  closed: boolean,
+): boolean {
+  let prev: ScreenPoint | null = null;
+  let first: ScreenPoint | null = null;
+  for (const current of points) {
+    if (!current) {
+      prev = null;
+      continue;
+    }
+    if (!first) first = current;
+    if (isPointInViewport(current, viewport)) return true;
+    if (prev && segmentIntersectsViewport(prev, current, viewport)) return true;
+    prev = current;
+  }
+  if (closed && prev && first && prev !== first) {
+    if (segmentIntersectsViewport(prev, first, viewport)) return true;
+  }
+  return false;
+}
+
+function polygonIntersectsViewport(
+  rings: readonly (readonly Position[])[],
+  referenceLng: number,
+  viewport: ViewportSize,
+  project: ComputeOffscreenIndicatorsParams["project"],
+): boolean {
+  if (rings.length === 0) return false;
+  const outerProjected = projectPositions(rings[0], referenceLng, project);
+  if (polylineIntersectsViewport(outerProjected, viewport, true)) return true;
+
+  const outerValid = outerProjected.filter((pt): pt is ScreenPoint => pt !== null);
+  if (outerValid.length < 3) return false;
+
+  const viewportCenter: ScreenPoint = { x: viewport.width / 2, y: viewport.height / 2 };
+  if (!isPointInProjectedRing(viewportCenter, outerValid)) return false;
+
+  for (let ringIndex = 1; ringIndex < rings.length; ringIndex++) {
+    const holeProjected = projectPositions(rings[ringIndex], referenceLng, project);
+    if (polylineIntersectsViewport(holeProjected, viewport, true)) {
+      // A hole edge crosses the viewport, so polygon area beside the hole is visible.
+      return true;
+    }
+    const holeValid = holeProjected.filter((pt): pt is ScreenPoint => pt !== null);
+    if (holeValid.length >= 3 && isPointInProjectedRing(viewportCenter, holeValid)) {
+      // The entire viewport lies inside this hole.
+      return false;
+    }
+  }
+  return true;
+}
+
+function geometryIntersectsViewport(
+  geometry: Geometry,
+  referenceLng: number,
+  viewport: ViewportSize,
+  project: ComputeOffscreenIndicatorsParams["project"],
+): boolean {
+  switch (geometry.type) {
+    case "Point": {
+      const [pt] = projectPositions([geometry.coordinates], referenceLng, project);
+      return pt !== null && isPointInViewport(pt, viewport);
+    }
+    case "MultiPoint":
+      return projectPositions(geometry.coordinates, referenceLng, project).some(
+        (pt) => pt !== null && isPointInViewport(pt, viewport),
+      );
+    case "LineString":
+      return polylineIntersectsViewport(
+        projectPositions(geometry.coordinates, referenceLng, project),
+        viewport,
+        false,
+      );
+    case "MultiLineString":
+      return geometry.coordinates.some((line) =>
+        polylineIntersectsViewport(projectPositions(line, referenceLng, project), viewport, false),
+      );
+    case "Polygon":
+      return polygonIntersectsViewport(geometry.coordinates, referenceLng, viewport, project);
+    case "MultiPolygon":
+      return geometry.coordinates.some((polygon) =>
+        polygonIntersectsViewport(polygon, referenceLng, viewport, project),
+      );
+    case "GeometryCollection":
+      return geometry.geometries.some((member) =>
+        geometryIntersectsViewport(member, referenceLng, viewport, project),
+      );
+    default:
+      return false;
+  }
+}
+
+function doesFeatureIntersectViewport(
   target: OffscreenTargetFeature,
   referenceLng: number,
   viewport: ViewportSize,
@@ -434,7 +629,15 @@ function doesFeatureBboxIntersectViewport(
     if (projected.y > maxY) maxY = projected.y;
   }
 
-  return maxX >= 0 && minX <= viewport.width && maxY >= 0 && minY <= viewport.height;
+  const bboxOverlaps = maxX >= 0 && minX <= viewport.width && maxY >= 0 && minY <= viewport.height;
+  if (!bboxOverlaps) return false;
+
+  // Bbox overlap is only a preliminary filter: a diagonal line or L-shaped
+  // polygon can have an overlapping bbox while its geometry stays off-screen.
+  if (target.geometry) {
+    return geometryIntersectsViewport(target.geometry, referenceLng, viewport, project);
+  }
+  return true;
 }
 
 interface RawIndicatorItem {
@@ -513,10 +716,15 @@ export function computeOffscreenIndicators(
     let dy = 0;
 
     if (projected) {
-      if (isPointInViewport(projected, viewport)) {
-        continue;
-      }
-      if (doesFeatureBboxIntersectViewport(target, wrappedLng, viewport, project)) {
+      const isPointTarget =
+        !target.geometry ||
+        target.geometry.type === "Point" ||
+        (target.bbox[0] === target.bbox[2] && target.bbox[1] === target.bbox[3]);
+      if (isPointTarget) {
+        if (isPointInViewport(projected, viewport)) {
+          continue;
+        }
+      } else if (doesFeatureIntersectViewport(target, wrappedLng, viewport, project)) {
         continue;
       }
       dx = projected.x - cx;
@@ -551,7 +759,7 @@ export function computeOffscreenIndicators(
 
   // Sort angularly around the viewport center so adjacent indicators, including
   // pairs straddling a corner, sit next to each other for clustering.
-  rawItems.sort((a, b) => a.angleRad - b.angleRad || a.target.id.localeCompare(b.target.id));
+  rawItems.sort((a, b) => a.angleRad - b.angleRad || compareCodeUnits(a.target.id, b.target.id));
 
   const clusters: ClusterAccumulator[] = [];
 
@@ -586,7 +794,9 @@ export function computeOffscreenIndicators(
       Math.hypot(first.clamped.x - last.clamped.x, first.clamped.y - last.clamped.y) <=
       clusterRadiusPx
     ) {
-      first.members.push(...last.members);
+      for (const member of last.members) {
+        first.members.push(member);
+      }
       first.sumUx += last.sumUx;
       first.sumUy += last.sumUy;
       recomputeClusterPosition(first, viewport, padding);
@@ -594,10 +804,10 @@ export function computeOffscreenIndicators(
     }
   }
 
+  const safeBearingDeg = Number.isFinite(bearingDeg) ? bearingDeg : 0;
+
   return clusters.map((cluster) => {
-    const sortedIds = cluster.members
-      .map((member) => member.target.id)
-      .sort((a, b) => a.localeCompare(b));
+    const sortedIds = cluster.members.map((member) => member.target.id).sort(compareCodeUnits);
     let selectedCount = 0;
     let relatedCount = 0;
     for (const member of cluster.members) {
@@ -622,6 +832,7 @@ export function computeOffscreenIndicators(
       y: cluster.clamped.y,
       edge: cluster.clamped.edge,
       angleDeg: cluster.clamped.angleDeg,
+      compassDirection: cardinalDirectionForAngle(cluster.clamped.angleDeg + safeBearingDeg),
       count: cluster.members.length,
       selectedCount,
       relatedCount,

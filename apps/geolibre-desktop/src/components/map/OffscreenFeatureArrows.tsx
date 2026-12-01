@@ -3,9 +3,9 @@ import type { MapEngine } from "@geolibre/map";
 import { type RefObject, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  cardinalDirectionForAngle,
   collectTargetFeatures,
   computeOffscreenIndicators,
+  selectActiveOffscreenLayer,
   type EdgePadding,
   type OffscreenEdgeIndicator,
 } from "../../lib/offscreen-indicators";
@@ -35,9 +35,11 @@ function indicatorsEquivalent(
     if (
       a.id !== b.id ||
       a.edge !== b.edge ||
+      a.compassDirection !== b.compassDirection ||
       a.count !== b.count ||
       a.selectedCount !== b.selectedCount ||
       a.relatedCount !== b.relatedCount ||
+      a.bbox.some((value, bboxIndex) => value !== b.bbox[bboxIndex]) ||
       Math.abs(a.x - b.x) >= 0.5 ||
       Math.abs(a.y - b.y) >= 0.5 ||
       Math.abs(a.angleDeg - b.angleDeg) >= 0.5
@@ -64,13 +66,11 @@ export function OffscreenFeatureArrows({
   const enabled = useAppStore((s) => s.preferences.map.offscreenFeatureArrows);
   const relationField = useAppStore((s) => s.preferences.map.offscreenFeatureRelationField);
   const selectedFeatureIds = useAppStore((s) => s.selectedFeatureIds);
-  const selectedLayer = useAppStore((s) =>
-    s.selectedLayerId ? (s.layers.find((layer) => layer.id === s.selectedLayerId) ?? null) : null,
-  );
+  const selectedLayer = useAppStore(selectActiveOffscreenLayer);
   const [indicators, setIndicators] = useState<OffscreenEdgeIndicator[]>([]);
 
   const targets = useMemo(() => {
-    if (!enabled || !selectedLayer || !selectedLayer.visible) return [];
+    if (!enabled || !selectedLayer) return [];
     const features = selectedLayer.geojson?.features;
     if (!features || features.length === 0 || selectedFeatureIds.length === 0) return [];
     return collectTargetFeatures(features, selectedFeatureIds, { relationField });
@@ -113,17 +113,41 @@ export function OffscreenFeatureArrows({
       setIndicators((prev) => (indicatorsEquivalent(prev, next) ? prev : next));
     };
 
-    const detachMove = engine.onCameraMove(update);
-    const detachIdle = engine.onCameraIdle(update);
+    let pendingFrame: number | null = null;
+    const cancelScheduledUpdate = () => {
+      if (pendingFrame !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(pendingFrame);
+        pendingFrame = null;
+      }
+    };
+    const updateNow = () => {
+      cancelScheduledUpdate();
+      update();
+    };
+    const scheduleUpdate = () => {
+      if (typeof requestAnimationFrame !== "function") {
+        update();
+        return;
+      }
+      if (pendingFrame !== null) return;
+      pendingFrame = requestAnimationFrame(() => {
+        pendingFrame = null;
+        update();
+      });
+    };
+
+    const detachMove = engine.onCameraMove(scheduleUpdate);
+    const detachIdle = engine.onCameraIdle(updateNow);
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver(update);
+      resizeObserver = new ResizeObserver(updateNow);
       resizeObserver.observe(container);
     }
 
-    update();
+    updateNow();
 
     return () => {
+      cancelScheduledUpdate();
       detachMove();
       detachIdle();
       resizeObserver?.disconnect();
@@ -148,9 +172,7 @@ export function OffscreenFeatureArrows({
       data-testid="offscreen-feature-arrows"
     >
       {indicators.map((indicator) => {
-        const direction = t(
-          `map.offscreenArrows.direction.${cardinalDirectionForAngle(indicator.angleDeg)}`,
-        );
+        const direction = t(`map.offscreenArrows.direction.${indicator.compassDirection}`);
         const label =
           indicator.relatedCount === 0
             ? t("map.offscreenArrows.selectedAria", { count: indicator.count, direction })

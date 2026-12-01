@@ -1683,7 +1683,7 @@ function normalizeProjectPreferences(preferences: unknown): ProjectPreferences {
       offscreenFeatureRelationField:
         normalizeString(
           (map as Partial<ProjectPreferences["map"]>).offscreenFeatureRelationField,
-        )?.trim() || undefined,
+        ).trim() || undefined,
     },
     environmentVariables: Array.isArray(candidate.environmentVariables)
       ? candidate.environmentVariables
