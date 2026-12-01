@@ -19,6 +19,7 @@ import {
   FolderOpen,
   Globe,
   Grid2x2,
+  Images,
   Info,
   Keyboard,
   Layers,
@@ -170,6 +171,7 @@ export interface ToolbarCommandContext {
   setVectorToolOpen: AppState["setVectorToolOpen"];
   setRasterToolOpen: AppState["setRasterToolOpen"];
   setStyleManagerOpen: AppState["setStyleManagerOpen"];
+  setPerFeatureExportOpen: AppState["setPerFeatureExportOpen"];
 }
 
 /**
@@ -243,6 +245,7 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
     setVectorToolOpen,
     setRasterToolOpen,
     setStyleManagerOpen,
+    setPerFeatureExportOpen,
   } = context;
 
   // The command registry: the single source of truth shared by the command
@@ -325,6 +328,14 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       keywords: "export layers geojson zip archive batch all",
       icon: Archive,
       run: () => void projectFiles.handleExportGeojsonZip(),
+    },
+    {
+      id: "project.export-feature-images",
+      title: t("toolbar.command.projectExportFeatureImages"),
+      group: t("toolbar.commandGroup.project"),
+      keywords: "export feature images chips crops mask bbox ml training dataset zip",
+      icon: Images,
+      run: () => setPerFeatureExportOpen(true),
     },
     // Only when the deployment has a usable share host; a command that always
     // failed would be worse than an absent one.

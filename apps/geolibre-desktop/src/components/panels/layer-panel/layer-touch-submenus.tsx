@@ -1,4 +1,9 @@
-import type { GeoLibreLayer, LayerGroup, resolveLayerCapabilities } from "@geolibre/core";
+import {
+  useAppStore,
+  type GeoLibreLayer,
+  type LayerGroup,
+  type resolveLayerCapabilities,
+} from "@geolibre/core";
 import { startFeatureSelection, type MapEngine } from "@geolibre/map";
 import type { TFunction } from "i18next";
 import {
@@ -7,6 +12,7 @@ import {
   FilePlus2,
   Folder,
   FolderMinus,
+  Images,
   LassoSelect,
   MousePointerClick,
   Pentagon,
@@ -105,6 +111,17 @@ export function buildLayerTouchSubmenus(opts: {
           icon: <Download className="h-4 w-4" />,
           onSelect: () => void actions.handleExportLayer(layer, format),
         }))
+      : []),
+    ...(canExportVector
+      ? [
+          {
+            kind: "action" as const,
+            id: "export-feature-images",
+            label: t("layers.exportFeatureImages"),
+            icon: <Images className="h-4 w-4" />,
+            onSelect: () => useAppStore.getState().setPerFeatureExportOpen(true, layer.id),
+          },
+        ]
       : []),
     ...(canExportRaster
       ? [

@@ -50,6 +50,7 @@ const COMMAND_MENU_ITEMS: ReadonlyArray<readonly [string, string]> = [
   ["project.save-layer-edits", "project.saveLayerEdits"],
   ["project.save", "project.save"],
   ["project.export-geojson-zip", "project.exportGeojsonZip"],
+  ["project.export-feature-images", "project.exportFeatureImages"],
   ["project.share", "project.share"],
   ["project.collaborate", "project.collaborate"],
   ["project.print-layout", "project.printLayout"],

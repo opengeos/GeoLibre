@@ -51,6 +51,7 @@ import {
   Folder,
   FolderMinus,
   FolderPlus,
+  Images,
   LassoSelect,
   Library,
   LineChart,
@@ -241,6 +242,7 @@ export function LayerActionsMenuItems({
   const setStyleManagerOpen = useAppStore((s) => s.setStyleManagerOpen);
   const setRasterAttributeTableOpen = useAppStore((s) => s.setRasterAttributeTableOpen);
   const setLoadEditorFeaturesOpen = useAppStore((s) => s.setLoadEditorFeaturesOpen);
+  const setPerFeatureExportOpen = useAppStore((s) => s.setPerFeatureExportOpen);
   const setSqlWorkspaceOpen = useAppStore((s) => s.setSqlWorkspaceOpen);
   const setVectorToolOpen = useAppStore((s) => s.setVectorToolOpen);
   const canEditGeometry = canEditLayerGeometry(layer) && layerCaps.update;
@@ -881,6 +883,15 @@ export function LayerActionsMenuItems({
                 </DropdownMenuItem>
               </>
             )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => {
+                setPerFeatureExportOpen(true, layer.id);
+              }}
+            >
+              <Images className="me-2 h-3.5 w-3.5" />
+              {t("layers.exportFeatureImages")}
+            </DropdownMenuItem>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}

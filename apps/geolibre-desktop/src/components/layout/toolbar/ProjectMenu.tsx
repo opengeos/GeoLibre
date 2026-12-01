@@ -26,6 +26,7 @@ import {
   FolderOpen,
   HardDriveDownload,
   History,
+  Images,
   Import,
   Layers,
   LayoutGrid,
@@ -87,6 +88,7 @@ interface ProjectMenuProps {
   onExportLayerStyles: () => void;
   onExportLayers: () => void;
   onExportGeojsonZip?: () => void;
+  onExportFeatureImages?: () => void;
   onCollaborate: () => void;
   onPrintLayout: () => void;
   onOpenOfflineBasemap: () => void;
@@ -116,6 +118,7 @@ export function ProjectMenu({
   onExportLayerStyles,
   onExportLayers,
   onExportGeojsonZip,
+  onExportFeatureImages,
   onCollaborate,
   onPrintLayout,
   onOpenOfflineBasemap,
@@ -185,6 +188,9 @@ export function ProjectMenu({
     { name: "exportLayers", onSelect: onExportLayers, Icon: Layers },
     ...(onExportGeojsonZip
       ? [{ name: "exportGeojsonZip", onSelect: onExportGeojsonZip, Icon: Archive } as const]
+      : []),
+    ...(onExportFeatureImages
+      ? [{ name: "exportFeatureImages", onSelect: onExportFeatureImages, Icon: Images } as const]
       : []),
   ] as const;
   // The save-group items that also need an optional callback to render.

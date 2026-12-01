@@ -135,6 +135,9 @@ export function TopToolbar({
   const setLoadEditorFeaturesOpen = useAppStore((s) => s.setLoadEditorFeaturesOpen);
   const loadEditorFeaturesOpen = useAppStore((s) => s.ui.loadEditorFeaturesOpen);
   const loadEditorFeaturesLayerId = useAppStore((s) => s.ui.loadEditorFeaturesLayerId);
+  const setPerFeatureExportOpen = useAppStore((s) => s.setPerFeatureExportOpen);
+  const perFeatureExportOpen = useAppStore((s) => s.ui.perFeatureExportOpen);
+  const perFeatureExportLayerId = useAppStore((s) => s.ui.perFeatureExportLayerId);
   const projectName = useAppStore((s) => s.projectName);
   const projectPath = useAppStore((s) => s.projectPath);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
@@ -306,6 +309,9 @@ export function TopToolbar({
       loadEditorFeaturesOpen={loadEditorFeaturesOpen}
       loadEditorFeaturesLayerId={loadEditorFeaturesLayerId}
       setLoadEditorFeaturesOpen={setLoadEditorFeaturesOpen}
+      perFeatureExportOpen={perFeatureExportOpen}
+      perFeatureExportLayerId={perFeatureExportLayerId}
+      setPerFeatureExportOpen={setPerFeatureExportOpen}
       allowedCommands={allowedCommands}
       paletteCommands={paletteCommands}
       onProjectCreated={handleNewProjectCreated}
@@ -407,6 +413,7 @@ export function TopToolbar({
             onExportLayerStyles={() => void projectFiles.handleExportLayerStyles()}
             onExportLayers={() => void projectFiles.handleExportLayers()}
             onExportGeojsonZip={() => void projectFiles.handleExportGeojsonZip()}
+            onExportFeatureImages={() => setPerFeatureExportOpen(true)}
             onCollaborate={() => setCollaborateDialogOpen(true)}
             onPrintLayout={() => dialogs.setPrintLayoutOpen(true)}
             onOpenOfflineBasemap={onOpenBasemapExtract}
