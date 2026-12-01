@@ -53,7 +53,8 @@ export function GeocodeStructuredFieldsEditor({
   const { t } = useTranslation();
   const baseId = useId();
   const locatorSelectId = `${baseId}-locator`;
-  const structuredActive = structuredFields.length > 0 && (requiresStructured || useStructuredFields);
+  const structuredActive =
+    structuredFields.length > 0 && (requiresStructured || useStructuredFields);
   const hasMapped = structuredFields.some((field) => Boolean(readOwnMapping(fieldMapping, field)));
 
   return (
