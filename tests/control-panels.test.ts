@@ -90,6 +90,9 @@ class Ruler {
   setRadius() {
     return this;
   }
+  setCalculator() {
+    return this;
+  }
   getPanelElement(): HTMLElement | undefined {
     return undefined;
   }

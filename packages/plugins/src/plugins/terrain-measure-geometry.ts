@@ -12,12 +12,23 @@
  * tool and the Field Calculator when a planetary ellipsoid is active.
  */
 
+import {
+  geodesicDistance,
+  geodesicInverse,
+  geodesicLine,
+  getActiveEllipsoid,
+  type Ellipsoid,
+  type GeodesicSegment,
+} from "@geolibre/core";
 import type { LngLat } from "./elevation-profile/elevation/geometry";
-import { bearingBetween } from "./route-animation-geometry";
 
 export type { LngLat };
 
 const DEG_TO_RAD = Math.PI / 180;
+
+function normalizeAzimuth(degrees: number): number {
+  return ((degrees % 360) + 360) % 360;
+}
 
 /** Great-circle distance in meters between two `[lng, lat]` points. */
 export function haversineMeters(a: LngLat, b: LngLat, radius: number): number {
@@ -33,20 +44,33 @@ export function haversineMeters(a: LngLat, b: LngLat, radius: number): number {
  * Resample a polyline to roughly one sample every `spacingMeters`, capped at
  * `maxPoints` (both endpoints always included). Returns the sampled coordinates
  * and each sample's cumulative along-line distance in meters.
+ *
+ * Accepts either a spherical body radius (in meters) or an {@link Ellipsoid};
+ * when given an ellipsoid, distances and sample points follow true geodesics.
  */
 export function densifyLine(
   coords: LngLat[],
   spacingMeters: number,
   maxPoints: number,
-  radius: number,
+  radiusOrEllipsoid: number | Ellipsoid,
 ): { coords: LngLat[]; distances: number[] } {
   if (coords.length < 2) {
     return { coords: [...coords], distances: coords.map(() => 0) };
   }
 
+  const ellipsoid = typeof radiusOrEllipsoid === "number" ? null : radiusOrEllipsoid;
+  const legs: GeodesicSegment[] | null = ellipsoid ? [] : null;
   const cumulative: number[] = [0];
   for (let i = 1; i < coords.length; i += 1) {
-    cumulative.push(cumulative[i - 1] + haversineMeters(coords[i - 1], coords[i], radius));
+    if (ellipsoid && legs) {
+      const leg = geodesicLine(coords[i - 1], coords[i], ellipsoid);
+      legs.push(leg);
+      cumulative.push(cumulative[i - 1] + (Number.isFinite(leg.length) ? leg.length : 0));
+    } else {
+      cumulative.push(
+        cumulative[i - 1] + haversineMeters(coords[i - 1], coords[i], radiusOrEllipsoid as number),
+      );
+    }
   }
   const total = cumulative[cumulative.length - 1];
   if (total === 0) {
@@ -68,10 +92,15 @@ export function densifyLine(
     }
     const segStart = cumulative[segment - 1];
     const segLength = cumulative[segment] - segStart;
-    const t = segLength === 0 ? 0 : (distance - segStart) / segLength;
-    const a = coords[segment - 1];
-    const b = coords[segment];
-    sampledCoords.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    if (legs) {
+      const pos = legs[segment - 1].positionAt(distance - segStart);
+      sampledCoords.push([pos[0], pos[1]]);
+    } else {
+      const t = segLength === 0 ? 0 : (distance - segStart) / segLength;
+      const a = coords[segment - 1];
+      const b = coords[segment];
+      sampledCoords.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
     sampledDistances.push(distance);
   }
   // Snap endpoints exactly onto the originals to avoid float drift.
@@ -197,7 +226,11 @@ export interface AreaGrid {
  * grid has at most `maxSamples` points (and at least 2x2), sized so cells are
  * approximately square in meters. Degenerate rings return a null grid.
  */
-export function buildAreaGrid(ring: LngLat[], maxSamples: number, radius: number): AreaGrid | null {
+export function buildAreaGrid(
+  ring: LngLat[],
+  maxSamples: number,
+  radiusOrEllipsoid: number | Ellipsoid,
+): AreaGrid | null {
   if (ring.length < 3) return null;
   let minLng = Infinity;
   let maxLng = -Infinity;
@@ -212,10 +245,24 @@ export function buildAreaGrid(ring: LngLat[], maxSamples: number, radius: number
   if (!(maxLng > minLng) || !(maxLat > minLat)) return null;
 
   const centerLat = (minLat + maxLat) / 2;
-  const metersPerDegLat = (Math.PI * radius) / 180;
-  const metersPerDegLng = metersPerDegLat * Math.cos(centerLat * DEG_TO_RAD);
-  const widthMeters = (maxLng - minLng) * metersPerDegLng;
-  const heightMeters = (maxLat - minLat) * metersPerDegLat;
+  const centerLng = (minLng + maxLng) / 2;
+  let widthMeters: number;
+  let heightMeters: number;
+  if (typeof radiusOrEllipsoid === "number") {
+    const metersPerDegLat = (Math.PI * radiusOrEllipsoid) / 180;
+    const metersPerDegLng = metersPerDegLat * Math.cos(centerLat * DEG_TO_RAD);
+    widthMeters = (maxLng - minLng) * metersPerDegLng;
+    heightMeters = (maxLat - minLat) * metersPerDegLat;
+  } else {
+    heightMeters = geodesicDistance([centerLng, minLat], [centerLng, maxLat], radiusOrEllipsoid);
+    if (maxLng - minLng < 180) {
+      widthMeters = geodesicDistance([minLng, centerLat], [maxLng, centerLat], radiusOrEllipsoid);
+    } else {
+      widthMeters =
+        geodesicDistance([minLng, centerLat], [centerLng, centerLat], radiusOrEllipsoid) +
+        geodesicDistance([centerLng, centerLat], [maxLng, centerLat], radiusOrEllipsoid);
+    }
+  }
   if (!(widthMeters > 0) || !(heightMeters > 0)) return null;
 
   // Pick cols/rows proportional to the bbox aspect so cells come out roughly
@@ -349,29 +396,31 @@ function gradient(
 }
 
 /**
- * Initial (forward) great-circle azimuth from `a` to `b`, in degrees clockwise
+ * Initial (forward) geodesic azimuth from `a` to `b`, in degrees clockwise
  * from true north, normalised to [0, 360).
  *
- * This is the *initial* bearing: on a sphere a great-circle path's heading
- * changes as you travel it, so a long line's arrival bearing differs from its
- * departure bearing. {@link finalAzimuthDegrees} gives the other end.
- *
- * Radius-independent, so it needs no ellipsoid — the bearing between two
- * coordinates is the same on any sphere.
+ * This is the *initial* bearing: along a geodesic path the heading changes as
+ * you travel it, so a long line's arrival bearing differs from its departure
+ * bearing. {@link finalAzimuthDegrees} gives the other end.
  */
-export function forwardAzimuthDegrees(a: LngLat, b: LngLat): number {
-  // Delegates to the Route Animation plugin's implementation rather than
-  // re-deriving the same atan2 formula: two copies of a bearing that must agree
-  // is exactly the kind of drift this file's neighbours already avoid.
-  return bearingBetween(a, b);
+export function forwardAzimuthDegrees(
+  a: LngLat,
+  b: LngLat,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
+): number {
+  return normalizeAzimuth(geodesicInverse(a, b, ellipsoid).initialAzimuth);
 }
 
 /**
- * Final great-circle azimuth arriving at `b` from `a`, in degrees clockwise
- * from true north. Derived by reversing the leg and flipping 180°.
+ * Final geodesic azimuth arriving at `b` from `a`, in degrees clockwise from
+ * true north, normalised to [0, 360).
  */
-export function finalAzimuthDegrees(a: LngLat, b: LngLat): number {
-  return (forwardAzimuthDegrees(b, a) + 180) % 360;
+export function finalAzimuthDegrees(
+  a: LngLat,
+  b: LngLat,
+  ellipsoid: Ellipsoid = getActiveEllipsoid(),
+): number {
+  return normalizeAzimuth(geodesicInverse(a, b, ellipsoid).finalAzimuth);
 }
 
 /**

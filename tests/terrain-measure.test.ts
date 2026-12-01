@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { setActiveEllipsoidId } from "@geolibre/core";
+import { geodesicDistance, setActiveEllipsoidId } from "@geolibre/core";
 
 import {
   buildAreaGrid,
@@ -278,9 +278,9 @@ describe("terrain-measure samplers", () => {
 describe("terrain-measure readout", () => {
   const slopeMap: TerrainMapLike = {
     getTerrain: () => ({ exaggeration: 1 }),
-    // 0.75 m of elevation per meter of northward ground distance → a 3-4-5
-    // slope along a south-to-north line.
-    queryTerrainElevation: (point) => point[1] * ((Math.PI * EARTH_RADIUS) / 180) * 0.75,
+    // 0.75 m of elevation per meter of northward WGS 84 geodesic ground
+    // distance -> a 3-4-5 slope along a south-to-north line.
+    queryTerrainElevation: (point) => geodesicDistance([0, 0], [0, point[1]]) * 0.75,
   };
 
   it("computes a 3-4-5 surface distance from map terrain", async () => {

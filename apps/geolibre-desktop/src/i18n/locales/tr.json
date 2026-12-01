@@ -277,7 +277,7 @@
     "partialData": "Bazı örneklemlerde arazi verisi yoktu",
     "heading": "Yön",
     "finalHeading": "Son yön",
-    "bodyNote": "Ölçüldü: {{body}} (küresel yaklaşım)"
+    "bodyNote": "Ölçüldü: {{body}}"
   },
   "statusBar": {
     "coords": "Koord.",

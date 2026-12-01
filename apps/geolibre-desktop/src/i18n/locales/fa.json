@@ -277,7 +277,7 @@
     "partialData": "برخی نمونه‌ها دادهٔ زمین نداشتند",
     "heading": "سمت",
     "finalHeading": "سمت نهایی",
-    "bodyNote": "اندازه‌گیری روی: {{body}} (تقریب کروی)"
+    "bodyNote": "اندازه‌گیری روی: {{body}}"
   },
   "statusBar": {
     "coords": "مختصات",

@@ -284,7 +284,7 @@
     "partialData": "לחלק מהדגימות לא היו נתוני פני שטח",
     "heading": "כיוון",
     "finalHeading": "כיוון סופי",
-    "bodyNote": "נמדד על: {{body}} (קירוב כדורי)"
+    "bodyNote": "נמדד על: {{body}}"
   },
   "statusBar": {
     "coords": "קואורדינטות",

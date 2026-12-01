@@ -270,7 +270,7 @@
     "partialData": "일부 샘플에 지형 데이터가 없습니다",
     "heading": "방위",
     "finalHeading": "최종 방위",
-    "bodyNote": "측정 대상: {{body}} (구형 근사)"
+    "bodyNote": "측정 대상: {{body}}"
   },
   "statusBar": {
     "coords": "좌표",

@@ -277,7 +277,7 @@
     "partialData": "Bəzi nümunələr üçün relyef verilənləri yoxdur",
     "heading": "İstiqamət bucağı",
     "finalHeading": "Son istiqamət bucağı",
-    "bodyNote": "Ölçmə aparılan göy cismi: {{body}} (sferik yaxınlaşma)"
+    "bodyNote": "Ölçmə aparılan göy cismi: {{body}}"
   },
   "statusBar": {
     "coords": "Koordinatlar",
