@@ -790,4 +790,40 @@ describe("group deployment policy lifecycle (sign-in, switch, sign-out, failure)
     assert.equal(resolveShareBaseUrl(), null);
     assert.equal(resolveBaseShareUrl(), baseBefore);
   });
+
+  it("rolls back to base policy and warns if syncRuntime throws while applying a matched policy", async () => {
+    setDeploymentPolicy(BASE_POLICY);
+    const warnings: GroupPolicyWarningReason[] = [];
+    let firstCall = true;
+    const controller = createGroupDeploymentPolicyController({
+      fetchPolicy: async () => ({
+        status: "matched",
+        policy: VIEWER_POLICY,
+        assignment: {
+          groupId: "g-viewer",
+          groupName: "Viewers",
+          organizationId: "org-1",
+          priority: 100,
+          updatedAt: "2026-11-30T00:00:00Z",
+        },
+      }),
+      syncRuntime: async () => {
+        if (firstCall) {
+          firstCall = false;
+          throw new Error("sync boom");
+        }
+        await syncRuntimeForActivePolicy();
+      },
+      onWarning: (reason) => warnings.push(reason),
+    });
+
+    await controller.syncAuthState({
+      identityKey: "oauth:https://projects.corp.example#boom",
+      baseUrl: "https://projects.corp.example",
+      resolveToken: async () => "tok-viewer",
+    });
+    assert.equal(getGroupDeploymentPolicy(), null);
+    assert.equal(controller.getActiveAssignment(), null);
+    assert.deepEqual(warnings, ["fetch-failed"]);
+  });
 });

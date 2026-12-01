@@ -329,7 +329,11 @@ export function createGroupDeploymentPolicyController(
     activeAssignment = null;
     setGroupDeploymentPolicy(null);
     if (hadGroupPolicy) {
-      await syncRuntime(getDeploymentPolicy());
+      try {
+        await syncRuntime(getDeploymentPolicy());
+      } catch (error) {
+        console.warn("[deployment-policy] failed to resync runtime for base policy:", error);
+      }
     }
   };
 
@@ -402,7 +406,18 @@ export function createGroupDeploymentPolicyController(
       if (result.status === "matched") {
         activeAssignment = result.assignment;
         setGroupDeploymentPolicy(result.policy);
-        await syncRuntime(getDeploymentPolicy());
+        try {
+          await syncRuntime(getDeploymentPolicy());
+        } catch (error) {
+          if (myGeneration !== generation) return;
+          const detail = error instanceof Error ? error.message : String(error);
+          await clearToBasePolicy(true);
+          if (myGeneration !== generation) return;
+          console.warn(
+            `[deployment-policy] failed to apply group policy; falling back to normal deployment policy: ${detail}`,
+          );
+          deps.onWarning?.("fetch-failed", detail);
+        }
         return;
       }
 
@@ -413,6 +428,7 @@ export function createGroupDeploymentPolicyController(
 
       // Retrieval or validation failed: keep the base policy and warn the user.
       await clearToBasePolicy(getGroupDeploymentPolicy() !== null);
+      if (myGeneration !== generation) return;
       console.warn(
         `[deployment-policy] group policy ${result.reason}; falling back to normal deployment policy: ${result.detail}`,
       );
