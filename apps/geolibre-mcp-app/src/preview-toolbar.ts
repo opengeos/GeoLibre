@@ -1,6 +1,6 @@
 import { parseProject, type GeoLibreProject } from "@geolibre/core";
 import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps";
-import { createElement, Info, Layers, List, RotateCcw, ShieldAlert } from "lucide";
+import { Bookmark, createElement, Info, Layers, List, RotateCcw, ShieldAlert } from "lucide";
 import { z } from "zod";
 import {
   buildLayerInspectorEntries,
@@ -8,10 +8,12 @@ import {
   type BoundsTuple,
 } from "./layer-inspector";
 import { renderLegendPanel, type PreviewLegendModel } from "./legend-panel";
+import { renderBookmarksPanel, type PreviewBookmarkItem } from "./preview-controls";
 import { previewI18n } from "./preview-i18n";
 
 const tToolbar = previewI18n.getFixedT(null, "translation", "mcpPreview.toolbar");
 const tLayers = previewI18n.getFixedT(null, "translation", "mcpPreview.layers");
+const tBookmarks = previewI18n.getFixedT(null, "translation", "mcpPreview.bookmarks");
 const tStatus = previewI18n.getFixedT(null, "translation", "mcpPreview.status");
 const tErrors = previewI18n.getFixedT(null, "translation", "mcpPreview.errors");
 const summarySchema = z.object({ path: z.string().optional() });
@@ -65,31 +67,41 @@ export function parsePreviewResponse(data: {
 export interface PreviewDrawersOptions {
   inspectorEl: HTMLElement;
   legendEl: HTMLElement;
+  bookmarksEl?: HTMLElement;
   toolbarEl: HTMLElement;
   project: GeoLibreProject | undefined;
   visibilityById: ReadonlyMap<string, boolean> | undefined;
   discoveredBounds: ReadonlyMap<string, BoundsTuple> | undefined;
   legendModel: PreviewLegendModel | null;
+  bookmarks?: readonly PreviewBookmarkItem[];
   layersOpen: boolean;
   legendOpen: boolean;
   legendCollapsed: boolean;
+  bookmarksOpen?: boolean;
   onToggleVisibility(layerId: string, visible: boolean): boolean;
   onZoomToLayer(layerId: string): boolean;
   onResetView(): void;
   onCloseLayers(): void;
   onToggleLegendCollapsed(): void;
   onCloseLegend(): void;
+  onSelectBookmark?(bookmark: PreviewBookmarkItem): void;
+  onCloseBookmarks?(): void;
   onAnnounce(message: string): void;
 }
 
-/** Render or clear the collapsible Layers and Legend drawers with focus preservation. */
+/** Render or clear the collapsible Layers, Bookmarks, and Legend drawers. */
 export function renderPreviewDrawers(opts: PreviewDrawersOptions): void {
-  const { inspectorEl, legendEl, toolbarEl, project, visibilityById, legendModel } = opts;
+  const { inspectorEl, legendEl, bookmarksEl, toolbarEl, project, visibilityById, legendModel } =
+    opts;
   if (!project || !visibilityById) {
     inspectorEl.hidden = true;
     inspectorEl.replaceChildren();
     legendEl.hidden = true;
     legendEl.replaceChildren();
+    if (bookmarksEl) {
+      bookmarksEl.hidden = true;
+      bookmarksEl.replaceChildren();
+    }
     return;
   }
 
@@ -146,6 +158,26 @@ export function renderPreviewDrawers(opts: PreviewDrawersOptions): void {
     });
   } else {
     legendEl.replaceChildren();
+  }
+
+  if (bookmarksEl) {
+    const bookmarks = opts.bookmarks ?? [];
+    bookmarksEl.hidden = !opts.bookmarksOpen || bookmarks.length === 0;
+    if (!bookmarksEl.hidden) {
+      renderBookmarksPanel(bookmarksEl, bookmarks, {
+        onSelect: (bookmark) => {
+          opts.onSelectBookmark?.(bookmark);
+          opts.onAnnounce(tBookmarks("announcedJumped", { name: bookmark.name }));
+          focusToolbarButton(toolbarEl, "bookmarks");
+        },
+        onClose: () => {
+          opts.onCloseBookmarks?.();
+          focusToolbarButton(toolbarEl, "bookmarks");
+        },
+      });
+    } else {
+      bookmarksEl.replaceChildren();
+    }
   }
 }
 
@@ -232,6 +264,8 @@ export function preserveContainerFocus(container: HTMLElement, render: () => voi
       ["data-layer-zoom", active.dataset.layerZoom],
       ["data-inspector-action", active.dataset.inspectorAction],
       ["data-legend-action", active.dataset.legendAction],
+      ["data-bookmark-id", active.dataset.bookmarkId],
+      ["data-bookmarks-action", active.dataset.bookmarksAction],
       ["data-status-action", active.dataset.statusAction],
       ["data-toolbar-action", active.dataset.toolbarAction],
     ];
@@ -245,6 +279,23 @@ export function preserveContainerFocus(container: HTMLElement, render: () => voi
   render();
   if (selector) {
     container.querySelector<HTMLElement>(selector)?.focus();
+  }
+}
+
+/** Preserve focus across a rebuild touching several drawer containers at once. */
+export function preserveContainersFocus(
+  containers: readonly HTMLElement[],
+  render: () => void,
+): void {
+  const active =
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  const owner = active ? containers.find((container) => container.contains(active)) : undefined;
+  if (owner) {
+    preserveContainerFocus(owner, render);
+  } else {
+    render();
   }
 }
 
@@ -265,6 +316,8 @@ export interface PreviewToolbarState {
   layersOpen: boolean;
   hasLegend: boolean;
   legendOpen: boolean;
+  bookmarkCount?: number;
+  bookmarksOpen?: boolean;
   blockedOriginCount: number;
   dismissedNoticeCount: number;
   compact: boolean;
@@ -273,6 +326,7 @@ export interface PreviewToolbarState {
 export interface PreviewToolbarHandlers {
   onToggleLayers(): void;
   onToggleLegend(): void;
+  onToggleBookmarks?(): void;
   onResetView(): void;
   onReviewConnections(): void;
   onShowNotices(): void;
@@ -329,6 +383,27 @@ export function renderPreviewToolbar(
     container.append(legendBtn);
   }
 
+  const bookmarkCount = state.bookmarkCount ?? 0;
+  if (bookmarkCount > 0 && handlers.onToggleBookmarks) {
+    const bookmarksBtn = document.createElement("button");
+    bookmarksBtn.type = "button";
+    bookmarksBtn.className = "toolbar-btn";
+    bookmarksBtn.dataset.toolbarAction = "bookmarks";
+    bookmarksBtn.setAttribute("aria-expanded", String(Boolean(state.bookmarksOpen)));
+    bookmarksBtn.setAttribute("aria-controls", "bookmarks-panel");
+    bookmarksBtn.classList.toggle("toolbar-btn-active", Boolean(state.bookmarksOpen));
+    bookmarksBtn.append(
+      createElement(Bookmark, { width: 14, height: 14, "aria-hidden": "true" }),
+      document.createTextNode(
+        state.compact
+          ? tToolbar("bookmarks")
+          : tToolbar("bookmarksCount", { count: bookmarkCount }),
+      ),
+    );
+    bookmarksBtn.addEventListener("click", () => handlers.onToggleBookmarks?.());
+    container.append(bookmarksBtn);
+  }
+
   const resetBtn = document.createElement("button");
   resetBtn.type = "button";
   resetBtn.className = "toolbar-btn toolbar-btn-icon-only";
@@ -370,4 +445,85 @@ export function renderPreviewToolbar(
     notesBtn.addEventListener("click", () => handlers.onShowNotices());
     container.append(notesBtn);
   }
+}
+
+/** Dismiss the topmost open preview overlay on Escape and restore focus. */
+export function handlePreviewEscapeKey(
+  event: KeyboardEvent,
+  state: {
+    consentHidden: boolean;
+    closePopup(): boolean;
+    layersOpen: boolean;
+    bookmarksOpen: boolean;
+    legendOpen: boolean;
+    closeLayers(): void;
+    closeBookmarks(): void;
+    closeLegend(): void;
+    toolbarEl: HTMLElement;
+  },
+): boolean {
+  if (event.key !== "Escape" || event.defaultPrevented || !state.consentHidden) return false;
+  if (state.closePopup()) {
+    event.preventDefault();
+    return true;
+  }
+  if (state.layersOpen) {
+    event.preventDefault();
+    state.closeLayers();
+    focusToolbarButton(state.toolbarEl, "layers");
+    return true;
+  }
+  if (state.bookmarksOpen) {
+    event.preventDefault();
+    state.closeBookmarks();
+    focusToolbarButton(state.toolbarEl, "bookmarks");
+    return true;
+  }
+  if (state.legendOpen) {
+    event.preventDefault();
+    state.closeLegend();
+    focusToolbarButton(state.toolbarEl, "legend");
+    return true;
+  }
+  return false;
+}
+
+export interface PreviewDrawerState {
+  layersOpen: boolean;
+  bookmarksOpen: boolean;
+  legendOpen: boolean;
+  legendCollapsed: boolean;
+}
+
+/** Toggle one preview drawer while enforcing mutual exclusivity on compact viewports. */
+export function nextPreviewDrawerState(
+  current: PreviewDrawerState,
+  kind: "layers" | "bookmarks" | "legend",
+  compact: boolean,
+): PreviewDrawerState {
+  if (kind === "layers") {
+    const layersOpen = !current.layersOpen;
+    return {
+      ...current,
+      layersOpen,
+      bookmarksOpen: layersOpen ? false : current.bookmarksOpen,
+      legendOpen: layersOpen && compact ? false : current.legendOpen,
+    };
+  }
+  if (kind === "bookmarks") {
+    const bookmarksOpen = !current.bookmarksOpen;
+    return {
+      ...current,
+      bookmarksOpen,
+      layersOpen: bookmarksOpen ? false : current.layersOpen,
+      legendOpen: bookmarksOpen && compact ? false : current.legendOpen,
+    };
+  }
+  const legendOpen = !current.legendOpen;
+  return {
+    layersOpen: legendOpen && compact ? false : current.layersOpen,
+    bookmarksOpen: legendOpen && compact ? false : current.bookmarksOpen,
+    legendOpen,
+    legendCollapsed: legendOpen ? false : current.legendCollapsed,
+  };
 }

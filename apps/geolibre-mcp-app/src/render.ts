@@ -1,8 +1,6 @@
 import { applyGroupEffects, type GeoLibreLayer, type GeoLibreProject } from "@geolibre/core";
 import {
   createBlankMapStyle,
-  createLayerSync,
-  getRegisteredPMTilesArchive,
   isMapboxStyleUrl,
   resolveMapStyle,
   unregisterPMTilesArchive,
@@ -16,28 +14,33 @@ import {
   createFeatureInspectorElement,
   type IdentifiedFeatureItem,
 } from "./feature-inspector";
+import { attachGraticulePreview, extractPreviewGraticuleConfig } from "./graticule-preview";
 import { boundsFromCorners, getPreviewLayerBounds, type BoundsTuple } from "./layer-inspector";
 import type { NetworkConsent } from "./network-consent";
+import { isRegisteredPMTilesRequest } from "./pmtiles-preview";
 import {
-  discoverPreviewPMTilesLayer,
-  isRegisteredPMTilesRequest,
-  needsPMTilesDiscovery,
-  pmtilesArchiveKey,
-  previewPMTilesStyleLayerIds,
-} from "./pmtiles-preview";
+  attachPreviewControls,
+  planPreviewControls,
+  type PreviewBookmarkItem,
+} from "./preview-controls";
 import { getPreviewLocale, previewI18n } from "./preview-i18n";
 import {
+  applyBookmarkLayerVisibility,
   attachCogPreviewLayer,
   encodeRgbaPng,
+  filterIdentifyItemsAfterHide,
   findErrorLayer,
   fitMapToBounds,
+  flyToBookmarkCamera,
   formatErrorSource,
-  moveNewLayersBeforeAnchor,
+  needsAsyncLayerDiscovery,
   planPreviewLayers,
   registerConsentPMTiles,
   resetFailedPMTilesArchive,
   resetMapCamera,
+  resolveAsyncPreviewLayer,
   safeErrorMessage,
+  syncAnchoredLayer,
   type PlannedPreviewLayer,
   type PreviewMapError,
 } from "./render-helpers";
@@ -48,6 +51,10 @@ export interface PreviewRenderOptions {
   transformRequest: RequestTransformFunction;
   /** Consent-gated range reads, for PMTiles archives and COGs. */
   fetchRange: NetworkConsent["fetchRange"];
+  /** Consent-gated JSON reads, for remote GeoJSON and public ArcGIS services. */
+  fetchJson: NetworkConsent["fetchJson"];
+  /** Optional shell element passed to MapLibre FullscreenControl. */
+  fullscreenContainer?: HTMLElement;
   onReady(): void;
   onError(source: string, message: string): void;
   /** A note about a layer that rendered with a caveat (e.g. an unknown colormap). */
@@ -63,12 +70,14 @@ export interface PreviewMapController {
   setLayerVisible(layerId: string, visible: boolean): boolean;
   zoomToLayer(layerId: string): boolean;
   resetView(): void;
+  jumpToBookmark(bookmark: PreviewBookmarkItem): void;
   /** Retry failed style/layers. Returns true when an async style reload started. */
   retryFailed(): boolean;
   getVisibilityMap(): ReadonlyMap<string, boolean>;
   getDiscoveredBounds(): ReadonlyMap<string, BoundsTuple>;
   closePopup(): boolean;
   refreshPopup(): void;
+  refreshControlsLocale(): void;
 }
 
 /** Decoded COG previews served to MapLibre's image source, by request URL. */
@@ -85,6 +94,8 @@ export function renderProject(
     project.basemapVisible === false || isMapboxStyleUrl(project.basemapStyleUrl);
   const layers = applyGroupEffects(project.layers, project.layerGroups ?? []);
   const { plannedLayers, plannedById, visibilityById } = planPreviewLayers(layers);
+  const controlPlan = planPreviewControls(project);
+  const graticuleConfig = extractPreviewGraticuleConfig(project);
 
   const renderable = plannedLayers.map(({ layer }) => layer);
   const lifecycle = new AbortController();
@@ -97,6 +108,7 @@ export function renderProject(
   const pmtilesKeys = new Set<string>();
   const ownCogUrls = new Set<string>();
   const cogUrlByLayer = new Map<string, string>();
+  let graticuleHandle: { refresh(): void; dispose(): void } | null = null;
 
   for (const { layer, kind } of plannedLayers) {
     if (kind === "pmtiles" && layer.visible) {
@@ -121,9 +133,13 @@ export function renderProject(
     zoom: project.mapView.zoom,
     bearing: project.mapView.bearing,
     pitch: project.mapView.pitch,
-    attributionControl: { compact: true },
+    attributionControl: controlPlan.attribution ? { compact: true } : false,
     maplibreLogo: false,
     transformRequest,
+  });
+
+  const attachedControls = attachPreviewControls(map, project, {
+    fullscreenContainer: options.fullscreenContainer,
   });
 
   let styleReady = false;
@@ -188,7 +204,7 @@ export function renderProject(
     }
   };
 
-  const addDiscoveredPMTilesLayer = async (
+  const loadDiscoveredLayer = async (
     planned: PlannedPreviewLayer,
     currentStyleGen: number,
   ): Promise<void> => {
@@ -199,25 +215,14 @@ export function renderProject(
     failedLayerIds.delete(layer.id);
     try {
       lifecycle.signal.throwIfAborted();
-      registerConsentPMTiles(layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
-      const key = pmtilesArchiveKey(layer);
-      const archive = key ? getRegisteredPMTilesArchive(key) : undefined;
-      if (!archive) throw new Error(previewI18n.t("mcpPreview.pmtiles.archiveUnavailable"));
-      const resolved = await discoverPreviewPMTilesLayer(layer, archive, lifecycle.signal);
+      const { resolved, extraLayerIds, notice } = await resolveAsyncPreviewLayer(planned, {
+        fetchJson: options.fetchJson,
+        signal: lifecycle.signal,
+      });
       if (lifecycle.signal.aborted || currentStyleGen !== styleGeneration) return;
+      if (notice) options.onNotice?.(notice);
       const isVisible = visibilityById.get(layer.id) !== false;
-      const visibleResolved: GeoLibreLayer = { ...resolved, visible: isVisible };
-      let sync = layerSyncs.get(layer.id);
-      if (!sync) {
-        sync = createLayerSync(map);
-        layerSyncs.set(layer.id, sync);
-      }
-      const beforeOrder = new Set(map.getLayersOrder());
-      sync.sync([visibleResolved]);
-      for (const id of previewPMTilesStyleLayerIds(visibleResolved)) {
-        if (map.getLayer(id) && map.getLayer(anchorId)) map.moveLayer(id, anchorId);
-      }
-      moveNewLayersBeforeAnchor(map, beforeOrder, anchorId);
+      syncAnchoredLayer(map, layerSyncs, resolved, isVisible, anchorId, extraLayerIds);
       discoveredLayers.set(layer.id, resolved);
       mountedLayers.add(layer.id);
       const bounds = getPreviewLayerBounds(resolved);
@@ -245,20 +250,13 @@ export function renderProject(
       }
       if (kind === "pmtiles") {
         registerConsentPMTiles(layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
-        if (needsPMTilesDiscovery(layer) && !discoveredLayers.has(layer.id)) {
-          void addDiscoveredPMTilesLayer(planned, styleGeneration);
-          return;
-        }
+      }
+      if (needsAsyncLayerDiscovery(planned, discoveredLayers)) {
+        void loadDiscoveredLayer(planned, styleGeneration);
+        return;
       }
       const target = discoveredLayers.get(layer.id) ?? layer;
-      let sync = layerSyncs.get(layer.id);
-      if (!sync) {
-        sync = createLayerSync(map);
-        layerSyncs.set(layer.id, sync);
-      }
-      const beforeOrder = new Set(map.getLayersOrder());
-      sync.sync([{ ...target, visible: true }]);
-      moveNewLayersBeforeAnchor(map, beforeOrder, anchorId);
+      syncAnchoredLayer(map, layerSyncs, target, true, anchorId);
       mountedLayers.add(layer.id);
       failedLayerIds.delete(layer.id);
     } catch {
@@ -274,6 +272,10 @@ export function renderProject(
       }
       if (visibilityById.get(planned.layer.id) === true) mountLayer(planned);
     }
+    graticuleHandle?.dispose();
+    graticuleHandle = graticuleConfig
+      ? attachGraticulePreview(map, graticuleConfig.settings)
+      : null;
     if (!notifiedReady) {
       notifiedReady = true;
       options.onReady();
@@ -283,14 +285,14 @@ export function renderProject(
 
   map.on("error", (event) => {
     const previewError = event as PreviewMapError;
-    const failedLayer = findErrorLayer(previewError, renderable);
+    const failedLayer = findErrorLayer(previewError, renderable, discoveredLayers);
     if (failedLayer) {
       failedLayerIds.add(failedLayer.id);
     } else if (!useBlankStyle) {
       basemapFailed = true;
     }
     options.onError(
-      formatErrorSource(previewError, renderable),
+      formatErrorSource(previewError, renderable, discoveredLayers),
       safeErrorMessage(previewError.error.message),
     );
     if (!styleReady && !usedBlankFallback && !previewError.sourceId) {
@@ -304,8 +306,6 @@ export function renderProject(
     styleReady = true;
     registerLayers();
   });
-
-  map.addControl(new maplibregl.NavigationControl(), "top-right");
 
   const popup = new maplibregl.Popup({
     closeButton: true,
@@ -353,6 +353,9 @@ export function renderProject(
 
   map.once("remove", () => {
     lifecycle.abort();
+    graticuleHandle?.dispose();
+    graticuleHandle = null;
+    attachedControls.dispose();
     activeIdentify = null;
     popup.remove();
     layerSyncs.clear();
@@ -377,26 +380,23 @@ export function renderProject(
           mountLayer(planned);
         }
       } else if (mountedLayers.has(layerId)) {
-        const sync = layerSyncs.get(layerId);
         const target = discoveredLayers.get(layerId) ?? planned.layer;
-        if (sync) {
-          const beforeOrder = new Set(map.getLayersOrder());
-          sync.sync([{ ...target, visible }]);
-          moveNewLayersBeforeAnchor(map, beforeOrder, planned.anchorId);
-        }
+        syncAnchoredLayer(map, layerSyncs, target, visible, planned.anchorId);
       } else if (visible) {
         mountLayer(planned);
       }
     }
 
-    if (!visible && activeIdentify?.items.some((item) => item.layer.id === layerId)) {
-      const remaining = activeIdentify.items.filter((item) => item.layer.id !== layerId);
-      if (remaining.length === 0) {
-        activeIdentify = null;
-        popup.remove();
-      } else {
-        activeIdentify = { ...activeIdentify, items: remaining };
-        renderIdentifyPopup();
+    if (!visible && activeIdentify) {
+      const remaining = filterIdentifyItemsAfterHide(activeIdentify.items, layerId);
+      if (remaining) {
+        if (remaining.length === 0) {
+          activeIdentify = null;
+          popup.remove();
+        } else {
+          activeIdentify = { ...activeIdentify, items: remaining };
+          renderIdentifyPopup();
+        }
       }
     }
 
@@ -416,6 +416,16 @@ export function renderProject(
     return true;
   };
 
+  const jumpToBookmark = (bookmark: PreviewBookmarkItem): void => {
+    flyToBookmarkCamera(map, bookmark);
+    applyBookmarkLayerVisibility(
+      plannedLayers,
+      visibilityById,
+      bookmark.visibleLayerIds,
+      setLayerVisible,
+    );
+  };
+
   const retryFailed = (): boolean => {
     const toRetry = new Set(failedLayerIds);
     failedLayerIds.clear();
@@ -426,6 +436,8 @@ export function renderProject(
       usedBlankFallback = false;
       basemapFailed = false;
       notifiedReady = false;
+      graticuleHandle?.dispose();
+      graticuleHandle = null;
       layerSyncs.clear();
       mountedLayers.clear();
       pendingAsync.clear();
@@ -435,31 +447,22 @@ export function renderProject(
       map.setStyle(resolveMapStyle(project.basemapStyleUrl));
       return true;
     }
-
     if (!styleReady) return false;
 
     for (const planned of plannedLayers) {
       const id = planned.layer.id;
-      if (visibilityById.get(id) !== true) continue;
-      if (!toRetry.has(id) && mountedLayers.has(id)) continue;
-
+      if (visibilityById.get(id) !== true || (!toRetry.has(id) && mountedLayers.has(id))) continue;
       if (planned.kind === "cog") {
         void addCogLayer(planned, styleGeneration);
         continue;
       }
-      const existingSync = layerSyncs.get(id);
-      if (existingSync) {
-        existingSync.dispose();
-        layerSyncs.delete(id);
-        mountedLayers.delete(id);
-      }
+      layerSyncs.get(id)?.dispose();
+      layerSyncs.delete(id);
+      mountedLayers.delete(id);
+      if (toRetry.has(id)) discoveredLayers.delete(id);
       if (planned.kind === "pmtiles") {
         resetFailedPMTilesArchive(planned.layer, plannedLayers, mountedLayers, pmtilesKeys);
         registerConsentPMTiles(planned.layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
-        if (needsPMTilesDiscovery(planned.layer) && !discoveredLayers.has(id)) {
-          void addDiscoveredPMTilesLayer(planned, styleGeneration);
-          continue;
-        }
       }
       mountLayer(planned);
     }
@@ -472,6 +475,7 @@ export function renderProject(
     setLayerVisible,
     zoomToLayer,
     resetView: () => resetMapCamera(map, project.mapView),
+    jumpToBookmark,
     retryFailed,
     getVisibilityMap: () => visibilityById,
     getDiscoveredBounds: () => discoveredBounds,
@@ -483,6 +487,9 @@ export function renderProject(
     },
     refreshPopup() {
       if (activeIdentify) renderIdentifyPopup();
+    },
+    refreshControlsLocale() {
+      attachedControls.updateLocale();
     },
   };
 }
