@@ -3,7 +3,7 @@
 // Output: apps/geolibre-mcp-app/dist/show-map.html -> python/src/geolibre/static/mcp/.
 
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -32,6 +32,22 @@ if (findings.length > 0) {
   process.exit(1);
 }
 console.log("[build-mcp-app] Credential scan clean.");
+
+const builtHtml = readFileSync(resolve(distDir, "show-map.html"), "utf8");
+const esLocale = JSON.parse(
+  readFileSync(resolve(repoRoot, "apps/geolibre-desktop/src/i18n/locales/es.json"), "utf8"),
+);
+const esSample = esLocale?.mcpPreview?.networkConsent?.title;
+if (builtHtml.includes("import.meta.glob")) {
+  console.error(
+    "[build-mcp-app] Built HTML still references import.meta.glob; non-English catalogs would be dropped at runtime.",
+  );
+  process.exit(1);
+}
+if (typeof esSample !== "string" || !builtHtml.includes(esSample)) {
+  console.error("[build-mcp-app] Built HTML is missing non-English mcpPreview translations.");
+  process.exit(1);
+}
 
 rmSync(staticDir, { recursive: true, force: true });
 mkdirSync(staticDir, { recursive: true });

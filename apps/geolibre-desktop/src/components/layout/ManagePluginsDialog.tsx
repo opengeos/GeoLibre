@@ -70,6 +70,7 @@ import {
 import { openExternalLink } from "../../lib/open-external";
 import { pluginDisplayName } from "../../lib/plugin-display-name";
 import { getDeploymentPolicy } from "../../lib/deployment-env";
+import { useDeploymentPolicy } from "../../hooks/useDeploymentPolicy";
 import {
   evaluatePlugin,
   pluginPolicyDenialMessage,
@@ -129,8 +130,9 @@ export function ManagePluginsDialog({
   const { t } = useTranslation();
   const desktopSettings = useDesktopSettingsStore((s) => s.desktopSettings);
   const setDesktopSettings = useDesktopSettingsStore((s) => s.setDesktopSettings);
-  const policy = getDeploymentPolicy();
+  const policy = useDeploymentPolicy();
   const allowSideload = policy?.plugins?.sideload !== false;
+  const policyRegistryUrl = policy?.plugins?.registryUrl;
 
   const [section, setSection] = useState<ManageSection>("all");
   const [registry, setRegistry] = useState<RegistryState>({
@@ -202,7 +204,7 @@ export function ManagePluginsDialog({
       // leave it running to completion on a slow connection.
       abortController.abort();
     };
-  }, [open, reloadToken]);
+  }, [open, reloadToken, policyRegistryUrl]);
 
   // Re-render when the plugin manager changes so installed/version state stays
   // live as plugins register, unregister, or upgrade. The version drives the

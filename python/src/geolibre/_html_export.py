@@ -43,7 +43,7 @@ _HTML_EXPORT_TEMPLATE = """<!doctype html>
 </style>
 </head>
 <body>
-<iframe id="geolibre-frame" src="{iframe_src}" allow="fullscreen" allowfullscreen></iframe>
+<iframe id="geolibre-frame" src="{iframe_src}" allow="fullscreen"></iframe>
 <script type="application/json" id="geolibre-project">{project_json}</script>
 <script>
 (function () {{

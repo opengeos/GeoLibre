@@ -282,6 +282,18 @@ export class PluginManager {
     this.defaultActive.add(id);
   }
 
+  /** Clear a policy-applied default-active mark without undoing a plugin's own activeByDefault. */
+  unmarkDefaultActive(id: string): void {
+    const plugin = this.plugins.get(id);
+    if (plugin?.activeByDefault) return;
+    this.defaultActive.delete(id);
+  }
+
+  /** Whether a plugin is currently marked active by default for fresh projects. */
+  isDefaultActive(id: string): boolean {
+    return this.defaultActive.has(id);
+  }
+
   // Remove a plugin at runtime: deactivate it first (so an active plugin tears
   // down its map control) and drop all of its tracking state, then notify so
   // the Plugins menu updates without a reload. Used when an external plugin's

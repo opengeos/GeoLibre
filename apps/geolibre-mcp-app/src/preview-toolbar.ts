@@ -1,0 +1,373 @@
+import { parseProject, type GeoLibreProject } from "@geolibre/core";
+import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps";
+import { createElement, Info, Layers, List, RotateCcw, ShieldAlert } from "lucide";
+import { z } from "zod";
+import {
+  buildLayerInspectorEntries,
+  renderLayerInspector,
+  type BoundsTuple,
+} from "./layer-inspector";
+import { renderLegendPanel, type PreviewLegendModel } from "./legend-panel";
+import { previewI18n } from "./preview-i18n";
+
+const tToolbar = previewI18n.getFixedT(null, "translation", "mcpPreview.toolbar");
+const tLayers = previewI18n.getFixedT(null, "translation", "mcpPreview.layers");
+const tStatus = previewI18n.getFixedT(null, "translation", "mcpPreview.status");
+const tErrors = previewI18n.getFixedT(null, "translation", "mcpPreview.errors");
+const summarySchema = z.object({ path: z.string().optional() });
+const previewSchema = z.object({ project: z.unknown(), previewId: z.string().min(1) });
+const previewSessionSchema = z.object({ previewId: z.string().min(1) });
+
+/** Extract `previewId` from a late or failed `get_map_preview` payload, if present. */
+export function extractPreviewSessionId(structuredContent: unknown): string | null {
+  const parsed = previewSessionSchema.safeParse(structuredContent);
+  return parsed.success ? parsed.data.previewId : null;
+}
+
+/** Validate a `get_map_preview` tool result into a parsed project and preview session id. */
+export function parsePreviewResponse(data: {
+  isError?: boolean;
+  content?: Array<{ type?: string; text?: string }>;
+  structuredContent?: unknown;
+}):
+  | { ok: true; project: GeoLibreProject; previewId: string }
+  | { ok: false; error: string; shouldCloseSession: boolean } {
+  if (data.isError) {
+    return {
+      ok: false,
+      error:
+        data.content?.find((item) => item.type === "text")?.text ?? tErrors("getMapPreviewFailed"),
+      shouldCloseSession: false,
+    };
+  }
+  const preview = previewSchema.safeParse(data.structuredContent);
+  if (!preview.success) {
+    return {
+      ok: false,
+      error: tErrors("invalidPreviewSession"),
+      shouldCloseSession: true,
+    };
+  }
+  try {
+    const project = parseProject(JSON.stringify(preview.data.project));
+    return { ok: true, project, previewId: preview.data.previewId };
+  } catch (error) {
+    return {
+      ok: false,
+      error: tErrors("loadPreviewFailed", {
+        message: error instanceof Error ? error.message : String(error),
+      }),
+      shouldCloseSession: true,
+    };
+  }
+}
+
+export interface PreviewDrawersOptions {
+  inspectorEl: HTMLElement;
+  legendEl: HTMLElement;
+  toolbarEl: HTMLElement;
+  project: GeoLibreProject | undefined;
+  visibilityById: ReadonlyMap<string, boolean> | undefined;
+  discoveredBounds: ReadonlyMap<string, BoundsTuple> | undefined;
+  legendModel: PreviewLegendModel | null;
+  layersOpen: boolean;
+  legendOpen: boolean;
+  legendCollapsed: boolean;
+  onToggleVisibility(layerId: string, visible: boolean): boolean;
+  onZoomToLayer(layerId: string): boolean;
+  onResetView(): void;
+  onCloseLayers(): void;
+  onToggleLegendCollapsed(): void;
+  onCloseLegend(): void;
+  onAnnounce(message: string): void;
+}
+
+/** Render or clear the collapsible Layers and Legend drawers with focus preservation. */
+export function renderPreviewDrawers(opts: PreviewDrawersOptions): void {
+  const { inspectorEl, legendEl, toolbarEl, project, visibilityById, legendModel } = opts;
+  if (!project || !visibilityById) {
+    inspectorEl.hidden = true;
+    inspectorEl.replaceChildren();
+    legendEl.hidden = true;
+    legendEl.replaceChildren();
+    return;
+  }
+
+  inspectorEl.hidden = !opts.layersOpen;
+  if (opts.layersOpen) {
+    const entries = buildLayerInspectorEntries(project, visibilityById, opts.discoveredBounds);
+    renderLayerInspector(inspectorEl, entries, {
+      onToggleVisibility: (layerId, visible) => {
+        if (!opts.onToggleVisibility(layerId, visible)) return;
+        const entry = entries.find((item) => item.id === layerId);
+        if (entry) {
+          opts.onAnnounce(
+            tLayers(visible ? "announcedShown" : "announcedHidden", { name: entry.name }),
+          );
+        }
+        inspectorEl
+          .querySelector<HTMLButtonElement>(
+            `button[data-layer-toggle="${escapeSelectorValue(layerId)}"]`,
+          )
+          ?.focus();
+      },
+      onZoomToLayer: (layerId) => {
+        if (!opts.onZoomToLayer(layerId)) return;
+        const entry = entries.find((item) => item.id === layerId);
+        if (entry) opts.onAnnounce(tLayers("announcedZoomed", { name: entry.name }));
+      },
+      onResetView: () => {
+        opts.onResetView();
+        opts.onAnnounce(tLayers("announcedResetView"));
+      },
+      onClose: () => {
+        opts.onCloseLayers();
+        focusToolbarButton(toolbarEl, "layers");
+      },
+    });
+  } else {
+    inspectorEl.replaceChildren();
+  }
+
+  const hasLegend = Boolean(
+    legendModel && (legendModel.hasContent || legendModel.hasExplicitContent),
+  );
+  legendEl.hidden = !opts.legendOpen || !hasLegend || !legendModel;
+  if (!legendEl.hidden && legendModel) {
+    renderLegendPanel(legendEl, legendModel, opts.legendCollapsed, {
+      onToggleCollapsed: () => {
+        opts.onToggleLegendCollapsed();
+        legendEl.querySelector<HTMLButtonElement>('button[data-legend-action="collapse"]')?.focus();
+      },
+      onClose: () => {
+        opts.onCloseLegend();
+        focusToolbarButton(toolbarEl, "legend");
+      },
+    });
+  } else {
+    legendEl.replaceChildren();
+  }
+}
+
+/** Validate a host `show_map` tool result into a project path or user-facing error. */
+export function parseToolResultPath(result: {
+  isError?: boolean;
+  content?: Array<{ type?: string; text?: string }>;
+  structuredContent?: unknown;
+}): { ok: true; path: string } | { ok: false; error: string } {
+  if (result.isError) {
+    return {
+      ok: false,
+      error: result.content?.find((item) => item.type === "text")?.text ?? tErrors("showMapFailed"),
+    };
+  }
+  const summary = summarySchema.safeParse(result.structuredContent ?? {});
+  if (!summary.success) {
+    return { ok: false, error: tErrors("invalidProjectSummary") };
+  }
+  if (!summary.data.path) {
+    return { ok: false, error: tErrors("missingProjectPath") };
+  }
+  return { ok: true, path: summary.data.path };
+}
+
+/** Create a polite screen-reader announcement helper backed by an aria-live element. */
+export function createScreenReaderAnnouncer(el: HTMLElement): (message: string) => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return (message: string) => {
+    if (!message) return;
+    if (timer !== undefined) clearTimeout(timer);
+    el.textContent = "";
+    timer = setTimeout(() => {
+      el.textContent = message;
+    }, 20);
+  };
+}
+
+const DEFAULT_PREVIEW_HEIGHT = 480;
+
+/**
+ * Extract a usable container height in pixels from host context dimensions.
+ * Fixed `height` is applied directly; `maxHeight` caps the 480px default without
+ * stretching the preview beyond it.
+ */
+export function resolveHostHeight(context: McpUiHostContext): number | undefined {
+  const dimensions = context.containerDimensions;
+  if (!dimensions) return undefined;
+  if ("height" in dimensions) {
+    const height = dimensions.height;
+    return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : undefined;
+  }
+  if ("maxHeight" in dimensions) {
+    const maxHeight = dimensions.maxHeight;
+    return typeof maxHeight === "number" && Number.isFinite(maxHeight) && maxHeight > 0
+      ? Math.min(DEFAULT_PREVIEW_HEIGHT, maxHeight)
+      : undefined;
+  }
+  return undefined;
+}
+
+/** Escape a layer id safely for CSS attribute selectors. */
+export function escapeSelectorValue(value: string): string {
+  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(value)
+    : value.replace(/["\\]/g, "\\$&");
+}
+
+/** Focus the toolbar button matching `action`, if present. */
+export function focusToolbarButton(toolbar: HTMLElement, action: string): void {
+  toolbar.querySelector<HTMLButtonElement>(`button[data-toolbar-action="${action}"]`)?.focus();
+}
+
+/** Preserve keyboard focus on a keyed control across a container DOM rebuild. */
+export function preserveContainerFocus(container: HTMLElement, render: () => void): void {
+  const active =
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  let selector: string | null = null;
+  if (active && container.contains(active)) {
+    const keyedAttrs: Array<[string, string | undefined]> = [
+      ["data-layer-toggle", active.dataset.layerToggle],
+      ["data-layer-zoom", active.dataset.layerZoom],
+      ["data-inspector-action", active.dataset.inspectorAction],
+      ["data-legend-action", active.dataset.legendAction],
+      ["data-status-action", active.dataset.statusAction],
+      ["data-toolbar-action", active.dataset.toolbarAction],
+    ];
+    for (const [attr, value] of keyedAttrs) {
+      if (value) {
+        selector = `[${attr}="${escapeSelectorValue(value)}"]`;
+        break;
+      }
+    }
+  }
+  render();
+  if (selector) {
+    container.querySelector<HTMLElement>(selector)?.focus();
+  }
+}
+
+/** Apply localized ARIA landmark labels to the preview shell elements. */
+export function updatePreviewLandmarks(
+  shellEl: HTMLElement,
+  mapEl: HTMLElement,
+  toolbarEl: HTMLElement,
+): void {
+  shellEl.setAttribute("aria-label", tToolbar("previewLandmark"));
+  mapEl.setAttribute("aria-label", tToolbar("mapLandmark"));
+  toolbarEl.setAttribute("aria-label", tToolbar("landmark"));
+}
+
+export interface PreviewToolbarState {
+  visible: boolean;
+  layerCount: number;
+  layersOpen: boolean;
+  hasLegend: boolean;
+  legendOpen: boolean;
+  blockedOriginCount: number;
+  dismissedNoticeCount: number;
+  compact: boolean;
+}
+
+export interface PreviewToolbarHandlers {
+  onToggleLayers(): void;
+  onToggleLegend(): void;
+  onResetView(): void;
+  onReviewConnections(): void;
+  onShowNotices(): void;
+}
+
+/** Whether the preview container is compact enough to stack drawers mutually exclusively. */
+export function isCompactViewport(width: number, height: number): boolean {
+  return (width > 0 && width < 540) || (height > 0 && height < 360);
+}
+
+/** Render the top-start inspection toolbar into `container`. */
+export function renderPreviewToolbar(
+  container: HTMLElement,
+  state: PreviewToolbarState,
+  handlers: PreviewToolbarHandlers,
+): void {
+  container.replaceChildren();
+  container.setAttribute("aria-label", tToolbar("landmark"));
+  if (!state.visible) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+
+  const layersBtn = document.createElement("button");
+  layersBtn.type = "button";
+  layersBtn.className = "toolbar-btn";
+  layersBtn.dataset.toolbarAction = "layers";
+  layersBtn.setAttribute("aria-expanded", String(state.layersOpen));
+  layersBtn.setAttribute("aria-controls", "inspector-panel");
+  layersBtn.classList.toggle("toolbar-btn-active", state.layersOpen);
+  layersBtn.append(
+    createElement(Layers, { width: 14, height: 14, "aria-hidden": "true" }),
+    document.createTextNode(
+      state.compact ? tToolbar("layers") : tToolbar("layersCount", { count: state.layerCount }),
+    ),
+  );
+  layersBtn.addEventListener("click", () => handlers.onToggleLayers());
+  container.append(layersBtn);
+
+  if (state.hasLegend) {
+    const legendBtn = document.createElement("button");
+    legendBtn.type = "button";
+    legendBtn.className = "toolbar-btn";
+    legendBtn.dataset.toolbarAction = "legend";
+    legendBtn.setAttribute("aria-expanded", String(state.legendOpen));
+    legendBtn.setAttribute("aria-controls", "legend-panel");
+    legendBtn.classList.toggle("toolbar-btn-active", state.legendOpen);
+    legendBtn.append(
+      createElement(List, { width: 14, height: 14, "aria-hidden": "true" }),
+      document.createTextNode(tToolbar("legend")),
+    );
+    legendBtn.addEventListener("click", () => handlers.onToggleLegend());
+    container.append(legendBtn);
+  }
+
+  const resetBtn = document.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.className = "toolbar-btn toolbar-btn-icon-only";
+  resetBtn.dataset.toolbarAction = "reset-view";
+  resetBtn.setAttribute("aria-label", tToolbar("resetView"));
+  resetBtn.title = tToolbar("resetView");
+  resetBtn.append(createElement(RotateCcw, { width: 14, height: 14, "aria-hidden": "true" }));
+  resetBtn.addEventListener("click", () => handlers.onResetView());
+  container.append(resetBtn);
+
+  if (state.blockedOriginCount > 0) {
+    const connBtn = document.createElement("button");
+    connBtn.type = "button";
+    connBtn.className = "toolbar-btn toolbar-btn-warn";
+    connBtn.dataset.toolbarAction = "connections";
+    connBtn.setAttribute("aria-label", tStatus("reviewConnections"));
+    connBtn.title = tStatus("reviewConnections");
+    connBtn.append(
+      createElement(ShieldAlert, { width: 14, height: 14, "aria-hidden": "true" }),
+      document.createTextNode(String(state.blockedOriginCount)),
+    );
+    connBtn.addEventListener("click", () => handlers.onReviewConnections());
+    container.append(connBtn);
+  }
+
+  if (state.dismissedNoticeCount > 0) {
+    const notesBtn = document.createElement("button");
+    notesBtn.type = "button";
+    notesBtn.className = "toolbar-btn";
+    notesBtn.dataset.toolbarAction = "notices";
+    notesBtn.setAttribute(
+      "aria-label",
+      tStatus("notesSummary", { count: state.dismissedNoticeCount }),
+    );
+    notesBtn.append(
+      createElement(Info, { width: 14, height: 14, "aria-hidden": "true" }),
+      document.createTextNode(String(state.dismissedNoticeCount)),
+    );
+    notesBtn.addEventListener("click", () => handlers.onShowNotices());
+    container.append(notesBtn);
+  }
+}

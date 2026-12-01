@@ -13,6 +13,7 @@ import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Bookmark, Download, Save, Trash2, Upload } from "lucide-react";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useDeploymentPolicyRevision } from "../../../hooks/useDeploymentPolicy";
 import { saveTextFileWithFallback } from "../../../lib/tauri-io";
 import {
   BUILTIN_SERVICES,
@@ -79,6 +80,7 @@ export function ServiceLibrarySection({
   onApply,
 }: ServiceLibrarySectionProps) {
   const { t } = useTranslation();
+  const deploymentPolicyRevision = useDeploymentPolicyRevision();
   const [userEntries, setUserEntries] = useState<ServiceLibraryEntry[]>(() => readUserServices());
   const [hiddenBuiltinIds, setHiddenBuiltinIds] = useState<Set<string>>(() =>
     readHiddenBuiltinIds(),
@@ -92,19 +94,18 @@ export function ServiceLibrarySection({
   const importInputRef = useRef<HTMLInputElement>(null);
   const categoryListId = `service-categories-${kind}`;
 
-  const entries = useMemo(
-    () => listServices(kind, userEntries, hiddenBuiltinIds),
-    [kind, userEntries, hiddenBuiltinIds],
-  );
+  const entries = useMemo(() => {
+    void deploymentPolicyRevision;
+    return listServices(kind, userEntries, hiddenBuiltinIds);
+  }, [kind, userEntries, hiddenBuiltinIds, deploymentPolicyRevision]);
   // Zero when the deployment turns built-ins off: restoring could show nothing.
-  const hiddenBuiltinCount = useMemo(
-    () =>
-      builtinsHidden()
-        ? 0
-        : BUILTIN_SERVICES.filter((entry) => entry.kind === kind && hiddenBuiltinIds.has(entry.id))
-            .length,
-    [kind, hiddenBuiltinIds],
-  );
+  const hiddenBuiltinCount = useMemo(() => {
+    void deploymentPolicyRevision;
+    return builtinsHidden()
+      ? 0
+      : BUILTIN_SERVICES.filter((entry) => entry.kind === kind && hiddenBuiltinIds.has(entry.id))
+          .length;
+  }, [kind, hiddenBuiltinIds, deploymentPolicyRevision]);
   const groups = useMemo(() => groupByCategory(entries), [entries]);
   const categories = useMemo(() => serviceCategories(entries), [entries]);
   const selectedEntry = entries.find((entry) => entry.id === selectedId) ?? null;
