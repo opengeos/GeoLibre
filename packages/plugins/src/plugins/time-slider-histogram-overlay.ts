@@ -35,6 +35,7 @@ export interface TimeSliderHistogramOverlay {
   update: (state: HistogramOverlayState) => void;
   refreshLabels: () => void;
   getTrackWidth: () => number;
+  isMountedOn: (targetDock: HTMLElement) => boolean;
   destroy: () => void;
 }
 
@@ -369,22 +370,28 @@ export function createTimeSliderHistogramOverlay(
 
   const update = (state: HistogramOverlayState): void => {
     currentState = state;
-    const visible = hasHistogramData(state.histogram);
-    dock.classList.toggle("geolibre-ts-has-histogram", visible);
-    histogramRoot.hidden = !visible;
-    toggleBtn.hidden = !visible;
-    if (!visible) {
+    const hasData = hasHistogramData(state.histogram);
+    const hasActiveWindow = Boolean(state.window);
+    const showControls = hasData || hasActiveWindow;
+    dock.classList.toggle("geolibre-ts-has-histogram", showControls);
+    histogramRoot.hidden = !hasData;
+    toggleBtn.hidden = !showControls;
+    if (hasData) {
+      renderBars(state);
+    }
+    if (!showControls) {
       dock.classList.remove("geolibre-ts-window-active");
       windowLayer.hidden = true;
       badgeEl.hidden = true;
       return;
     }
-    renderBars(state);
     renderWindow(state);
   };
 
   const startDrag = (event: MouseEvent | TouchEvent, mode: DragState["mode"]): void => {
-    if (!currentState || !hasHistogramData(currentState.histogram)) return;
+    if (!("touches" in event) && event.button !== 0) return;
+    if (!currentState) return;
+    if (mode === "brush" && !hasHistogramData(currentState.histogram)) return;
     const clientX = clientXFromEvent(event);
     if (clientX === null) return;
     event.preventDefault();
@@ -444,7 +451,18 @@ export function createTimeSliderHistogramOverlay(
     startDrag(event, "resize-end");
   };
   const onTrackCaptureMouseDown = (event: MouseEvent): void => {
-    if (!event.shiftKey || !currentState || !hasHistogramData(currentState.histogram)) return;
+    if (
+      event.button !== 0 ||
+      !event.shiftKey ||
+      !currentState ||
+      !hasHistogramData(currentState.histogram)
+    ) {
+      return;
+    }
+    const target = event.target as Node | null;
+    if (target && (selectionEl.contains(target) || badgeEl.contains(target))) {
+      return;
+    }
     startDrag(event, "brush");
   };
   const stopTrackEvent = (event: Event): void => {
@@ -460,11 +478,12 @@ export function createTimeSliderHistogramOverlay(
 
   const onToggleClick = (event: MouseEvent): void => {
     event.stopPropagation();
-    if (!currentState || !hasHistogramData(currentState.histogram)) return;
+    if (!currentState) return;
     if (currentState.window) {
       onWindowChange(null);
       return;
     }
+    if (!hasHistogramData(currentState.histogram)) return;
     const { minMs, maxMs } = currentState.histogram;
     const initial = createDefaultTimeWindow(minMs, maxMs, currentState.currentDateMs);
     onWindowChange(initial);
@@ -499,11 +518,13 @@ export function createTimeSliderHistogramOverlay(
       const active = currentState.window;
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         onWindowChange(null);
         return;
       }
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();
+        event.stopPropagation();
         const delta = (event.key === "ArrowRight" ? 1 : -1) * stepMs(event.shiftKey);
         if (target === "selection") {
           onWindowChange(translateTimeWindow(active, delta, minMs, maxMs));
@@ -516,9 +537,11 @@ export function createTimeSliderHistogramOverlay(
       }
       if (event.key === "Home" && target === "start") {
         event.preventDefault();
+        event.stopPropagation();
         onWindowChange(resizeTimeWindow(active, "start", minMs, minMs, maxMs));
       } else if (event.key === "End" && target === "end") {
         event.preventDefault();
+        event.stopPropagation();
         onWindowChange(resizeTimeWindow(active, "end", maxMs, minMs, maxMs));
       }
     };
@@ -552,6 +575,7 @@ export function createTimeSliderHistogramOverlay(
   win?.addEventListener("touchmove", onDragMove, { passive: false });
   win?.addEventListener("mouseup", onDragEnd);
   win?.addEventListener("touchend", onDragEnd);
+  win?.addEventListener("touchcancel", onDragEnd);
 
   let resizeRaf = 0;
   let lastObservedWidth = getTrackWidth();
@@ -605,6 +629,7 @@ export function createTimeSliderHistogramOverlay(
     win?.removeEventListener("touchmove", onDragMove);
     win?.removeEventListener("mouseup", onDragEnd);
     win?.removeEventListener("touchend", onDragEnd);
+    win?.removeEventListener("touchcancel", onDragEnd);
 
     histogramRoot.remove();
     windowLayer.remove();
@@ -624,6 +649,8 @@ export function createTimeSliderHistogramOverlay(
       else applyStaticLabels();
     },
     getTrackWidth,
+    isMountedOn: (targetDock: HTMLElement) =>
+      dock === targetDock && histogramRoot.parentElement !== null && dock.contains(histogramRoot),
     destroy,
   };
 }

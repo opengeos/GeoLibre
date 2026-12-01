@@ -35,6 +35,13 @@ export interface HistogramBin {
   count: number;
 }
 
+/** Normalized KML frame entry retained on a histogram for exact window counting. */
+export interface HistogramSpanEntry {
+  begin: number;
+  end: number | null;
+  weight: number;
+}
+
 /** Aggregated feature-count histogram across the Time Slider's range. */
 export interface TimeHistogram {
   minMs: number;
@@ -42,6 +49,10 @@ export interface TimeHistogram {
   bins: HistogramBin[];
   maxCount: number;
   totalCount: number;
+  /** Sorted in-range point timestamps retained for exact O(log n) window counts. */
+  instantTimestamps?: readonly number[];
+  /** Matching KML time-span entries retained so multi-bin spans count once in window badges. */
+  spanEntries?: readonly HistogramSpanEntry[];
 }
 
 /** A bound vector layer's time configuration paired with its property records. */
@@ -73,6 +84,8 @@ export interface CollectTemporalHistogramOptions {
   maxMs: number;
   /** Optional raw epoch-millisecond timestamps to include directly. */
   timestamps?: readonly number[];
+  /** Optional pre-parsed timestamp arrays (e.g. cached per layer) to aggregate without flattening. */
+  timestampGroups?: readonly (readonly number[])[];
   /** Currently time-bound vector layers and their sampled/GeoJSON property records. */
   boundLayers?: readonly BoundLayerRecords[];
   /** Currently loaded KML `<TimeSpan>` / `<TimeStamp>` frames. */
@@ -139,9 +152,26 @@ export function extractBoundTimestamps(
  * @returns The computed {@link TimeHistogram}.
  */
 export function collectTemporalHistogram(options: CollectTemporalHistogramOptions): TimeHistogram {
-  const { minMs, maxMs, timestamps, boundLayers, timeSpans, binCount, trackWidthPx } = options;
+  const {
+    minMs,
+    maxMs,
+    timestamps,
+    timestampGroups,
+    boundLayers,
+    timeSpans,
+    binCount,
+    trackWidthPx,
+  } = options;
   if (!Number.isFinite(minMs) || !Number.isFinite(maxMs)) {
-    return { minMs: 0, maxMs: 0, bins: [], maxCount: 0, totalCount: 0 };
+    return {
+      minMs: 0,
+      maxMs: 0,
+      bins: [],
+      maxCount: 0,
+      totalCount: 0,
+      instantTimestamps: [],
+      spanEntries: [],
+    };
   }
 
   const lo = Math.min(minMs, maxMs);
@@ -169,24 +199,36 @@ export function collectTemporalHistogram(options: CollectTemporalHistogramOption
   });
 
   let totalCount = 0;
+  const instantTimestamps: number[] = [];
+  const spanEntries: HistogramSpanEntry[] = [];
 
-  const addInstant = (ts: number, weight: number): void => {
-    if (!Number.isFinite(ts) || !Number.isFinite(weight) || weight <= 0) return;
-    if (ts < lo || ts > hi) return;
+  const addInstant = (ts: number, weight: number, trackAsPoint: boolean): boolean => {
+    if (!Number.isFinite(ts) || !Number.isFinite(weight) || weight <= 0) return false;
+    if (ts < lo || ts > hi) return false;
     if (span === 0) {
       bins[0].count += weight;
-      totalCount += weight;
-      return;
+    } else {
+      const rawIndex = Math.floor(((ts - lo) / span) * resolvedBinCount);
+      const index = Math.min(resolvedBinCount - 1, Math.max(0, rawIndex));
+      bins[index].count += weight;
     }
-    const rawIndex = Math.floor(((ts - lo) / span) * resolvedBinCount);
-    const index = Math.min(resolvedBinCount - 1, Math.max(0, rawIndex));
-    bins[index].count += weight;
     totalCount += weight;
+    if (trackAsPoint) instantTimestamps.push(ts);
+    return true;
   };
 
   if (timestamps) {
     for (let i = 0; i < timestamps.length; i += 1) {
-      addInstant(timestamps[i], 1);
+      addInstant(timestamps[i], 1, true);
+    }
+  }
+
+  if (timestampGroups) {
+    for (let g = 0; g < timestampGroups.length; g += 1) {
+      const group = timestampGroups[g];
+      for (let i = 0; i < group.length; i += 1) {
+        addInstant(group[i], 1, true);
+      }
     }
   }
 
@@ -195,7 +237,7 @@ export function collectTemporalHistogram(options: CollectTemporalHistogramOption
       const { binding, records } = boundLayers[i];
       const parsed = extractBoundTimestamps(records, binding.property);
       for (let j = 0; j < parsed.length; j += 1) {
-        addInstant(parsed[j], 1);
+        addInstant(parsed[j], 1, true);
       }
     }
   }
@@ -208,8 +250,11 @@ export function collectTemporalHistogram(options: CollectTemporalHistogramOption
         typeof frame.weight === "number" && Number.isFinite(frame.weight) && frame.weight > 0
           ? frame.weight
           : 1;
-      if (frame.end === null || !Number.isFinite(frame.end) || frame.end <= frame.begin) {
-        addInstant(frame.begin, weight);
+      const normalizedEnd = frame.end === null || !Number.isFinite(frame.end) ? null : frame.end;
+      if (normalizedEnd === null || normalizedEnd <= frame.begin) {
+        if (addInstant(frame.begin, weight, false)) {
+          spanEntries.push({ begin: frame.begin, end: normalizedEnd, weight });
+        }
         continue;
       }
       let matched = false;
@@ -217,15 +262,22 @@ export function collectTemporalHistogram(options: CollectTemporalHistogramOption
         const bin = bins[b];
         const overlaps =
           span === 0
-            ? frame.begin <= lo && frame.end > lo
-            : frame.begin < bin.endMs && frame.end > bin.startMs;
+            ? frame.begin <= lo && normalizedEnd > lo
+            : frame.begin < bin.endMs && normalizedEnd > bin.startMs;
         if (overlaps) {
           bin.count += weight;
           matched = true;
         }
       }
-      if (matched) totalCount += weight;
+      if (matched) {
+        totalCount += weight;
+        spanEntries.push({ begin: frame.begin, end: normalizedEnd, weight });
+      }
     }
+  }
+
+  if (instantTimestamps.length > 1) {
+    instantTimestamps.sort((a, b) => a - b);
   }
 
   let maxCount = 0;
@@ -233,7 +285,15 @@ export function collectTemporalHistogram(options: CollectTemporalHistogramOption
     if (bins[i].count > maxCount) maxCount = bins[i].count;
   }
 
-  return { minMs: lo, maxMs: hi, bins, maxCount, totalCount };
+  return {
+    minMs: lo,
+    maxMs: hi,
+    bins,
+    maxCount,
+    totalCount,
+    instantTimestamps,
+    spanEntries,
+  };
 }
 
 /** Whether a histogram contains at least one temporal feature/frame count to render. */
@@ -262,10 +322,60 @@ export function isBinInWindow(
   return bin.endMs > startMs && bin.startMs < endMs;
 }
 
+function lowerBound(sorted: readonly number[], target: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBound(sorted: readonly number[], target: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
- * Sum the counts of histogram buckets overlapping `window`.
+ * Count the exact features and distinct KML frames matching `window`.
+ *
+ * Uses sorted point timestamps (O(log n)) and distinct span weights when
+ * available so the badge count matches the map filter and multi-bin KML spans
+ * are never double-counted. Falls back to bucket sums for synthetic histograms
+ * built without raw sample arrays.
  */
 export function countFeaturesInWindow(histogram: TimeHistogram, window: TimeWindowRange): number {
+  if (!Number.isFinite(window.startMs) || !Number.isFinite(window.endMs)) return 0;
+  const startMs = Math.min(window.startMs, window.endMs);
+  const endMs = Math.max(window.startMs, window.endMs);
+
+  if (histogram.instantTimestamps !== undefined || histogram.spanEntries !== undefined) {
+    let count = 0;
+    const instants = histogram.instantTimestamps;
+    if (instants && instants.length > 0) {
+      count += upperBound(instants, endMs) - lowerBound(instants, startMs);
+    }
+    const spans = histogram.spanEntries;
+    if (spans && spans.length > 0) {
+      const normalizedWindow = { startMs, endMs };
+      for (let i = 0; i < spans.length; i += 1) {
+        const entry = spans[i];
+        if (isTimeSpanVisibleInWindow(entry, normalizedWindow)) {
+          count += entry.weight;
+        }
+      }
+    }
+    return count;
+  }
+
   let count = 0;
   const totalBins = histogram.bins.length;
   for (let i = 0; i < totalBins; i += 1) {
@@ -470,6 +580,40 @@ export function fractionToEpochMs(fraction: number, minMs: number, maxMs: number
   return lo + (hi - lo) * clamped;
 }
 
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const MAX_CACHED_FORMATTERS = 32;
+
+function getWindowDateFormatter(
+  granularity: TimeGranularity,
+  locale?: string,
+): Intl.DateTimeFormat {
+  const key = `${locale || ""}|${granularity}`;
+  const cached = dateFormatterCache.get(key);
+  if (cached) return cached;
+  const options: Intl.DateTimeFormatOptions =
+    granularity === "year"
+      ? { year: "numeric", timeZone: "UTC" }
+      : granularity === "month"
+        ? { year: "numeric", month: "short", timeZone: "UTC" }
+        : granularity === "hour"
+          ? {
+              year: "numeric",
+              month: "short",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+              timeZone: "UTC",
+            }
+          : { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" };
+  const formatter = new Intl.DateTimeFormat(locale || undefined, options);
+  if (dateFormatterCache.size >= MAX_CACHED_FORMATTERS) {
+    const oldest = dateFormatterCache.keys().next().value;
+    if (oldest !== undefined) dateFormatterCache.delete(oldest);
+  }
+  dateFormatterCache.set(key, formatter);
+  return formatter;
+}
+
 /**
  * Format an epoch-millisecond timestamp for the window range readout using the
  * active locale and timeline granularity.
@@ -482,22 +626,7 @@ export function formatWindowDateLabel(
   if (!Number.isFinite(ms)) return "";
   const date = new Date(ms);
   try {
-    const options: Intl.DateTimeFormatOptions =
-      granularity === "year"
-        ? { year: "numeric", timeZone: "UTC" }
-        : granularity === "month"
-          ? { year: "numeric", month: "short", timeZone: "UTC" }
-          : granularity === "hour"
-            ? {
-                year: "numeric",
-                month: "short",
-                day: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-                timeZone: "UTC",
-              }
-            : { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" };
-    return new Intl.DateTimeFormat(locale || undefined, options).format(date);
+    return getWindowDateFormatter(granularity, locale).format(date);
   } catch {
     return date.toISOString().slice(0, granularity === "hour" ? 16 : 10);
   }

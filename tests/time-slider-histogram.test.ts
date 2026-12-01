@@ -209,20 +209,38 @@ describe("collectTemporalHistogram", () => {
     assert.equal(histogram.totalCount, 8);
   });
 
-  it("counts features overlapping a window without double-counting adjacent boundaries", () => {
+  it("counts exact timestamps and deduplicates multi-bin KML spans in countFeaturesInWindow", () => {
     const histogram = collectTemporalHistogram({
       minMs: 0,
       maxMs: 400,
       binCount: 4, // [0,100), [100,200), [200,300), [300,400]
-      timestamps: [10, 110, 120, 250, 390],
+      timestamps: [10, 90, 110, 120, 250, 390],
     });
-    assert.equal(countFeaturesInWindow(histogram, { startMs: 0, endMs: 100 }), 1);
+    // Sub-bin window [0, 50] counts only timestamp 10, not 90 in the same bin
+    assert.equal(countFeaturesInWindow(histogram, { startMs: 0, endMs: 50 }), 1);
+    assert.equal(countFeaturesInWindow(histogram, { startMs: 60, endMs: 95 }), 1);
+    assert.equal(countFeaturesInWindow(histogram, { startMs: 0, endMs: 100 }), 2);
     assert.equal(countFeaturesInWindow(histogram, { startMs: 100, endMs: 200 }), 2);
-    assert.equal(countFeaturesInWindow(histogram, { startMs: 0, endMs: 400 }), 5);
+    assert.equal(countFeaturesInWindow(histogram, { startMs: 0, endMs: 400 }), 6);
     assert.equal(
       isBinInWindow(histogram.bins[0], { startMs: 100, endMs: 200 }, histogram.bins.length),
       false,
     );
+
+    // KML frame with weight 3 spanning 4 bins must count once (3), not 12
+    const kmlHistogram = collectTemporalHistogram({
+      minMs: 0,
+      maxMs: 400,
+      binCount: 4,
+      timeSpans: [{ begin: 0, end: 400, weight: 3 }],
+    });
+    assert.deepEqual(
+      kmlHistogram.bins.map((b) => b.count),
+      [3, 3, 3, 3],
+    );
+    assert.equal(kmlHistogram.totalCount, 3);
+    assert.equal(countFeaturesInWindow(kmlHistogram, { startMs: 0, endMs: 400 }), 3);
+    assert.equal(countFeaturesInWindow(kmlHistogram, { startMs: 100, endMs: 250 }), 3);
   });
 });
 
@@ -698,5 +716,102 @@ describe("TimeSliderHistogramOverlay DOM behavior", () => {
     assert.equal(dock.querySelector(".geolibre-ts-window-layer"), null);
     assert.equal(dock.querySelector(".geolibre-ts-window-toggle"), null);
     assert.equal(dock.classList.contains("geolibre-ts-has-histogram"), false);
+  });
+
+  it("handles Shift+drag on selection, right-click guard, touchcancel, handle key propagation, and empty-data exit controls", () => {
+    const { win, dock, track } = createDockFixture();
+    const histogram = collectTemporalHistogram({
+      minMs: 0,
+      maxMs: 1000,
+      binCount: 10, // step = 100ms
+      timestamps: [100, 300, 500, 700, 900],
+    });
+    let currentWindow: TimeWindowRange | null = { startMs: 200, endMs: 600 };
+    const overlay = createTimeSliderHistogramOverlay({
+      dock,
+      tr: createPluginTranslator(null, "maplibre-gl-time-slider"),
+      onWindowChange: (next) => {
+        currentWindow = next;
+        overlay?.update({
+          histogram,
+          window: next,
+          currentDateMs: 200,
+          granularity: "day",
+          locale: "en",
+        });
+      },
+    });
+    assert.ok(overlay);
+    overlay.update({
+      histogram,
+      window: currentWindow,
+      currentDateMs: 200,
+      granularity: "day",
+      locale: "en",
+    });
+
+    const selectionEl = dock.querySelector<HTMLElement>(".geolibre-ts-window-selection")!;
+    const startHandle = dock.querySelector<HTMLElement>(".geolibre-ts-window-handle--start")!;
+    const toggleBtn = dock.querySelector<HTMLButtonElement>(".geolibre-ts-window-toggle")!;
+    const resetBtn = dock.querySelector<HTMLButtonElement>(".geolibre-ts-window-reset")!;
+
+    // 1. ArrowRight on startHandle resizes [200, 600] -> [300, 600] without bubbling to selectionEl
+    startHandle.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    assert.deepEqual(currentWindow, { startMs: 300, endMs: 600 });
+
+    // ArrowRight directly on selectionEl translates [300, 600] -> [400, 700]
+    selectionEl.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    assert.deepEqual(currentWindow, { startMs: 400, endMs: 700 });
+
+    // 2. Shift+drag on selectionEl translates instead of collapsing to a new brush
+    selectionEl.dispatchEvent(
+      new win.MouseEvent("mousedown", { bubbles: true, shiftKey: true, button: 0, clientX: 260 }),
+    );
+    win.dispatchEvent(new win.MouseEvent("mousemove", { bubbles: true, clientX: 300 }));
+    win.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true }));
+    // +40px on 400px track = +100ms -> [500, 800]
+    assert.deepEqual(currentWindow, { startMs: 500, endMs: 800 });
+
+    // 3. Shift+right-click on track does NOT start a brush
+    track.dispatchEvent(
+      new win.MouseEvent("mousedown", { bubbles: true, shiftKey: true, button: 2, clientX: 120 }),
+    );
+    assert.deepEqual(currentWindow, { startMs: 500, endMs: 800 });
+    assert.equal(dock.classList.contains("geolibre-ts-dragging"), false);
+
+    // 4. touchcancel cleans up active drag state and geolibre-ts-dragging class
+    selectionEl.dispatchEvent(
+      new win.TouchEvent("touchstart", {
+        bubbles: true,
+        touches: [{ clientX: 300 } as Touch],
+      }),
+    );
+    assert.equal(dock.classList.contains("geolibre-ts-dragging"), true);
+    win.dispatchEvent(new win.TouchEvent("touchcancel", { bubbles: true }));
+    assert.equal(dock.classList.contains("geolibre-ts-dragging"), false);
+
+    // 5. Empty histogram while window is active hides bars but keeps exit controls visible
+    const emptyHistogram = collectTemporalHistogram({ minMs: 0, maxMs: 1000, binCount: 10 });
+    overlay.update({
+      histogram: emptyHistogram,
+      window: currentWindow,
+      currentDateMs: 200,
+      granularity: "day",
+      locale: "en",
+    });
+    assert.equal(dock.querySelector<HTMLElement>(".geolibre-ts-histogram")?.hidden, true);
+    assert.equal(toggleBtn.hidden, false);
+    assert.equal(dock.querySelector<HTMLElement>(".geolibre-ts-window-layer")?.hidden, false);
+    assert.equal(dock.querySelector<HTMLElement>(".geolibre-ts-window-badge")?.hidden, false);
+
+    // Clicking reset exits window mode cleanly even while histogram data is empty
+    resetBtn.click();
+    assert.equal(currentWindow, null);
+
+    overlay.destroy();
   });
 });
