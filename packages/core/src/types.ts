@@ -1961,6 +1961,18 @@ export interface MapPreferences {
    * fit regardless of this setting.
    */
   zoomToNewLayers: boolean;
+  /**
+   * Whether directional edge arrows point to selected or related features
+   * outside the current map viewport (#3456). Defaults to `false`.
+   */
+  offscreenFeatureArrows: boolean;
+  /**
+   * Optional attribute field name used to include unselected features in the
+   * same layer that share the selected feature's value when showing off-screen
+   * feature arrows (for example, an owner or group column). Absent or empty
+   * means only selected features are shown.
+   */
+  offscreenFeatureRelationField?: string;
 }
 
 export interface RuntimeEnvironmentVariable {

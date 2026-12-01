@@ -122,6 +122,7 @@ export function ViewMenu({
   const setSyncView = useAppStore((s) => s.setSyncView);
   const primaryRenderer = useAppStore((s) => s.primaryRenderer);
   const setPrimaryRenderer = useAppStore((s) => s.setPrimaryRenderer);
+  const offscreenFeatureArrows = useAppStore((s) => s.preferences.map.offscreenFeatureArrows);
   const cvdMode = useCvdPreviewStore((s) => s.mode);
   const setCvdMode = useCvdPreviewStore((s) => s.setMode);
   // Camera snapshot taken when the menu opens. The dropdown blocks map
@@ -158,6 +159,7 @@ export function ViewMenu({
   const showSplitView = show("view.splitView");
   // A CSS filter on the map canvases, so it works on every renderer.
   const showColorVision = show("view.colorVision");
+  const showOffscreenArrows = show("view.offscreenFeatureArrows");
   // Always offered while the globe owns the primary map, whatever the UI
   // profile says: this submenu is the only way back to the 2D map, and hiding
   // it there would strand a user on a renderer whose tools are all disabled.
@@ -187,6 +189,7 @@ export function ViewMenu({
     !showSetView &&
     !showSplitView &&
     !showColorVision &&
+    !showOffscreenArrows &&
     !showRenderingEngine &&
     !showTouchUi &&
     !showExternal
@@ -366,12 +369,27 @@ export function ViewMenu({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}
+        {showOffscreenArrows && (
+          <DropdownMenuCheckboxItem
+            checked={offscreenFeatureArrows}
+            onCheckedChange={(checked: boolean) => {
+              const { preferences, setPreferences } = useAppStore.getState();
+              setPreferences({
+                ...preferences,
+                map: { ...preferences.map, offscreenFeatureArrows: Boolean(checked) },
+              });
+            }}
+          >
+            <span className="whitespace-nowrap">{t("toolbar.item.offscreenFeatureArrows")}</span>
+          </DropdownMenuCheckboxItem>
+        )}
         {(showZoom ||
           showNavigation ||
           showReset ||
           showSetView ||
           showSplitView ||
-          showColorVision) &&
+          showColorVision ||
+          showOffscreenArrows) &&
           showRenderingEngine && <DropdownMenuSeparator />}
         {showRenderingEngine && (
           <DropdownMenuSub>

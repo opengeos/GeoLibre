@@ -267,6 +267,7 @@ export function roundCoordinate(value: number): number {
 export function normalizePreferences(preferences: ProjectPreferences): ProjectPreferences {
   const minZoom = clamp(preferences.map.minZoom, 0, 24);
   const maxZoom = Math.max(minZoom, clamp(preferences.map.maxZoom, 0, 24));
+  const relationField = preferences.map.offscreenFeatureRelationField?.trim() || undefined;
   return {
     map: {
       ...preferences.map,
@@ -277,6 +278,8 @@ export function normalizePreferences(preferences: ProjectPreferences): ProjectPr
       minZoom,
       maxZoom,
       maxPitch: clamp(preferences.map.maxPitch, 0, 85),
+      offscreenFeatureArrows: Boolean(preferences.map.offscreenFeatureArrows),
+      offscreenFeatureRelationField: relationField,
     },
     environmentVariables: preferences.environmentVariables
       .map((variable) => ({
