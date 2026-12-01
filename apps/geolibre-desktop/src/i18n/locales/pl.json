@@ -3543,9 +3543,9 @@
         "dark": "Ciemny"
       },
       "accentColor": "Kolor akcentu",
-      "custom": "Niestandardowy",
-      "customColor": "Niestandardowy kolor",
-      "customColorHex": "Niestandardowy kolor — kod hex",
+      "custom": "Własny",
+      "customColor": "Włąsny kolor",
+      "customColorHex": "Własny kolor — kod hex",
       "scheme": {
         "blue": "Niebieski",
         "violet": "Fioletowy",
@@ -3558,12 +3558,12 @@
       "title": "Profil interfejsu",
       "description": "Wybierz poziom doświadczenia, aby uprościć interfejs. Nic nie jest usuwane, więc możesz w każdej chwili zmienić poziom lub ponownie włączyć pozycje.",
       "presets": "Poziom doświadczenia",
-      "presetsHint": "Początkujący, Średniozaawansowany i Zaawansowany natychmiast stosują wybrany układ. Edycja dowolnej pozycji poniżej przełącza na Niestandardowy albo kliknij Niestandardowy, aby zachować bieżącą konfigurację w trybie niestandardowym.",
+      "presetsHint": "Poziomy Początkujący, Średniozaawansowany i Zaawansowany natychmiast stosują gotowy układ. Edycja dowolnego elementu poniżej przełącza w tryb Własny. Możesz też kliknąć Własny, aby zachować obecne ustawienia w tym trybie.",
       "level": {
         "beginner": "Początkujący",
         "intermediate": "Średniozaawansowany",
         "advanced": "Zaawansowany",
-        "custom": "Niestandardowy"
+        "custom": "Władny"
       },
       "dataSources": "Źródła danych",
       "plugins": "Wtyczki",
@@ -10451,7 +10451,7 @@
         "star": "Gwiazda",
         "cross": "Krzyż",
         "pin": "Pinezka",
-        "custom": "Obraz niestandardowy"
+        "custom": "Obraz własny"
       },
       "fillPatterns": {
         "none": "Brak (wypełnienie pełne)",
@@ -10931,7 +10931,7 @@
     "extractSubset": "Wyodrębnij podzbiór…",
     "stylesMenu": "Style",
     "exportGeoLibreStyle": "Eksportuj styl GeoLibre URL",
-    "exportGeoLibreStyleHint": "Eksportuje symbolizację, w tym wzory wypełnienia, na potrzeby adresów URL ?data= i ?style=. Dane obiektów nie są dołączane; niestandardowe znaczniki punktów nie są zachowywane.",
+    "exportGeoLibreStyleHint": "Eksportuje symbolizację, w tym wzory wypełnienia, na potrzeby adresów URL ?data= i ?style=. Dane obiektów nie są dołączane; własne znaczniki punktów nie są zachowywane.",
     "exportMapboxStyle": "Eksportuj jako styl Mapbox GL",
     "exportSldStyle": "Eksportuj jako OGC SLD",
     "exportQmlStyle": "Eksportuj jako QGIS QML",
