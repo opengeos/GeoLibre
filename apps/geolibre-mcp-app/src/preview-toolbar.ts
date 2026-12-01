@@ -1,6 +1,6 @@
 import { parseProject, type GeoLibreProject } from "@geolibre/core";
 import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps";
-import { Bookmark, createElement, Info, Layers, List, RotateCcw, ShieldAlert } from "lucide";
+import { Bookmark, createElement, Info, Layers, List, RotateCcw, Save, ShieldAlert } from "lucide";
 import { z } from "zod";
 import {
   buildLayerInspectorEntries,
@@ -8,8 +8,13 @@ import {
   type BoundsTuple,
 } from "./layer-inspector";
 import { renderLegendPanel, type PreviewLegendModel } from "./legend-panel";
-import { renderBookmarksPanel, type PreviewBookmarkItem } from "./preview-controls";
+import {
+  planPreviewControls,
+  renderBookmarksPanel,
+  type PreviewBookmarkItem,
+} from "./preview-controls";
 import { previewI18n } from "./preview-i18n";
+import type { LayerStyleDraft } from "./style-editor";
 
 const tToolbar = previewI18n.getFixedT(null, "translation", "mcpPreview.toolbar");
 const tLayers = previewI18n.getFixedT(null, "translation", "mcpPreview.layers");
@@ -17,7 +22,11 @@ const tBookmarks = previewI18n.getFixedT(null, "translation", "mcpPreview.bookma
 const tStatus = previewI18n.getFixedT(null, "translation", "mcpPreview.status");
 const tErrors = previewI18n.getFixedT(null, "translation", "mcpPreview.errors");
 const summarySchema = z.object({ path: z.string().optional() });
-const previewSchema = z.object({ project: z.unknown(), previewId: z.string().min(1) });
+const previewSchema = z.object({
+  project: z.unknown(),
+  previewId: z.string().min(1),
+  projectVersion: z.string().min(1).optional(),
+});
 const previewSessionSchema = z.object({ previewId: z.string().min(1) });
 
 /** Extract `previewId` from a late or failed `get_map_preview` payload, if present. */
@@ -32,7 +41,7 @@ export function parsePreviewResponse(data: {
   content?: Array<{ type?: string; text?: string }>;
   structuredContent?: unknown;
 }):
-  | { ok: true; project: GeoLibreProject; previewId: string }
+  | { ok: true; project: GeoLibreProject; previewId: string; projectVersion?: string }
   | { ok: false; error: string; shouldCloseSession: boolean } {
   if (data.isError) {
     return {
@@ -52,7 +61,12 @@ export function parsePreviewResponse(data: {
   }
   try {
     const project = parseProject(JSON.stringify(preview.data.project));
-    return { ok: true, project, previewId: preview.data.previewId };
+    return {
+      ok: true,
+      project,
+      previewId: preview.data.previewId,
+      projectVersion: preview.data.projectVersion,
+    };
   } catch (error) {
     return {
       ok: false,
@@ -78,10 +92,22 @@ export interface PreviewDrawersOptions {
   legendOpen: boolean;
   legendCollapsed: boolean;
   bookmarksOpen?: boolean;
+  canSave?: boolean;
+  visibilityDirty?: boolean;
+  savePending?: boolean;
+  expandedStyleLayerId?: string | null;
+  styleDrafts?: ReadonlyMap<string, LayerStyleDraft>;
+  styleBaselines?: ReadonlyMap<string, LayerStyleDraft>;
+  styleSavePendingLayerId?: string | null;
   onToggleVisibility(layerId: string, visible: boolean): boolean;
   onZoomToLayer(layerId: string): boolean;
   onResetView(): void;
   onCloseLayers(): void;
+  onSaveVisibility?(): void;
+  onToggleStyleEditor?(layerId: string): void;
+  onPreviewStyle?(layerId: string, draft: LayerStyleDraft): void;
+  onApplyStyle?(layerId: string): void;
+  onResetStyle?(layerId: string): void;
   onToggleLegendCollapsed(): void;
   onCloseLegend(): void;
   onSelectBookmark?(bookmark: PreviewBookmarkItem): void;
@@ -108,35 +134,53 @@ export function renderPreviewDrawers(opts: PreviewDrawersOptions): void {
   inspectorEl.hidden = !opts.layersOpen;
   if (opts.layersOpen) {
     const entries = buildLayerInspectorEntries(project, visibilityById, opts.discoveredBounds);
-    renderLayerInspector(inspectorEl, entries, {
-      onToggleVisibility: (layerId, visible) => {
-        if (!opts.onToggleVisibility(layerId, visible)) return;
-        const entry = entries.find((item) => item.id === layerId);
-        if (entry) {
-          opts.onAnnounce(
-            tLayers(visible ? "announcedShown" : "announcedHidden", { name: entry.name }),
-          );
-        }
-        inspectorEl
-          .querySelector<HTMLButtonElement>(
-            `button[data-layer-toggle="${escapeSelectorValue(layerId)}"]`,
-          )
-          ?.focus();
+    renderLayerInspector(
+      inspectorEl,
+      entries,
+      {
+        onToggleVisibility: (layerId, visible) => {
+          if (!opts.onToggleVisibility(layerId, visible)) return;
+          const entry = entries.find((item) => item.id === layerId);
+          if (entry) {
+            opts.onAnnounce(
+              tLayers(visible ? "announcedShown" : "announcedHidden", { name: entry.name }),
+            );
+          }
+          inspectorEl
+            .querySelector<HTMLButtonElement>(
+              `button[data-layer-toggle="${escapeSelectorValue(layerId)}"]`,
+            )
+            ?.focus();
+        },
+        onZoomToLayer: (layerId) => {
+          if (!opts.onZoomToLayer(layerId)) return;
+          const entry = entries.find((item) => item.id === layerId);
+          if (entry) opts.onAnnounce(tLayers("announcedZoomed", { name: entry.name }));
+        },
+        onResetView: () => {
+          opts.onResetView();
+          opts.onAnnounce(tLayers("announcedResetView"));
+        },
+        onClose: () => {
+          opts.onCloseLayers();
+          focusToolbarButton(toolbarEl, "layers");
+        },
+        onSaveVisibility: opts.onSaveVisibility,
+        onToggleStyleEditor: opts.onToggleStyleEditor,
+        onPreviewStyle: opts.onPreviewStyle,
+        onApplyStyle: opts.onApplyStyle,
+        onResetStyle: opts.onResetStyle,
       },
-      onZoomToLayer: (layerId) => {
-        if (!opts.onZoomToLayer(layerId)) return;
-        const entry = entries.find((item) => item.id === layerId);
-        if (entry) opts.onAnnounce(tLayers("announcedZoomed", { name: entry.name }));
+      {
+        canSave: opts.canSave,
+        visibilityDirty: opts.visibilityDirty,
+        savePending: opts.savePending,
+        expandedStyleLayerId: opts.expandedStyleLayerId,
+        styleDrafts: opts.styleDrafts,
+        styleBaselines: opts.styleBaselines,
+        styleSavePendingLayerId: opts.styleSavePendingLayerId,
       },
-      onResetView: () => {
-        opts.onResetView();
-        opts.onAnnounce(tLayers("announcedResetView"));
-      },
-      onClose: () => {
-        opts.onCloseLayers();
-        focusToolbarButton(toolbarEl, "layers");
-      },
-    });
+    );
   } else {
     inspectorEl.replaceChildren();
   }
@@ -261,6 +305,9 @@ export function preserveContainerFocus(container: HTMLElement, render: () => voi
   if (active && container.contains(active)) {
     const keyedAttrs: Array<[string, string | undefined]> = [
       ["data-layer-toggle", active.dataset.layerToggle],
+      ["data-layer-style-toggle", active.dataset.layerStyleToggle],
+      ["data-style-control", active.dataset.styleControl],
+      ["data-style-action", active.dataset.styleAction],
       ["data-layer-zoom", active.dataset.layerZoom],
       ["data-inspector-action", active.dataset.inspectorAction],
       ["data-legend-action", active.dataset.legendAction],
@@ -321,6 +368,10 @@ export interface PreviewToolbarState {
   blockedOriginCount: number;
   dismissedNoticeCount: number;
   compact: boolean;
+  canSave?: boolean;
+  cameraDirty?: boolean;
+  visibilityDirty?: boolean;
+  savePending?: boolean;
 }
 
 export interface PreviewToolbarHandlers {
@@ -328,6 +379,7 @@ export interface PreviewToolbarHandlers {
   onToggleLegend(): void;
   onToggleBookmarks?(): void;
   onResetView(): void;
+  onSaveState?(): void;
   onReviewConnections(): void;
   onShowNotices(): void;
 }
@@ -413,6 +465,30 @@ export function renderPreviewToolbar(
   resetBtn.append(createElement(RotateCcw, { width: 14, height: 14, "aria-hidden": "true" }));
   resetBtn.addEventListener("click", () => handlers.onResetView());
   container.append(resetBtn);
+
+  const hasDirtyState = Boolean(state.cameraDirty || state.visibilityDirty);
+  if (state.canSave && (hasDirtyState || state.savePending) && handlers.onSaveState) {
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "toolbar-btn toolbar-btn-primary";
+    saveBtn.dataset.toolbarAction = "save-state";
+    saveBtn.disabled = Boolean(state.savePending);
+    const label = state.savePending
+      ? tToolbar("saving")
+      : state.cameraDirty && state.visibilityDirty
+        ? tToolbar("saveChanges")
+        : state.cameraDirty
+          ? tToolbar("saveView")
+          : tToolbar("saveLayers");
+    saveBtn.setAttribute("aria-label", label);
+    saveBtn.title = label;
+    saveBtn.append(
+      createElement(Save, { width: 14, height: 14, "aria-hidden": "true" }),
+      document.createTextNode(label),
+    );
+    saveBtn.addEventListener("click", () => handlers.onSaveState?.());
+    container.append(saveBtn);
+  }
 
   if (state.blockedOriginCount > 0) {
     const connBtn = document.createElement("button");
@@ -526,4 +602,101 @@ export function nextPreviewDrawerState(
     legendOpen,
     legendCollapsed: legendOpen ? false : current.legendCollapsed,
   };
+}
+
+/** Compute the initial drawer open/collapsed state right after loading a project. */
+export function initialPreviewDrawers(
+  project: GeoLibreProject,
+  bookmarkCount: number,
+  legendModel: PreviewLegendModel | null,
+  compact: boolean,
+): PreviewDrawerState {
+  const bookmarksOpen =
+    planPreviewControls(project).bookmarkOpenOnStart && bookmarkCount > 0 && !compact;
+  const showExplicitLegend = Boolean(
+    legendModel && legendModel.hasExplicitContent && legendModel.hasContent,
+  );
+  return {
+    layersOpen: false,
+    bookmarksOpen,
+    legendOpen: showExplicitLegend && !compact,
+    legendCollapsed: showExplicitLegend ? Boolean(legendModel?.defaultCollapsed) : false,
+  };
+}
+
+/** Focus the first button inside whichever drawer just opened. */
+export function focusOpenedDrawer(
+  kind: "layers" | "bookmarks" | "legend",
+  drawers: PreviewDrawerState,
+  panels: { inspectorEl: HTMLElement; bookmarksEl: HTMLElement; legendEl: HTMLElement },
+): void {
+  const target =
+    kind === "layers" && drawers.layersOpen
+      ? panels.inspectorEl
+      : kind === "bookmarks" && drawers.bookmarksOpen
+        ? panels.bookmarksEl
+        : kind === "legend" && drawers.legendOpen
+          ? panels.legendEl
+          : null;
+  target?.querySelector<HTMLButtonElement>("button")?.focus();
+}
+
+/** Whether a built legend model has anything to show in the Legend drawer. */
+export function hasRenderableLegend(legendModel: PreviewLegendModel | null): boolean {
+  return Boolean(legendModel && (legendModel.hasContent || legendModel.hasExplicitContent));
+}
+
+export interface PreviewShellElements {
+  shellEl: HTMLElement;
+  mapEl: HTMLElement;
+  toolbarEl: HTMLElement;
+  inspectorEl: HTMLElement;
+  bookmarksEl: HTMLElement;
+  legendEl: HTMLElement;
+  statusEl: HTMLElement;
+  announcerEl: HTMLElement;
+  consentEl: HTMLElement;
+}
+
+/** Resolve all fixed preview shell DOM landmarks once at startup. */
+export function getPreviewShellElements(): PreviewShellElements {
+  const byId = (id: string): HTMLElement => document.getElementById(id)!;
+  return {
+    shellEl: byId("preview-shell"),
+    mapEl: byId("map"),
+    toolbarEl: byId("toolbar"),
+    inspectorEl: byId("inspector-panel"),
+    bookmarksEl: byId("bookmarks-panel"),
+    legendEl: byId("legend-panel"),
+    statusEl: byId("status"),
+    announcerEl: byId("sr-announcer"),
+    consentEl: byId("network-consent"),
+  };
+}
+
+/** Apply host theme, locale, and container height from an MCP host context update. */
+export function applyPreviewHostContext(
+  context: McpUiHostContext,
+  deps: {
+    shellEl: HTMLElement;
+    applyTheme(theme: NonNullable<McpUiHostContext["theme"]>): void;
+    setLocale(locale: string): void;
+    onResize(): void;
+  },
+): void {
+  if (context.theme) {
+    deps.applyTheme(context.theme);
+    document.documentElement.classList.toggle("dark", context.theme === "dark");
+  }
+  if (context.locale) deps.setLocale(context.locale);
+  const height = resolveHostHeight(context);
+  if (height !== undefined) {
+    deps.shellEl.style.height = `${height}px`;
+    deps.onResize();
+  }
+}
+
+/** Create a clean closed drawer state. */
+export function closedPreviewDrawers(): PreviewDrawerState {
+  return { layersOpen: false, bookmarksOpen: false, legendOpen: false, legendCollapsed: false };
 }

@@ -1,4 +1,4 @@
-import type { GeoLibreLayer, GeoLibreProject } from "@geolibre/core";
+import type { GeoLibreLayer, GeoLibreProject, LayerGroup } from "@geolibre/core";
 import {
   createLayerSync,
   getRegisteredPMTilesArchive,
@@ -15,8 +15,8 @@ import {
   loadArcGISFeatureLayer,
   needsArcGISVectorTileDiscovery,
 } from "./arcgis-preview";
-import type { CogPreviewImage } from "./cog-preview";
-import type { BoundsTuple } from "./layer-inspector";
+import { loadCogPreview, type CogPreviewImage } from "./cog-preview";
+import { boundsFromCorners, getPreviewLayerBounds, type BoundsTuple } from "./layer-inspector";
 import type { NetworkConsent } from "./network-consent";
 import {
   ConsentPMTilesSource,
@@ -31,6 +31,12 @@ import {
 import type { PreviewBookmarkItem } from "./preview-controls";
 import { previewI18n } from "./preview-i18n";
 import { loadRemoteGeoJsonLayer } from "./remote-geojson-preview";
+import { normalizeCameraState, type PreviewCameraState } from "./authoring-bridge";
+import {
+  applyLayerStyleDraftToLayer,
+  type LayerStyleDraft,
+  type LayerStyleEditMode,
+} from "./style-editor";
 import {
   classifyPreviewLayer,
   normalizePreviewLayer,
@@ -176,6 +182,19 @@ export function fitMapToBounds(
     ],
     { padding: 36, maxZoom: 15, duration },
   );
+}
+
+/** Read the current normalized camera state from a MapLibre map instance. */
+export function readMapCamera(
+  map: Pick<maplibregl.Map, "getCenter" | "getZoom" | "getBearing" | "getPitch">,
+): PreviewCameraState {
+  const center = map.getCenter();
+  return normalizeCameraState({
+    center: [center.lng, center.lat],
+    zoom: map.getZoom(),
+    bearing: map.getBearing(),
+    pitch: map.getPitch(),
+  });
 }
 
 /** Reset the map camera back to the project's saved `mapView`. */
@@ -389,4 +408,185 @@ export function filterIdentifyItemsAfterHide<T extends { layer: { id: string } }
 ): T[] | null {
   if (!items.some((item) => item.layer.id === hiddenLayerId)) return null;
   return items.filter((item) => item.layer.id !== hiddenLayerId);
+}
+
+/** Multiply parent group opacity factors for a layer (returns 1 when ungrouped). */
+export function computeGroupOpacityMultiplier(
+  layer: Pick<GeoLibreLayer, "groupId">,
+  groups: readonly LayerGroup[] | undefined,
+): number {
+  if (!layer.groupId || !groups || groups.length === 0) return 1;
+  const byId = new Map(groups.map((group) => [group.id, group] as const));
+  const visited = new Set<string>();
+  let multiplier = 1;
+  let currentId: string | undefined = layer.groupId;
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId);
+    const group = byId.get(currentId);
+    if (!group) break;
+    if (typeof group.opacity === "number" && Number.isFinite(group.opacity)) {
+      multiplier *= Math.max(0, Math.min(1, group.opacity));
+    }
+    currentId = group.parentId;
+  }
+  return multiplier;
+}
+
+/** Apply a local style draft to one planned layer on the live preview map without saving. */
+export function applyPreviewStyleToMap(params: {
+  map: maplibregl.Map;
+  planned: PlannedPreviewLayer;
+  discoveredLayers: Map<string, GeoLibreLayer>;
+  layerSyncs: Map<string, LayerSync>;
+  mountedLayers: ReadonlySet<string>;
+  visible: boolean;
+  styleReady: boolean;
+  draft: LayerStyleDraft;
+  mode: Exclude<LayerStyleEditMode, null>;
+  groupOpacityMultiplier: number;
+}): boolean {
+  const { map, planned, discoveredLayers, layerSyncs, mountedLayers, visible, styleReady } = params;
+  const updatedPlanned = applyLayerStyleDraftToLayer(
+    planned.layer,
+    params.draft,
+    params.mode,
+    params.groupOpacityMultiplier,
+  );
+  planned.layer = updatedPlanned;
+
+  const discovered = discoveredLayers.get(planned.layer.id);
+  const target = discovered
+    ? applyLayerStyleDraftToLayer(
+        discovered,
+        params.draft,
+        params.mode,
+        params.groupOpacityMultiplier,
+      )
+    : updatedPlanned;
+  if (discovered) discoveredLayers.set(planned.layer.id, target);
+
+  if (!styleReady || !mountedLayers.has(planned.layer.id)) return true;
+
+  if (planned.kind === "cog") {
+    const cogLayerId = `${planned.layer.id}-cog-preview`;
+    if (map.getLayer(cogLayerId)) {
+      map.setPaintProperty(cogLayerId, "raster-opacity", target.opacity);
+    }
+    return true;
+  }
+
+  syncAnchoredLayer(map, layerSyncs, target, visible, planned.anchorId);
+  return true;
+}
+
+/** Load and mount one downsampled COG preview image with abort and style-generation guards. */
+export async function runAsyncCogLoad(deps: {
+  planned: PlannedPreviewLayer;
+  styleGen: number;
+  getStyleGen(): number;
+  signal: AbortSignal;
+  fetchRange: NetworkConsent["fetchRange"];
+  map: maplibregl.Map;
+  cogProtocol: string;
+  nextCogSeq(): number;
+  cogImages: Map<string, ArrayBuffer>;
+  ownCogUrls: Set<string>;
+  cogUrlByLayer: Map<string, string>;
+  visibilityById: ReadonlyMap<string, boolean>;
+  discoveredBounds: Map<string, BoundsTuple>;
+  mountedLayers: Set<string>;
+  failedLayerIds: Set<string>;
+  onNotice?(message: string): void;
+  onStateChange?(): void;
+  onError(source: string, message: string): void;
+}): Promise<void> {
+  const { planned, styleGen, signal, map } = deps;
+  const { layer, anchorId } = planned;
+  const stale = (): boolean => signal.aborted || styleGen !== deps.getStyleGen();
+  try {
+    const image = await loadCogPreview(layer, deps.fetchRange, signal);
+    if (stale()) return;
+    if (image.unknownColormap) {
+      deps.onNotice?.(t("unknownColormap", { name: layer.name, colormap: image.unknownColormap }));
+    }
+    const bounds = boundsFromCorners(image.corners);
+    if (bounds) {
+      deps.discoveredBounds.set(layer.id, bounds);
+      deps.onStateChange?.();
+    }
+    const png = await encodeRgbaPng(image.rgba, image.width, image.height);
+    if (stale()) return;
+    const url = `${deps.cogProtocol}://${deps.nextCogSeq()}`;
+    const previousUrl = deps.cogUrlByLayer.get(layer.id);
+    deps.cogImages.set(url, png);
+    deps.ownCogUrls.add(url);
+    attachCogPreviewLayer(
+      map,
+      layer,
+      url,
+      image.corners,
+      deps.visibilityById.get(layer.id) !== false,
+      anchorId,
+    );
+    if (previousUrl) {
+      deps.cogImages.delete(previousUrl);
+      deps.ownCogUrls.delete(previousUrl);
+    }
+    deps.cogUrlByLayer.set(layer.id, url);
+    deps.mountedLayers.add(layer.id);
+    deps.onStateChange?.();
+  } catch (error) {
+    if (stale()) return;
+    deps.failedLayerIds.add(layer.id);
+    deps.onError(
+      layer.name,
+      safeErrorMessage(error instanceof Error ? error.message : String(error)),
+    );
+  }
+}
+
+/** Resolve and mount one async discovered preview layer with abort and generation guards. */
+export async function runAsyncLayerDiscovery(deps: {
+  planned: PlannedPreviewLayer;
+  styleGen: number;
+  getStyleGen(): number;
+  signal: AbortSignal;
+  fetchJson: NetworkConsent["fetchJson"];
+  map: maplibregl.Map;
+  layerSyncs: Map<string, LayerSync>;
+  visibilityById: ReadonlyMap<string, boolean>;
+  discoveredLayers: Map<string, GeoLibreLayer>;
+  discoveredBounds: Map<string, BoundsTuple>;
+  mountedLayers: Set<string>;
+  failedLayerIds: Set<string>;
+  onNotice?(message: string): void;
+  onStateChange?(): void;
+  onError(source: string, message: string): void;
+}): Promise<void> {
+  const { planned, styleGen, signal, map } = deps;
+  const { layer, anchorId } = planned;
+  const stale = (): boolean => signal.aborted || styleGen !== deps.getStyleGen();
+  try {
+    signal.throwIfAborted();
+    const { resolved, extraLayerIds, notice } = await resolveAsyncPreviewLayer(planned, {
+      fetchJson: deps.fetchJson,
+      signal,
+    });
+    if (stale()) return;
+    if (notice) deps.onNotice?.(notice);
+    const isVisible = deps.visibilityById.get(layer.id) !== false;
+    syncAnchoredLayer(map, deps.layerSyncs, resolved, isVisible, anchorId, extraLayerIds);
+    deps.discoveredLayers.set(layer.id, resolved);
+    deps.mountedLayers.add(layer.id);
+    const bounds = getPreviewLayerBounds(resolved);
+    if (bounds) deps.discoveredBounds.set(layer.id, bounds);
+    deps.onStateChange?.();
+  } catch (error) {
+    if (stale()) return;
+    deps.failedLayerIds.add(layer.id);
+    deps.onError(
+      layer.name,
+      safeErrorMessage(error instanceof Error ? error.message : String(error)),
+    );
+  }
 }

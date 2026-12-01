@@ -8,14 +8,14 @@ import {
 } from "@geolibre/map/headless";
 import type { RequestTransformFunction } from "maplibre-gl";
 import * as maplibregl from "maplibre-gl";
-import { loadCogPreview } from "./cog-preview";
+import type { PreviewCameraState } from "./authoring-bridge";
 import {
   collectClickedFeatures,
   createFeatureInspectorElement,
   type IdentifiedFeatureItem,
 } from "./feature-inspector";
 import { attachGraticulePreview, extractPreviewGraticuleConfig } from "./graticule-preview";
-import { boundsFromCorners, getPreviewLayerBounds, type BoundsTuple } from "./layer-inspector";
+import { getPreviewLayerBounds, type BoundsTuple } from "./layer-inspector";
 import type { NetworkConsent } from "./network-consent";
 import { isRegisteredPMTilesRequest } from "./pmtiles-preview";
 import {
@@ -26,8 +26,8 @@ import {
 import { getPreviewLocale, previewI18n } from "./preview-i18n";
 import {
   applyBookmarkLayerVisibility,
-  attachCogPreviewLayer,
-  encodeRgbaPng,
+  applyPreviewStyleToMap,
+  computeGroupOpacityMultiplier,
   filterIdentifyItemsAfterHide,
   findErrorLayer,
   fitMapToBounds,
@@ -35,43 +35,56 @@ import {
   formatErrorSource,
   needsAsyncLayerDiscovery,
   planPreviewLayers,
+  readMapCamera,
   registerConsentPMTiles,
   resetFailedPMTilesArchive,
   resetMapCamera,
-  resolveAsyncPreviewLayer,
+  runAsyncCogLoad,
+  runAsyncLayerDiscovery,
   safeErrorMessage,
   syncAnchoredLayer,
   type PlannedPreviewLayer,
   type PreviewMapError,
 } from "./render-helpers";
+import type { LayerStyleDraft, LayerStyleEditMode } from "./style-editor";
 
 const t = previewI18n.getFixedT(null, "translation", "mcpPreview.render");
 
 export interface PreviewRenderOptions {
   transformRequest: RequestTransformFunction;
-  /** Consent-gated range reads, for PMTiles archives and COGs. */
   fetchRange: NetworkConsent["fetchRange"];
-  /** Consent-gated JSON reads, for remote GeoJSON and public ArcGIS services. */
   fetchJson: NetworkConsent["fetchJson"];
-  /** Optional shell element passed to MapLibre FullscreenControl. */
   fullscreenContainer?: HTMLElement;
+  canShareContext?: boolean;
+  canSendMessage?: boolean;
+  onShareFeature?(
+    item: IdentifiedFeatureItem,
+    title: string,
+    mode: "context" | "message",
+    lngLat: { lng: number; lat: number } | undefined,
+    camera: PreviewCameraState,
+  ): Promise<boolean> | boolean | void;
+  onCameraChange?(camera: PreviewCameraState): void;
   onReady(): void;
   onError(source: string, message: string): void;
-  /** A note about a layer that rendered with a caveat (e.g. an unknown colormap). */
   onNotice?(message: string): void;
-  /** Fires when layer visibility, discovered bounds, or async layer state changes. */
   onStateChange?(): void;
-  /** Screen-reader announcement callback. */
   onAnnounce?(message: string): void;
 }
 
 export interface PreviewMapController {
   map: maplibregl.Map;
   setLayerVisible(layerId: string, visible: boolean): boolean;
+  previewLayerStyle(
+    layerId: string,
+    draft: LayerStyleDraft,
+    mode: Exclude<LayerStyleEditMode, null>,
+  ): boolean;
   zoomToLayer(layerId: string): boolean;
   resetView(): void;
+  setSavedMapView(view: PreviewCameraState): void;
+  getCameraState(): PreviewCameraState;
   jumpToBookmark(bookmark: PreviewBookmarkItem): void;
-  /** Retry failed style/layers. Returns true when an async style reload started. */
   retryFailed(): boolean;
   getVisibilityMap(): ReadonlyMap<string, boolean>;
   getDiscoveredBounds(): ReadonlyMap<string, BoundsTuple>;
@@ -142,6 +155,7 @@ export function renderProject(
     fullscreenContainer: options.fullscreenContainer,
   });
 
+  let savedMapView: GeoLibreProject["mapView"] = { ...project.mapView };
   let styleReady = false;
   let usedBlankFallback = useBlankStyle;
   let basemapFailed = false;
@@ -149,110 +163,74 @@ export function renderProject(
   let styleGeneration = 0;
   let asyncAttemptSeq = 0;
 
-  const addCogLayer = async (
-    planned: PlannedPreviewLayer,
-    currentStyleGen: number,
-  ): Promise<void> => {
-    const { layer, anchorId } = planned;
-    if (pendingAsync.has(layer.id)) return;
-    const attemptToken = ++asyncAttemptSeq;
-    pendingAsync.set(layer.id, attemptToken);
-    failedLayerIds.delete(layer.id);
-    try {
-      const image = await loadCogPreview(layer, options.fetchRange, lifecycle.signal);
-      if (lifecycle.signal.aborted || currentStyleGen !== styleGeneration) return;
-      if (image.unknownColormap) {
-        options.onNotice?.(
-          t("unknownColormap", { name: layer.name, colormap: image.unknownColormap }),
-        );
-      }
-      const bounds = boundsFromCorners(image.corners);
-      if (bounds) {
-        discoveredBounds.set(layer.id, bounds);
-        options.onStateChange?.();
-      }
-      const png = await encodeRgbaPng(image.rgba, image.width, image.height);
-      if (lifecycle.signal.aborted || currentStyleGen !== styleGeneration) return;
-      const url = `${COG_PROTOCOL}://${(cogImageSequence += 1)}`;
-      const previousUrl = cogUrlByLayer.get(layer.id);
-      cogImages.set(url, png);
-      ownCogUrls.add(url);
-      attachCogPreviewLayer(
-        map,
-        layer,
-        url,
-        image.corners,
-        visibilityById.get(layer.id) !== false,
-        anchorId,
-      );
-      if (previousUrl) {
-        cogImages.delete(previousUrl);
-        ownCogUrls.delete(previousUrl);
-      }
-      cogUrlByLayer.set(layer.id, url);
-      mountedLayers.add(layer.id);
-      options.onStateChange?.();
-    } catch (error) {
-      if (lifecycle.signal.aborted || currentStyleGen !== styleGeneration) return;
-      failedLayerIds.add(layer.id);
-      options.onError(
-        layer.name,
-        safeErrorMessage(error instanceof Error ? error.message : String(error)),
-      );
-    } finally {
-      if (pendingAsync.get(layer.id) === attemptToken) pendingAsync.delete(layer.id);
-    }
+  const runTrackedAsync = (layerId: string, task: () => Promise<void>): void => {
+    if (pendingAsync.has(layerId)) return;
+    const token = ++asyncAttemptSeq;
+    pendingAsync.set(layerId, token);
+    failedLayerIds.delete(layerId);
+    void task().finally(() => {
+      if (pendingAsync.get(layerId) === token) pendingAsync.delete(layerId);
+    });
   };
 
-  const loadDiscoveredLayer = async (
-    planned: PlannedPreviewLayer,
-    currentStyleGen: number,
-  ): Promise<void> => {
-    const { layer, anchorId } = planned;
-    if (pendingAsync.has(layer.id)) return;
-    const attemptToken = ++asyncAttemptSeq;
-    pendingAsync.set(layer.id, attemptToken);
-    failedLayerIds.delete(layer.id);
-    try {
-      lifecycle.signal.throwIfAborted();
-      const { resolved, extraLayerIds, notice } = await resolveAsyncPreviewLayer(planned, {
-        fetchJson: options.fetchJson,
+  const addCogLayer = (planned: PlannedPreviewLayer, styleGen: number): void =>
+    runTrackedAsync(planned.layer.id, () =>
+      runAsyncCogLoad({
+        planned,
+        styleGen,
+        getStyleGen: () => styleGeneration,
         signal: lifecycle.signal,
-      });
-      if (lifecycle.signal.aborted || currentStyleGen !== styleGeneration) return;
-      if (notice) options.onNotice?.(notice);
-      const isVisible = visibilityById.get(layer.id) !== false;
-      syncAnchoredLayer(map, layerSyncs, resolved, isVisible, anchorId, extraLayerIds);
-      discoveredLayers.set(layer.id, resolved);
-      mountedLayers.add(layer.id);
-      const bounds = getPreviewLayerBounds(resolved);
-      if (bounds) discoveredBounds.set(layer.id, bounds);
-      options.onStateChange?.();
-    } catch (error) {
-      if (lifecycle.signal.aborted || currentStyleGen !== styleGeneration) return;
-      failedLayerIds.add(layer.id);
-      options.onError(
-        layer.name,
-        safeErrorMessage(error instanceof Error ? error.message : String(error)),
-      );
-    } finally {
-      if (pendingAsync.get(layer.id) === attemptToken) pendingAsync.delete(layer.id);
-    }
-  };
+        fetchRange: options.fetchRange,
+        map,
+        cogProtocol: COG_PROTOCOL,
+        nextCogSeq: () => (cogImageSequence += 1),
+        cogImages,
+        ownCogUrls,
+        cogUrlByLayer,
+        visibilityById,
+        discoveredBounds,
+        mountedLayers,
+        failedLayerIds,
+        onNotice: options.onNotice,
+        onStateChange: options.onStateChange,
+        onError: options.onError,
+      }),
+    );
+
+  const loadDiscoveredLayer = (planned: PlannedPreviewLayer, styleGen: number): void =>
+    runTrackedAsync(planned.layer.id, () =>
+      runAsyncLayerDiscovery({
+        planned,
+        styleGen,
+        getStyleGen: () => styleGeneration,
+        signal: lifecycle.signal,
+        fetchJson: options.fetchJson,
+        map,
+        layerSyncs,
+        visibilityById,
+        discoveredLayers,
+        discoveredBounds,
+        mountedLayers,
+        failedLayerIds,
+        onNotice: options.onNotice,
+        onStateChange: options.onStateChange,
+        onError: options.onError,
+      }),
+    );
 
   const mountLayer = (planned: PlannedPreviewLayer): void => {
     const { layer, kind, anchorId } = planned;
     if (visibilityById.get(layer.id) !== true) return;
     try {
       if (kind === "cog") {
-        void addCogLayer(planned, styleGeneration);
+        addCogLayer(planned, styleGeneration);
         return;
       }
       if (kind === "pmtiles") {
         registerConsentPMTiles(layer, pmtilesKeys, options.fetchRange, lifecycle.signal);
       }
       if (needsAsyncLayerDiscovery(planned, discoveredLayers)) {
-        void loadDiscoveredLayer(planned, styleGeneration);
+        loadDiscoveredLayer(planned, styleGeneration);
         return;
       }
       const target = discoveredLayers.get(layer.id) ?? layer;
@@ -286,11 +264,8 @@ export function renderProject(
   map.on("error", (event) => {
     const previewError = event as PreviewMapError;
     const failedLayer = findErrorLayer(previewError, renderable, discoveredLayers);
-    if (failedLayer) {
-      failedLayerIds.add(failedLayer.id);
-    } else if (!useBlankStyle) {
-      basemapFailed = true;
-    }
+    if (failedLayer) failedLayerIds.add(failedLayer.id);
+    else if (!useBlankStyle) basemapFailed = true;
     options.onError(
       formatErrorSource(previewError, renderable, discoveredLayers),
       safeErrorMessage(previewError.error.message),
@@ -307,33 +282,36 @@ export function renderProject(
     registerLayers();
   });
 
-  const popup = new maplibregl.Popup({
-    closeButton: true,
-    closeOnClick: false,
-    maxWidth: "360px",
-  });
+  const popup = new maplibregl.Popup({ closeButton: true, closeOnClick: false, maxWidth: "360px" });
   let activeIdentify: { items: IdentifiedFeatureItem[]; lngLat: maplibregl.LngLat } | null = null;
 
   const renderIdentifyPopup = (): void => {
     if (!activeIdentify) return;
-    const content = createFeatureInspectorElement(activeIdentify.items, {
-      lngLat: activeIdentify.lngLat,
+    const { items, lngLat } = activeIdentify;
+    const content = createFeatureInspectorElement(items, {
+      lngLat,
       zoom: map.getZoom(),
       locale: getPreviewLocale(),
+      canShareContext: options.canShareContext,
+      canSendMessage: options.canSendMessage,
+      onShareFeature: options.onShareFeature
+        ? (item, title, mode) =>
+            options.onShareFeature?.(item, title, mode, lngLat, readMapCamera(map))
+        : undefined,
       onAnnounce: options.onAnnounce,
       onClose: () => {
         activeIdentify = null;
         popup.remove();
       },
     });
-    popup.setLngLat(activeIdentify.lngLat).setDOMContent(content);
+    popup.setLngLat(lngLat).setDOMContent(content);
     if (!popup.isOpen()) popup.addTo(map);
   };
 
   popup.on("close", () => {
     activeIdentify = null;
   });
-
+  map.on("moveend", () => options.onCameraChange?.(readMapCamera(map)));
   map.on("click", (event) => {
     const items = collectClickedFeatures(
       map,
@@ -453,7 +431,7 @@ export function renderProject(
       const id = planned.layer.id;
       if (visibilityById.get(id) !== true || (!toRetry.has(id) && mountedLayers.has(id))) continue;
       if (planned.kind === "cog") {
-        void addCogLayer(planned, styleGeneration);
+        addCogLayer(planned, styleGeneration);
         continue;
       }
       layerSyncs.get(id)?.dispose();
@@ -470,26 +448,46 @@ export function renderProject(
     return false;
   };
 
+  const closePopup = (): boolean => {
+    if (!activeIdentify) return false;
+    activeIdentify = null;
+    popup.remove();
+    return true;
+  };
+
   return {
     map,
     setLayerVisible,
+    previewLayerStyle(layerId, draft, mode) {
+      const planned = plannedById.get(layerId);
+      if (!planned) return false;
+      return applyPreviewStyleToMap({
+        map,
+        planned,
+        discoveredLayers,
+        layerSyncs,
+        mountedLayers,
+        visible: visibilityById.get(layerId) === true,
+        styleReady,
+        draft,
+        mode,
+        groupOpacityMultiplier: computeGroupOpacityMultiplier(planned.layer, project.layerGroups),
+      });
+    },
     zoomToLayer,
-    resetView: () => resetMapCamera(map, project.mapView),
+    resetView: () => resetMapCamera(map, savedMapView),
+    setSavedMapView: (view) => {
+      savedMapView = { ...savedMapView, ...view };
+    },
+    getCameraState: () => readMapCamera(map),
     jumpToBookmark,
     retryFailed,
     getVisibilityMap: () => visibilityById,
     getDiscoveredBounds: () => discoveredBounds,
-    closePopup() {
-      if (!activeIdentify) return false;
-      activeIdentify = null;
-      popup.remove();
-      return true;
-    },
-    refreshPopup() {
+    closePopup,
+    refreshPopup: () => {
       if (activeIdentify) renderIdentifyPopup();
     },
-    refreshControlsLocale() {
-      attachedControls.updateLocale();
-    },
+    refreshControlsLocale: () => attachedControls.updateLocale(),
   };
 }

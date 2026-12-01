@@ -13,7 +13,15 @@ import {
 } from "@geolibre/core";
 import { identifyStyleLayerIds } from "@geolibre/map/headless";
 import type { Feature } from "geojson";
-import { ChevronLeft, ChevronRight, createElement, ExternalLink } from "lucide";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  createElement,
+  ExternalLink,
+  MessageSquare,
+  Share2,
+} from "lucide";
 import type * as maplibregl from "maplibre-gl";
 import { previewPMTilesStyleLayerIds } from "./pmtiles-preview";
 import { previewI18n } from "./preview-i18n";
@@ -239,6 +247,13 @@ export interface FeatureInspectorOptions {
   zoom?: number;
   locale?: string;
   initialIndex?: number;
+  canShareContext?: boolean;
+  canSendMessage?: boolean;
+  onShareFeature?(
+    item: IdentifiedFeatureItem,
+    title: string,
+    mode: "context" | "message",
+  ): Promise<boolean> | boolean | void;
   onAnnounce?(message: string): void;
   onClose?(): void;
 }
@@ -433,6 +448,64 @@ export function createFeatureInspectorElement(
       coordVal.textContent = `${options.lngLat.lat.toFixed(5)}, ${options.lngLat.lng.toFixed(5)}`;
       footer.append(coordLabel, coordVal);
       root.append(footer);
+    }
+
+    if ((options.canShareContext || options.canSendMessage) && options.onShareFeature) {
+      const actionBar = document.createElement("div");
+      actionBar.className = "feature-inspector-actions";
+
+      if (options.canShareContext) {
+        const shareBtn = document.createElement("button");
+        shareBtn.type = "button";
+        shareBtn.className = "feature-action-btn";
+        shareBtn.dataset.featureAction = "share-context";
+        shareBtn.append(
+          createElement(Share2, { width: 12, height: 12, "aria-hidden": "true" }),
+          document.createTextNode(t("shareWithAi")),
+        );
+        shareBtn.addEventListener("click", () => {
+          shareBtn.disabled = true;
+          void Promise.resolve(options.onShareFeature?.(item, titleText, "context")).then((ok) => {
+            shareBtn.disabled = false;
+            if (ok !== false) {
+              shareBtn.replaceChildren(
+                createElement(Check, { width: 12, height: 12, "aria-hidden": "true" }),
+                document.createTextNode(t("sharedWithAi")),
+              );
+              shareBtn.classList.add("feature-action-btn-done");
+              options.onAnnounce?.(
+                t("announcedShared", { layer: item.layer.name, title: titleText }),
+              );
+            }
+          });
+        });
+        actionBar.append(shareBtn);
+      }
+
+      if (options.canSendMessage) {
+        const askBtn = document.createElement("button");
+        askBtn.type = "button";
+        askBtn.className = "feature-action-btn feature-action-btn-primary";
+        askBtn.dataset.featureAction = "ask-ai";
+        askBtn.append(
+          createElement(MessageSquare, { width: 12, height: 12, "aria-hidden": "true" }),
+          document.createTextNode(t("askAi")),
+        );
+        askBtn.addEventListener("click", () => {
+          askBtn.disabled = true;
+          void Promise.resolve(options.onShareFeature?.(item, titleText, "message")).then((ok) => {
+            askBtn.disabled = false;
+            if (ok !== false) {
+              options.onAnnounce?.(
+                t("announcedAsked", { layer: item.layer.name, title: titleText }),
+              );
+            }
+          });
+        });
+        actionBar.append(askBtn);
+      }
+
+      root.append(actionBar);
     }
 
     if (announce) {

@@ -8,6 +8,8 @@ while HTTP core retains the original hostname for the Host header and TLS SNI.
 from __future__ import annotations
 
 import base64
+import contextlib
+import hashlib
 import ipaddress
 import re
 import secrets
@@ -17,7 +19,8 @@ import threading
 import time
 import zlib
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qsl, urlsplit
 
 import anyio
@@ -179,6 +182,50 @@ def _canonical_origin(url: str, *, require_origin: bool = False) -> tuple[str, s
         raise PreviewNetworkError("Invalid or unsafe preview resource URL.") from None
 
 
+def compute_file_version(path: Path, *, max_bytes: int = 256 * 1024 * 1024) -> str:
+    """Compute a SHA-256 hex fingerprint of a project file on disk.
+
+    Args:
+        path: Resolved path to the project file.
+        max_bytes: Maximum file size to hash before failing.
+
+    Returns:
+        Lowercase 64-character SHA-256 hex digest of the file's bytes.
+
+    Raises:
+        PreviewNetworkError: If the file cannot be read or exceeds ``max_bytes``.
+    """
+    if not path.is_file():
+        raise PreviewNetworkError(f"Project file not found: {path}")
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise PreviewNetworkError(f"Project file could not be accessed: {path}") from exc
+    if size > max_bytes:
+        raise PreviewNetworkError(
+            f"Project file exceeds the {max_bytes // (1024 * 1024)} MB limit."
+        )
+    digest = hashlib.sha256()
+    seen = 0
+    try:
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(65536)
+                if not chunk:
+                    break
+                seen += len(chunk)
+                if seen > max_bytes:
+                    raise PreviewNetworkError(
+                        f"Project file exceeds the {max_bytes // (1024 * 1024)} MB limit."
+                    )
+                digest.update(chunk)
+    except PreviewNetworkError:
+        raise
+    except OSError as exc:
+        raise PreviewNetworkError(f"Project file could not be read: {path}") from exc
+    return digest.hexdigest()
+
+
 @dataclass
 class _Grant:
     token: str
@@ -188,18 +235,22 @@ class _Grant:
 @dataclass
 class _Session:
     expires_at: float
+    project_path: Path | None = None
     grants: dict[str, _Grant] = field(default_factory=dict)
 
 
 class PreviewSessions:
-    """Bounded preview sessions with an idle timeout and exact-origin grants."""
+    """Bounded preview sessions with an idle timeout, project binding, and origin grants."""
 
     def __init__(self, clock: Any = time.monotonic):
         self._clock = clock
         self._sessions: dict[str, _Session] = {}
+        self._write_locks: dict[Path, threading.Lock] = {}
         self._lock = threading.RLock()
 
     def _session(self, preview_id: str) -> _Session:
+        if not isinstance(preview_id, str) or not preview_id:
+            raise PreviewNetworkError("Unknown or expired map preview.")
         now = self._clock()
         expired = [key for key, session in self._sessions.items() if session.expires_at <= now]
         for key in expired:
@@ -209,7 +260,7 @@ class PreviewSessions:
             raise PreviewNetworkError("Unknown or expired map preview.")
         return session
 
-    def create(self) -> str:
+    def create(self, project_path: Path | None = None) -> str:
         with self._lock:
             now = self._clock()
             for key in [
@@ -219,8 +270,47 @@ class PreviewSessions:
             if len(self._sessions) >= MAX_SESSIONS:
                 raise PreviewNetworkError("Too many active map previews.")
             preview_id = secrets.token_urlsafe(32)
-            self._sessions[preview_id] = _Session(now + SESSION_TTL)
+            bound = project_path.resolve() if project_path is not None else None
+            self._sessions[preview_id] = _Session(now + SESSION_TTL, project_path=bound)
             return preview_id
+
+    def authorize_project_write(self, preview_id: str) -> Path:
+        """Validate an active preview session and return its bound project path.
+
+        Raises:
+            PreviewNetworkError: If the session is unknown, expired, closed,
+                or not bound to a project file.
+        """
+        with self._lock:
+            session = self._session(preview_id)
+            if session.project_path is None:
+                raise PreviewNetworkError("This map preview is not bound to a writable project.")
+            session.expires_at = self._clock() + SESSION_TTL
+            return session.project_path
+
+    @contextlib.contextmanager
+    def project_write_lock(self, path: Path) -> Iterator[None]:
+        """Serialize version-checked reads and writes to the same project path."""
+        key = path.resolve()
+        with self._lock:
+            lock = self._write_locks.get(key)
+            if lock is None:
+                # Reclaim uncontended locks for paths no longer referenced by live sessions.
+                active_paths = {
+                    session.project_path
+                    for session in self._sessions.values()
+                    if session.project_path is not None
+                }
+                for stale_path in [
+                    existing
+                    for existing, existing_lock in self._write_locks.items()
+                    if existing not in active_paths and not existing_lock.locked()
+                ]:
+                    del self._write_locks[stale_path]
+                lock = threading.Lock()
+                self._write_locks[key] = lock
+        with lock:
+            yield
 
     def approve(self, preview_id: str, origin_url: str) -> dict[str, Any]:
         origin, _, _ = _canonical_origin(origin_url, require_origin=True)
