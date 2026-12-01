@@ -3,14 +3,17 @@
 import flatten from "@turf/flatten";
 import voronoiDiagram from "@turf/voronoi";
 import tin from "@turf/tin";
-import distance from "@turf/distance";
-import bearing from "@turf/bearing";
-import destination from "@turf/destination";
 import bbox from "@turf/bbox";
 import { featureCollection } from "@turf/helpers";
 import { reprojectFeatureCollectionToWgs84 } from "./crs-proj4";
 import type { BBox, Feature, Geometry, Point, Position } from "geojson";
-import { bodyLengthToEarth, earthLengthToBody, horizontalBbox } from "@geolibre/core/worker-safe";
+import { getActiveEllipsoid, horizontalBbox } from "@geolibre/core/worker-safe";
+import {
+  geodesicDistance,
+  geodesicLine,
+  isLonLat,
+  type GeodesicSegment,
+} from "@geolibre/core/geodesic";
 import type { ProcessingAlgorithm } from "./types";
 import {
   getLayer,
@@ -24,6 +27,7 @@ import {
   stableStringify,
   collectPoints,
   LINEAR_UNITS,
+  METERS_PER_LINEAR_UNIT,
   type LinearUnit,
 } from "./vector-tools-common";
 
@@ -482,20 +486,18 @@ export const extractVerticesTool: ProcessingAlgorithm = {
 const POINTS_ALONG_HARD_CAP = 1_000_000;
 
 /**
- * Forward-only cursor that yields a point every {@link interval} (in Turf's
- * Earth-scaled units; see {@link bodyLengthToEarth}) along an open coordinate
- * ring, together with the interval multiple it sits on. Segment lengths are haversine and the position inside a
- * segment is found geodesically (bearing + destination), so the measured
- * `distance` attribute and the emitted coordinate agree even on long
- * high-latitude segments where linear lon/lat interpolation drifts. Each
- * segment is visited once, so a walk is O(points + vertices) rather than
- * re-scanning the ring from its first vertex for every point.
+ * Forward-only cursor that yields a point every `intervalMeters` along an open
+ * coordinate ring on the active body's ellipsoid, together with the interval
+ * multiple it sits on. Only segments that receive an interior sample point
+ * build a GeographicLib `GeodesicLine` (and build it once), keeping dense
+ * inputs light in memory while keeping the measured `distance` attribute and
+ * emitted coordinates exact to nanometres.
  */
 function* walkAlong(
   positions: Position[],
-  interval: number,
-  units: LinearUnit,
-  segmentLengths: number[],
+  intervalMeters: number,
+  segmentLengths: Float64Array,
+  ellipsoid = getActiveEllipsoid(),
 ): Generator<{ position: Position; step: number }> {
   let travelled = 0;
   let atDistance = 0;
@@ -504,29 +506,23 @@ function* walkAlong(
     const start = positions[i - 1];
     const end = positions[i];
     const segment = segmentLengths[i - 1];
-    if (segment <= 0) continue;
-    let heading: number | null = null;
+    if (!(segment > 0)) continue;
     // A step landing within float noise of a vertex snaps to the vertex itself
     // (exact coordinates), so the caller's endpoint dedup never sees a point a
-    // few ulps short of the end vertex. The noise in `atDistance - travelled`
-    // scales with the *accumulated* distance, not with this segment, so the
-    // tolerance follows the running totals: a segment-proportional epsilon is
-    // far below the noise for a short segment late in a long ring, and far
-    // above it (centimetres) for a single segment thousands of km long. The
-    // 1e-12 factor is ~4500 ulp at any magnitude, enough slack to absorb the
-    // per-vertex error of summing a dense ring.
+    // few ulps short of the end vertex. The tolerance scales with accumulated
+    // distance so it stays proportional to running-sum noise.
     const epsilon = (travelled + segment) * 1e-12;
+    let line: GeodesicSegment | null = null;
     while (atDistance <= travelled + segment + epsilon) {
       const offset = atDistance - travelled;
       let position: Position;
-      // Exact vertices keep their full position; interior points are placed
-      // geodesically in 2-D by Turf, so any Z is interpolated back in here to
-      // keep a 3-D input from coming out with elevation only at its vertices.
+      // Exact vertices keep their full position; interior points are placed on
+      // the ellipsoid in 2-D, so any Z is interpolated back in here.
       if (offset <= epsilon) position = [...start] as Position;
       else if (offset >= segment - epsilon) position = [...end] as Position;
       else {
-        heading ??= bearing(start, end);
-        position = destination(start, offset, heading, { units }).geometry.coordinates;
+        line ??= geodesicLine(start, end, ellipsoid);
+        position = line.positionAt(offset);
         if (typeof start[2] === "number" && typeof end[2] === "number") {
           position = [
             position[0],
@@ -537,19 +533,26 @@ function* walkAlong(
       }
       yield { position, step };
       step += 1;
-      atDistance = step * interval;
+      atDistance = step * intervalMeters;
     }
     travelled += segment;
   }
 }
 
-/** Haversine lengths of an open coordinate ring's segments. */
-function ringSegmentLengths(positions: Position[], units: LinearUnit): number[] {
-  const lengths: number[] = [];
+/** Ellipsoidal geodesic lengths in metres for each segment of an open ring. */
+function ringGeodesicLengths(
+  positions: Position[],
+  ellipsoid = getActiveEllipsoid(),
+): { segmentLengths: Float64Array; lengthMeters: number } {
+  const segmentLengths = new Float64Array(Math.max(0, positions.length - 1));
+  let lengthMeters = 0;
   for (let i = 1; i < positions.length; i += 1) {
-    lengths.push(distance(positions[i - 1], positions[i], { units }));
+    const length = geodesicDistance(positions[i - 1], positions[i], ellipsoid);
+    const validLength = Number.isFinite(length) ? length : 0;
+    segmentLengths[i - 1] = validLength;
+    lengthMeters += validLength;
   }
-  return lengths;
+  return { segmentLengths, lengthMeters };
 }
 
 export const pointsAlongGeometryTool: ProcessingAlgorithm = {
@@ -602,15 +605,14 @@ export const pointsAlongGeometryTool: ProcessingAlgorithm = {
       return;
     }
     const alongUnits = units as LinearUnit;
-    // Turf is Earth-locked: pre-scale the user's ground interval into Turf's
-    // frame for the walk, and post-scale every length Turf measures back into
-    // the active body's frame before it reaches the distance column.
-    const turfInterval = bodyLengthToEarth(interval);
+    const ellipsoid = getActiveEllipsoid();
+    const metersPerUnit = METERS_PER_LINEAR_UNIT[alongUnits];
+    const intervalMeters = interval * metersPerUnit;
     const parts: {
       feature: Feature;
       part: Position[];
-      length: number;
-      segmentLengths: number[];
+      lengthMeters: number;
+      segmentLengths: Float64Array;
     }[] = [];
     let skipped = 0;
     let estimated = 0;
@@ -619,12 +621,11 @@ export const pointsAlongGeometryTool: ProcessingAlgorithm = {
       const linear = geometry ? linearParts(geometry) : [];
       let usable = 0;
       for (const part of linear) {
-        if (part.length < 2) continue;
+        if (part.length < 2 || !part.every(isLonLat)) continue;
         // Interval multiples plus the closing end vertex.
-        const segmentLengths = ringSegmentLengths(part, alongUnits);
-        const length = segmentLengths.reduce((total, segment) => total + segment, 0);
-        estimated += Math.floor(length / turfInterval) + 2;
-        parts.push({ feature, part, length, segmentLengths });
+        const { segmentLengths, lengthMeters } = ringGeodesicLengths(part, ellipsoid);
+        estimated += Math.floor(lengthMeters / intervalMeters) + 2;
+        parts.push({ feature, part, lengthMeters, segmentLengths });
         usable += 1;
       }
       // A feature with no line or polygon geometry at all and one whose every
@@ -643,11 +644,11 @@ export const pointsAlongGeometryTool: ProcessingAlgorithm = {
     // measured endpoint length both read cleanly.
     const roundDistance = (value: number) => Number(value.toFixed(6));
     const points: Feature<Point>[] = [];
-    for (const { feature, part, length, segmentLengths } of parts) {
+    for (const { feature, part, lengthMeters, segmentLengths } of parts) {
       // Walk every interval multiple, then always close with the part's
       // final vertex so endpoints survive rounding of the total length.
       let lastPushed: Feature<Point> | undefined;
-      for (const { position, step } of walkAlong(part, turfInterval, alongUnits, segmentLengths)) {
+      for (const { position, step } of walkAlong(part, intervalMeters, segmentLengths, ellipsoid)) {
         lastPushed = {
           type: "Feature",
           properties: { ...(feature.properties ?? {}), distance: roundDistance(step * interval) },
@@ -656,7 +657,7 @@ export const pointsAlongGeometryTool: ProcessingAlgorithm = {
         points.push(lastPushed);
       }
       const last = part[part.length - 1];
-      const endDistance = roundDistance(earthLengthToBody(length));
+      const endDistance = roundDistance(lengthMeters / metersPerUnit);
       const previous = lastPushed?.geometry.coordinates;
       // When the length is an (near) exact multiple of the interval, the last
       // stepped point already sits on the end vertex; keep one point but snap

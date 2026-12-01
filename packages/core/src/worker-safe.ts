@@ -20,8 +20,14 @@ export { decodePolyline, decodePolylineDetailed, encodePolyline } from "./polyli
 export { horizontalBbox } from "./geojson-z";
 export {
   antimeridianAwareBbox,
+  contiguousCenterLongitude,
+  contiguousGeometryBounds,
   partLongitudeIntervals,
   shortestLongitudeExtent,
+  splitPolygonalAtAntimeridian,
+  unwrapPolygonal,
+  type ContiguousGeometryBounds,
+  type PlanarPolygonIntersectFn,
 } from "./antimeridian";
 export { layerJoinKey } from "./joins";
 export { compareSequenceValues } from "./sequence-order";

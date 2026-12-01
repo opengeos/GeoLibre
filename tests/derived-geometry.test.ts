@@ -152,8 +152,8 @@ describe("buildGeneratedGeometry", () => {
         Math.max(
           ...(fcArg.features[0].geometry as Polygon).coordinates[0].map(([x]) => Math.abs(x)),
         );
-      // turf lays the buffer out in Earth degrees, so covering 100 km of
-      // Martian ground needs ~1.88x the angular radius (issue #1128).
+      // Mars has ~0.532x Earth's radius, so covering 100 km of Martian ground
+      // spans ~1.88x the angular radius on the ellipsoid (issue #1128).
       assert.ok(
         Math.abs(radius(mars) / radius(earth) - 1 / 0.532) < 0.02,
         `expected ~1.88x the angular radius, got ${radius(mars) / radius(earth)}`,
@@ -231,8 +231,8 @@ describe("buildGeneratedGeometry", () => {
     );
     const derived = buildGeneratedGeometry(fc, "buffer", 1000, "radius");
     assert.ok(derived);
-    // A zero-distance turf buffer returns the source geometry, which would
-    // draw the untouched feature as if it were its own buffer.
+    // A zero-distance buffer must skip the feature rather than drawing the
+    // untouched source geometry as if it were its own buffer.
     assert.equal(derived.features.length, 1);
   });
 

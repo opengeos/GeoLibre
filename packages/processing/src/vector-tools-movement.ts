@@ -1,7 +1,5 @@
 // Movement vector tools: cell sectors, trajectory speed, stop detection and space-time proximity.
 
-import sector from "@turf/sector";
-import circle from "@turf/circle";
 import { featureCollection } from "@turf/helpers";
 import type {
   Feature,
@@ -13,14 +11,17 @@ import type {
   Position,
   MultiPolygon,
 } from "geojson";
-import { bodyLengthToEarth, getActiveEllipsoid } from "@geolibre/core/worker-safe";
+import { getActiveEllipsoid } from "@geolibre/core/worker-safe";
 import {
   centralAngle,
+  geodesicCircle,
   geodesicDistance,
   geodesicRadiusBounds,
+  geodesicSector,
   isLonLat,
   withinGeodesicDistance,
 } from "@geolibre/core/geodesic";
+import { splitPolygonalAtAntimeridian } from "./antimeridian-buffer";
 import type { ProcessingAlgorithm } from "./types";
 import {
   requireFeatures,
@@ -233,6 +234,8 @@ export const cellSectorsTool: ProcessingAlgorithm = {
       ctx.log("Error: the input layer has no point features");
       return;
     }
+    const ellipsoid = getActiveEllipsoid();
+    const metersPerUnit = METERS_PER_LINEAR_UNIT[units as LinearUnit];
     const sectors: Feature<Polygon | MultiPolygon>[] = [];
     let skipped = 0;
     for (const point of points) {
@@ -240,36 +243,52 @@ export const cellSectorsTool: ProcessingAlgorithm = {
       const azimuth = numberField(props, azimuthField) ?? azimuthDefault;
       const radius = numberField(props, radiusField) ?? radiusDefault;
       let angle = numberField(props, beamwidthField) ?? beamwidthDefault;
-      // A non-positive radius or beamwidth has no coverage to draw; skip it.
-      if (!(radius > 0) || !(angle > 0)) {
+      // A non-positive radius/beamwidth or an out-of-range latitude has no coverage; skip it.
+      if (!isLonLat(point.geometry.coordinates) || !(radius > 0) || !(angle > 0)) {
         skipped += 1;
         continue;
       }
-      // A full turn is undefined for turf's sector (its two bearings coincide
-      // after normalization), so draw an omnidirectional site as a circle.
       if (angle > 360) angle = 360;
-      const full = angle === 360; // only reachable once the clamp above fired
-      // turf's circle/sector are Earth-radius based, so scale the site radius
-      // into its Earth equivalent to cover the intended ground on this body
-      // (GeoLibre#1128). A no-op on Earth.
-      const turfRadius = bodyLengthToEarth(radius);
-      const wedge = full
-        ? circle(point.geometry.coordinates, turfRadius, { units: units as LinearUnit })
-        : sector(point.geometry.coordinates, turfRadius, azimuth - angle / 2, azimuth + angle / 2, {
-            units: units as LinearUnit,
-          });
-      if (!wedge?.geometry) {
+      const radiusMeters = radius * metersPerUnit;
+      let ring: Position[];
+      if (angle === 360) {
+        ring = geodesicCircle(point.geometry.coordinates, radiusMeters, { ellipsoid });
+      } else {
+        const bearing1 = azimuth - angle / 2;
+        const bearing2 = azimuth + angle / 2;
+        // Reject a sub-ULP beamwidth whose endpoints round equal so it cannot
+        // silently turn into a full 360° circle inside geodesicSector.
+        if (((bearing1 % 360) + 360) % 360 === ((bearing2 % 360) + 360) % 360) {
+          skipped += 1;
+          continue;
+        }
+        ring = geodesicSector(point.geometry.coordinates, radiusMeters, bearing1, bearing2, {
+          ellipsoid,
+        });
+      }
+      if (ring.length < 4) {
         skipped += 1;
         continue;
       }
-      wedge.properties = { ...props, azimuth, radius, beamwidth: angle };
-      sectors.push(wedge as Feature<Polygon | MultiPolygon>);
+      const geometry = splitPolygonalAtAntimeridian(
+        { type: "Polygon", coordinates: [ring] },
+        point.geometry.coordinates[0],
+      );
+      if (geometry.coordinates.length === 0) {
+        skipped += 1;
+        continue;
+      }
+      sectors.push({
+        type: "Feature",
+        properties: { ...props, azimuth, radius, beamwidth: angle },
+        geometry,
+      });
     }
     if (skipped) {
-      // Covers both skip reasons above: non-positive radius/beamwidth, and a
-      // degenerate geometry returned by turf's sector.
+      // Covers every skip reason above: invalid coordinates, non-positive
+      // radius/beamwidth, and degenerate or empty sector geometry.
       ctx.log(
-        `Skipped ${skipped} site(s) with a non-positive radius/beamwidth or degenerate geometry`,
+        `Skipped ${skipped} site(s) with invalid coordinates, a non-positive radius/beamwidth, or a degenerate geometry`,
       );
     }
     ctx.log(`Cell-site coverage: built ${sectors.length} sector(s) from ${points.length} site(s)`);

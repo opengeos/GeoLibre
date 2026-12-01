@@ -4,7 +4,7 @@ import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import { getVectorTool, runAlgorithmCapture } from "@geolibre/processing";
 import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 
-// GeoLibre#3469: a client (Turf) buffer reaching across the antimeridian came
+// GeoLibre#3469: a client buffer reaching across the antimeridian came
 // back as a ring jumping between 179° and -179°, which draws as a band across
 // the whole map; a feature already split there was buffered around a centre on
 // the far side of the planet.
