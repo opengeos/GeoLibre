@@ -1032,7 +1032,7 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                                 and str(fkey) in request.expected_row_hashes
                             ):
                                 submitted_missing_expected_keys.append(fkey)
-                    if request.baseline_keys:
+                    if view is not None and request.baseline_keys:
                         for bkey in request.baseline_keys:
                             if (
                                 bkey not in submitted_keys
@@ -1154,6 +1154,10 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                             )
                 else:
                     assert compiled_view is not None
+                    # Saved-view writes skip conn.pipeline() because each
+                    # UPDATE/INSERT reads RETURNING {pk} immediately to reject
+                    # outside-view targets and collect native keys for the
+                    # pre-commit view compliance check.
                     # Refuse explicit-key inserts that target rows already
                     # present outside the view.
                     explicit_insert_keys = [
