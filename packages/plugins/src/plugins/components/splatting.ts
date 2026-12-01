@@ -1,7 +1,11 @@
 // The Gaussian splatting control.
 // Split out of maplibre-components.ts (opengeos/GeoLibre#2633).
 
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, useAppStore } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  type GeoLibreLayer,
+  useAppStore,
+} from "@geolibre/core";
 import type {
   GaussianSplatAssetPlacement,
   GaussianSplatControl,
@@ -26,7 +30,51 @@ type SplattingPlacement = Pick<
 
 const splattingControlPosition: GeoLibreMapControlPosition = "top-left";
 
-const SPLATTING_SAMPLE_URL = "https://maplibre.org/maplibre-gl-js/docs/assets/34M_17/34M_17.gltf";
+interface SplattingSamplePreset {
+  label: string;
+  url: string;
+  placement: Required<SplattingPlacement>;
+}
+
+const SPLATTING_SAMPLE_URL =
+  "https://maplibre.org/maplibre-gl-js/docs/assets/34M_17/34M_17.gltf";
+const SPLATTING_SONEVA_CORAL_URL =
+  "https://huggingface.co/datasets/wildflow/soneva-corals/resolve/main/maldives_soneva_hb_20250710/splats/ply/lod4.ply";
+
+/**
+ * Sample assets offered in the Gaussian Splats panel, each with its matching
+ * map placement. `maplibre-gl-splat`'s sample dropdown only populates the URL
+ * input, so GeoLibre listens for sample clicks on the panel container and fills
+ * the matching location, rotation, and scale inputs as well.
+ */
+export const SPLATTING_SAMPLE_PRESETS: readonly SplattingSamplePreset[] = [
+  {
+    label: "Bicycle",
+    url: SPLATTING_SAMPLE_URL,
+    placement: {
+      longitude: 148.9819,
+      latitude: -35.39847,
+      altitude: 0,
+      rotation: [-90, 90, 0],
+      scale: 0.03,
+    },
+  },
+  {
+    label: "Soneva Coral Reef (Maldives)",
+    url: SPLATTING_SONEVA_CORAL_URL,
+    placement: {
+      longitude: 73.075207,
+      latitude: 5.115959,
+      altitude: 4,
+      rotation: [0, 0, 180],
+      scale: 0.0257,
+    },
+  },
+];
+
+const SPLATTING_SAMPLE_PRESET_BY_URL = new Map(
+  SPLATTING_SAMPLE_PRESETS.map((preset) => [preset.url, preset])
+);
 
 const SPLATTING_OPTIONS = {
   className: "geolibre-splatting-control",
@@ -36,8 +84,11 @@ const SPLATTING_OPTIONS = {
   defaultLongitude: 148.9819,
   defaultRotation: [-90, 90, 0],
   defaultScale: 0.03,
-  // Empty input; the sample asset is the explicit, opt-in way to load one.
-  sampleData: [{ label: "Bicycle", url: SPLATTING_SAMPLE_URL }],
+  // Empty input; the sample assets are the explicit, opt-in way to load one.
+  sampleData: SPLATTING_SAMPLE_PRESETS.map(({ label, url }) => ({
+    label,
+    url,
+  })),
   flyTo: true,
   // No maxHeight: the panel (maplibre-gl-splat >= 0.2.5) sizes to its content
   // and grows up to the available vertical space, so a fixed cap is neither
@@ -50,6 +101,7 @@ let splattingControl: GaussianSplatControl | null = null;
 let splattingLayerAdapter: GaussianSplatLayerAdapter | null = null;
 let splattingControlMounted = false;
 let splattingStoreUnsubscribe: (() => void) | null = null;
+let splattingSamplePresetCleanup: (() => void) | null = null;
 let splattingRestorePromise: Promise<void> | null = null;
 let splattingControlRevealed = false;
 
@@ -59,7 +111,7 @@ export function openSplattingLayerPanel(app: GeoLibreAppAPI): void {
 
 async function openStandaloneSplattingControl(
   app: GeoLibreAppAPI,
-  { reveal = true }: { reveal?: boolean } = {},
+  { reveal = true }: { reveal?: boolean } = {}
 ): Promise<boolean> {
   const {
     GaussianSplatControl: GaussianSplatControlClass,
@@ -68,7 +120,7 @@ async function openStandaloneSplattingControl(
 
   splattingControl ??= createSplattingControl(
     GaussianSplatControlClass,
-    GaussianSplatLayerAdapterClass,
+    GaussianSplatLayerAdapterClass
   );
 
   if (!splattingControlMounted) {
@@ -78,6 +130,8 @@ async function openStandaloneSplattingControl(
       return false;
     }
     splattingControlMounted = true;
+    splattingSamplePresetCleanup?.();
+    splattingSamplePresetCleanup = bindSamplePresetSync();
   }
 
   if (reveal) {
@@ -112,7 +166,9 @@ async function openStandaloneSplattingControl(
  * @param app - The GeoLibre app API.
  * @returns Resolves once every pending layer has been attempted.
  */
-export async function restoreSplattingLayers(app: GeoLibreAppAPI): Promise<void> {
+export async function restoreSplattingLayers(
+  app: GeoLibreAppAPI
+): Promise<void> {
   if (splattingRestorePromise) {
     // A running restore took its snapshot of the store when it started; wait
     // for it, then look again for layers added since.
@@ -129,7 +185,10 @@ export async function restoreSplattingLayers(app: GeoLibreAppAPI): Promise<void>
 function hasPendingSplattingLayers(): boolean {
   return useAppStore
     .getState()
-    .layers.some((layer) => isSplattingControlLayer(layer) && !isSplattingLayerLoaded(layer.id));
+    .layers.some(
+      (layer) =>
+        isSplattingControlLayer(layer) && !isSplattingLayerLoaded(layer.id)
+    );
 }
 
 async function runSplattingRestore(app: GeoLibreAppAPI): Promise<void> {
@@ -142,11 +201,15 @@ async function runSplattingRestore(app: GeoLibreAppAPI): Promise<void> {
 
   const pending = useAppStore
     .getState()
-    .layers.filter((layer) => isSplattingControlLayer(layer) && !isSplattingLayerLoaded(layer.id));
+    .layers.filter(
+      (layer) =>
+        isSplattingControlLayer(layer) && !isSplattingLayerLoaded(layer.id)
+    );
   for (const layer of pending) {
     // Re-check against the live store: the layer may have been removed, or
     // loaded by the user, while an earlier restore was loading.
-    if (!useAppStore.getState().layers.some((item) => item.id === layer.id)) continue;
+    if (!useAppStore.getState().layers.some((item) => item.id === layer.id))
+      continue;
     if (isSplattingLayerLoaded(layer.id)) continue;
     const assetType = splattingAssetType(layer);
     const url = splattingLayerUrl(layer);
@@ -154,13 +217,21 @@ async function runSplattingRestore(app: GeoLibreAppAPI): Promise<void> {
       console.warn("[splatting] cannot restore saved layer", layer.id);
       continue;
     }
-    const options = { ...savedSplattingPlacement(layer), id: layer.id, flyTo: false };
+    const options = {
+      ...savedSplattingPlacement(layer),
+      id: layer.id,
+      flyTo: false,
+    };
     try {
       // The control rejects an id another load has taken meanwhile.
       if (assetType === "splat") await control.loadSplat(url, options);
       else await control.loadModel(url, options);
     } catch (error) {
-      console.warn("[splatting] failed to restore saved layer", layer.id, error);
+      console.warn(
+        "[splatting] failed to restore saved layer",
+        layer.id,
+        error
+      );
     }
   }
 }
@@ -188,13 +259,16 @@ function savedSplattingPlacement(layer: GeoLibreLayer): SplattingPlacement {
   const placement: SplattingPlacement = {};
   for (const key of ["longitude", "latitude", "altitude", "scale"] as const) {
     const value = source[key];
-    if (typeof value === "number" && Number.isFinite(value)) placement[key] = value;
+    if (typeof value === "number" && Number.isFinite(value))
+      placement[key] = value;
   }
   const rotation = source.rotation;
   if (
     Array.isArray(rotation) &&
     rotation.length === 3 &&
-    rotation.every((value) => typeof value === "number" && Number.isFinite(value))
+    rotation.every(
+      (value) => typeof value === "number" && Number.isFinite(value)
+    )
   ) {
     placement.rotation = rotation as [number, number, number];
   }
@@ -203,14 +277,15 @@ function savedSplattingPlacement(layer: GeoLibreLayer): SplattingPlacement {
 
 function createSplattingControl(
   GaussianSplatControlClass: GaussianSplatControlConstructor,
-  GaussianSplatLayerAdapterClass: GaussianSplatLayerAdapterConstructor,
+  GaussianSplatLayerAdapterClass: GaussianSplatLayerAdapterConstructor
 ): GaussianSplatControl {
   const control = new GaussianSplatControlClass({
     ...SPLATTING_OPTIONS,
     // maplibre-gl-splat restarts its `splat-N` / `model-N` counters at 0 for
     // each new control, so after a project is reopened (or the Components
     // plugin is toggled) a fresh load would otherwise take a saved layer's id.
-    isIdReserved: (id) => useAppStore.getState().layers.some((layer) => layer.id === id),
+    isIdReserved: (id) =>
+      useAppStore.getState().layers.some((layer) => layer.id === id),
   });
   splattingLayerAdapter = new GaussianSplatLayerAdapterClass(control);
   control.on("collapse", () => hideSplattingControl(control));
@@ -233,11 +308,17 @@ function createSplattingControl(
       if (!isSplattingControlLayer(currentLayer)) continue;
 
       if (currentLayer.visible !== layer.visible) {
-        splattingLayerAdapter?.setVisibility(currentLayer.id, currentLayer.visible);
+        splattingLayerAdapter?.setVisibility(
+          currentLayer.id,
+          currentLayer.visible
+        );
       }
 
       if (currentLayer.opacity !== layer.opacity) {
-        splattingLayerAdapter?.setOpacity(currentLayer.id, currentLayer.opacity);
+        splattingLayerAdapter?.setOpacity(
+          currentLayer.id,
+          currentLayer.opacity
+        );
       }
     }
   });
@@ -245,6 +326,8 @@ function createSplattingControl(
 }
 
 export function teardownSplattingControl(app: GeoLibreAppAPI): void {
+  splattingSamplePresetCleanup?.();
+  splattingSamplePresetCleanup = null;
   splattingStoreUnsubscribe?.();
   splattingStoreUnsubscribe = null;
   splattingLayerAdapter?.destroy();
@@ -257,32 +340,125 @@ export function teardownSplattingControl(app: GeoLibreAppAPI): void {
   splattingControlRevealed = false;
 }
 
+function setNumericInputValue(
+  input: HTMLInputElement | null,
+  value: number
+): void {
+  if (!input) return;
+  input.value = String(value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/**
+ * Fill the Gaussian Splats panel's Location, Rotation, and Scale inputs from a
+ * preset and fire `input` events so `GaussianSplatControl`'s internal state
+ * stays in sync with the DOM.
+ */
+export function applySplattingSamplePlacement(
+  container: ParentNode,
+  placement: Required<SplattingPlacement>
+): void {
+  setNumericInputValue(
+    container.querySelector<HTMLInputElement>('input[placeholder="Lng"]'),
+    placement.longitude
+  );
+  setNumericInputValue(
+    container.querySelector<HTMLInputElement>('input[placeholder="Lat"]'),
+    placement.latitude
+  );
+  setNumericInputValue(
+    container.querySelector<HTMLInputElement>('input[placeholder="Alt"]'),
+    placement.altitude
+  );
+
+  const axisLabels = ["X", "Y", "Z"] as const;
+  for (let i = 0; i < axisLabels.length; i++) {
+    const axis = axisLabels[i];
+    const span = Array.from(container.querySelectorAll("span")).find(
+      (el) =>
+        el.textContent?.trim() === axis &&
+        el.parentElement?.querySelector('input[type="number"]')
+    );
+    setNumericInputValue(
+      span?.parentElement?.querySelector<HTMLInputElement>(
+        'input[type="number"]'
+      ) ?? null,
+      placement.rotation[i]
+    );
+  }
+
+  const scaleLabel = Array.from(container.querySelectorAll("label, div")).find(
+    (el) => el.children.length === 0 && el.textContent?.trim() === "Scale"
+  );
+  setNumericInputValue(
+    scaleLabel?.parentElement?.querySelector<HTMLInputElement>(
+      'input[type="number"]'
+    ) ?? null,
+    placement.scale
+  );
+}
+
+function bindSamplePresetSync(): (() => void) | null {
+  if (typeof document === "undefined") return null;
+  const container = document.querySelector<HTMLElement>(
+    ".geolibre-splatting-control"
+  );
+  if (!container) return null;
+  const onClick = (event: MouseEvent): void => {
+    const option = (event.target as Element | null)?.closest?.(
+      ".splat-sample-option"
+    );
+    if (!option) return;
+    const url = option.getAttribute("title");
+    if (!url) return;
+    const preset = SPLATTING_SAMPLE_PRESET_BY_URL.get(url);
+    if (!preset) return;
+    applySplattingSamplePlacement(container, preset.placement);
+  };
+  // Capture phase: maplibre-gl-splat calls stopPropagation() on option click.
+  container.addEventListener("click", onClick, { capture: true });
+  return () =>
+    container.removeEventListener("click", onClick, { capture: true });
+}
+
 function createSplattingLoadHandler(
-  assetType: SplattingAssetType,
+  assetType: SplattingAssetType
 ): Parameters<GaussianSplatControl["on"]>[1] {
   return (event) => {
     const id = assetType === "splat" ? event.splatId : event.modelId;
     if (!id || !event.url) return;
 
     const store = useAppStore.getState();
-    const layer = createSplattingStoreLayer(id, event.url, assetType, event.placement);
+    const layer = createSplattingStoreLayer(
+      id,
+      event.url,
+      assetType,
+      event.placement
+    );
     const existing = store.layers.find((item) => item.id === layer.id);
     if (existing) {
       // A restored layer: keep its saved placement, visibility and opacity, and
       // push the latter two onto the freshly loaded asset.
       store.updateLayer(layer.id, {
         metadata: { ...existing.metadata, ...layer.metadata },
-        source: { ...layer.source, ...existing.source, ...sourceIdentity(layer) },
+        source: {
+          ...layer.source,
+          ...existing.source,
+          ...sourceIdentity(layer),
+        },
       });
       if (!existing.visible) splattingLayerAdapter?.setVisibility(id, false);
-      if (existing.opacity !== 1) splattingLayerAdapter?.setOpacity(id, existing.opacity);
+      if (existing.opacity !== 1)
+        splattingLayerAdapter?.setOpacity(id, existing.opacity);
       return;
     }
     store.addLayer(layer);
   };
 }
 
-function createSplattingRemoveHandler(): Parameters<GaussianSplatControl["on"]>[1] {
+function createSplattingRemoveHandler(): Parameters<
+  GaussianSplatControl["on"]
+>[1] {
   return (event) => {
     const id = event.splatId ?? event.modelId;
     if (!id) return;
@@ -297,7 +473,10 @@ function createSplattingRemoveHandler(): Parameters<GaussianSplatControl["on"]>[
 
 /** The source fields that identify a loaded asset, which always follow the load. */
 function sourceIdentity(layer: GeoLibreLayer): Record<string, unknown> {
-  const { assetType, sourceId, type, url } = layer.source as Record<string, unknown>;
+  const { assetType, sourceId, type, url } = layer.source as Record<
+    string,
+    unknown
+  >;
   return { assetType, sourceId, type, url };
 }
 
@@ -310,7 +489,7 @@ function createSplattingStoreLayer(
   id: string,
   url: string,
   assetType: SplattingAssetType,
-  placement?: GaussianSplatAssetPlacement,
+  placement?: GaussianSplatAssetPlacement
 ): GeoLibreLayer {
   return {
     id,

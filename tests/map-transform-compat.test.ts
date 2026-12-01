@@ -29,7 +29,13 @@ describe("installMapTransformCompat", () => {
   it("exposes the camera transform as map.transform", () => {
     installMapTransformCompat();
 
-    const transform = { height: 720, width: 1280, elevation: 12, nearZ: 3, farZ: 4000 };
+    const transform = {
+      height: 720,
+      width: 1280,
+      elevation: 12,
+      nearZ: 3,
+      farZ: 4000,
+    };
     const map = Object.create(MapLibreMap.prototype) as {
       _camera?: unknown;
       transform?: typeof transform;
@@ -44,7 +50,11 @@ describe("installMapTransformCompat", () => {
   it("aliases the v5 _nearZ/_farZ spellings onto the v6 transform", () => {
     installMapTransformCompat();
 
-    const transform: Record<string, unknown> = { height: 720, nearZ: 3, farZ: 4000 };
+    const transform: Record<string, unknown> = {
+      height: 720,
+      nearZ: 3,
+      farZ: 4000,
+    };
     const map = Object.create(MapLibreMap.prototype) as {
       _camera?: unknown;
       transform?: Record<string, unknown>;
@@ -114,9 +124,95 @@ describe("installMapTransformCompat", () => {
     assert.equal(transform._nearZ, 5);
   });
 
+  it("exposes map.transform on map.painter for plugins reading painter.transform", () => {
+    installMapTransformCompat();
+
+    let projectedCamera: Record<string, unknown> = {
+      fov: 36.87,
+      width: 1280,
+      height: 720,
+      pitch: 45,
+      bearing: 10,
+      farZ: 4000,
+      cameraToCenterDistance: 1000,
+      scale: 64,
+      worldSize: 32768,
+    };
+    const map = Object.create(MapLibreMap.prototype) as {
+      _camera?: unknown;
+      painter?: Record<string, unknown> | null;
+      transform?: Record<string, unknown>;
+    };
+    map._camera = {
+      get projectedCamera() {
+        return projectedCamera;
+      },
+    };
+    const painter: Record<string, unknown> = {};
+    map.painter = painter;
+
+    assert.equal(map.painter, painter);
+    assert.equal(map.painter.transform, map.transform);
+    assert.equal((map.painter.transform as Record<string, unknown>).fov, 36.87);
+    assert.equal(
+      (map.painter.transform as Record<string, unknown>).width,
+      1280
+    );
+
+    // Live getter tracks camera updates and survives painter replacement (e.g. context restore).
+    projectedCamera = { ...projectedCamera, fov: 50, width: 800 };
+    assert.equal((map.painter.transform as Record<string, unknown>).fov, 50);
+
+    const restoredPainter: Record<string, unknown> = {};
+    map.painter = restoredPainter;
+    assert.equal(map.painter, restoredPainter);
+    assert.equal((map.painter.transform as Record<string, unknown>).width, 800);
+
+    map.painter = null;
+    assert.equal(map.painter, null);
+  });
+
+  it("leaves a painter that already exposes transform untouched", () => {
+    installMapTransformCompat();
+
+    const nativeTransform = { fov: 42 };
+    const map = Object.create(MapLibreMap.prototype) as {
+      _camera?: unknown;
+      painter?: { transform: unknown };
+    };
+    map._camera = { transform: { fov: 99 } };
+    map.painter = { transform: nativeTransform };
+
+    assert.equal(map.painter.transform, nativeTransform);
+  });
+
+  it("keeps painter instances isolated across separate map instances", () => {
+    installMapTransformCompat();
+
+    const mapA = Object.create(MapLibreMap.prototype) as {
+      _camera?: unknown;
+      painter?: { transform?: { fov?: number } };
+    };
+    const mapB = Object.create(MapLibreMap.prototype) as {
+      _camera?: unknown;
+      painter?: { transform?: { fov?: number } };
+    };
+    mapA._camera = { transform: { fov: 30 } };
+    mapB._camera = { transform: { fov: 60 } };
+    mapA.painter = {};
+    mapB.painter = {};
+
+    assert.equal(mapA.painter.transform?.fov, 30);
+    assert.equal(mapB.painter.transform?.fov, 60);
+  });
+
   it("is idempotent and reports that it did nothing the second time", () => {
     installMapTransformCompat();
-    assert.equal(installMapTransformCompat(), false, "Map#transform should already be defined");
+    assert.equal(
+      installMapTransformCompat(),
+      false,
+      "Map#transform should already be defined"
+    );
   });
 });
 
@@ -131,7 +227,9 @@ describe("cameraAltitudeFromProjectedCamera", () => {
 
   it("lifts the center elevation by the camera distance on Mercator", () => {
     // cos(60°) * 1000 px / 0.5 px/m + 100 m
-    assert.ok(Math.abs(cameraAltitudeFromProjectedCamera(mercator)! - 1100) < 1e-9);
+    assert.ok(
+      Math.abs(cameraAltitudeFromProjectedCamera(mercator)! - 1100) < 1e-9
+    );
   });
 
   it("measures from the unit sphere in the vertical perspective", () => {
@@ -143,13 +241,21 @@ describe("cameraAltitudeFromProjectedCamera", () => {
   });
 
   it("uses whichever camera a globe draws with", () => {
-    const verticalPerspective = { projection: "vertical-perspective", cameraPosition: [2, 0, 0] };
+    const verticalPerspective = {
+      projection: "vertical-perspective",
+      cameraPosition: [2, 0, 0],
+    };
     const globe = { projection: "globe", mercator, verticalPerspective };
     assert.ok(
-      Math.abs(cameraAltitudeFromProjectedCamera({ ...globe, globeness: 0 })! - 1100) < 1e-9,
+      Math.abs(
+        cameraAltitudeFromProjectedCamera({ ...globe, globeness: 0 })! - 1100
+      ) < 1e-9
     );
     assert.ok(
-      Math.abs(cameraAltitudeFromProjectedCamera({ ...globe, globeness: 1 })! - 6371008.8) < 1e-6,
+      Math.abs(
+        cameraAltitudeFromProjectedCamera({ ...globe, globeness: 1 })! -
+          6371008.8
+      ) < 1e-6
     );
   });
 
@@ -160,7 +266,10 @@ describe("cameraAltitudeFromProjectedCamera", () => {
       ["globe", 0, 14, 60],
       ["globe", 0.5, 4, 20],
     ] as const) {
-      const context = createCameraContext({ projection, projectionTransition: transition });
+      const context = createCameraContext({
+        projection,
+        projectionTransition: transition,
+      });
       let view = resize(createCameraViewState(), context, 1000, 600);
       view = setCenter(view, context, new LngLat(10, 45));
       view = setZoom(view, context, zoom);
@@ -171,14 +280,20 @@ describe("cameraAltitudeFromProjectedCamera", () => {
       assert.ok(actual !== null, `${projection} z${zoom}: no altitude`);
       assert.ok(
         Math.abs(actual - expected) <= 1e-6 * Math.max(1, Math.abs(expected)),
-        `${projection} z${zoom}: ${actual} vs MapLibre's ${expected}`,
+        `${projection} z${zoom}: ${actual} vs MapLibre's ${expected}`
       );
     }
   });
 
   it("returns null for a shape it cannot read", () => {
     assert.equal(cameraAltitudeFromProjectedCamera(undefined), null);
-    assert.equal(cameraAltitudeFromProjectedCamera({ projection: "mercator" }), null);
-    assert.equal(cameraAltitudeFromProjectedCamera({ projection: "something-new" }), null);
+    assert.equal(
+      cameraAltitudeFromProjectedCamera({ projection: "mercator" }),
+      null
+    );
+    assert.equal(
+      cameraAltitudeFromProjectedCamera({ projection: "something-new" }),
+      null
+    );
   });
 });

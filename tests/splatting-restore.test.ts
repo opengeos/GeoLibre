@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "../packages/core/src/types";
+import {
+  DEFAULT_LAYER_STYLE,
+  type GeoLibreLayer,
+} from "../packages/core/src/types";
 import { useAppStore } from "../packages/core/src/store";
 import {
   __setComponentsModuleLoaderForTests,
   type ComponentsModules,
 } from "../packages/plugins/src/plugins/components/constructors";
 import {
+  applySplattingSamplePlacement,
   openSplattingLayerPanel,
   restoreSplattingLayers,
+  SPLATTING_SAMPLE_PRESETS,
   teardownSplattingControl,
 } from "../packages/plugins/src/plugins/components/splatting";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
@@ -26,7 +31,11 @@ type Placement = {
   scale?: number;
 };
 type LoadOptions = Placement & { id?: string; flyTo?: boolean };
-type AssetPlacement = Required<Placement> & { id: string; type: "splat" | "model"; url: string };
+type AssetPlacement = Required<Placement> & {
+  id: string;
+  type: "splat" | "model";
+  url: string;
+};
 type Handler = (event: {
   url?: string;
   splatId?: string;
@@ -49,7 +58,9 @@ class FakeSplatControl {
   private counters = { splat: 0, model: 0 };
   private handlers = new Map<string, Handler[]>();
 
-  constructor(private options: { flyTo?: boolean; isIdReserved?: (id: string) => boolean }) {
+  constructor(
+    private options: { flyTo?: boolean; isIdReserved?: (id: string) => boolean }
+  ) {
     lastControl = this;
   }
 
@@ -66,14 +77,25 @@ class FakeSplatControl {
   private nextId(type: "splat" | "model"): string {
     for (;;) {
       const id = `${type}-${this.counters[type]++}`;
-      if (!this.options.isIdReserved?.(id) && !this.splats.has(id) && !this.models.has(id)) {
+      if (
+        !this.options.isIdReserved?.(id) &&
+        !this.splats.has(id) &&
+        !this.models.has(id)
+      ) {
         return id;
       }
     }
   }
 
-  private place(type: "splat" | "model", url: string, options?: LoadOptions): string {
-    if (options?.id && (this.splats.has(options.id) || this.models.has(options.id))) {
+  private place(
+    type: "splat" | "model",
+    url: string,
+    options?: LoadOptions
+  ): string {
+    if (
+      options?.id &&
+      (this.splats.has(options.id) || this.models.has(options.id))
+    ) {
       throw new Error(`id ${options.id} is taken`);
     }
     const id = options?.id ?? this.nextId(type);
@@ -85,7 +107,8 @@ class FakeSplatControl {
       longitude: options?.longitude ?? 1,
       latitude: options?.latitude ?? 2,
       altitude: options?.altitude ?? 0,
-      rotation: options?.rotation ?? (type === "splat" ? [-90, 90, 0] : [90, 0, 0]),
+      rotation:
+        options?.rotation ?? (type === "splat" ? [-90, 90, 0] : [90, 0, 0]),
       scale: options?.scale ?? 0.5,
     };
     (type === "splat" ? this.splats : this.models).set(id, placement);
@@ -150,7 +173,10 @@ class FakeSplatLayerAdapter {
 
 const fakeModules = [
   {},
-  { GaussianSplatControl: FakeSplatControl, GaussianSplatLayerAdapter: FakeSplatLayerAdapter },
+  {
+    GaussianSplatControl: FakeSplatControl,
+    GaussianSplatLayerAdapter: FakeSplatLayerAdapter,
+  },
 ] as unknown as ComponentsModules;
 
 const app = {
@@ -162,7 +188,7 @@ function savedSplatLayer(
   id: string,
   url: string,
   extra: Partial<GeoLibreLayer> = {},
-  source: Record<string, unknown> = {},
+  source: Record<string, unknown> = {}
 ): GeoLibreLayer {
   const assetType = id.startsWith("model") ? "model" : "splat";
   return {
@@ -191,7 +217,10 @@ function geoJsonLayer(id: string): GeoLibreLayer {
     id,
     name: id,
     type: "geojson",
-    source: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+    source: {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    },
     visible: true,
     opacity: 1,
     style: { ...DEFAULT_LAYER_STYLE },
@@ -206,7 +235,8 @@ function storeLayer(id: string): GeoLibreLayer | undefined {
 async function openControl(): Promise<FakeSplatControl> {
   openSplattingLayerPanel(app);
   // Let the constructor load, the mount, and the mount-time restore run.
-  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let i = 0; i < 5; i += 1)
+    await new Promise((resolve) => setTimeout(resolve, 0));
   await restoreSplattingLayers(app);
   assert.ok(lastControl, "the splat control was created");
   return lastControl;
@@ -253,10 +283,18 @@ describe("splatting control", () => {
           "splat-3",
           "https://example.org/saved.splat",
           { visible: false, opacity: 0.4 },
-          { longitude: 10, latitude: 20, altitude: 5, rotation: [1, 2, 3], scale: 2 },
-        ),
+          {
+            longitude: 10,
+            latitude: 20,
+            altitude: 5,
+            rotation: [1, 2, 3],
+            scale: 2,
+          }
+        )
       );
-    useAppStore.getState().addLayer(savedSplatLayer("model-2", "https://example.org/saved.glb"));
+    useAppStore
+      .getState()
+      .addLayer(savedSplatLayer("model-2", "https://example.org/saved.glb"));
     const control = await openControl();
 
     assert.deepEqual([...control.splats.keys()], ["splat-3"]);
@@ -267,7 +305,7 @@ describe("splatting control", () => {
     // The saved placement stays on the store layer.
     assert.deepEqual(
       (storeLayer("splat-3")?.source as Record<string, unknown>).rotation,
-      [1, 2, 3],
+      [1, 2, 3]
     );
     // The saved hidden state and opacity are pushed onto the reloaded asset and
     // kept on the store layer.
@@ -282,7 +320,10 @@ describe("splatting control", () => {
     // A later load skips the restored ids.
     const nextId = await control.loadSplat("https://example.org/new.splat");
     assert.notEqual(nextId, "splat-3");
-    assert.equal(storeLayer("splat-3")?.sourcePath, "https://example.org/saved.splat");
+    assert.equal(
+      storeLayer("splat-3")?.sourcePath,
+      "https://example.org/saved.splat"
+    );
   });
 
   it("records a load's placement on its store layer so it can be restored", async () => {
@@ -307,14 +348,21 @@ describe("splatting control", () => {
     useAppStore
       .getState()
       .addLayer(
-        savedSplatLayer("my-scan", "https://example.org/scan.splat", {}, { assetType: "splat" }),
+        savedSplatLayer(
+          "my-scan",
+          "https://example.org/scan.splat",
+          {},
+          { assetType: "splat" }
+        )
       );
     const control = await openControl();
     assert.deepEqual([...control.splats.keys()], ["my-scan"]);
   });
 
   it("does not reload a layer that is already loaded", async () => {
-    useAppStore.getState().addLayer(savedSplatLayer("splat-0", "https://example.org/saved.splat"));
+    useAppStore
+      .getState()
+      .addLayer(savedSplatLayer("splat-0", "https://example.org/saved.splat"));
     const control = await openControl();
     await restoreSplattingLayers(app);
     openSplattingLayerPanel(app);
@@ -325,13 +373,87 @@ describe("splatting control", () => {
 
   it("restores a layer added while an earlier restore is still running", async () => {
     const control = await openControl();
-    useAppStore.getState().addLayer(savedSplatLayer("model-1", "https://example.org/one.glb"));
+    useAppStore
+      .getState()
+      .addLayer(savedSplatLayer("model-1", "https://example.org/one.glb"));
     const first = restoreSplattingLayers(app);
     // The first restore has snapshotted the store and is awaiting its load.
-    useAppStore.getState().addLayer(savedSplatLayer("model-2", "https://example.org/two.glb"));
+    useAppStore
+      .getState()
+      .addLayer(savedSplatLayer("model-2", "https://example.org/two.glb"));
     const second = restoreSplattingLayers(app);
     await Promise.all([first, second]);
 
     assert.deepEqual([...control.models.keys()].sort(), ["model-1", "model-2"]);
+  });
+
+  it("includes Soneva Coral Reef sample preset and syncs placement inputs", () => {
+    const soneva = SPLATTING_SAMPLE_PRESETS.find((p) =>
+      p.label.includes("Soneva")
+    );
+    assert.ok(soneva, "Soneva sample preset should be registered");
+    assert.match(
+      soneva.url,
+      /wildflow\/soneva-corals\/resolve\/main\/.+\/splats\/ply\/lod4\.ply$/
+    );
+
+    const makeInput = (initial = "") => {
+      const dispatched: string[] = [];
+      return {
+        value: initial,
+        dispatched,
+        dispatchEvent(event: Event) {
+          dispatched.push(event.type);
+          return true;
+        },
+      };
+    };
+
+    const inputs = {
+      Lng: makeInput("148.9819"),
+      Lat: makeInput("-35.39847"),
+      Alt: makeInput("0"),
+      X: makeInput("-90"),
+      Y: makeInput("90"),
+      Z: makeInput("0"),
+      Scale: makeInput("0.03"),
+    };
+
+    const spans = (["X", "Y", "Z"] as const).map((axis) => ({
+      textContent: axis,
+      parentElement: { querySelector: () => inputs[axis] },
+    }));
+    const scaleLabel = {
+      children: { length: 0 },
+      textContent: "Scale",
+      parentElement: { querySelector: () => inputs.Scale },
+    };
+
+    const container = {
+      querySelector(selector: string) {
+        if (selector.includes('placeholder="Lng"')) return inputs.Lng;
+        if (selector.includes('placeholder="Lat"')) return inputs.Lat;
+        if (selector.includes('placeholder="Alt"')) return inputs.Alt;
+        return null;
+      },
+      querySelectorAll(selector: string) {
+        if (selector === "span") return spans;
+        if (selector === "label, div") return [scaleLabel];
+        return [];
+      },
+    } as unknown as ParentNode;
+
+    applySplattingSamplePlacement(container, soneva.placement);
+
+    assert.equal(inputs.Lng.value, String(soneva.placement.longitude));
+    assert.equal(inputs.Lat.value, String(soneva.placement.latitude));
+    assert.equal(inputs.Alt.value, String(soneva.placement.altitude));
+    assert.equal(inputs.X.value, String(soneva.placement.rotation[0]));
+    assert.equal(inputs.Y.value, String(soneva.placement.rotation[1]));
+    assert.equal(inputs.Z.value, String(soneva.placement.rotation[2]));
+    assert.equal(inputs.Scale.value, String(soneva.placement.scale));
+    for (const input of Object.values(inputs)) {
+      assert.deepEqual(input.dispatched, ["input"]);
+    }
   });
 });
