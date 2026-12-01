@@ -151,10 +151,7 @@ _EPHEMERAL_ROW_HASH_KEY = secrets.token_bytes(32)
 
 
 def _row_hash_key() -> bytes:
-    configured = (
-        os.environ.get(ROW_HASH_SECRET_ENV, "").strip()
-        or os.environ.get("GEOLIBRE_SIDECAR_TOKEN", "").strip()
-    )
+    configured = os.environ.get(ROW_HASH_SECRET_ENV, "").strip()
     if configured:
         return hashlib.sha256(
             b"geolibre-saved-view-row-hash:" + configured.encode("utf-8")
