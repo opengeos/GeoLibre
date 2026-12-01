@@ -52,7 +52,6 @@ from .saved_views import (
     is_caller_authorized_for_view,
     keyed_row_state_hash,
     load_saved_view_store,
-    require_caller_authorized_for_view,
     resolve_effective_capabilities,
     resolve_saved_view,
     serialize_view_summary,
@@ -554,10 +553,9 @@ def postgis_view_detail(view_name: str) -> dict[str, Any]:
     """Return metadata for a single server-configured saved view."""
     store = load_saved_view_store()
     view = store.views.get(view_name.strip())
-    if view is None:
-        raise HTTPException(status_code=404, detail=f"Saved view not found: {view_name}")
     caller = get_current_caller()
-    require_caller_authorized_for_view(view, caller)
+    if view is None or not is_caller_authorized_for_view(view, caller):
+        raise HTTPException(status_code=404, detail=f"Saved view not found: {view_name}")
     is_exempt = bool(
         view.own_features_only and caller is not None and caller.has_any_role(view.exempt_roles)
     )
@@ -1174,12 +1172,11 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                         )
                         outside_rows = cur.fetchall()
                         if outside_rows:
-                            sample = ", ".join(str(json_safe(r[0])) for r in outside_rows[:5])
                             raise HTTPException(
                                 status_code=403,
                                 detail=(
-                                    f"Cannot modify feature(s) outside saved view '{view.name}': "
-                                    f"{sample}."
+                                    f"Write rejected: cannot modify feature(s) outside saved view "
+                                    f"'{view.name}'."
                                 ),
                             )
 
@@ -1386,14 +1383,11 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                             remaining_outside = cur.fetchall()
                             if remaining_outside:
                                 assert view is not None
-                                sample = ", ".join(
-                                    str(json_safe(r[0])) for r in remaining_outside[:5]
-                                )
                                 raise HTTPException(
                                     status_code=403,
                                     detail=(
                                         f"Cannot delete feature(s) outside saved view "
-                                        f"'{view.name}': {sample}."
+                                        f"'{view.name}'."
                                     ),
                                 )
                     else:

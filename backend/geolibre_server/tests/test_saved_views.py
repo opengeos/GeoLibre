@@ -169,6 +169,16 @@ def test_jwt_verification_valid_and_rejections(monkeypatch) -> None:
         verify_identity_jwt(none_tok, secret, now=now)
     assert exc.value.status_code == 401
 
+    # Unsupported crit header rejected (RFC 7515)
+    crit_tok = _make_hs256_jwt(
+        {"sub": "alice", "exp": now + 300},
+        secret,
+        header={"alg": "HS256", "crit": ["x-ext"], "x-ext": True},
+    )
+    with pytest.raises(HTTPException) as exc:
+        verify_identity_jwt(crit_tok, secret, now=now)
+    assert exc.value.status_code == 401
+
     # Expired token rejected
     expired_tok = _make_hs256_jwt({"sub": "alice", "exp": now - 5}, secret)
     with pytest.raises(HTTPException) as exc:
@@ -349,6 +359,7 @@ def test_parse_and_load_views_from_file_and_env(tmp_path, monkeypatch) -> None:
         },
         {"views": [{"name": "v1", "table": "t", "fields": []}]},
         {"views": [{"name": "v1", "table": "t", "capabilities": {"admin": True}}]},
+        {"views": [{"name": "v1", "table": "t", "capabilities": {"export": False}}]},
         {"require_view_for_tables": ["missing_schema_dot"]},
     ],
 )
@@ -1355,17 +1366,17 @@ def test_allowed_roles_and_users_block_view_switching(monkeypatch) -> None:
     monkeypatch.setenv("GEOLIBRE_TRUST_IDENTITY_HEADERS", "1")
     client = TestClient(app)
 
-    # Unauthenticated caller sees only public view and receives 401 on restricted view
+    # Unauthenticated caller sees only public view; detail returns 404 (no enumeration)
     anon_list = client.get("/postgis/views")
     assert [v["name"] for v in anon_list.json()["views"]] == ["parcels-public"]
-    assert client.get("/postgis/views/parcels-supervisors").status_code == 401
+    assert client.get("/postgis/views/parcels-supervisors").status_code == 404
     with pytest.raises(HTTPException) as exc:
         resolve_saved_view(
             "parcels-supervisors", schema_name="public", table="parcels", caller=None
         )
     assert exc.value.status_code == 401
 
-    # Field editor cannot switch to supervisor view (HTTP 403)
+    # Field editor cannot switch to supervisor view (detail returns 404, resolve returns 403)
     editor = CallerIdentity(user="alice", roles=frozenset({"field_editor"}))
     editor_list = client.get(
         "/postgis/views",
@@ -1377,7 +1388,7 @@ def test_allowed_roles_and_users_block_view_switching(monkeypatch) -> None:
             "/postgis/views/parcels-supervisors",
             headers={"X-GeoLibre-User": "alice", "X-GeoLibre-Roles": "field_editor"},
         ).status_code
-        == 403
+        == 404
     )
     with pytest.raises(HTTPException) as exc:
         resolve_saved_view(

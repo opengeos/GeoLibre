@@ -11,7 +11,7 @@ A saved view binds a server-configured name to a PostGIS target table plus:
   against the authenticated caller identity, with configurable exempt roles
   (such as ``supervisor`` or ``admin``);
 - optional capability restrictions (``query``, ``create``, ``update``,
-  ``delete``, ``export``) enforced server-side.
+  ``delete``) enforced server-side.
 
 Definitions are loaded strictly from server-side configuration
 (``GEOLIBRE_SAVED_VIEWS_FILE`` or ``GEOLIBRE_SAVED_VIEWS``). Clients receive
@@ -59,7 +59,7 @@ _NULL_OPS = frozenset({"is_null", "is_not_null"})
 _ALL_PREDICATE_OPS = (
     _LOGICAL_OPS | _EQUALITY_OPS | _ORDERING_OPS | _LIST_OPS | _PATTERN_OPS | _NULL_OPS
 )
-_ALLOWED_CAPABILITY_KEYS = frozenset({"query", "create", "update", "delete", "export"})
+_ALLOWED_CAPABILITY_KEYS = frozenset({"query", "create", "update", "delete"})
 _ALLOWED_VIEW_KEYS = frozenset(
     {
         "name",

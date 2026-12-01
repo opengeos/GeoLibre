@@ -2,6 +2,7 @@ import {
   fetchPostgisStatus,
   listPostgisTables,
   listPostgisViews,
+  PostgisRequestError,
   readPostgisTable,
   type PostgisSavedViewSummary,
   type PostgisTableInfo,
@@ -557,6 +558,14 @@ function PostgresMartinSource({ initialPostgres }: PostgresSourceProps) {
         setAvailableViews([]);
         setSelectedViewName("");
         setViewRequiredForSelectedTable(false);
+        // Older sidecars that predate GET /postgis/views return HTTP 404. Treat
+        // 404 as "no saved views configured" so editable PostGIS loading stays
+        // backward-compatible, while surfacing real discovery errors for retry.
+        if (err instanceof PostgisRequestError && err.status === 404) {
+          setViewsError(null);
+          setViewsStatus("ready");
+          return;
+        }
         setViewsError(errorMessage(err, t("addData.postgres.savedViewDiscoveryError")));
         setViewsStatus("error");
       });

@@ -191,6 +191,8 @@ def verify_identity_jwt(
 
     if not isinstance(header, dict) or header.get("alg") != "HS256":
         raise HTTPException(status_code=401, detail="Unsupported caller identity token algorithm.")
+    if "crit" in header:
+        raise HTTPException(status_code=401, detail="Unsupported caller identity token header.")
     if not isinstance(payload, dict):
         raise HTTPException(status_code=401, detail="Invalid caller identity token payload.")
 

@@ -1597,12 +1597,24 @@ widen or bypass server enforcement.
   HMAC-SHA256 (`GEOLIBRE_ROW_HASH_SECRET`, falling back to the sidecar token or
   an ephemeral process key) so hidden low-entropy columns cannot be guessed
   offline from `row_hashes`.
+- **Required-view enforcement (`require_view`, `require_view_for_tables`):**
+  By default (`require_view: false`), saved view enforcement is opt-in per
+  request, so a request omitting `view_name` reads or writes the full table.
+  Operators who require every request to go through a saved view must set
+  `require_view: true`, list protected tables in `require_view_for_tables`, or
+  set `GEOLIBRE_POSTGIS_REQUIRE_VIEW=1`.
+- **Capabilities (`capabilities`):** Accepts only server-enforced operation
+  flags (`query`, `create`, `update`, `delete`), intersected with any
+  client-supplied capability hints so server `false` restrictions always win.
+  `export` is a client/project-sharing capability rather than a server-enforced
+  saved-view flag because `/postgis/read` serves features for rendering.
 - **Caller view authorization (`allowed_roles`, `allowed_users`):** Optional
   allowlists binding a saved view to authenticated callers holding a listed
   role or exact username. When either is set, unauthenticated callers receive
-  HTTP 401 and unauthorized callers receive HTTP 403 on `/postgis/read`,
-  `/postgis/write`, and `/postgis/views/{view_name}`, and `/postgis/views`
-  omits views the caller cannot use. Use these alongside `require_view` /
+  HTTP 401 and unauthorized callers receive HTTP 403 on `/postgis/read` and
+  `/postgis/write`, while `/postgis/views` omits restricted views and
+  `/postgis/views/{view_name}` returns HTTP 404 to unauthorized callers so view
+  names cannot be enumerated. Use these alongside `require_view` /
   `require_view_for_tables` whenever a table defines multiple views with
   different access levels so editing `capabilities.view` in a project file
   cannot widen access.

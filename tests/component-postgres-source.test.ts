@@ -63,6 +63,7 @@ function sidecar(
     tables?: unknown[];
     views?: unknown[];
     failViewsOnce?: boolean;
+    viewsNotFound?: boolean;
   } = {},
 ) {
   const calls: Array<{ path: string; body: Record<string, unknown> | null }> = [];
@@ -77,6 +78,9 @@ function sidecar(
     if (url.pathname.endsWith("/postgis/tables")) return json({ tables: options.tables ?? TABLES });
     if (url.pathname.endsWith("/postgis/views")) {
       viewsAttempts += 1;
+      if (options.viewsNotFound) {
+        return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 });
+      }
       if (options.failViewsOnce && viewsAttempts === 1) {
         return new Response(JSON.stringify({ detail: "Saved views store unavailable" }), {
           status: 500,
@@ -198,6 +202,16 @@ describe("PostgresSource", () => {
     assert.equal(addButton.hasAttribute("disabled"), true);
 
     fireEvent.click(screen.getByRole("button", { name: "Retry saved view lookup" }));
+    await waitFor(() => assert.equal(addButton.hasAttribute("disabled"), false));
+  });
+
+  it("treats HTTP 404 from /postgis/views as an older sidecar with no saved views", async () => {
+    asDesktop();
+    sidecar({ viewsNotFound: true });
+    renderAddDataSource(createElement(PostgresSource));
+    connectEditable();
+    await waitFor(() => assert.ok(text().includes("Found 2 spatial tables.")));
+    const addButton = screen.getByRole("button", { name: "Add layer" });
     await waitFor(() => assert.equal(addButton.hasAttribute("disabled"), false));
   });
 });
