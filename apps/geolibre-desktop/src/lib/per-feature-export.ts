@@ -10,7 +10,7 @@
 import { featureSelectionId, type GeoLibreLayer, type MapViewState } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { isFullViewportMapCanvas } from "@geolibre/map/map-capture";
-import { strToU8, zipSync, type Zippable } from "fflate";
+import { strToU8, zip, zipSync, type Zippable } from "fflate";
 import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 import { atlasCamera } from "./print-atlas-camera";
 import { atlasViewportFrame } from "./print-atlas";
@@ -536,29 +536,90 @@ export function assignFeatureFileStems(
   const includeMask = options.includeMask ?? true;
   const includeBboxJson = options.includeBboxJson ?? true;
   const usedFiles = new Set<string>([filenameCollisionKey("manifest.json")]);
+  // Track the next candidate suffix per normalized base stem so thousands of
+  // duplicate attribute values resolve in O(n) rather than O(n^2).
+  const nextSuffix = new Map<string, number>();
   const trimmedField = nameField?.trim() ?? "";
+
+  const hasCollision = (candidate: string): boolean =>
+    generatedFilenamesForStem(candidate, includeMask, includeBboxJson).some((name) =>
+      usedFiles.has(filenameCollisionKey(name)),
+    );
 
   return items.map((item) => {
     const raw = trimmedField ? item.properties[trimmedField] : undefined;
     const base =
       sanitizeFeatureFileStem(raw) ||
       fallbackFeatureFileStem(item.sourceIndex + 1, Math.max(totalSourceCount, items.length));
+    const baseKey = filenameCollisionKey(base);
 
     let candidate = base;
-    let suffix = 2;
-    while (
-      generatedFilenamesForStem(candidate, includeMask, includeBboxJson).some((name) =>
-        usedFiles.has(filenameCollisionKey(name)),
-      )
-    ) {
-      candidate = `${base}_${suffix}`;
-      suffix += 1;
+    if (hasCollision(candidate)) {
+      let suffix = nextSuffix.get(baseKey) ?? 2;
+      do {
+        candidate = `${base}_${suffix}`;
+        suffix += 1;
+      } while (hasCollision(candidate));
+      nextSuffix.set(baseKey, suffix);
     }
     for (const name of generatedFilenamesForStem(candidate, includeMask, includeBboxJson)) {
       usedFiles.add(filenameCollisionKey(name));
     }
     return candidate;
   });
+}
+
+/** Lightweight feature count summary used by the dialog without allocating stems or properties. */
+export interface FeatureExportCounts {
+  totalInScope: number;
+  exportCount: number;
+  skippedInvalid: number;
+}
+
+/**
+ * Count exportable features in the chosen scope without copying properties or
+ * deduplicating filenames, so UI edits remain responsive on large layers.
+ */
+export function countValidFeatures(
+  collection: Pick<FeatureCollection, "features"> | null | undefined,
+  options: {
+    scope: FeatureExportScope;
+    selectedFeatureIds?: ReadonlySet<string> | readonly string[];
+    maxFeatures?: number | null;
+  },
+): FeatureExportCounts {
+  const features = collection?.features ?? [];
+  const selectedSet =
+    options.scope === "selected"
+      ? options.selectedFeatureIds instanceof Set
+        ? options.selectedFeatureIds
+        : new Set(options.selectedFeatureIds ?? [])
+      : null;
+
+  let totalInScope = 0;
+  let skippedInvalid = 0;
+  for (let i = 0; i < features.length; i += 1) {
+    const feature = features[i];
+    if (!feature) {
+      skippedInvalid += 1;
+      continue;
+    }
+    if (selectedSet && !selectedSet.has(featureSelectionId(feature, i))) continue;
+    if (!feature.geometry || !computeFeatureBounds(feature.geometry)) {
+      skippedInvalid += 1;
+      continue;
+    }
+    totalInScope += 1;
+  }
+
+  const maxCap =
+    typeof options.maxFeatures === "number" &&
+    Number.isFinite(options.maxFeatures) &&
+    options.maxFeatures > 0
+      ? Math.floor(options.maxFeatures)
+      : null;
+  const exportCount = maxCap !== null ? Math.min(totalInScope, maxCap) : totalInScope;
+  return { totalInScope, exportCount, skippedInvalid };
 }
 
 /**
@@ -980,16 +1041,10 @@ export function buildPerFeatureExportManifest(args: {
   };
 }
 
-/**
- * Package all rendered feature chips and `manifest.json` into a single ZIP archive.
- * PNG files are stored without re-compression (`level: 0`) for speed; JSON files
- * use standard deflate compression. Throws if any two entries collide
- * case-insensitively so an archive can never silently overwrite an entry.
- */
-export function packagePerFeatureZip(
+function buildPerFeatureZipEntries(
   chips: ReadonlyArray<PackagedFeatureChip>,
   manifest: PerFeatureExportManifest,
-): Uint8Array {
+): Zippable {
   const entries: Zippable = {};
   const seenKeys = new Set<string>();
   const addEntry = (filename: string, data: Zippable[string]): void => {
@@ -1014,7 +1069,37 @@ export function packagePerFeatureZip(
     }
   }
   addEntry("manifest.json", [strToU8(`${JSON.stringify(manifest, null, 2)}\n`), { level: 6 }]);
-  return zipSync(entries);
+  return entries;
+}
+
+/**
+ * Package all rendered feature chips and `manifest.json` into a single ZIP archive
+ * synchronously. PNG files are stored without re-compression (`level: 0`) for speed;
+ * JSON files use standard deflate compression. Throws if any two entries collide
+ * case-insensitively so an archive can never silently overwrite an entry.
+ */
+export function packagePerFeatureZip(
+  chips: ReadonlyArray<PackagedFeatureChip>,
+  manifest: PerFeatureExportManifest,
+): Uint8Array {
+  return zipSync(buildPerFeatureZipEntries(chips, manifest));
+}
+
+/**
+ * Asynchronous counterpart to {@link packagePerFeatureZip} using fflate's `zip`
+ * so packaging large chip sets does not block the browser UI thread.
+ */
+export function packagePerFeatureZipAsync(
+  chips: ReadonlyArray<PackagedFeatureChip>,
+  manifest: PerFeatureExportManifest,
+): Promise<Uint8Array> {
+  const entries = buildPerFeatureZipEntries(chips, manifest);
+  return new Promise<Uint8Array>((resolve, reject) => {
+    zip(entries, (err, data) => {
+      if (err) reject(err);
+      else resolve(data);
+    });
+  });
 }
 
 /**
@@ -1180,7 +1265,23 @@ export function createMapEngineCaptureDriver(
       width: camera.canvas.clientWidth || camera.canvas.width / camera.pixelRatio,
       height: camera.canvas.clientHeight || camera.canvas.height / camera.pixelRatio,
     }),
-    fitBounds: (bounds, padding) => camera.fit(bounds, padding),
+    fitBounds: async (bounds, padding) => {
+      if (styleMap) {
+        const [w, s, e, n] = bounds;
+        // Pin bearing and pitch to 0 so exported chips are always north-up and
+        // nadir (matching the engineCamera branch); restoreView puts the user's
+        // original orientation back in finally.
+        styleMap.fitBounds(
+          [
+            [w, s],
+            [e, n],
+          ],
+          { animate: false, padding, bearing: 0, pitch: 0 },
+        );
+        return;
+      }
+      await camera.fit(bounds, padding);
+    },
     settle: () => camera.settle(),
     captureChip: async ({
       item,
@@ -1351,9 +1452,9 @@ export async function exportPerFeatureImages(args: {
     generatedAt: now?.(),
   });
 
-  const zipBytes = packagePerFeatureZip(chips, manifest);
-  throwIfAborted(signal);
   onBeforeSave?.();
+  const zipBytes = await packagePerFeatureZipAsync(chips, manifest);
+  throwIfAborted(signal);
 
   return {
     zipBytes,

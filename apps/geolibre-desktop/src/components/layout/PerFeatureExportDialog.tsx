@@ -62,9 +62,9 @@ export function PerFeatureExportDialog({
     effectiveScope,
     attributeFields,
     parsed,
-    allPlan,
-    selectedPlan,
-    activePlan,
+    allCounts,
+    selectedCounts,
+    activeCounts,
     canExportData,
     mapSupportsFlatCapture,
     exporting,
@@ -84,7 +84,7 @@ export function PerFeatureExportDialog({
       ? t("perFeatureExport.packaging")
       : t("perFeatureExport.progress", { current: progress.current, total: progress.total })
     : "";
-  const exportCount = activePlan.items.length;
+  const exportCount = activeCounts.exportCount;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -137,10 +137,10 @@ export function PerFeatureExportDialog({
             <div className="grid grid-cols-2 gap-2 pt-1">
               {(
                 [
-                  ["all", t("perFeatureExport.scopeAll", { count: allPlan.totalInScope }), false],
+                  ["all", t("perFeatureExport.scopeAll", { count: allCounts.totalInScope }), false],
                   [
                     "selected",
-                    t("perFeatureExport.scopeSelected", { count: selectedPlan.totalInScope }),
+                    t("perFeatureExport.scopeSelected", { count: selectedCounts.totalInScope }),
                     !hasSelection,
                   ],
                 ] as const
@@ -327,8 +327,8 @@ export function PerFeatureExportDialog({
                   height: Number.isFinite(parsed.height) ? parsed.height : DEFAULT_CHIP_SIZE,
                 })}
               </p>
-              {activePlan.skippedInvalid > 0 && (
-                <p>{t("perFeatureExport.skippedNote", { count: activePlan.skippedInvalid })}</p>
+              {activeCounts.skippedInvalid > 0 && (
+                <p>{t("perFeatureExport.skippedNote", { count: activeCounts.skippedInvalid })}</p>
               )}
             </div>
           )}

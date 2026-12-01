@@ -19,6 +19,8 @@ const {
   computePaddedFeatureBounds,
   computeViewportCropBounds,
   computeViewportCropFrame,
+  countValidFeatures,
+  createMapEngineCaptureDriver,
   drawGeometryMask,
   exportPerFeatureImages,
   fallbackFeatureFileStem,
@@ -26,6 +28,7 @@ const {
   normalizeLongitude,
   normalizeWgs84Bbox,
   packagePerFeatureZip,
+  packagePerFeatureZipAsync,
   prepareFeatureExportPlan,
   projectToChipPixel,
   sanitizeFeatureFileStem,
@@ -1205,5 +1208,110 @@ describe("review regression guards", () => {
     } finally {
       console.error = origError;
     }
+  });
+
+  it("deduplicates 20,000 features sharing one base stem in linear time", () => {
+    const items = Array.from({ length: 20_000 }, (_, i) => ({
+      sourceIndex: i,
+      properties: { kind: "building" },
+    }));
+    const started = performance.now();
+    const stems = assignFeatureFileStems(items, "kind", items.length);
+    const elapsedMs = performance.now() - started;
+
+    assert.equal(stems.length, 20_000);
+    assert.equal(stems[0], "building");
+    assert.equal(stems[1], "building_2");
+    assert.equal(stems[19_999], "building_20000");
+    assert.equal(new Set(stems).size, 20_000);
+    assert.ok(elapsedMs < 2000, `expected linear dedupe under 2000ms, took ${elapsedMs}ms`);
+  });
+
+  it("pins bearing and pitch to 0 when fitting a rotated/pitched Style Spec map", async () => {
+    const fitCalls: Array<{ bounds: unknown; options: Record<string, unknown> }> = [];
+    const mockCanvas = { width: 1000, height: 800, clientWidth: 1000, clientHeight: 800 };
+    const mockMap = {
+      getCanvas: () => mockCanvas,
+      getLayer: () => undefined,
+      getPixelRatio: () => 1,
+      fitBounds: (bounds: unknown, options: Record<string, unknown>) => {
+        fitCalls.push({ bounds, options });
+      },
+      on: () => {},
+      off: () => {},
+      getZoom: () => 12,
+      getMinZoom: () => 0,
+      getMaxZoom: () => 22,
+      setZoom: () => {},
+      project: () => ({ x: 500, y: 400 }),
+      unproject: () => ({ lng: 0, lat: 0 }),
+      getBounds: () => ({
+        getWest: () => -1,
+        getSouth: () => -1,
+        getEast: () => 1,
+        getNorth: () => 1,
+      }),
+    };
+    const mockEngine = {
+      kind: "maplibre",
+      capabilities: { flatProjection: true },
+      getMap: () => mockMap,
+      getRenderSurface: () => null,
+      readView: () => ({ center: [0, 0], zoom: 12, bearing: 45, pitch: 60 }),
+      applyView: () => {},
+    } as unknown as MapEngine;
+
+    const driver = createMapEngineCaptureDriver(mockEngine);
+    assert.ok(driver !== null);
+    await driver!.fitBounds([-1, -1, 1, 1], { top: 0, right: 100, bottom: 0, left: 100 });
+    assert.equal(fitCalls.length, 1);
+    assert.equal(fitCalls[0].options.bearing, 0);
+    assert.equal(fitCalls[0].options.pitch, 0);
+    assert.equal(fitCalls[0].options.animate, false);
+  });
+
+  it("counts valid features cheaply and packages ZIP archives asynchronously", async () => {
+    const counts = countValidFeatures(makeSampleCollection(), {
+      scope: "all",
+      maxFeatures: 1,
+    });
+    assert.deepEqual(counts, { totalInScope: 2, exportCount: 1, skippedInvalid: 1 });
+
+    const plan = prepareFeatureExportPlan(makeSampleCollection(), {
+      scope: "all",
+      paddingPct: 10,
+    });
+    const meta = buildFeatureBboxMetadata({
+      item: plan.items[0],
+      chipBounds: plan.items[0].paddedBounds,
+      width: 256,
+      height: 256,
+      includeMask: false,
+    });
+    const manifest = buildPerFeatureExportManifest({
+      layerId: "l",
+      layerName: "L",
+      width: 256,
+      height: 256,
+      paddingPct: 10,
+      maskMode: null,
+      totalFeatures: 2,
+      skippedCount: 1,
+      items: [{ ...meta, bboxFile: null }],
+    });
+    const bytes = await packagePerFeatureZipAsync(
+      [
+        {
+          baseName: plan.items[0].baseName,
+          imagePng: SAMPLE_PNG_A,
+          maskPng: null,
+          metadata: meta,
+          includeBboxJson: false,
+        },
+      ],
+      manifest,
+    );
+    const unzipped = unzipSync(bytes);
+    assert.deepEqual(Object.keys(unzipped).sort(), ["feature_0001.png", "manifest.json"]);
   });
 });

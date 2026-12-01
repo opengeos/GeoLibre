@@ -5,6 +5,7 @@ import {
   rendererAppliesOpacity,
   resolveLayerCapabilities,
   supportsBridgedOpacity,
+  useAppCapability,
   useAppStore,
 } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
@@ -98,6 +99,10 @@ export function LayerActionsTouchSheet({
   const reorderLayer = useAppStore((s) => s.reorderLayer);
   const setIdentifyLayer = useAppStore((s) => s.setIdentifyLayer);
   const moveLayersToGroup = useAppStore((s) => s.moveLayersToGroup);
+  const deploymentAllowsExportData = useAppStore((s) =>
+    s.deploymentCapabilities.has("export:data"),
+  );
+  const exportDataCapability = useAppCapability("export:data");
 
   if (!open || typeof document === "undefined") return null;
 
@@ -144,6 +149,8 @@ export function LayerActionsTouchSheet({
     mapControllerRef,
     setIdentifyLayer,
     moveLayersToGroup,
+    deploymentAllowsExportData,
+    exportDataGranted: exportDataCapability.granted,
   });
 
   const primaryActions: TouchMenuItem[] = [

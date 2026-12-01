@@ -11,6 +11,7 @@ import type { FeatureCollection } from "geojson";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  countValidFeatures,
   createMapEngineCaptureDriver,
   DEFAULT_CHIP_SIZE,
   DEFAULT_PADDING_PCT,
@@ -20,7 +21,6 @@ import {
   MAX_PADDING_PCT,
   MIN_CHIP_SIZE,
   parsePerFeatureExportInputs,
-  prepareFeatureExportPlan,
   savePerFeatureExportZip,
   validatePerFeatureExportInputs,
   type FeatureExportScope,
@@ -220,49 +220,33 @@ export function usePerFeatureExport(args: {
   }, [attributeFields, form.nameField, patchForm]);
 
   const parsed = useMemo(() => parsePerFeatureExportInputs(form), [form]);
-  const allPlan = useMemo(
-    () =>
-      prepareFeatureExportPlan(resolvedCollection, {
-        scope: "all",
-        paddingPct: DEFAULT_PADDING_PCT,
-      }),
+  // Count valid features without allocating stems or copying properties, and
+  // keep counts decoupled from width/height/padding/nameField keystrokes.
+  const allCounts = useMemo(
+    () => countValidFeatures(resolvedCollection, { scope: "all" }),
     [resolvedCollection],
   );
-  const selectedPlan = useMemo(
+  const selectedCounts = useMemo(
     () =>
-      prepareFeatureExportPlan(resolvedCollection, {
+      countValidFeatures(resolvedCollection, {
         scope: "selected",
         selectedFeatureIds: layerSelectionIds,
-        paddingPct: DEFAULT_PADDING_PCT,
       }),
     [resolvedCollection, layerSelectionIds],
   );
-  const activePlan = useMemo(
-    () =>
-      prepareFeatureExportPlan(resolvedCollection, {
-        scope: effectiveScope,
-        selectedFeatureIds: layerSelectionIds,
-        nameField: form.nameField || undefined,
-        paddingPct: Number.isFinite(parsed.paddingPct) ? parsed.paddingPct : DEFAULT_PADDING_PCT,
-        includeMask: form.includeMask,
-        includeBboxJson: form.includeBboxJson,
-        maxFeatures:
-          parsed.maxFeatures !== null &&
-          Number.isFinite(parsed.maxFeatures) &&
-          parsed.maxFeatures > 0
-            ? parsed.maxFeatures
-            : null,
-      }),
-    [
-      resolvedCollection,
-      effectiveScope,
-      layerSelectionIds,
-      form.nameField,
-      form.includeMask,
-      form.includeBboxJson,
-      parsed,
-    ],
-  );
+  const activeMaxCap =
+    parsed.maxFeatures !== null && Number.isFinite(parsed.maxFeatures) && parsed.maxFeatures > 0
+      ? parsed.maxFeatures
+      : null;
+  const activeCounts = useMemo(() => {
+    const base = effectiveScope === "selected" ? selectedCounts : allCounts;
+    return {
+      totalInScope: base.totalInScope,
+      exportCount:
+        activeMaxCap !== null ? Math.min(base.totalInScope, activeMaxCap) : base.totalInScope,
+      skippedInvalid: base.skippedInvalid,
+    };
+  }, [effectiveScope, allCounts, selectedCounts, activeMaxCap]);
 
   const mapSupportsFlatCapture = Boolean(mapControllerRef.current?.capabilities.flatProjection);
 
@@ -314,7 +298,7 @@ export function usePerFeatureExport(args: {
       setStatus({ kind: "error", message: t("perFeatureExport.errors.invalidMaxFeatures") });
       return;
     }
-    if (!resolvedCollection || activePlan.items.length === 0) {
+    if (!resolvedCollection || activeCounts.exportCount === 0) {
       setStatus({ kind: "error", message: t("perFeatureExport.errors.noFeatures") });
       return;
     }
@@ -338,7 +322,7 @@ export function usePerFeatureExport(args: {
       }
     });
     setExporting(true);
-    setProgress({ current: 0, total: activePlan.items.length, phase: "capturing" });
+    setProgress({ current: 0, total: activeCounts.exportCount, phase: "capturing" });
 
     try {
       const result = await exportPerFeatureImages({
@@ -416,9 +400,9 @@ export function usePerFeatureExport(args: {
     effectiveScope,
     attributeFields,
     parsed,
-    allPlan,
-    selectedPlan,
-    activePlan,
+    allCounts,
+    selectedCounts,
+    activeCounts,
     canExportData,
     mapSupportsFlatCapture,
     exporting,

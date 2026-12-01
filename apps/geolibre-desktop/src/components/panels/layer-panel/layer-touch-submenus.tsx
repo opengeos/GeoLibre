@@ -63,6 +63,8 @@ export function buildLayerTouchSubmenus(opts: {
   mapControllerRef: RefObject<MapEngine | null>;
   setIdentifyLayer: (layerId: string | null) => void;
   moveLayersToGroup: (layerIds: string[], groupId: string | null) => void;
+  deploymentAllowsExportData?: boolean;
+  exportDataGranted?: boolean;
 }): {
   exportItems: TouchMenuItem[];
   selectionItems: TouchMenuItem[];
@@ -85,14 +87,12 @@ export function buildLayerTouchSubmenus(opts: {
     mapControllerRef,
     setIdentifyLayer,
     moveLayersToGroup,
+    deploymentAllowsExportData = true,
+    exportDataGranted = true,
   } = opts;
 
   const canExportVector = layer.type === "geojson" && layerCaps.export;
-  const appState = useAppStore.getState();
-  const canExportFeatureImages =
-    canExportVector &&
-    appState.deploymentCapabilities.has("export:data") &&
-    appState.capabilities.privileges.includes("export:data");
+  const canExportFeatureImages = canExportVector && deploymentAllowsExportData;
   const canExportRaster = canExportRasterLayer(layer) && layerCaps.export;
   const canExportLidar = canExportLidarLayer(layer) && layerCaps.export;
   const canSelect = layer.type === "geojson" && layerCaps.query;
@@ -123,6 +123,7 @@ export function buildLayerTouchSubmenus(opts: {
             kind: "action" as const,
             id: "export-feature-images",
             label: t("layers.exportFeatureImages"),
+            disabled: !exportDataGranted,
             icon: <Images className="h-4 w-4" />,
             onSelect: () => useAppStore.getState().setPerFeatureExportOpen(true, layer.id),
           },
