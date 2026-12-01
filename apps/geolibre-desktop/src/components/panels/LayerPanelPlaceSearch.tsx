@@ -689,9 +689,7 @@ export function LayerPanelPlaceSearch({
           value={query}
           placeholder={t("layers.searchPlacesPlaceholder")}
           aria-label={t("layers.searchPlaces")}
-          className={`h-8 ps-7 text-xs ${
-            structuredFields.length > 0 && query ? "pe-12" : "pe-7"
-          }`}
+          className={`h-8 ps-7 text-xs ${structuredFields.length > 0 && query ? "pe-12" : "pe-7"}`}
           onChange={(event) => {
             // The user editing the text is what ends a selection's hold on the
             // input, wherever the effects happen to run in the commit.

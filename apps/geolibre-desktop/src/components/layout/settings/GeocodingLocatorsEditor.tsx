@@ -379,7 +379,9 @@ export function GeocodingLocatorsEditor() {
                   }
                 >
                   {structuredOnly ? (
-                    <option value="">{t("settings.geocoding.locators.searchFieldStructured")}</option>
+                    <option value="">
+                      {t("settings.geocoding.locators.searchFieldStructured")}
+                    </option>
                   ) : null}
                   {searchFields.map((field) => (
                     <option key={field} value={field}>

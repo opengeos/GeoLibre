@@ -153,7 +153,8 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
   );
   const requiresStructured =
     providerId === "arcgis-locator" && arcgisLocatorRequiresStructuredInput(config.locator);
-  const structuredActive = structuredFields.length > 0 && (requiresStructured || useStructuredFields);
+  const structuredActive =
+    structuredFields.length > 0 && (requiresStructured || useStructuredFields);
   const structuredFieldsKey = `${config.locator?.id ?? ""}:${structuredFields.join(",")}`;
 
   // Default to structured column mapping when the chosen locator has no

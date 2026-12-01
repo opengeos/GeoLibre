@@ -809,7 +809,11 @@ describe("structured multi-field locators (#3123)", () => {
     const urls = stubFetch({
       spatialReference: { wkid: 4326 },
       candidates: [
-        { address: "222 W Hargett St, Raleigh, NC, 27601", location: { x: -78.64, y: 35.78 }, score: 100 },
+        {
+          address: "222 W Hargett St, Raleigh, NC, 27601",
+          location: { x: -78.64, y: 35.78 },
+          score: 100,
+        },
       ],
     });
     const matches = await geocodeForward("", {

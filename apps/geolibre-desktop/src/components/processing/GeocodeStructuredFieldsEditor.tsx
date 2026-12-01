@@ -44,7 +44,8 @@ export function GeocodeStructuredFieldsEditor({
   onChangeMapping,
 }: GeocodeStructuredFieldsEditorProps): ReactElement {
   const { t } = useTranslation();
-  const structuredActive = structuredFields.length > 0 && (requiresStructured || useStructuredFields);
+  const structuredActive =
+    structuredFields.length > 0 && (requiresStructured || useStructuredFields);
   const hasMapped = structuredFields.some((field) => Boolean(fieldMapping[field]));
 
   return (
