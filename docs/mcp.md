@@ -121,7 +121,9 @@ into a virtualenv), give the interpreter instead:
 Call `show_map(path="city.geolibre.json")` after creating or changing a project.
 Clients supporting [MCP Apps](https://apps.extensions.modelcontextprotocol.io/)
 render an interactive, **read-only** map inline: saved camera, GeoLibre layer
-styling, pan/zoom, and click-to-identify. Other clients receive a text/structured
+styling, pan/zoom, collapsible **Layers** and **Legend** panels (client-side
+visibility toggles, zoom-to-layer, saved legends and colorbars), and structured
+multi-feature click-to-identify popups. Other clients receive a text/structured
 summary without inlined feature data. Neither preview tool writes the project.
 
 The App uses the workspace `@geolibre/core` and `@geolibre/map/headless`
@@ -147,16 +149,20 @@ else in the project is named in a status notice instead of silently missing:
 plugin-rendered layers (point clouds, 3D Tiles, COGs in other CRSs, ArcGIS,
 DuckDB, deck.gl), desktop-local sources (MBTiles, in-memory PMTiles extracts,
 `file:` paths), video overlays,
-Z-elevated GeoJSON, active plugins, legends, map controls, additional map views,
+Z-elevated GeoJSON, active plugins, map controls, additional map views,
 and a non-MapLibre primary renderer. Mapbox basemaps are blank because
 credentials are stripped. Configured popup image fields show their URL as text,
-because the shared popup renderer would load the image outside the approval
-gate below.
+because remote popup images would load outside the approval gate below.
 
-The status bar shows loading progress, and failures that need action: a failed
-project load, a basemap style that could not load (the preview falls back to a
-blank background and still draws the project's layers), and per-source tile
-errors, counted rather than repeated. Rendered content stays visible.
+The status bar shows loading progress, collapsible preview notes, and
+actionable recovery controls: a **Review connections** action to revisit
+blocked servers without reopening the preview, a **Retry** action for failed
+project loads, basemaps, or layers (a failed basemap style falls back to a
+blank background while still drawing the project's layers), and per-source
+errors, counted rather than repeated. Rendered content stays visible. The
+preview follows the host's theme, container dimensions, and locale (including
+right-to-left layouts and English fallback), with keyboard navigation and
+compact responsive drawers for narrow chat panes.
 
 The host must support App-to-server tool calls (`serverTools`): the preview
 loads the credential-redacted project through app-only `get_map_preview`, then
@@ -181,8 +187,9 @@ up front. **Allow all** or **Block all** applies to that list, including sources
 that begin loading after the basemap style. No resource request is sent before
 approval; blocking leaves inline data available over a blank map background.
 New origins discovered inside remote styles are batched into the same panel,
-not silently approved by an earlier decision. Already-blocked origins stay
-blocked. The panel supports light/dark themes, narrow views, and keyboard use.
+not silently approved by an earlier decision. Already-blocked origins stay blocked until you explicitly use **Review
+connections** in the preview. The panel supports light/dark themes, narrow
+views, and keyboard use.
 It uses GeoLibre's shared web/desktop palette from `@geolibre/ui/theme.css`:
 blue primary actions and slate/navy dark surfaces. The host selects light or
 dark mode; it does not replace GeoLibre's color scheme.

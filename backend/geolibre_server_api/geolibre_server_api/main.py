@@ -81,6 +81,11 @@ from geolibre_server_api.enterprise_models import (
     FEDERATED_IDENTITY_INDEXES,
     OrganizationIdentityProvider,
 )
+from geolibre_server_api.group_policies import build_group_policy_router
+from geolibre_server_api.group_policy_models import (
+    GROUP_DEPLOYMENT_POLICY_INDEXES,
+    GroupDeploymentPolicy,
+)
 from geolibre_server_api.limits import (
     DEFAULT_API_RATE,
     DEFAULT_AUTH_RATE,
@@ -995,6 +1000,8 @@ def create_app(
             index.create(engine, checkfirst=True)
         for index in BROKER_INDEXES:
             index.create(engine, checkfirst=True)
+        for index in GROUP_DEPLOYMENT_POLICY_INDEXES:
+            index.create(engine, checkfirst=True)
     db_inspector = inspect(engine)
     if skip_ddl and not db_inspector.has_table("projects"):
         engine.dispose()
@@ -1227,6 +1234,7 @@ def create_app(
     app.include_router(build_identity_router())
     app.include_router(build_lifecycle_router())
     app.include_router(build_enterprise_admin_router())
+    app.include_router(build_group_policy_router())
     app.include_router(build_scim_router())
     app.include_router(build_broker_router(base_url))
     app.include_router(
@@ -1466,6 +1474,9 @@ def create_app(
             )
         )
         session.execute(delete(ProjectGroup).where(ProjectGroup.group_id.in_(group_ids)))
+        session.execute(
+            delete(GroupDeploymentPolicy).where(GroupDeploymentPolicy.group_id.in_(group_ids))
+        )
         session.execute(delete(GroupInvitation).where(GroupInvitation.group_id.in_(group_ids)))
         session.execute(delete(GroupMember).where(GroupMember.group_id.in_(group_ids)))
         session.execute(delete(Group).where(Group.id.in_(group_ids)))

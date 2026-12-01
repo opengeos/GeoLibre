@@ -22,6 +22,11 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
+from .caller_identity import (
+    reset_current_caller,
+    resolve_caller_from_headers,
+    set_current_caller,
+)
 from .conversion import router as conversion_router
 from .ml import router as ml_router
 from .ml import stop_child_server
@@ -70,35 +75,6 @@ app.add_exception_handler(MssqlWriteRolledBack, mssql_write_rolled_back_handler)
 
 
 @app.middleware("http")
-async def require_sidecar_token(request: Request, call_next):
-    """Reject requests that do not present the per-launch sidecar token.
-
-    The token may be supplied either as ``X-GeoLibre-Token: <token>`` or as
-    ``Authorization: Bearer <token>``. ``OPTIONS`` preflights and ``/health`` are
-    exempt so CORS and readiness probing keep working. No-ops when
-    ``GEOLIBRE_SIDECAR_TOKEN`` is unset.
-    """
-    if (
-        SIDECAR_TOKEN
-        and request.method != "OPTIONS"
-        and request.url.path not in _TOKEN_EXEMPT_PATHS
-    ):
-        provided = request.headers.get("x-geolibre-token", "")
-        if not provided:
-            auth = request.headers.get("authorization", "")
-            if auth.lower().startswith("bearer "):
-                provided = auth[7:].strip()
-        # Constant-time compare (on bytes; see _SIDECAR_TOKEN_BYTES) so a timing
-        # side channel cannot leak the token and a non-ASCII header can't crash.
-        if not hmac.compare_digest(provided.encode("utf-8"), _SIDECAR_TOKEN_BYTES):
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Missing or invalid sidecar token"},
-            )
-    return await call_next(request)
-
-
-@app.middleware("http")
 async def bind_tenant_context(request: Request, call_next):
     """Bind optional (or required in multi-tenant mode) tenant isolation context.
 
@@ -125,6 +101,64 @@ async def bind_tenant_context(request: Request, call_next):
         return await call_next(request)
     finally:
         reset_current_tenant(token)
+
+
+@app.middleware("http")
+async def bind_caller_identity(request: Request, call_next):
+    """Bind optional authenticated caller identity and roles for the request.
+
+    Trust model: when ``GEOLIBRE_IDENTITY_JWT_SECRET`` is configured, only
+    verified HS256 JWTs in ``X-GeoLibre-Identity-Token`` are accepted.
+    Otherwise, when ``GEOLIBRE_TRUST_IDENTITY_HEADERS=1`` is explicitly enabled
+    behind an authenticating reverse proxy (such as nginx with
+    ``GEOLIBRE_TRUSTED_USER_HEADER`` and ``GEOLIBRE_TRUSTED_ROLES_HEADER``),
+    the proxy strips untrusted client headers and injects ``X-GeoLibre-User`` /
+    ``X-GeoLibre-Roles``.
+    """
+    if request.method == "OPTIONS" or request.url.path in _TOKEN_EXEMPT_PATHS:
+        return await call_next(request)
+    try:
+        caller = resolve_caller_from_headers(request.headers)
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    token = set_current_caller(caller)
+    try:
+        return await call_next(request)
+    finally:
+        reset_current_caller(token)
+
+
+# Registered after tenant and caller-identity middlewares because Starlette
+# runs @app.middleware("http") hooks in LIFO order; keeping this outermost of
+# the three ensures requests missing the sidecar token always fail with 401
+# before any caller or tenant headers are parsed.
+@app.middleware("http")
+async def require_sidecar_token(request: Request, call_next):
+    """Reject requests that do not present the per-launch sidecar token.
+
+    The token may be supplied either as ``X-GeoLibre-Token: <token>`` or as
+    ``Authorization: Bearer <token>``. ``OPTIONS`` preflights and ``/health`` are
+    exempt so CORS and readiness probing keep working. No-ops when
+    ``GEOLIBRE_SIDECAR_TOKEN`` is unset.
+    """
+    if (
+        SIDECAR_TOKEN
+        and request.method != "OPTIONS"
+        and request.url.path not in _TOKEN_EXEMPT_PATHS
+    ):
+        provided = request.headers.get("x-geolibre-token", "")
+        if not provided:
+            auth = request.headers.get("authorization", "")
+            if auth.lower().startswith("bearer "):
+                provided = auth[7:].strip()
+        # Constant-time compare (on bytes; see _SIDECAR_TOKEN_BYTES) so a timing
+        # side channel cannot leak the token and a non-ASCII header can't crash.
+        if not hmac.compare_digest(provided.encode("utf-8"), _SIDECAR_TOKEN_BYTES):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Missing or invalid sidecar token"},
+            )
+    return await call_next(request)
 
 
 # Reject requests whose Host header is not a loopback name, blocking

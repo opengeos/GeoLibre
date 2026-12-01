@@ -159,6 +159,7 @@ describe("consent-backed PMTiles source-layer discovery", () => {
     ]);
     assert.deepEqual(previewPMTilesStyleLayerIds(resolved), resolved.metadata.nativeLayerIds);
     assert.equal(resolved.source.encoding, "mvt");
+    assert.deepEqual(resolved.metadata.bounds, [-180, -85, 180, 85]);
     assert.equal(resolved.opacity, 0.7);
     assert.deepEqual(resolved.popup, original.popup);
     assert.equal(needsPMTilesDiscovery(resolved), false);

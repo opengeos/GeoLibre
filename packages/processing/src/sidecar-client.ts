@@ -1,5 +1,5 @@
 import type { FeatureCollection } from "geojson";
-import type { LayerCapabilities } from "@geolibre/core";
+import type { LayerCapabilityFlags } from "@geolibre/core";
 
 /**
  * Loopback origin of the desktop/dev sidecar. Exported so the desktop shell can
@@ -952,6 +952,30 @@ export interface PostgisTableInfo {
   primary_key: string | null;
 }
 
+export interface PostgisSavedViewSummary {
+  name: string;
+  label: string;
+  description: string | null;
+  schema_name: string;
+  table: string;
+  geometry_column: string | null;
+  filter_summary: string;
+  has_attribute_filter: boolean;
+  has_spatial_filter: boolean;
+  own_features_only: boolean;
+  own_features_exempt: boolean;
+  creator_column: string | null;
+  fields: string[] | null;
+  capabilities: Partial<LayerCapabilityFlags> | null;
+  enforced_server_side: true;
+}
+
+export interface PostgisViewsResponse {
+  views: PostgisSavedViewSummary[];
+  require_view: boolean;
+  require_view_for_tables: string[];
+}
+
 export interface ReadPostgisTableRequest {
   /** libpq connection string (URI or keyword/value form). */
   connection: string;
@@ -960,6 +984,8 @@ export interface ReadPostgisTableRequest {
   /** Geometry column to load when the table registers more than one. */
   geometry_column?: string;
   excluded_fields?: string[];
+  /** Optional server-stored saved view name enforced on the sidecar (issue #1675). */
+  view_name?: string;
 }
 
 export interface ReadPostgisTableResult {
@@ -977,6 +1003,8 @@ export interface ReadPostgisTableResult {
    * fails with HTTP 409 if any targeted row changed since this read.
    */
   row_hashes?: Record<string, string>;
+  /** Server-reported metadata when this read was served through a saved view. */
+  view?: PostgisSavedViewSummary;
 }
 
 export interface WritePostgisTableRequest {
@@ -994,13 +1022,15 @@ export interface WritePostgisTableRequest {
    */
   baseline_keys?: Array<string | number>;
   /** Optional layer capability overrides enforcing create/update/delete restrictions. */
-  capabilities?: LayerCapabilities;
+  capabilities?: Partial<LayerCapabilityFlags>;
   /**
    * Row hashes from {@link ReadPostgisTableResult.row_hashes} for the rows this
    * write updates or deletes. The sidecar rolls back with HTTP 409 when any of
    * them changed since that read.
    */
   expected_row_hashes?: Record<string, string>;
+  /** Optional server-stored saved view name enforced on the sidecar (issue #1675). */
+  view_name?: string;
 }
 
 export interface WritePostgisTableResult {
@@ -1049,6 +1079,31 @@ export async function listPostgisTables(
   }
   const payload = (await res.json()) as { tables: PostgisTableInfo[] };
   return payload.tables;
+}
+
+/** List server-configured saved view definitions, optionally filtered by schema and table. */
+export async function listPostgisViews(
+  options: { schema_name?: string; table?: string } = {},
+  baseUrl = DEFAULT_SIDECAR_URL,
+): Promise<PostgisViewsResponse> {
+  const params = new URLSearchParams();
+  if (options.schema_name) params.set("schema_name", options.schema_name);
+  if (options.table) params.set("table", options.table);
+  const query = params.toString();
+  const url = query ? `${baseUrl}/postgis/views?${query}` : `${baseUrl}/postgis/views`;
+  let res: Response;
+  try {
+    res = await sidecarFetch(url);
+  } catch (error) {
+    throw sidecarConnectionError(baseUrl, error);
+  }
+  if (!res.ok) {
+    throw new PostgisRequestError(
+      await responseErrorMessage(res, "Could not list PostGIS saved views"),
+      res.status,
+    );
+  }
+  return (await res.json()) as PostgisViewsResponse;
 }
 
 /** Read one PostGIS table as an editable WGS84 GeoJSON FeatureCollection. */
@@ -1208,7 +1263,7 @@ export interface WriteMssqlTableRequest {
   geometry_column?: string;
   geojson: FeatureCollection;
   baseline_keys?: Array<string | number>;
-  capabilities?: LayerCapabilities;
+  capabilities?: Partial<LayerCapabilityFlags>;
   unchanged_geometry_keys?: Array<string | number>;
   /** Per loaded row, the columns edited since load; limits that row's update. */
   changed_columns?: Array<{ key: string | number; columns: string[] }>;

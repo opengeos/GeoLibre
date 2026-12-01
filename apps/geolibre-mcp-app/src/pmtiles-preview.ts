@@ -109,6 +109,25 @@ export async function discoverPreviewPMTilesLayer(
   const nativeLayerIds = pmtilesNativeLayerIds(sourceId, kind, names);
   if (new Set(nativeLayerIds).size !== nativeLayerIds.length)
     throw new Error(t("conflictingLayers"));
+  const headerBounds =
+    Number.isFinite(header.minLon) &&
+    Number.isFinite(header.minLat) &&
+    Number.isFinite(header.maxLon) &&
+    Number.isFinite(header.maxLat) &&
+    header.minLon >= -180 &&
+    header.maxLon <= 180 &&
+    header.minLat >= -90 &&
+    header.maxLat <= 90 &&
+    header.minLon <= header.maxLon &&
+    header.minLat <= header.maxLat &&
+    (header.minLon !== header.maxLon || header.minLat !== header.maxLat)
+      ? ([header.minLon, header.minLat, header.maxLon, header.maxLat] as [
+          number,
+          number,
+          number,
+          number,
+        ])
+      : undefined;
   return {
     ...layer,
     source: {
@@ -125,6 +144,7 @@ export async function discoverPreviewPMTilesLayer(
       sourceLayers: names,
       tileType: kind,
       nativeLayerIds,
+      ...(headerBounds && !layer.metadata.bounds ? { bounds: headerBounds } : {}),
     },
   };
 }

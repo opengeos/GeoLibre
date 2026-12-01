@@ -1,5 +1,6 @@
 import {
   arcgisLocatorInputField,
+  arcgisLocatorStructuredFields,
   fetchArcGISLocatorInfo,
   GeocoderServiceError,
   GeocoderUnsupportedError,
@@ -241,18 +242,27 @@ export function GeocodingLocatorsEditor() {
         const status = statuses[locator.id];
         const checked = locator.reverse !== undefined;
         const urlValid = !locator.url.trim() || normalizeArcGISLocatorUrl(locator.url) !== null;
+        const structuredFields = arcgisLocatorStructuredFields(locator);
+        const structuredOnly = !locator.singleLineField && structuredFields.length > 1;
         // The published inputs a search string can go to, plus the one in use
         // when it is not among them (ArcGIS's conventional SingleLine), so the
         // selector always shows what requests send.
-        const searchFields = [
-          ...new Set(
-            [
-              arcgisLocatorInputField(locator),
-              locator.singleLineField,
-              ...(locator.addressFields ?? []),
-            ].filter((field): field is string => !!field),
-          ),
-        ];
+        const searchFields = structuredOnly
+          ? structuredFields
+          : [
+              ...new Set(
+                [
+                  arcgisLocatorInputField(locator),
+                  locator.singleLineField,
+                  ...(locator.addressFields ?? []),
+                ].filter((field): field is string => !!field),
+              ),
+            ];
+        const selectedSearchField = structuredOnly
+          ? locator.searchField && structuredFields.includes(locator.searchField)
+            ? locator.searchField
+            : ""
+          : arcgisLocatorInputField(locator);
         return (
           <div key={locator.id} className="space-y-2 rounded-md border p-3">
             <div className="flex items-end gap-2">
@@ -355,18 +365,24 @@ export function GeocodingLocatorsEditor() {
                 </Label>
                 <Select
                   id={`geocoding-locator-field-${locator.id}`}
-                  value={arcgisLocatorInputField(locator)}
+                  value={selectedSearchField}
                   onChange={(event) =>
                     patchLocator(locator.id, {
                       // The default needs no setting, so a later check keeps it current.
-                      searchField:
-                        event.target.value ===
-                        arcgisLocatorInputField({ ...locator, searchField: undefined })
+                      searchField: structuredOnly
+                        ? event.target.value || undefined
+                        : event.target.value ===
+                            arcgisLocatorInputField({ ...locator, searchField: undefined })
                           ? undefined
                           : event.target.value,
                     })
                   }
                 >
+                  {structuredOnly ? (
+                    <option value="">
+                      {t("settings.geocoding.locators.searchFieldStructured")}
+                    </option>
+                  ) : null}
                   {searchFields.map((field) => (
                     <option key={field} value={field}>
                       {field}
@@ -374,7 +390,11 @@ export function GeocodingLocatorsEditor() {
                   ))}
                 </Select>
                 <p className="text-xs text-muted-foreground">
-                  {t("settings.geocoding.locators.searchFieldHint")}
+                  {t(
+                    structuredOnly
+                      ? "settings.geocoding.locators.searchFieldStructuredHint"
+                      : "settings.geocoding.locators.searchFieldHint",
+                  )}
                 </p>
               </div>
             ) : null}

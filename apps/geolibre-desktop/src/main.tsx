@@ -72,9 +72,11 @@ import {
   fetchDesktopSettings,
   sharedSettingsLanguage,
 } from "./lib/desktop-settings-url";
-import { parseDeploymentCapabilities, useAppStore } from "@geolibre/core";
-import { readConfiguredAppName } from "./lib/app-name";
-import { readDeploymentEnvValue } from "./lib/deployment-env";
+import {
+  applyConfiguredDocumentTitle,
+  applyDeploymentCapabilities,
+  captureInitialDocumentTitle,
+} from "./lib/group-deployment-policy";
 import { loadDeploymentPolicy } from "./lib/deployment-policy";
 import { installRegionalBasemapPolicy } from "./lib/regional-basemap-policy";
 import { initializeNativeProjectOpen } from "./lib/native-project-open";
@@ -95,15 +97,8 @@ installDiagnosticsCapture();
 // failure must not stop the app from rendering. Applied once up front from the
 // env so the tab is right while deployment.json is in flight, and again once
 // the policy (which can set branding.appName) has been applied.
-function applyConfiguredAppName(): void {
-  try {
-    const configuredAppName = readConfiguredAppName();
-    if (configuredAppName) document.title = configuredAppName;
-  } catch (error) {
-    console.error("[GeoLibre] Failed to apply the configured app name", error);
-  }
-}
-applyConfiguredAppName();
+captureInitialDocumentTitle();
+applyConfiguredDocumentTitle();
 
 // deployment.json (issue #2783): the deployment's policy, fetched before the
 // app renders so nothing paints with settings it then retracts. Absent
@@ -111,31 +106,14 @@ applyConfiguredAppName();
 // fetch goes through the diagnostics wrapper installed above, whose optional
 // marker keeps a 404 at info level.
 const deploymentPolicyReady = loadDeploymentPolicy().then((policy) => {
-  applyConfiguredAppName();
+  applyConfiguredDocumentTitle();
   // Regional basemaps (served from mainland China) a loaded project names are
   // confirmed by the user first, or refused when the deployment disabled them.
   // Installed before the first render, so no startup project load slips past.
   installRegionalBasemapPolicy();
   // Capability application below is deliberately NOT guarded: if it throws, the
   // app must fail to start rather than render with the default full grant.
-
-  // What this deployment is allowed to do (issue #1673). Applied before the
-  // app renders, so no surface ever paints with the full grant and then
-  // retracts it. Primary source: deployment.json. The legacy
-  // VITE_GEOLIBRE_CAPABILITIES input is still honoured as a fallback:
-  // policy > window.__GEOLIBRE_DEPLOYMENT_ENV__ > build environment.
-  // `capabilities: []` grants none; an omitted value uses the legacy env
-  // fallback when set, then the default full grant only if that is unset.
-  if (policy?.capabilities !== undefined) {
-    useAppStore.getState().setDeploymentCapabilities(policy.capabilities);
-    return;
-  }
-  const configuredCapabilities = readDeploymentEnvValue("VITE_GEOLIBRE_CAPABILITIES");
-  if (configuredCapabilities) {
-    useAppStore
-      .getState()
-      .setDeploymentCapabilities(parseDeploymentCapabilities(configuredCapabilities));
-  }
+  applyDeploymentCapabilities(policy);
 });
 
 const nativeShareAuthReady = isDesktopRuntime()

@@ -8,6 +8,7 @@
  */
 
 import {
+  layerSavedViewRef,
   resolveLayerCapabilities,
   useAppStore,
   type CollaborationState,
@@ -30,6 +31,7 @@ import {
 import type { FeatureCollection } from "geojson";
 import type { TFunction } from "i18next";
 import type { Map as MapLibreMap } from "maplibre-gl";
+import { mapServerSavedViewMetadata } from "./saved-view-metadata";
 import {
   canWriteEditsToSource,
   isMssqlEditableLayer,
@@ -701,6 +703,7 @@ export async function writeLayerEditsToSource(
         typeof layer.metadata.postgisGeometryColumn === "string"
           ? layer.metadata.postgisGeometryColumn
           : undefined;
+      const viewName = layerSavedViewRef(layer);
       let result;
       try {
         result = await writePostgis({
@@ -708,6 +711,7 @@ export async function writeLayerEditsToSource(
           schema_name: schema,
           table,
           geometry_column: geometryColumn,
+          ...(viewName ? { view_name: viewName } : {}),
           geojson,
           baseline_keys: databaseBaselineKeys(layer, "postgisBaselineKeys"),
           capabilities: resolveLayerCapabilities(layer),
@@ -732,6 +736,7 @@ export async function writeLayerEditsToSource(
           schema_name: schema,
           table,
           geometry_column: geometryColumn,
+          ...(viewName ? { view_name: viewName } : {}),
           excluded_fields: layer.fieldVisibility ? excludedList : undefined,
         });
       } catch {
@@ -746,8 +751,10 @@ export async function writeLayerEditsToSource(
       clearPostgisWritebackRefreshRequired(layer.id, requestProjectGeneration);
       const currentMetadata = readLatestLayer(layer.id)?.metadata ?? layer.metadata;
       const { geometryEdited: _cleared, ...restMetadata } = currentMetadata;
+      const refreshedSavedView = mapServerSavedViewMetadata(fresh.view);
       updateLayer(layer.id, {
         geojson: fresh.geojson,
+        ...(refreshedSavedView ? { savedView: refreshedSavedView } : {}),
         metadata: {
           ...restMetadata,
           featureCount: fresh.feature_count,
