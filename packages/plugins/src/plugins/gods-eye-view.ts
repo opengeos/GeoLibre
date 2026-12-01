@@ -38,7 +38,15 @@ import {
   viewportQueryBounds,
 } from "./gods-eye-view-viewport-feeds";
 import { OVERPASS_REQUEST_TIMEOUT_MS } from "./osm-downloader-api";
-import { fetchMilitaryFlightsCzml, fetchOpenSkyCzml } from "./gods-eye-view-aircraft-feeds";
+import {
+  AIRCRAFT_MODEL_ALL_LIMIT,
+  AIRCRAFT_MODEL_PROXIMITY_LIMIT,
+  type AircraftModelMode,
+  fetchMilitaryFlightsCzml,
+  fetchOpenSkyCzml,
+  selectNearestAircraftIds,
+  viewportCenter,
+} from "./gods-eye-view-aircraft-feeds";
 import {
   CCTV_MAX_VIEW_SPAN_DEGREES,
   CCTV_PREVIEW_MODES,
@@ -180,6 +188,26 @@ const RADIO_CATEGORY_LABELS: Record<RadioCategory, readonly [key: string, fallba
   other: ["panel.godsEyeView.options.radioCategories.other", "Other"],
 };
 
+const AIRCRAFT_MODEL_OPTION: FeedOptionDescriptor = {
+  id: "models",
+  label: ["panel.godsEyeView.options.flightModels", "3D models"],
+  choices: [
+    {
+      value: "off" satisfies AircraftModelMode,
+      label: ["panel.godsEyeView.options.flightModelsOff", "Off (markers only)"],
+    },
+    {
+      value: "proximity" satisfies AircraftModelMode,
+      label: ["panel.godsEyeView.options.flightModelsProximity", "Nearest"],
+    },
+    {
+      value: "all" satisfies AircraftModelMode,
+      label: ["panel.godsEyeView.options.flightModelsAll", "All"],
+    },
+  ],
+  defaultValue: "off" satisfies AircraftModelMode,
+};
+
 /**
  * The complete contract for every feed.
  *
@@ -197,7 +225,15 @@ const FEED_DESCRIPTORS = {
     timeoutMs: 20_000,
     flag: GODS_EYE_VIEW_FLIGHTS_FLAG,
     defaultEnabled: false,
-    fetch: ({ signal, window, bounds }) => fetchOpenSkyCzml(window, { signal, bounds }),
+    options: [AIRCRAFT_MODEL_OPTION],
+    viewportKey: (bounds) => aircraftViewportKey("flights", bounds),
+    hasQueryableViewport: () => false,
+    fetch: ({ signal, window, bounds, options }) =>
+      fetchOpenSkyCzml(window, {
+        signal,
+        bounds,
+        modelMode: options.models as AircraftModelMode,
+      }),
   },
   militaryFlights: {
     group: "movement",
@@ -207,7 +243,15 @@ const FEED_DESCRIPTORS = {
     timeoutMs: 20_000,
     flag: GODS_EYE_VIEW_MILITARY_FLIGHTS_FLAG,
     defaultEnabled: false,
-    fetch: ({ signal, window, bounds }) => fetchMilitaryFlightsCzml(window, { signal, bounds }),
+    options: [AIRCRAFT_MODEL_OPTION],
+    viewportKey: (bounds) => aircraftViewportKey("militaryFlights", bounds),
+    hasQueryableViewport: () => false,
+    fetch: ({ signal, window, bounds, options }) =>
+      fetchMilitaryFlightsCzml(window, {
+        signal,
+        bounds,
+        modelMode: options.models as AircraftModelMode,
+      }),
   },
   satellites: {
     group: "movement",
@@ -633,6 +677,41 @@ function cctvPreviewMode(): CctvPreviewMode {
   return feedOptions("cctv").previews as CctvPreviewMode;
 }
 
+function aircraftModelMode(feed: "flights" | "militaryFlights"): AircraftModelMode {
+  return feedOptions(feed).models as AircraftModelMode;
+}
+
+function aircraftViewportKey(
+  feed: "flights" | "militaryFlights",
+  bounds: FeedFetchContext["bounds"],
+): string {
+  const mode = aircraftModelMode(feed);
+  if (mode === "off" || !bounds) return mode;
+  const features = ownedLayer(feed)?.geojson?.features;
+  if (!features) {
+    const [centerLon, centerLat] = viewportCenter(bounds);
+    return `${mode}:${Math.round(centerLon)},${Math.round(centerLat)}`;
+  }
+  const limit = mode === "proximity" ? AIRCRAFT_MODEL_PROXIMITY_LIMIT : AIRCRAFT_MODEL_ALL_LIMIT;
+  // When every aircraft in the snapshot fits within the mode's model cap,
+  // panning cannot change which entities receive 3D models.
+  if (features.length <= limit) return mode;
+  // Key directly on the sorted set of nearest aircraft IDs so sub-degree pans
+  // that change the selected 3D-model set always trigger a redraw, while pans
+  // that keep the exact same selection skip unnecessary rebuilds.
+  const points: Array<{ id: string; longitude: number; latitude: number }> = [];
+  for (const feature of features) {
+    if (feature.geometry.type !== "Point") continue;
+    const id = feature.id === undefined ? null : String(feature.id);
+    const [longitude, latitude] = feature.geometry.coordinates;
+    if (id && Number.isFinite(longitude) && Number.isFinite(latitude)) {
+      points.push({ id, longitude, latitude });
+    }
+  }
+  const selectedIds = selectNearestAircraftIds(points, mode, bounds).sort();
+  return `${mode}:${selectedIds.join(",")}`;
+}
+
 function feedName(feed: FeedId): string {
   const [key, fallback] = FEED_DESCRIPTORS[feed].label;
   return translate(key, fallback);
@@ -889,12 +968,12 @@ async function refreshFeed(feed: FeedId, force = true): Promise<void> {
       options,
     });
     if (generation !== state.generation || !state.enabled) return;
-    const updatedAt = new Date();
-    upsertLayer(feed, payload, updatedAt);
+    const snapshotAt = payload.fetchedAt ?? new Date();
+    upsertLayer(feed, payload, snapshotAt);
     if (descriptor.ownsClockWindow) applyFeedClockWindow(window);
-    state.lastUpdated = updatedAt;
+    state.lastUpdated = snapshotAt;
     state.retryAfter = 0;
-    state.lastViewportKey = viewportKey;
+    state.lastViewportKey = descriptor.viewportKey?.(bounds, zoom) ?? viewportKey;
     state.lastOptionsKey = optionsKey;
     if (feed === "satellites") syncDenseCatalog();
   } catch (error) {

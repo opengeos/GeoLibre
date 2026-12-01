@@ -2,6 +2,7 @@ import type { CzmlPacket } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import { isViteDevServer, type CzmlTimeWindow } from "./gods-eye-view-feeds";
 import type { GodsEyeViewFeedPayload } from "./gods-eye-view-catalog-feeds";
+import { aircraftOrientationQuaternion, getAircraftModelUri } from "./gods-eye-view-aircraft-model";
 
 export const OPEN_SKY_EDGE_URL = "https://tiles.geolibre.app/opensky/states";
 export const ADSB_LOL_EDGE_URL = "https://tiles.geolibre.app/adsb-lol/military";
@@ -11,11 +12,42 @@ export const ADSBDB_EDGE_BASE = "https://tiles.geolibre.app/adsbdb/aircraft";
 export const ADSBDB_DEV_BASE = "/adsbdb/aircraft";
 export const AIRCRAFT_ENRICHMENT_BUDGET = 8;
 
+/** How flights render on the globe: plain points, nearest 3D models, or all (capped). */
+export const AIRCRAFT_MODEL_MODES = ["off", "proximity", "all"] as const;
+export type AircraftModelMode = (typeof AIRCRAFT_MODEL_MODES)[number];
+export const AIRCRAFT_MODEL_PROXIMITY_LIMIT = 40;
+export const AIRCRAFT_MODEL_ALL_LIMIT = 250;
+
+/**
+ * Short per-fetcher observation caches (below each feed's refresh interval) so
+ * switching 3D model modes or panning in proximity mode rebuilds CZML packets
+ * instantaneously without re-querying upstream rate-limited endpoints.
+ */
+export const OPEN_SKY_CACHE_MS = 25_000;
+export const ADSB_LOL_CACHE_MS = 12_000;
+
+const AIRCRAFT_MODEL_MINIMUM_PIXEL_SIZE = 28;
+const AIRCRAFT_MODEL_MAXIMUM_SCALE = 20_000;
+const AIRCRAFT_MODEL_COLOR_BLEND_AMOUNT = 0.65;
+const MIN_VELOCITY_ORIENTATION_SPEED_MPS = 1;
+
 const EARTH_RADIUS_METERS = 6_378_137;
 const KNOTS_TO_METERS_PER_SECOND = 0.514444;
 const FEET_TO_METERS = 0.3048;
 const FEET_PER_MINUTE_TO_METERS_PER_SECOND = FEET_TO_METERS / 60;
 const ENRICHMENT_TTL_MS = 24 * 60 * 60_000;
+
+interface CachedAircraftObservations {
+  expiresAt: number;
+  fetchedAtMs: number;
+  observations: AircraftObservation[];
+}
+
+// Isolated per fetcher so injected test fetchers never share cached snapshots.
+const aircraftFeedCaches = new WeakMap<
+  typeof fetch,
+  Map<"opensky" | "military", CachedAircraftObservations>
+>();
 
 export interface AircraftObservation {
   id: string;
@@ -168,6 +200,59 @@ function aircraftProperties(aircraft: AircraftObservation, enrichment?: Aircraft
   };
 }
 
+const DEG_TO_RAD = Math.PI / 180;
+
+/** Monotonic great-circle distance score (haversine `a` in `[0, 1]`) honoring antimeridian wrap. */
+function greatCircleDistanceScore(
+  longitude: number,
+  latitude: number,
+  centerLon: number,
+  centerLat: number,
+): number {
+  const dLat = (latitude - centerLat) * DEG_TO_RAD;
+  const dLon = wrappedLongitudeDelta(longitude, centerLon) * DEG_TO_RAD;
+  const sinLat = Math.sin(dLat / 2);
+  const sinLon = Math.sin(dLon / 2);
+  return (
+    sinLat * sinLat +
+    Math.cos(latitude * DEG_TO_RAD) * Math.cos(centerLat * DEG_TO_RAD) * sinLon * sinLon
+  );
+}
+
+interface PositionedAircraft {
+  aircraft: AircraftObservation;
+  ageSeconds: number;
+  current: [longitude: number, latitude: number, altitude: number];
+}
+
+/**
+ * Choose which aircraft IDs render as 3D models in this snapshot, ranked by
+ * great-circle distance from the viewport center.
+ *
+ * In `proximity` mode, the nearest {@link AIRCRAFT_MODEL_PROXIMITY_LIMIT}
+ * aircraft get 3D models; in `all` mode, up to {@link AIRCRAFT_MODEL_ALL_LIMIT}
+ * aircraft get 3D models (prioritized nearest to the viewport center to keep
+ * GPU draw calls bounded on global snapshots).
+ */
+export function selectNearestAircraftIds(
+  items: ReadonlyArray<{ id: string; longitude: number; latitude: number }>,
+  mode: AircraftModelMode,
+  bounds: [number, number, number, number] | null,
+): string[] {
+  if (mode === "off" || items.length === 0) return [];
+  const limit = mode === "proximity" ? AIRCRAFT_MODEL_PROXIMITY_LIMIT : AIRCRAFT_MODEL_ALL_LIMIT;
+  if (items.length <= limit) return items.map((item) => item.id);
+  const [centerLon, centerLat] = viewportCenter(bounds);
+  return items
+    .map((item) => ({
+      id: item.id,
+      score: greatCircleDistanceScore(item.longitude, item.latitude, centerLon, centerLat),
+    }))
+    .sort((a, b) => a.score - b.score || a.id.localeCompare(b.id))
+    .slice(0, limit)
+    .map((entry) => entry.id);
+}
+
 export function aircraftToCzml(
   observations: readonly AircraftObservation[],
   now: Date,
@@ -177,8 +262,30 @@ export function aircraftToCzml(
     color: [number, number, number, number];
     coastSeconds: number;
     enrichment?: ReadonlyMap<string, AircraftEnrichment>;
+    modelMode?: AircraftModelMode;
+    bounds?: [number, number, number, number] | null;
   },
 ): GodsEyeViewFeedPayload {
+  const positioned: PositionedAircraft[] = observations.map((aircraft) => {
+    const ageSeconds = Math.max(0, Math.min(120, (now.getTime() - aircraft.observedAtMs) / 1000));
+    return {
+      aircraft,
+      ageSeconds,
+      current: predictAircraftPosition(aircraft, ageSeconds),
+    };
+  });
+  const modelIds = new Set(
+    selectNearestAircraftIds(
+      positioned.map((entry) => ({
+        id: entry.aircraft.id,
+        longitude: entry.current[0],
+        latitude: entry.current[1],
+      })),
+      options.modelMode ?? "off",
+      options.bounds ?? null,
+    ),
+  );
+  const modelUri = modelIds.size > 0 ? getAircraftModelUri() : null;
   const packets: CzmlPacket[] = [
     {
       id: "document",
@@ -196,12 +303,18 @@ export function aircraftToCzml(
     },
   ];
   const features: FeatureCollection["features"] = [];
-  for (const aircraft of observations) {
-    const ageSeconds = Math.max(0, Math.min(120, (now.getTime() - aircraft.observedAtMs) / 1000));
-    const current = predictAircraftPosition(aircraft, ageSeconds);
+  for (const { aircraft, ageSeconds, current } of positioned) {
     const future = predictAircraftPosition(aircraft, ageSeconds + options.coastSeconds);
     const properties = aircraftProperties(aircraft, options.enrichment?.get(aircraft.id));
     const id = `${options.idPrefix}-${aircraft.id}`;
+    const useModel = modelUri !== null && modelIds.has(aircraft.id);
+    // Cesium's `velocityReference` produces a degenerate orientation when the
+    // sampled start and end positions coincide; fall back to a static heading
+    // quaternion for stationary aircraft or zero-length coast intervals.
+    const hasDistinctFuturePosition =
+      current[0] !== future[0] || current[1] !== future[1] || current[2] !== future[2];
+    const isMoving =
+      aircraft.speedMps >= MIN_VELOCITY_ORIENTATION_SPEED_MPS && hasDistinctFuturePosition;
     packets.push({
       id,
       name: aircraft.callsign ?? aircraft.registration ?? aircraft.id.toUpperCase(),
@@ -215,12 +328,35 @@ export function aircraftToCzml(
         interpolationDegree: 1,
       },
       properties,
-      point: {
-        pixelSize: aircraft.onGround ? 5 : 7,
-        color: { rgba: options.color },
-        outlineColor: { rgba: [0, 0, 0, 190] },
-        outlineWidth: 1,
-      },
+      ...(useModel
+        ? {
+            orientation: isMoving
+              ? { velocityReference: "#position" }
+              : {
+                  unitQuaternion: aircraftOrientationQuaternion(
+                    current[0],
+                    current[1],
+                    aircraft.courseDeg,
+                  ),
+                },
+            model: {
+              gltf: modelUri,
+              scale: 1,
+              minimumPixelSize: AIRCRAFT_MODEL_MINIMUM_PIXEL_SIZE,
+              maximumScale: AIRCRAFT_MODEL_MAXIMUM_SCALE,
+              color: { rgba: options.color },
+              colorBlendMode: "MIX",
+              colorBlendAmount: AIRCRAFT_MODEL_COLOR_BLEND_AMOUNT,
+            },
+          }
+        : {
+            point: {
+              pixelSize: aircraft.onGround ? 5 : 7,
+              color: { rgba: options.color },
+              outlineColor: { rgba: [0, 0, 0, 190] },
+              outlineWidth: 1,
+            },
+          }),
     });
     features.push({
       type: "Feature",
@@ -232,15 +368,40 @@ export function aircraftToCzml(
   return { packets, attributes: { type: "FeatureCollection", features } };
 }
 
-function viewportCenter(bounds: [number, number, number, number] | null): [number, number] {
+export function viewportCenter(bounds: [number, number, number, number] | null): [number, number] {
   if (!bounds) return [0, 0];
   const [west, south, east, north] = bounds;
   const unwrappedEast = east < west ? east + 360 : east;
   return [(((west + unwrappedEast) / 2 + 180) % 360) - 180, (south + north) / 2];
 }
 
-function wrappedLongitudeDelta(longitude: number, center: number): number {
+export function wrappedLongitudeDelta(longitude: number, center: number): number {
   return ((longitude - center + 540) % 360) - 180;
+}
+
+function readCachedObservations(
+  fetcher: typeof fetch,
+  kind: "opensky" | "military",
+): { observations: AircraftObservation[]; fetchedAtMs: number } | null {
+  const entry = aircraftFeedCaches.get(fetcher)?.get(kind);
+  return entry && entry.expiresAt > Date.now()
+    ? { observations: entry.observations, fetchedAtMs: entry.fetchedAtMs }
+    : null;
+}
+
+function writeCachedObservations(
+  fetcher: typeof fetch,
+  kind: "opensky" | "military",
+  observations: AircraftObservation[],
+  ttlMs: number,
+  fetchedAtMs: number,
+): void {
+  let cache = aircraftFeedCaches.get(fetcher);
+  if (!cache) {
+    cache = new Map();
+    aircraftFeedCaches.set(fetcher, cache);
+  }
+  cache.set(kind, { expiresAt: fetchedAtMs + ttlMs, fetchedAtMs, observations });
 }
 
 async function enrichAircraft(
@@ -255,9 +416,8 @@ async function enrichAircraft(
     .filter((aircraft) => /^[0-9a-f]{6}$/.test(aircraft.id))
     .sort(
       (a, b) =>
-        wrappedLongitudeDelta(a.longitude, centerLon) ** 2 +
-        (a.latitude - centerLat) ** 2 -
-        (wrappedLongitudeDelta(b.longitude, centerLon) ** 2 + (b.latitude - centerLat) ** 2),
+        greatCircleDistanceScore(a.longitude, a.latitude, centerLon, centerLat) -
+        greatCircleDistanceScore(b.longitude, b.latitude, centerLon, centerLat),
     )
     .slice(0, AIRCRAFT_ENRICHMENT_BUDGET);
   const values = new Map<string, AircraftEnrichment>();
@@ -313,37 +473,48 @@ export async function fetchOpenSkyCzml(
     fetch?: typeof fetch;
     signal?: AbortSignal;
     bounds?: [number, number, number, number] | null;
+    modelMode?: AircraftModelMode;
   } = {},
 ): Promise<GodsEyeViewFeedPayload> {
   const fetcher = options.fetch ?? fetch;
-  const response = await fetcher(buildAircraftFeedUrl("opensky"), {
-    signal: options.signal,
-  });
-  if (!response.ok) throw new Error(`OpenSky feed failed (${response.status})`);
-  const payload = (await response.json()) as {
-    time?: unknown;
-    states?: unknown;
-  };
-  if (!Array.isArray(payload.states)) throw new Error("OpenSky returned a malformed response");
-  const snapshotTimeMs =
-    (finite(payload.time) ?? (window.current?.getTime() ?? Date.now()) / 1000) * 1000;
-  const observations = payload.states.flatMap((row) => {
-    const value = normalizeOpenSkyAircraft(row, snapshotTimeMs);
-    return value ? [value] : [];
-  });
+  const cached = readCachedObservations(fetcher, "opensky");
+  let observations = cached?.observations ?? null;
+  let fetchedAtMs = cached?.fetchedAtMs ?? 0;
+  if (!observations) {
+    const response = await fetcher(buildAircraftFeedUrl("opensky"), {
+      signal: options.signal,
+    });
+    if (!response.ok) throw new Error(`OpenSky feed failed (${response.status})`);
+    const payload = (await response.json()) as {
+      time?: unknown;
+      states?: unknown;
+    };
+    if (!Array.isArray(payload.states)) throw new Error("OpenSky returned a malformed response");
+    const snapshotTimeMs =
+      (finite(payload.time) ?? (window.current?.getTime() ?? Date.now()) / 1000) * 1000;
+    observations = payload.states.flatMap((row) => {
+      const value = normalizeOpenSkyAircraft(row, snapshotTimeMs);
+      return value ? [value] : [];
+    });
+    fetchedAtMs = Date.now();
+    writeCachedObservations(fetcher, "opensky", observations, OPEN_SKY_CACHE_MS, fetchedAtMs);
+  }
   const enrichment = await enrichAircraft(
     observations,
     options.bounds ?? null,
     fetcher,
     options.signal,
   );
-  return aircraftToCzml(observations, window.current ?? new Date(), {
+  const result = aircraftToCzml(observations, window.current ?? new Date(), {
     name: "Live Flights",
     idPrefix: "opensky",
     color: [53, 208, 255, 255],
     coastSeconds: 45,
     enrichment,
+    modelMode: options.modelMode,
+    bounds: options.bounds,
   });
+  return { ...result, fetchedAt: new Date(fetchedAtMs) };
 }
 
 export async function fetchMilitaryFlightsCzml(
@@ -352,41 +523,52 @@ export async function fetchMilitaryFlightsCzml(
     fetch?: typeof fetch;
     signal?: AbortSignal;
     bounds?: [number, number, number, number] | null;
+    modelMode?: AircraftModelMode;
   } = {},
 ): Promise<GodsEyeViewFeedPayload> {
   const fetcher = options.fetch ?? fetch;
-  const response = await fetcher(buildAircraftFeedUrl("military"), {
-    signal: options.signal,
-  });
-  if (!response.ok) throw new Error(`adsb.lol feed failed (${response.status})`);
-  const payload = (await response.json()) as {
-    now?: unknown;
-    total?: unknown;
-    ac?: unknown;
-  };
-  if (!Array.isArray(payload.ac)) throw new Error("adsb.lol returned a malformed response");
-  const nowValue = finite(payload.now);
-  const snapshotTimeMs =
-    nowValue === null
-      ? (window.current?.getTime() ?? Date.now())
-      : nowValue > 1e12
-        ? nowValue
-        : nowValue * 1000;
-  const observations = payload.ac.flatMap((row) => {
-    const value = normalizeAdsbLolAircraft(row, snapshotTimeMs);
-    return value ? [value] : [];
-  });
+  const cached = readCachedObservations(fetcher, "military");
+  let observations = cached?.observations ?? null;
+  let fetchedAtMs = cached?.fetchedAtMs ?? 0;
+  if (!observations) {
+    const response = await fetcher(buildAircraftFeedUrl("military"), {
+      signal: options.signal,
+    });
+    if (!response.ok) throw new Error(`adsb.lol feed failed (${response.status})`);
+    const payload = (await response.json()) as {
+      now?: unknown;
+      total?: unknown;
+      ac?: unknown;
+    };
+    if (!Array.isArray(payload.ac)) throw new Error("adsb.lol returned a malformed response");
+    const nowValue = finite(payload.now);
+    const snapshotTimeMs =
+      nowValue === null
+        ? (window.current?.getTime() ?? Date.now())
+        : nowValue > 1e12
+          ? nowValue
+          : nowValue * 1000;
+    observations = payload.ac.flatMap((row) => {
+      const value = normalizeAdsbLolAircraft(row, snapshotTimeMs);
+      return value ? [value] : [];
+    });
+    fetchedAtMs = Date.now();
+    writeCachedObservations(fetcher, "military", observations, ADSB_LOL_CACHE_MS, fetchedAtMs);
+  }
   const enrichment = await enrichAircraft(
     observations,
     options.bounds ?? null,
     fetcher,
     options.signal,
   );
-  return aircraftToCzml(observations, window.current ?? new Date(), {
+  const result = aircraftToCzml(observations, window.current ?? new Date(), {
     name: "Military Flights",
     idPrefix: "adsblol",
     color: [255, 179, 0, 255],
     coastSeconds: 30,
     enrichment,
+    modelMode: options.modelMode,
+    bounds: options.bounds,
   });
+  return { ...result, fetchedAt: new Date(fetchedAtMs) };
 }
