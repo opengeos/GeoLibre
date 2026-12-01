@@ -443,10 +443,11 @@ export function extractFeatureGeometrySummary(
   };
 
   const visitGeometry = (geom: Geometry): void => {
-    if (truncated) return;
+    if (truncated || !geom) return;
     if (geom.type === "GeometryCollection") {
-      for (const child of geom.geometries) {
+      for (const child of Array.isArray(geom.geometries) ? geom.geometries : []) {
         if (truncated) break;
+        if (!child) continue;
         visitGeometry(child);
       }
       return;

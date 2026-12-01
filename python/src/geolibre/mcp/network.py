@@ -186,7 +186,12 @@ def _canonical_origin(url: str, *, require_origin: bool = False) -> tuple[str, s
 
 def _open_regular_project_file(path: Path, max_bytes: int) -> BinaryIO:
     """Open an already-resolved project path without following symlinks and verify regular file."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
     try:
         fd = os.open(path, flags)
     except FileNotFoundError as exc:

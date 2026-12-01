@@ -195,7 +195,11 @@ def save_project_bytes(
     *,
     before_replace: Callable[[], None] | None = None,
 ) -> Path:
-    """Atomically write serialized UTF-8 project bytes to disk."""
+    """Atomically write serialized UTF-8 LF-only project bytes to disk.
+
+    Always writes LF line endings (binary mode) so project files produce
+    identical SHA-256 ``projectVersion`` fingerprints across platforms.
+    """
     file = Path(path).expanduser()
     file.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
@@ -217,11 +221,11 @@ def save_project_bytes(
 
 
 def save_project(path: str | Path, project: dict[str, Any]) -> Path:
-    """Write a project dict to disk as formatted JSON.
+    """Write a project dict to disk as formatted UTF-8 JSON with LF line endings.
 
-    Parent directories are created. The file is written with a trailing newline
-    and two-space indentation so it reads and diffs like the rest of the repo's
-    JSON.
+    Parent directories are created. The file is written with a trailing LF
+    newline and two-space indentation so it reads, diffs, and hashes
+    identically across platforms.
 
     The write goes to a temporary file alongside the destination and is then
     moved into place, so an interrupted write cannot leave a half-written

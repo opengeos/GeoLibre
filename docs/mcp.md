@@ -237,8 +237,9 @@ change or share context with the conversation:
   bounded (at most 24 sorted properties, 200 characters per value, 4,000
   characters total, representative coordinates and bounding box rounded to 6
   decimal places instead of raw vertex arrays), and redacted (home directory
-  prefixes, credential-like URL parameters, inline tokens, and inline base64
-  images are scrubbed). After an explicit save or style apply, the preview also
+  prefixes, credential-like URL parameters, feature attribute names matching
+  credential keywords such as `key`, `token`, `auth`, `sig`, or `pwd`, inline
+  tokens, and inline base64 images are conservatively scrubbed). After an explicit save or style apply, the preview also
   updates model context when the host supports `updateModelContext`, degrading
   silently on unsupported hosts.
 

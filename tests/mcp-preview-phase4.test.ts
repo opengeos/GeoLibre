@@ -44,6 +44,7 @@ import {
 import {
   applyPreviewStyleToMap,
   computeGroupOpacityMultiplier,
+  planPreviewLayers,
   readMapCamera,
   runAsyncLayerDiscovery,
   type PlannedPreviewLayer,
@@ -1006,5 +1007,59 @@ describe("Phase 4 model-visible feature context and AI sharing", () => {
       getPitch: () => 25,
     });
     assert.deepEqual(cam, { center: [-83.92, 35.96], zoom: 12, bearing: 10, pitch: 25 });
+  });
+
+  it("preserves grouped layer effective opacity on color-only edits before first save", () => {
+    const rawLayer = makeLayer("grouped", "geojson", {
+      opacity: 0.8,
+      groupId: "g1",
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [0, 0] } },
+        ],
+      },
+      style: { ...DEFAULT_LAYER_STYLE, fillColor: "#2563eb" },
+    });
+    const foldedLayer = { ...rawLayer, opacity: 0.4 };
+    const { plannedById } = planPreviewLayers([foldedLayer], [rawLayer]);
+    const planned = plannedById.get("grouped")!;
+    assert.equal(planned.savedLayer?.opacity, 0.8);
+
+    const baseline = extractLayerStyleDraft(rawLayer, "vector");
+    const colorOnlyDraft = { ...baseline, fillColor: "#059669" };
+    applyPreviewStyleToMap({
+      map: { getLayer: () => undefined } as unknown as maplibregl.Map,
+      planned,
+      discoveredLayers: new Map(),
+      layerSyncs: new Map(),
+      mountedLayers: new Set(),
+      visible: true,
+      styleReady: false,
+      draft: colorOnlyDraft,
+      baseline,
+      mode: "vector",
+      groupOpacityMultiplier: 0.5,
+    });
+    assert.equal(planned.layer.opacity, 0.4);
+    assert.equal(planned.layer.style.fillColor, "#059669");
+  });
+
+  it("handles malformed GeometryCollection without throwing", () => {
+    const missingArray = extractFeatureGeometrySummary(
+      { type: "GeometryCollection" } as unknown as GeoJSON.Geometry,
+      { lng: 1.5, lat: 2.5 },
+    );
+    assert.deepEqual(missingArray, { type: "GeometryCollection", coordinates: [1.5, 2.5] });
+
+    const withNullChild = extractFeatureGeometrySummary({
+      type: "GeometryCollection",
+      geometries: [null, { type: "Point", coordinates: [10, 20] }],
+    } as unknown as GeoJSON.Geometry);
+    assert.deepEqual(withNullChild, {
+      type: "GeometryCollection",
+      coordinates: [10, 20],
+      bbox: [10, 20, 10, 20],
+    });
   });
 });

@@ -120,7 +120,10 @@ export function safeErrorMessage(message: string): string {
 }
 
 /** Plan all preview-renderable layers bottom-to-top with reserved stack anchors. */
-export function planPreviewLayers(layers: readonly GeoLibreLayer[]): {
+export function planPreviewLayers(
+  layers: readonly GeoLibreLayer[],
+  rawLayers?: readonly GeoLibreLayer[],
+): {
   plannedLayers: PlannedPreviewLayer[];
   plannedById: Map<string, PlannedPreviewLayer>;
   visibilityById: Map<string, boolean>;
@@ -128,15 +131,18 @@ export function planPreviewLayers(layers: readonly GeoLibreLayer[]): {
   const plannedLayers: PlannedPreviewLayer[] = [];
   const plannedById = new Map<string, PlannedPreviewLayer>();
   const visibilityById = new Map<string, boolean>();
+  const rawById = rawLayers ? new Map(rawLayers.map((layer) => [layer.id, layer])) : null;
 
   for (const layer of layers) {
     visibilityById.set(layer.id, layer.visible);
     const { kind } = classifyPreviewLayer(layer);
     if (!kind) continue;
     const normalized = normalizePreviewLayer(layer, kind);
+    const raw = rawById?.get(layer.id);
+    const savedLayer = raw ? { ...normalized, opacity: raw.opacity } : normalized;
     const planned: PlannedPreviewLayer = {
       layer: normalized,
-      savedLayer: normalized,
+      savedLayer,
       kind,
       anchorId: `${layer.id}-preview-anchor`,
     };

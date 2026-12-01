@@ -138,7 +138,7 @@ def _require_previewable(file: Path, project: dict[str, Any]) -> None:
 
 _PREVIEW_MAP_VIEW_KEYS = frozenset({"center", "zoom", "bearing", "pitch"})
 _PREVIEW_VECTOR_STYLE_TYPES = frozenset(
-    {"geojson", "vector-tiles", "flatgeobuf", "geoparquet", "vector-file", "duckdb-query"}
+    {"geojson", "vector-tiles", "flatgeobuf", "geoparquet", "duckdb-query"}
 )
 _PREVIEW_RASTER_STYLE_TYPES = frozenset({"raster", "xyz", "wms", "wmts", "cog", "image"})
 _PREVIEW_VECTOR_ONLY_STYLE_KEYS = frozenset(
@@ -3001,9 +3001,10 @@ def build_server(workspace: Workspace) -> MCPServer:
     ) -> dict[str, Any]:
         """Internal: persist explicit user-triggered camera or layer visibility changes.
 
-        Operates strictly on the project file bound to ``preview_id`` and
-        refuses to overwrite if the file's SHA-256 fingerprint no longer
-        matches ``expected_version``.
+        Operates strictly on the project file bound to ``preview_id`` under the
+        in-process write lock and checks the file's SHA-256 fingerprint against
+        ``expected_version`` before replacing it (best-effort optimistic check
+        for external writers outside this server process).
         """
         if map_view is None and layer_visibility is None:
             raise ValueError("Provide map_view, layer_visibility, or both.")
@@ -3050,9 +3051,10 @@ def build_server(workspace: Workspace) -> MCPServer:
     ) -> dict[str, Any]:
         """Internal: persist explicit user-triggered bounded style changes on one layer.
 
-        Operates strictly on the project file bound to ``preview_id`` and
-        refuses to overwrite if the file's SHA-256 fingerprint no longer
-        matches ``expected_version``.
+        Operates strictly on the project file bound to ``preview_id`` under the
+        in-process write lock and checks the file's SHA-256 fingerprint against
+        ``expected_version`` before replacing it (best-effort optimistic check
+        for external writers outside this server process).
         """
         if not isinstance(layer_id, str) or not layer_id.strip():
             raise ValueError("layer_id must be a non-empty string.")

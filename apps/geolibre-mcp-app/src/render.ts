@@ -109,7 +109,7 @@ export function renderProject(
   const useBlankStyle =
     project.basemapVisible === false || isMapboxStyleUrl(project.basemapStyleUrl);
   const layers = applyGroupEffects(project.layers, project.layerGroups ?? []);
-  const { plannedLayers, plannedById, visibilityById } = planPreviewLayers(layers);
+  const { plannedLayers, plannedById, visibilityById } = planPreviewLayers(layers, project.layers);
   const controlPlan = planPreviewControls(project);
   const graticuleConfig = extractPreviewGraticuleConfig(project);
 
