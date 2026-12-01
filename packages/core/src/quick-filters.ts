@@ -107,8 +107,12 @@ function compileRange(filter: LayerQuickFilter): unknown[] | null {
   const min = first !== null && second !== null ? Math.min(first, second) : first;
   const max = first !== null && second !== null ? Math.max(first, second) : second;
   const value = ["to-number", ["get", filter.field]];
-  // MapLibre converts null and empty strings to zero. Exclude them first.
-  const clauses: unknown[] = [["!", blankValue(filter.field)]];
+  // `to-number` reads a missing, null or empty-string value as 0, which a range
+  // that includes 0 would keep. `to-string` turns all three into "", so this
+  // one test drops every blank while keeping a real 0 (or "0"). ArcGIS's
+  // `filterToSql` translates this exact shape to `IS NOT NULL`, since SQL has
+  // no null-to-"" coercion and comparing a numeric column with '' is an error.
+  const clauses: unknown[] = [["!=", ["to-string", ["get", filter.field]], ""]];
   if (min !== null) clauses.push([">=", value, min]);
   if (max !== null) clauses.push(["<=", value, max]);
   return ["all", ...clauses];

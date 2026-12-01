@@ -894,7 +894,8 @@ describe("ArcGIS raster, service and media compilation", () => {
       ],
     } as GeoLibreLayer);
     if (filtered.kind !== "feature-service") throw new Error("expected feature-service");
-    // The range quick filter guards its comparison with `["has", field]`.
+    // The range quick filter's blank guard reaches SQL as IS NOT NULL, never as
+    // a comparison with '' that a numeric column would reject.
     assert.equal(
       filtered.definitionExpression,
       "(STATE IN ('TN', 'GA')) AND ((POP IS NOT NULL) AND (POP >= 1000))",
