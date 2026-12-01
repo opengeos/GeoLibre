@@ -270,7 +270,13 @@ describe("ellipsoidal MeasureControl (GeoLibre#3267 Step 4)", () => {
       wgs84,
     );
     assert.ok(grid);
-    const expectedWidth = geodesicDistance([9.04, 45.465], [9.28, 45.465], wgs84);
+    const a = wgs84.semiMajorAxisMeters;
+    const f = 1 / wgs84.inverseFlattening;
+    const e2 = f * (2 - f);
+    const centerLatRad = (45.465 * Math.PI) / 180;
+    const primeVertical = a / Math.sqrt(1 - e2 * Math.sin(centerLatRad) ** 2);
+    const expectedWidth =
+      (((9.28 - 9.04) * Math.PI) / 180) * primeVertical * Math.cos(centerLatRad);
     const expectedHeight = geodesicDistance([9.16, 45.39], [9.16, 45.54], wgs84);
     assertClose(grid.cellWidthMeters * (grid.cols - 1), expectedWidth, 1e-3);
     assertClose(grid.cellHeightMeters * (grid.rows - 1), expectedHeight, 1e-3);

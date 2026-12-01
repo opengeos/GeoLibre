@@ -280,7 +280,8 @@ describe("terrain-measure readout", () => {
     getTerrain: () => ({ exaggeration: 1 }),
     // 0.75 m of elevation per meter of northward WGS 84 geodesic ground
     // distance -> a 3-4-5 slope along a south-to-north line.
-    queryTerrainElevation: (point) => geodesicDistance([0, 0], [0, point[1]]) * 0.75,
+    queryTerrainElevation: (point) =>
+      Math.sign(point[1]) * geodesicDistance([0, 0], [0, point[1]]) * 0.75,
   };
 
   it("computes a 3-4-5 surface distance from map terrain", async () => {

@@ -62,8 +62,8 @@ export function densifyLine(
   const legs: GeodesicSegment[] | null = ellipsoid ? [] : null;
   const cumulative: number[] = [0];
   for (let i = 1; i < coords.length; i += 1) {
-    if (ellipsoid && legs) {
-      const leg = geodesicLine(coords[i - 1], coords[i], ellipsoid);
+    if (legs) {
+      const leg = geodesicLine(coords[i - 1], coords[i], ellipsoid!);
       legs.push(leg);
       cumulative.push(cumulative[i - 1] + (Number.isFinite(leg.length) ? leg.length : 0));
     } else {
@@ -255,13 +255,13 @@ export function buildAreaGrid(
     heightMeters = (maxLat - minLat) * metersPerDegLat;
   } else {
     heightMeters = geodesicDistance([centerLng, minLat], [centerLng, maxLat], radiusOrEllipsoid);
-    if (maxLng - minLng < 180) {
-      widthMeters = geodesicDistance([minLng, centerLat], [maxLng, centerLat], radiusOrEllipsoid);
-    } else {
-      widthMeters =
-        geodesicDistance([minLng, centerLat], [centerLng, centerLat], radiusOrEllipsoid) +
-        geodesicDistance([centerLng, centerLat], [maxLng, centerLat], radiusOrEllipsoid);
-    }
+    // Length of the parallel at centerLat, matching the grid's east-west node spacing.
+    const a = radiusOrEllipsoid.semiMajorAxisMeters;
+    const f = radiusOrEllipsoid.inverseFlattening ? 1 / radiusOrEllipsoid.inverseFlattening : 0;
+    const e2 = f * (2 - f);
+    const sinLat = Math.sin(centerLat * DEG_TO_RAD);
+    const primeVertical = a / Math.sqrt(1 - e2 * sinLat * sinLat);
+    widthMeters = (maxLng - minLng) * DEG_TO_RAD * primeVertical * Math.cos(centerLat * DEG_TO_RAD);
   }
   if (!(widthMeters > 0) || !(heightMeters > 0)) return null;
 

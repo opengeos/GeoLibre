@@ -76,8 +76,6 @@ let measureUnits = defaultMeasureUnits();
 let measureTerrainDetach: (() => void) | null = null;
 /** Drops the store subscription that follows the project's celestial body. */
 let measureRadiusUnsubscribe: (() => void) | null = null;
-/** The body the mounted Measure control's radius currently reflects. */
-let measureEllipsoidId: string | null = null;
 let measureControlMounted = false;
 let measurePanelVisible = false;
 let measureRequest = 0;
@@ -286,8 +284,7 @@ function createMeasureControl(
 ): MeasureControl {
   // Seed the control with the active body's ellipsoid and follow the planet
   // switcher for the rest of the session (GeoLibre#1128, GeoLibre#3267).
-  const initialId = useAppStore.getState().preferences.map.ellipsoidId;
-  const initialEllipsoid = getEllipsoid(initialId);
+  const initialEllipsoid = getEllipsoid(useAppStore.getState().preferences.map.ellipsoidId);
   const control = new MeasureControlClass({
     ...MEASURE_OPTIONS,
     ...measureUnits,
@@ -295,22 +292,8 @@ function createMeasureControl(
     radius: meanRadiusMeters(initialEllipsoid),
     calculator: createEllipsoidalMeasureCalculator(initialEllipsoid),
   });
-  // Seed from the store rather than at module load: the body may already have
-  // changed before the user first opens the panel, and a stale baseline would
-  // swallow the switch *back* to that body as a no-op.
-  measureEllipsoidId = initialId;
   measureRadiusUnsubscribe?.();
-  measureRadiusUnsubscribe = useAppStore.subscribe((state) => {
-    const id = state.preferences.map.ellipsoidId;
-    if (id === measureEllipsoidId) return;
-    measureEllipsoidId = id;
-    // Resolve the ellipsoid from the id in hand rather than the active-ellipsoid
-    // singleton, so this does not depend on the store's own mirroring
-    // subscription having run before ours.
-    const ellipsoid = getEllipsoid(id);
-    control.setCalculator(createEllipsoidalMeasureCalculator(ellipsoid));
-    control.setRadius(meanRadiusMeters(ellipsoid));
-  });
+  measureRadiusUnsubscribe = bindMeasureControlEllipsoid(control);
   return control;
 }
 
