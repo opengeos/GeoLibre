@@ -111,6 +111,7 @@ body {
 .toolbar-btn:focus-visible,
 .preview-icon-btn:focus-visible,
 .layer-visibility-btn:focus-visible,
+.bookmark-item:focus-visible,
 .status-action-btn:focus-visible {
   outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
@@ -144,6 +145,13 @@ body {
   max-block-size: calc(100% - 104px);
 }
 
+.preview-bookmarks-panel {
+  inset-block-start: 48px;
+  inset-inline-start: 10px;
+  inline-size: min(264px, calc(100% - 20px));
+  max-block-size: calc(100% - 104px);
+}
+
 .preview-legend-panel {
   inset-block-end: 48px;
   inset-inline-end: 10px;
@@ -169,6 +177,7 @@ body {
 }
 
 #preview-shell[data-compact="true"] .preview-layers-panel,
+#preview-shell[data-compact="true"] .preview-bookmarks-panel,
 #preview-shell[data-compact="true"] .preview-legend-panel {
   inset-block-start: 46px;
   inset-block-end: auto;
@@ -1118,4 +1127,83 @@ body {
   .status-spinner {
     animation: none;
   }
+}
+
+/* ── Bookmarks Panel & Coordinate Readout ────────────────────────────────── */
+
+.bookmark-list {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bookmark-group-heading {
+  padding-block: 6px 2px;
+  padding-inline: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: hsl(var(--muted-foreground));
+}
+
+.bookmark-item {
+  inline-size: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 6px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: hsl(var(--popover-foreground));
+  font: inherit;
+  font-size: 12px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.bookmark-item:hover {
+  background: hsl(var(--accent));
+  color: hsl(var(--accent-foreground));
+}
+
+.bookmark-item-icon {
+  flex: none;
+  color: hsl(var(--muted-foreground));
+}
+
+.bookmark-item-name {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bookmark-item-zoom {
+  flex: none;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground));
+}
+
+.preview-coordinates-control {
+  padding-block: 3px;
+  padding-inline: 8px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--popover) / 92%);
+  color: hsl(var(--popover-foreground));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 12%);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
 }

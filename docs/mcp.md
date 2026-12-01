@@ -121,38 +121,51 @@ into a virtualenv), give the interpreter instead:
 Call `show_map(path="city.geolibre.json")` after creating or changing a project.
 Clients supporting [MCP Apps](https://apps.extensions.modelcontextprotocol.io/)
 render an interactive, **read-only** map inline: saved camera, GeoLibre layer
-styling, pan/zoom, collapsible **Layers** and **Legend** panels (client-side
-visibility toggles, zoom-to-layer, saved legends and colorbars), and structured
-multi-feature click-to-identify popups. Other clients receive a text/structured
-summary without inlined feature data. Neither preview tool writes the project.
+styling, pan/zoom, collapsible **Layers**, **Bookmarks**, and **Legend** panels
+(client-side visibility toggles, zoom-to-layer, saved bookmark jump-to views,
+saved legends and colorbars), configured map controls (scale bar, navigation and
+compass, globe toggle, fullscreen, and pointer coordinates readout), active
+geographic graticule gridlines, and structured multi-feature click-to-identify
+popups. Other clients receive a text/structured summary without inlined feature
+data. Neither preview tool writes the project.
 
 The App uses the workspace `@geolibre/core` and `@geolibre/map/headless`
 renderer, not a hosted-viewer iframe. It draws MapLibre-native layers (inline
 GeoJSON, raster/WMS/WMTS/XYZ tiles, vector tiles, and image overlays), remote
-PMTiles archives (vector or raster), and Cloud Optimized GeoTIFFs. Both archive
-types are read by HTTP byte range through the same approval gate as tiles, so
-their server must support `Range` requests. Vector PMTiles layers without saved
-source-layer names discover them from the archive after approval. Discovery
-preserves the project and its layer order, and Identify uses the discovered
-layers. The preview accepts at most 1 MiB of compressed discovery metadata,
-128 source layers with names up to 256 characters, 4 MiB per fetched range,
-and 16 MiB per decoded block. Directories are limited to 65,536 entries and
-16 cached blocks per archive. Gzip decoding requires the browser DecompressionStream API;
-unsupported formats, missing metadata, conflicting names, and exceeded limits
-are reported explicitly. Closing or replacing the preview cancels its reads.
+GeoJSON URL layers, public non-credentialed ArcGIS REST services (MapServer,
+ImageServer, VectorTileServer, and bounded FeatureServer GeoJSON queries up to
+2,000 features), remote PMTiles archives (vector or raster), and Cloud Optimized
+GeoTIFFs. All remote JSON, tile, style, and byte-range reads go through the same
+origin approval gate and the Python server's 4 MiB per-resource limit. PMTiles
+and COG archives are read by HTTP byte range. For resources larger than 4 MiB,
+their server must support `Range` requests; smaller resources also load without
+`Range`, though each read downloads the whole resource. Vector PMTiles layers without saved source-layer names
+discover them from the archive after approval. Discovery preserves the project
+and its layer order, and Identify uses the discovered layers. The preview
+accepts at most 1 MiB of compressed discovery metadata, 128 source layers with
+names up to 256 characters, 4 MiB per fetched range, and 16 MiB per decoded
+block. Directories are limited to 65,536 entries and 16 cached blocks per
+archive. Gzip decoding requires the browser DecompressionStream API; unsupported
+formats, missing metadata, conflicting names, and exceeded limits are reported
+explicitly. Closing or replacing the preview cancels its reads.
 
-A COG is shown as one downsampled image (at most 1024 pixels on its longest
-side, read from the nearest overview) colored from its saved bands, rescale,
-and colormap; only EPSG:4326 and
-EPSG:3857 COGs are placed, and Identify does not apply to them. Everything
-else in the project is named in a status notice instead of silently missing:
-plugin-rendered layers (point clouds, 3D Tiles, COGs in other CRSs, ArcGIS,
-DuckDB, deck.gl), desktop-local sources (MBTiles, in-memory PMTiles extracts,
-`file:` paths), video overlays,
-Z-elevated GeoJSON, active plugins, map controls, additional map views,
-and a non-MapLibre primary renderer. Mapbox basemaps are blank because
-credentials are stripped. Configured popup image fields show their URL as text,
-because remote popup images would load outside the approval gate below.
+Active Graticule (`maplibre-gl-graticule`) overlays are generated with pure math
+as read-only GeoJSON meridians and parallels with zero external requests (UTM
+and MGRS graticule settings fall back to a geographic lat/lon grid in the
+preview). A COG is shown as one downsampled image (at most 1024 pixels on its
+longest side, read from the nearest overview) colored from its saved bands,
+rescale, and colormap; only EPSG:4326 and EPSG:3857 COGs are placed, and
+Identify does not apply to them. Everything else in the project is named in a
+status notice instead of silently missing: authenticated or portal-item ArcGIS
+services, raw LERC ArcGIS caches, unsupported ArcGIS service types (such as
+SceneServer), other plugin-rendered layers (point clouds, 3D Tiles, COGs in
+other CRSs, DuckDB, deck.gl), desktop-local sources (MBTiles, in-memory PMTiles
+extracts, `file:` paths), video overlays, Z-elevated GeoJSON, remaining
+unrendered active plugins, unrendered map controls (such as search, measure, or
+minimap), additional map views, and a non-MapLibre primary renderer. Mapbox
+basemaps are blank because credentials are stripped. Configured popup image
+fields show their URL as text, because remote popup images would load outside
+the approval gate below.
 
 The status bar shows loading progress, collapsible preview notes, and
 actionable recovery controls: a **Review connections** action to revisit

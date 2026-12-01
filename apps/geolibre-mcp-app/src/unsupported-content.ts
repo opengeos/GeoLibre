@@ -11,9 +11,21 @@ import {
   isMapboxStyleUrl,
   resolveMapStyle,
 } from "@geolibre/map/headless";
+import {
+  arcgisLayerOrigins,
+  classifyArcGISPreviewLayer,
+  normalizeArcGISRasterLayer,
+} from "./arcgis-preview";
 import { cogLayerUrl, isPreviewCogLayer } from "./cog-preview";
+import { extractPreviewGraticuleConfig, isGraticulePluginId } from "./graticule-preview";
 import { isPreviewPMTilesLayer, pmtilesArchiveUrl } from "./pmtiles-preview";
+import { planPreviewControls } from "./preview-controls";
 import { previewI18n } from "./preview-i18n";
+import {
+  hasCredentialedRemoteGeoJsonUrl,
+  isPreviewRemoteGeoJsonLayer,
+  remoteGeoJsonUrl,
+} from "./remote-geojson-preview";
 
 const t = previewI18n.getFixedT(null, "translation", "mcpPreview.content");
 
@@ -32,6 +44,15 @@ const LAYER_KIND_NAMES: Record<string, string> = {
   "tile-archive": "tile archive",
 };
 
+const RENDERED_COMPONENTS_SETTING_KEYS = new Set([
+  "legend",
+  "colorbar",
+  "bookmarks",
+  "bookmark",
+  "groups",
+  "bookmarkGroups",
+]);
+
 function layerKindName(layer: GeoLibreLayer): string {
   const kind = classifyLayer(layer);
   return (
@@ -43,7 +64,14 @@ function missingData(layer: GeoLibreLayer): string | undefined {
   const source = layer.source as Record<string, unknown> | undefined;
   switch (layer.type) {
     case "geojson":
-      return layer.geojson ? undefined : "missing inline GeoJSON data";
+      // Remote public and credentialed URLs are classified before this check.
+      // Let desktop-local and plugin-owned layers keep their specific reasons.
+      return layer.geojson ||
+        isDesktopOnly(layer) ||
+        layer.metadata?.externalNativeLayer === true ||
+        layer.metadata?.sourceKind === "maplibre-gl-vector"
+        ? undefined
+        : "missing inline GeoJSON data";
     case "raster":
     case "wms":
     case "wmts":
@@ -78,6 +106,7 @@ function isDesktopOnly(layer: GeoLibreLayer): boolean {
   const urls = [
     layer.sourcePath,
     source?.url,
+    source?.data,
     ...(Array.isArray(source?.tiles) ? source.tiles : []),
   ];
   return urls.some(
@@ -114,20 +143,45 @@ export interface PreviewLayerClassification {
 export function classifyPreviewLayer(layer: GeoLibreLayer): PreviewLayerClassification {
   const kindName = layerKindName(layer);
   const imagePopups = hasImagePopupFields(layer);
-  const missing = missingData(layer);
+
+  if (isPreviewPMTilesLayer(layer)) {
+    return { kind: "pmtiles", kindName, hasImagePopupFields: imagePopups };
+  }
   const desktopOnly = isDesktopOnly(layer);
+  if (isPreviewCogLayer(layer) && !desktopOnly) {
+    return { kind: "cog", kindName, hasImagePopupFields: imagePopups };
+  }
+
+  const arcgis = classifyArcGISPreviewLayer(layer);
+  if (arcgis !== null) {
+    return arcgis.kind !== null
+      ? { kind: arcgis.kind, kindName, hasImagePopupFields: imagePopups }
+      : {
+          kind: null,
+          kindName,
+          unsupportedReason: arcgis.unsupportedReason,
+          hasImagePopupFields: imagePopups,
+        };
+  }
+
+  if (isPreviewRemoteGeoJsonLayer(layer)) {
+    return { kind: "remote-geojson", kindName, hasImagePopupFields: imagePopups };
+  }
+  if (hasCredentialedRemoteGeoJsonUrl(layer)) {
+    return {
+      kind: null,
+      kindName,
+      unsupportedReason: t("remoteGeoJsonCredentials"),
+      hasImagePopupFields: imagePopups,
+    };
+  }
+
+  const missing = missingData(layer);
   const pluginOwned =
     layer.metadata?.externalNativeLayer === true ||
     layer.metadata?.sourceKind === "maplibre-gl-vector";
   const kind = classifyLayer(layer);
   const pluginKind = layerKindSupport(MAPLIBRE_SUPPORTED_LAYER_KINDS, kind) === "plugin";
-
-  if (isPreviewPMTilesLayer(layer)) {
-    return { kind: "pmtiles", kindName, hasImagePopupFields: imagePopups };
-  }
-  if (isPreviewCogLayer(layer) && !desktopOnly) {
-    return { kind: "cog", kindName, hasImagePopupFields: imagePopups };
-  }
 
   const unsupportedReason =
     layer.type === "video"
@@ -171,7 +225,7 @@ export function classifyPreviewLayer(layer: GeoLibreLayer): PreviewLayerClassifi
   };
 }
 
-/** Prepare a layer for its preview render path (e.g. normalize PMTiles archive URL). */
+/** Prepare a layer for its preview render path (e.g. normalize PMTiles or ArcGIS raster URLs). */
 export function normalizePreviewLayer(
   layer: GeoLibreLayer,
   kind: PreviewRenderKind,
@@ -179,6 +233,9 @@ export function normalizePreviewLayer(
   if (kind === "pmtiles") {
     const url = pmtilesArchiveUrl(layer);
     if (url) return { ...layer, source: { ...layer.source, url } };
+  }
+  if (kind === "arcgis-raster") {
+    return normalizeArcGISRasterLayer(layer);
   }
   return layer;
 }
@@ -192,12 +249,19 @@ export function previewableLayers(project: GeoLibreProject): GeoLibreLayer[] {
 }
 
 /** How the preview draws one saved layer. */
-export type PreviewRenderKind = "native" | "pmtiles" | "cog";
+export type PreviewRenderKind =
+  | "native"
+  | "remote-geojson"
+  | "arcgis-raster"
+  | "arcgis-vector-tile"
+  | "arcgis-feature"
+  | "pmtiles"
+  | "cog";
 
 /**
  * Every layer the preview draws, bottom to top, with the path that draws it:
- * MapLibre-native layers through layer sync, remote PMTiles archives through a
- * consent-gated byte source, and COGs as one decoded, downsampled image.
+ * MapLibre-native layers, remote GeoJSON URLs, public ArcGIS services, remote
+ * PMTiles archives, and downsampled Cloud Optimized GeoTIFFs.
  */
 export function previewRenderLayers(
   project: GeoLibreProject,
@@ -253,9 +317,24 @@ export function previewOrigins(project: GeoLibreProject): string[] {
   for (const { layer, kind } of previewRenderLayers({ ...project, layers })) {
     if (kind === "pmtiles") addUrl(pmtilesArchiveUrl(layer));
     else if (kind === "cog") addUrl(cogLayerUrl(layer));
-    else addSource(layer.source);
+    else if (kind === "remote-geojson") addUrl(remoteGeoJsonUrl(layer));
+    else if (
+      kind === "arcgis-raster" ||
+      kind === "arcgis-vector-tile" ||
+      kind === "arcgis-feature"
+    ) {
+      for (const origin of arcgisLayerOrigins(layer)) origins.add(origin);
+    } else addSource(layer.source);
   }
   return [...origins];
+}
+
+function isComponentsPluginFullyHandled(project: GeoLibreProject): boolean {
+  const raw = project.plugins?.settings?.["maplibre-gl-components"];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return true;
+  return Object.keys(raw as Record<string, unknown>).every((key) =>
+    RENDERED_COMPONENTS_SETTING_KEYS.has(key),
+  );
 }
 
 /** Human-readable content present in the saved project but not rendered by this view. */
@@ -282,10 +361,29 @@ export function unsupportedContent(project: GeoLibreProject): string[] {
     notices.push("The Mapbox basemap is not shown because preview credentials are redacted.");
   }
 
-  if (project.plugins?.activePluginIds.length)
-    notices.push("Active plugins are not loaded in this preview.");
-  if (Object.values(project.interaction?.controls ?? {}).some(Boolean))
-    notices.push("Configured map controls are not shown in this preview.");
+  const graticule = extractPreviewGraticuleConfig(project);
+  if (graticule?.fallbackFromGridType) {
+    notices.push(
+      t("graticuleFallback", { gridType: graticule.fallbackFromGridType.toUpperCase() }),
+    );
+  }
+
+  const unrenderedPlugins = (project.plugins?.activePluginIds ?? []).filter((pluginId) => {
+    if (isGraticulePluginId(pluginId)) return false;
+    if (pluginId === "maplibre-gl-components" && isComponentsPluginFullyHandled(project)) {
+      return false;
+    }
+    return true;
+  });
+  if (unrenderedPlugins.length > 0) {
+    notices.push(t("unrenderedPlugins", { plugins: unrenderedPlugins.join(", ") }));
+  }
+
+  const controlPlan = planPreviewControls(project);
+  if (controlPlan.unrenderedControls.length > 0) {
+    notices.push(t("unrenderedControls", { controls: controlPlan.unrenderedControls.join(", ") }));
+  }
+
   if (
     (project.secondaryMapViews?.length ?? 0) > 0 ||
     (project.mapLayout?.rows ?? 1) * (project.mapLayout?.cols ?? 1) > 1

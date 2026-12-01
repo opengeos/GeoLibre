@@ -176,7 +176,22 @@
     "maplibre-gl-time-slider": null,
     "gods-eye-view": null,
     "geolibre-point-cloud-annotation": null,
-    "maplibre-gl-geolens": ["serverUrl", "mapKey", "layerKeys"]
+    "maplibre-gl-geolens": ["serverUrl", "mapKey", "layerKeys"],
+    "maplibre-gl-graticule": [
+      "gridType",
+      "spacingMode",
+      "spacingDegrees",
+      "spacingMeters",
+      "lineColor",
+      "lineWidth",
+      "lineOpacity",
+      "lineDashed",
+      "showLabels",
+      "labelFormat",
+      "labelEdges",
+      "labelColor",
+      "labelSize"
+    ]
   },
   "PLUGIN_STATE_IDS": [
     "geolibre-elevation-profile",

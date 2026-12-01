@@ -1,13 +1,20 @@
 import type { GeoLibreLayer, GeoLibreProject } from "@geolibre/core";
 import {
+  createLayerSync,
   getRegisteredPMTilesArchive,
   registerPMTilesSource,
   sourceId,
   styleLayerZoomRange,
   unregisterPMTilesArchive,
+  type LayerSync,
 } from "@geolibre/map/headless";
 import type * as maplibregl from "maplibre-gl";
 import { SharedPromiseCache } from "pmtiles";
+import {
+  discoverArcGISVectorTileLayer,
+  loadArcGISFeatureLayer,
+  needsArcGISVectorTileDiscovery,
+} from "./arcgis-preview";
 import type { CogPreviewImage } from "./cog-preview";
 import type { BoundsTuple } from "./layer-inspector";
 import type { NetworkConsent } from "./network-consent";
@@ -15,10 +22,15 @@ import {
   ConsentPMTilesSource,
   decompressPreviewPMTiles,
   decompressPreviewPMTilesDirectory,
+  discoverPreviewPMTilesLayer,
+  needsPMTilesDiscovery,
   pmtilesArchiveKey,
   pmtilesArchiveUrl,
+  previewPMTilesStyleLayerIds,
 } from "./pmtiles-preview";
+import type { PreviewBookmarkItem } from "./preview-controls";
 import { previewI18n } from "./preview-i18n";
+import { loadRemoteGeoJsonLayer } from "./remote-geojson-preview";
 import {
   classifyPreviewLayer,
   normalizePreviewLayer,
@@ -26,6 +38,7 @@ import {
 } from "./unsupported-content";
 
 const t = previewI18n.getFixedT(null, "translation", "mcpPreview.render");
+const tArcGIS = previewI18n.getFixedT(null, "translation", "mcpPreview.arcgis");
 
 export type PreviewMapError = maplibregl.ErrorEvent & {
   sourceId?: string;
@@ -51,29 +64,33 @@ export function prefersReducedMotion(): boolean {
 export function findErrorLayer(
   event: Pick<PreviewMapError, "sourceId">,
   layers: readonly GeoLibreLayer[],
+  discoveredLayers?: ReadonlyMap<string, GeoLibreLayer>,
 ): GeoLibreLayer | undefined {
   const sourceIdValue = event.sourceId;
   if (!sourceIdValue) return undefined;
-  return layers.find(
-    (candidate) =>
+  return layers.find((base) => {
+    const candidate = discoveredLayers?.get(base.id) ?? base;
+    return (
       sourceId(candidate.id) === sourceIdValue ||
       candidate.id === sourceIdValue ||
       `${candidate.id}-cog-preview` === sourceIdValue ||
       (typeof candidate.metadata.sourceId === "string" &&
         candidate.metadata.sourceId === sourceIdValue) ||
       (Array.isArray(candidate.metadata.sourceIds) &&
-        candidate.metadata.sourceIds.includes(sourceIdValue)),
-  );
+        candidate.metadata.sourceIds.includes(sourceIdValue))
+    );
+  });
 }
 
 /** Human-readable error source label for status reporting. */
 export function formatErrorSource(
   event: Pick<PreviewMapError, "sourceId" | "sourceLayer">,
   layers: readonly GeoLibreLayer[],
+  discoveredLayers?: ReadonlyMap<string, GeoLibreLayer>,
 ): string {
   const sourceIdValue = event.sourceId;
   if (!sourceIdValue) return "map style";
-  const layer = findErrorLayer(event, layers);
+  const layer = findErrorLayer(event, layers, discoveredLayers);
   return layer
     ? `${layer.name} (${sourceIdValue}${event.sourceLayer ? ` · ${event.sourceLayer}` : ""})`
     : event.sourceLayer
@@ -175,6 +192,42 @@ export function resetMapCamera(
   });
 }
 
+/** Smoothly move the map camera to a saved bookmark view, respecting reduced motion. */
+export function flyToBookmarkCamera(
+  map: { easeTo(options: maplibregl.EaseToOptions): unknown },
+  bookmark: Pick<PreviewBookmarkItem, "lng" | "lat" | "zoom" | "bearing" | "pitch">,
+): void {
+  map.easeTo({
+    center: [bookmark.lng, bookmark.lat],
+    zoom: bookmark.zoom,
+    bearing: bookmark.bearing,
+    pitch: bookmark.pitch,
+    duration: prefersReducedMotion() ? 0 : 450,
+  });
+}
+
+/** Sync one layer through its dedicated LayerSync and position it below its anchor. */
+export function syncAnchoredLayer(
+  map: maplibregl.Map,
+  layerSyncs: Map<string, LayerSync>,
+  layer: GeoLibreLayer,
+  visible: boolean,
+  anchorId: string,
+  extraLayerIds: readonly string[] = [],
+): void {
+  let sync = layerSyncs.get(layer.id);
+  if (!sync) {
+    sync = createLayerSync(map);
+    layerSyncs.set(layer.id, sync);
+  }
+  const beforeOrder = new Set(map.getLayersOrder());
+  sync.sync([{ ...layer, visible }]);
+  for (const id of extraLayerIds) {
+    if (map.getLayer(id) && map.getLayer(anchorId)) map.moveLayer(id, anchorId);
+  }
+  moveNewLayersBeforeAnchor(map, beforeOrder, anchorId);
+}
+
 /** Move any newly added MapLibre layers immediately below their reserved anchor. */
 export function moveNewLayersBeforeAnchor(
   map: Pick<maplibregl.Map, "getLayer" | "getLayersOrder" | "moveLayer">,
@@ -262,4 +315,78 @@ export function attachCogPreviewLayer(
     },
     map.getLayer(anchorId) ? anchorId : undefined,
   );
+}
+
+/** Whether a planned layer requires an async discovery or fetch step before syncing. */
+export function needsAsyncLayerDiscovery(
+  planned: PlannedPreviewLayer,
+  discoveredLayers: ReadonlyMap<string, GeoLibreLayer>,
+): boolean {
+  if (discoveredLayers.has(planned.layer.id)) return false;
+  if (planned.kind === "pmtiles") return needsPMTilesDiscovery(planned.layer);
+  if (planned.kind === "remote-geojson" || planned.kind === "arcgis-feature") return true;
+  if (planned.kind === "arcgis-vector-tile") {
+    return needsArcGISVectorTileDiscovery(planned.layer);
+  }
+  return false;
+}
+
+/** Resolve one async preview layer (PMTiles discovery, remote GeoJSON, or ArcGIS REST). */
+export async function resolveAsyncPreviewLayer(
+  planned: PlannedPreviewLayer,
+  deps: {
+    fetchJson: NetworkConsent["fetchJson"];
+    signal: AbortSignal;
+  },
+): Promise<{ resolved: GeoLibreLayer; extraLayerIds?: string[]; notice?: string }> {
+  const { layer, kind } = planned;
+  if (kind === "pmtiles") {
+    const key = pmtilesArchiveKey(layer);
+    const archive = key ? getRegisteredPMTilesArchive(key) : undefined;
+    if (!archive) throw new Error(previewI18n.t("mcpPreview.pmtiles.archiveUnavailable"));
+    const resolved = await discoverPreviewPMTilesLayer(layer, archive, deps.signal);
+    return { resolved, extraLayerIds: previewPMTilesStyleLayerIds(resolved) };
+  }
+  if (kind === "remote-geojson") {
+    return { resolved: await loadRemoteGeoJsonLayer(layer, deps.fetchJson, deps.signal) };
+  }
+  if (kind === "arcgis-feature") {
+    const result = await loadArcGISFeatureLayer(layer, deps.fetchJson, deps.signal);
+    return {
+      resolved: result.layer,
+      notice: result.truncated
+        ? tArcGIS("truncatedFeatures", { name: layer.name, count: result.featureCount })
+        : undefined,
+    };
+  }
+  if (kind === "arcgis-vector-tile") {
+    return { resolved: await discoverArcGISVectorTileLayer(layer, deps.fetchJson, deps.signal) };
+  }
+  return { resolved: layer };
+}
+
+/** Apply a bookmark's saved visibleLayerIds client-side without mutating the project. */
+export function applyBookmarkLayerVisibility(
+  plannedLayers: readonly PlannedPreviewLayer[],
+  visibilityById: ReadonlyMap<string, boolean>,
+  visibleLayerIds: readonly string[] | undefined,
+  setLayerVisible: (layerId: string, visible: boolean) => boolean,
+): void {
+  if (!visibleLayerIds) return;
+  const wanted = new Set(visibleLayerIds);
+  for (const planned of plannedLayers) {
+    const shouldShow = wanted.has(planned.layer.id);
+    if ((visibilityById.get(planned.layer.id) === true) !== shouldShow) {
+      setLayerVisible(planned.layer.id, shouldShow);
+    }
+  }
+}
+
+/** Drop identified items from a newly hidden layer, returning null when none remain. */
+export function filterIdentifyItemsAfterHide<T extends { layer: { id: string } }>(
+  items: readonly T[],
+  hiddenLayerId: string,
+): T[] | null {
+  if (!items.some((item) => item.layer.id === hiddenLayerId)) return null;
+  return items.filter((item) => item.layer.id !== hiddenLayerId);
 }

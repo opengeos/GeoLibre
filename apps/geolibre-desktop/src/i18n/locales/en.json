@@ -12,7 +12,35 @@
     "content": {
       "pmtilesUnreadable": "not an archive layer this preview can read",
       "layer": "Layer “{{name}}” ({{kind}}): {{reason}}.",
-      "cogPreview": "Layer “{{name}}” ({{kind}}): shown as a downsampled preview image; Identify is not available for it."
+      "cogPreview": "Layer “{{name}}” ({{kind}}): shown as a downsampled preview image; Identify is not available for it.",
+      "arcgisAuthRequired": "requires ArcGIS authentication not supported in this preview",
+      "arcgisPortalUnsupported": "ArcGIS portal items are not supported in this preview",
+      "arcgisRawTilesUnsupported": "raw tiled ArcGIS imagery caches require the ArcGIS renderer",
+      "arcgisFeatureLayerIdRequired": "ArcGIS FeatureServer URL must point to a specific layer (for example, /FeatureServer/0)",
+      "arcgisUnsupportedService": "this ArcGIS service type is not supported in this preview",
+      "arcgisInvalidStyle": "ArcGIS vector tile style contains unsupported or non-public sources",
+      "remoteGeoJsonCredentials": "remote GeoJSON URLs with embedded credentials or tokens are not supported in this preview",
+      "desktopLocalSource": "requires a desktop-local source",
+      "missingTileSourceUrl": "missing a tile source URL",
+      "graticuleFallback": "Active graticule ({{gridType}}) is shown as a geographic lat/lon grid in this preview.",
+      "graticuleLabelsUnavailable": "Graticule labels are hidden because the active map style provides no text glyphs.",
+      "graticuleSpacingCoarsened": "Graticule spacing was widened from {{requested}}° to {{effective}}° to stay within the preview line limit.",
+      "unrenderedPlugins": "Some active plugins are not loaded in this preview: {{plugins}}.",
+      "unrenderedControls": "Some configured map controls are not shown in this preview: {{controls}}."
+    },
+    "remoteGeoJson": {
+      "noPublicUrl": "The GeoJSON layer has no public HTTP(S) URL.",
+      "invalidJson": "The remote GeoJSON response is not a valid GeoJSON FeatureCollection, Feature, or Geometry.",
+      "tooManyFeatures": "The remote GeoJSON layer has more than {{limit}} features; open the project in GeoLibre to view it.",
+      "elevationUnsupported": "The remote GeoJSON layer uses 3D elevation coordinates that require the deck.gl renderer."
+    },
+    "arcgis": {
+      "noPublicUrl": "The ArcGIS layer has no public HTTP(S) service URL.",
+      "serviceError": "The ArcGIS service returned an error: {{message}}.",
+      "authError": "The ArcGIS service requires authentication, which is not supported in this preview.",
+      "invalidMetadata": "The ArcGIS service metadata is invalid or unreadable.",
+      "invalidStyle": "The ArcGIS vector tile style could not be rendered in this preview.",
+      "truncatedFeatures": "Layer “{{name}}”: showing the first {{count}} features from the ArcGIS FeatureServer."
     },
     "cog": {
       "byteRangesOnly": "The COG preview only reads byte ranges.",
@@ -63,7 +91,8 @@
       "keepBlocked": "Keep blocked",
       "invalidByteRange": "The preview byte range is invalid.",
       "unexpectedByteRange": "The server returned a different byte range. Update the GeoLibre MCP server to preview PMTiles or COG layers.",
-      "excessRangeBytes": "The server returned more bytes than the preview requested."
+      "excessRangeBytes": "The server returned more bytes than the preview requested.",
+      "invalidJsonResource": "The server resource is not valid JSON. Check the public resource URL."
     },
     "toolbar": {
       "landmark": "Map inspection tools",
@@ -72,9 +101,24 @@
       "layers": "Layers",
       "layersCount": "Layers ({{count}})",
       "legend": "Legend",
+      "bookmarks": "Bookmarks",
+      "bookmarksCount": "Bookmarks ({{count}})",
       "resetView": "Reset view",
       "notices": "Notes",
       "connections": "Connections"
+    },
+    "bookmarks": {
+      "title": "Bookmarks",
+      "close": "Close bookmarks",
+      "empty": "This project has no saved bookmarks.",
+      "jumpTo": "Jump to bookmark {{name}}",
+      "untitled": "Untitled bookmark",
+      "zoomLabel": "z{{zoom}}",
+      "announcedJumped": "Moved map view to bookmark “{{name}}”."
+    },
+    "controls": {
+      "coordinatesRegion": "Pointer coordinates",
+      "coordinatesFormat": "{{lng}}, {{lat}}"
     },
     "layers": {
       "title": "Layers",

@@ -48,6 +48,12 @@ export interface NetworkConsent {
     length: number,
     signal?: AbortSignal,
   ): Promise<PreviewRange>;
+  /**
+   * Fetch and parse a bounded JSON resource (up to 4 MiB) through the same
+   * consent, origin-grant, and Python server fetch path as {@link load}.
+   * Used for remote GeoJSON layers and public ArcGIS REST queries/metadata.
+   */
+  fetchJson(url: string, signal?: AbortSignal): Promise<unknown>;
   /** Origins currently declined by the user in this preview session. */
   getBlockedOrigins(): string[];
   /**
@@ -535,6 +541,24 @@ export function createNetworkConsent(
     }
   };
 
+  const fetchJson: NetworkConsent["fetchJson"] = async (value, outer) => {
+    const signal = outer ? AbortSignal.any([outer, lifecycle.signal]) : lifecycle.signal;
+    signal.throwIfAborted();
+    const url = remoteUrl(value);
+    try {
+      const { bytes } = await fetchResource(url, signal);
+      signal.throwIfAborted();
+      try {
+        return JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        throw new Error(t("invalidJsonResource"));
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new Error(`Could not fetch from ${url.origin}: ${safeReason(error)}`);
+    }
+  };
+
   const load: AddProtocolAction = async (request, controller) => {
     const signal = AbortSignal.any([controller.signal, lifecycle.signal]);
     signal.throwIfAborted();
@@ -550,7 +574,7 @@ export function createNetworkConsent(
         try {
           data = JSON.parse(new TextDecoder().decode(bytes));
         } catch {
-          throw new Error("The server resource is not valid JSON. Check the public resource URL.");
+          throw new Error(t("invalidJsonResource"));
         }
       }
       // MapLibre video sources assign <source src> directly and bypass request
@@ -601,6 +625,7 @@ export function createNetworkConsent(
     transformRequest,
     load,
     fetchRange,
+    fetchJson,
     getBlockedOrigins,
     reviewBlockedOrigins,
     dispose(): Promise<void> {
