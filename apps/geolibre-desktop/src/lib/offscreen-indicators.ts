@@ -92,7 +92,9 @@ const DEFAULT_CLUSTER_RADIUS_PX = 48;
 /** Cap unselected related-feature targets so low-cardinality columns stay responsive while panning. */
 export const DEFAULT_MAX_RELATED_FEATURES = 1000;
 /** Cap per-feature vertices projected during exact viewport-intersection checks while panning. */
-const MAX_INTERSECTION_VERTICES = 2000;
+const MAX_FEATURE_INTERSECTION_VERTICES = 2000;
+/** Cap total vertices projected across all targets in a single frame. */
+const MAX_FRAME_INTERSECTION_VERTICES = 20000;
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 
@@ -579,11 +581,11 @@ function geometryIntersectsViewport(geometry: Geometry, ctx: IntersectionContext
   switch (geometry.type) {
     case "Point": {
       const [pt] = projectPositions([geometry.coordinates], ctx);
-      return pt !== null && isPointInViewport(pt, ctx.viewport);
+      return pt != null && isPointInViewport(pt, ctx.viewport);
     }
     case "MultiPoint":
       return projectPositions(geometry.coordinates, ctx).some(
-        (pt) => pt !== null && isPointInViewport(pt, ctx.viewport),
+        (pt) => pt != null && isPointInViewport(pt, ctx.viewport),
       );
     case "LineString":
       return polylineIntersectsViewport(
@@ -634,7 +636,9 @@ function doesFeatureIntersectViewport(
     if (!projected) {
       // A corner could not be projected (e.g. behind a globe or past Mercator poles);
       // defer to the geometry check rather than assuming the feature is off-screen.
-      return target.geometry ? geometryIntersectsViewport(target.geometry, ctx) : false;
+      if (!target.geometry) return false;
+      const intersects = geometryIntersectsViewport(target.geometry, ctx);
+      return intersects || ctx.budgetExhausted;
     }
     if (projected.x < minX) minX = projected.x;
     if (projected.x > maxX) maxX = projected.x;
@@ -719,6 +723,7 @@ export function computeOffscreenIndicators(
     Number.isFinite(viewCenter[1]);
 
   const rawItems: RawIndicatorItem[] = [];
+  let frameRemainingVertices = MAX_FRAME_INTERSECTION_VERTICES;
 
   for (const target of targets) {
     const behindGlobe = isGlobe && hasCenter && isBehindGlobeHorizon(viewCenter, target.point);
@@ -734,13 +739,14 @@ export function computeOffscreenIndicators(
       !target.geometry ||
       target.geometry.type === "Point" ||
       (target.bbox[0] === target.bbox[2] && target.bbox[1] === target.bbox[3]);
+    const featureBudget = Math.min(MAX_FEATURE_INTERSECTION_VERTICES, frameRemainingVertices);
     const intersectionCtx: IntersectionContext = {
       referenceLng: wrappedLng,
       viewport,
       project,
       viewCenter: hasCenter ? viewCenter : null,
       isGlobe,
-      remainingVertices: MAX_INTERSECTION_VERTICES,
+      remainingVertices: featureBudget,
       budgetExhausted: false,
     };
 
@@ -749,18 +755,24 @@ export function computeOffscreenIndicators(
         if (isPointInViewport(projected, viewport)) {
           continue;
         }
-      } else if (doesFeatureIntersectViewport(target, intersectionCtx)) {
-        continue;
+      } else {
+        const intersects = doesFeatureIntersectViewport(target, intersectionCtx);
+        frameRemainingVertices -= featureBudget - intersectionCtx.remainingVertices;
+        if (intersects) {
+          continue;
+        }
       }
       dx = projected.x - cx;
       dy = projected.y - cy;
     } else if (hasCenter) {
-      if (
-        !isPointTarget &&
-        target.geometry &&
-        geometryIntersectsViewport(target.geometry, intersectionCtx)
-      ) {
-        continue;
+      if (!isPointTarget && target.geometry) {
+        const intersects =
+          geometryIntersectsViewport(target.geometry, intersectionCtx) ||
+          intersectionCtx.budgetExhausted;
+        frameRemainingVertices -= featureBudget - intersectionCtx.remainingVertices;
+        if (intersects) {
+          continue;
+        }
       }
       const fallback = sphericalScreenDirection(viewCenter, target.point, bearingDeg);
       if (!fallback) continue;

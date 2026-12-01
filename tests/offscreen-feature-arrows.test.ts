@@ -397,7 +397,8 @@ describe("offscreen-indicators pure math", () => {
     const center: [number, number] = [0, 0];
     const baseProject = linearProjector(center, viewport, 50);
 
-    // 1. Globe mode: bbox center is at lng 100 (behind horizon), but an endpoint sits at [0, 0] on screen.
+    // 1. Globe mode: bbox center is at lng 93 (strictly behind the 90-degree horizon),
+    //    while the first endpoint [7, 0] projects inside the viewport at x = 750.
     const transHemisphereLine: Feature = {
       type: "Feature",
       id: "globe-line",
@@ -405,8 +406,8 @@ describe("offscreen-indicators pure math", () => {
       geometry: {
         type: "LineString",
         coordinates: [
-          [0, 0],
-          [160, 0],
+          [7, 0],
+          [179, 0],
         ],
       },
     };
@@ -443,6 +444,33 @@ describe("offscreen-indicators pure math", () => {
       },
     );
     assert.equal(polarIndicators.length, 0);
+
+    // 3. GeometryCollection whose MultiPoint consumes the entire vertex budget before a Point member
+    //    does not throw and treats the exhausted check conservatively.
+    const denseOffscreenPositions: Array<[number, number]> = Array.from({ length: 2000 }, () => [
+      20, 0,
+    ]);
+    const collectionFeature: Feature = {
+      type: "Feature",
+      id: "dense-collection",
+      properties: {},
+      geometry: {
+        type: "GeometryCollection",
+        geometries: [
+          { type: "MultiPoint", coordinates: denseOffscreenPositions },
+          { type: "Point", coordinates: [-20, 0] },
+        ],
+      },
+    };
+    const collectionIndicators = computeOffscreenIndicators(
+      collectTargetFeatures([collectionFeature], ["dense-collection"]),
+      {
+        viewport,
+        viewCenter: center,
+        project: baseProject,
+      },
+    );
+    assert.equal(collectionIndicators.length, 0);
   });
 
   it("caps related features via maxRelatedFeatures and shares the active layer selector", () => {
