@@ -161,11 +161,19 @@ export function cogPreviewStyle(rasterState: unknown, samplesPerPixel: number): 
   const rescale = Array.isArray(state.rescale)
     ? state.rescale.map(finitePair).filter((pair): pair is [number, number] => pair !== null)
     : [];
+  const baseColormap =
+    typeof state.colormap === "string" && state.colormap.trim() ? state.colormap.trim() : "gray";
+  const colormap =
+    state.reversed === true
+      ? baseColormap.toLowerCase().endsWith("_r")
+        ? baseColormap.slice(0, -2)
+        : `${baseColormap}_r`
+      : baseColormap;
   return {
     mode,
     bands,
     rescale: rescale.length ? bands.map((_band, index) => rescale[index] ?? rescale[0]) : null,
-    colormap: typeof state.colormap === "string" && state.colormap ? state.colormap : "gray",
+    colormap,
   };
 }
 
