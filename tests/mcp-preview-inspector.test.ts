@@ -1067,7 +1067,12 @@ describe("MCP preview toolbar and render helpers", () => {
       [
         {
           layer,
-          feature: { type: "Feature", id: 42, geometry: { type: "Point", coordinates: [0, 0] }, properties: {} },
+          feature: {
+            type: "Feature",
+            id: 42,
+            geometry: { type: "Point", coordinates: [0, 0] },
+            properties: {},
+          },
           featureId: 42,
           properties: { name: "Station" },
         },

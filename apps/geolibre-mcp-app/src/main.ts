@@ -217,7 +217,8 @@ function renderUi(): void {
         layersOpen,
         legendOpen,
         legendCollapsed,
-        onToggleVisibility: (layerId, visible) => controller?.setLayerVisible(layerId, visible) ?? false,
+        onToggleVisibility: (layerId, visible) =>
+          controller?.setLayerVisible(layerId, visible) ?? false,
         onZoomToLayer: (layerId) => controller?.zoomToLayer(layerId) ?? false,
         onResetView: () => controller?.resetView(),
         onCloseLayers: () => {
