@@ -7,8 +7,11 @@ import {
   type ComponentsModules,
 } from "../packages/plugins/src/plugins/components/constructors";
 import {
+  applySplattingSamplePlacement,
+  bindSamplePresetSync,
   openSplattingLayerPanel,
   restoreSplattingLayers,
+  SPLATTING_SAMPLE_PRESETS,
   teardownSplattingControl,
 } from "../packages/plugins/src/plugins/components/splatting";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
@@ -26,7 +29,11 @@ type Placement = {
   scale?: number;
 };
 type LoadOptions = Placement & { id?: string; flyTo?: boolean };
-type AssetPlacement = Required<Placement> & { id: string; type: "splat" | "model"; url: string };
+type AssetPlacement = Required<Placement> & {
+  id: string;
+  type: "splat" | "model";
+  url: string;
+};
 type Handler = (event: {
   url?: string;
   splatId?: string;
@@ -150,7 +157,10 @@ class FakeSplatLayerAdapter {
 
 const fakeModules = [
   {},
-  { GaussianSplatControl: FakeSplatControl, GaussianSplatLayerAdapter: FakeSplatLayerAdapter },
+  {
+    GaussianSplatControl: FakeSplatControl,
+    GaussianSplatLayerAdapter: FakeSplatLayerAdapter,
+  },
 ] as unknown as ComponentsModules;
 
 const app = {
@@ -191,7 +201,10 @@ function geoJsonLayer(id: string): GeoLibreLayer {
     id,
     name: id,
     type: "geojson",
-    source: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+    source: {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    },
     visible: true,
     opacity: 1,
     style: { ...DEFAULT_LAYER_STYLE },
@@ -246,16 +259,20 @@ describe("splatting control", () => {
   });
 
   it("reloads saved layers under their saved ids, placement and visibility", async () => {
-    useAppStore
-      .getState()
-      .addLayer(
-        savedSplatLayer(
-          "splat-3",
-          "https://example.org/saved.splat",
-          { visible: false, opacity: 0.4 },
-          { longitude: 10, latitude: 20, altitude: 5, rotation: [1, 2, 3], scale: 2 },
-        ),
-      );
+    useAppStore.getState().addLayer(
+      savedSplatLayer(
+        "splat-3",
+        "https://example.org/saved.splat",
+        { visible: false, opacity: 0.4 },
+        {
+          longitude: 10,
+          latitude: 20,
+          altitude: 5,
+          rotation: [1, 2, 3],
+          scale: 2,
+        },
+      ),
+    );
     useAppStore.getState().addLayer(savedSplatLayer("model-2", "https://example.org/saved.glb"));
     const control = await openControl();
 
@@ -333,5 +350,109 @@ describe("splatting control", () => {
     await Promise.all([first, second]);
 
     assert.deepEqual([...control.models.keys()].sort(), ["model-1", "model-2"]);
+  });
+
+  it("includes Soneva Coral Reef sample presets and syncs placement on option click", () => {
+    const soneva = SPLATTING_SAMPLE_PRESETS.find((p) => p.label.includes("Soneva"));
+    assert.ok(soneva, "Soneva sample preset should be registered");
+    assert.match(
+      soneva.url,
+      /wildflow\/soneva-corals\/resolve\/main\/.+\/splats\/ply\/lod[234]\.ply$/,
+    );
+
+    const makeInput = (initial = "") => {
+      const dispatched: string[] = [];
+      return {
+        value: initial,
+        dispatched,
+        dispatchEvent(event: Event) {
+          dispatched.push(event.type);
+          return true;
+        },
+      };
+    };
+
+    const inputs = {
+      Lng: makeInput("148.9819"),
+      Lat: makeInput("-35.39847"),
+      Alt: makeInput("0"),
+      X: makeInput("-90"),
+      Y: makeInput("90"),
+      Z: makeInput("0"),
+      Scale: makeInput("0.03"),
+    };
+
+    const spans = (["X", "Y", "Z"] as const).map((axis) => ({
+      textContent: axis,
+      parentElement: { querySelector: () => inputs[axis] },
+    }));
+    const scaleLabel = {
+      children: { length: 0 },
+      textContent: "Scale",
+      parentElement: { querySelector: () => inputs.Scale },
+    };
+
+    type ClickHandler = (event: MouseEvent) => void;
+    let listener: ClickHandler | null = null;
+    let captureFlag: unknown = null;
+
+    const container = {
+      addEventListener(type: string, fn: ClickHandler, opts?: AddEventListenerOptions) {
+        if (type === "click") {
+          listener = fn;
+          captureFlag = opts?.capture ?? false;
+        }
+      },
+      removeEventListener(type: string, fn: ClickHandler) {
+        if (type === "click" && listener === fn) listener = null;
+      },
+      querySelector(selector: string) {
+        if (selector.includes('placeholder="Lng"')) return inputs.Lng;
+        if (selector.includes('placeholder="Lat"')) return inputs.Lat;
+        if (selector.includes('placeholder="Alt"')) return inputs.Alt;
+        return null;
+      },
+      querySelectorAll(selector: string) {
+        if (selector === "span") return spans;
+        if (selector === "label, div") return [scaleLabel];
+        return [];
+      },
+    } as unknown as HTMLElement;
+
+    const cleanup = bindSamplePresetSync(container);
+    assert.ok(cleanup, "should return a teardown function");
+    assert.equal(captureFlag, true, "must listen in capture phase");
+    assert.ok(listener, "should attach a click listener");
+
+    // Non-option click leaves inputs unchanged.
+    (listener as ClickHandler)({
+      target: { closest: () => null },
+    } as unknown as MouseEvent);
+    assert.equal(inputs.Lng.value, "148.9819");
+
+    // Option click matching Soneva syncs all 7 placement inputs.
+    (listener as ClickHandler)({
+      target: {
+        closest: (sel: string) =>
+          sel === ".splat-sample-option" ? { getAttribute: () => soneva.url } : null,
+      },
+    } as unknown as MouseEvent);
+
+    assert.equal(inputs.Lng.value, String(soneva.placement.longitude));
+    assert.equal(inputs.Lat.value, String(soneva.placement.latitude));
+    assert.equal(inputs.Alt.value, String(soneva.placement.altitude));
+    assert.equal(inputs.X.value, String(soneva.placement.rotation[0]));
+    assert.equal(inputs.Y.value, String(soneva.placement.rotation[1]));
+    assert.equal(inputs.Z.value, String(soneva.placement.rotation[2]));
+    assert.equal(inputs.Scale.value, String(soneva.placement.scale));
+    for (const input of Object.values(inputs)) {
+      assert.deepEqual(input.dispatched, ["input"]);
+    }
+
+    // Direct helper still works and cleanup removes the click listener.
+    applySplattingSamplePlacement(container, SPLATTING_SAMPLE_PRESETS[0].placement);
+    assert.equal(inputs.Lng.value, String(SPLATTING_SAMPLE_PRESETS[0].placement.longitude));
+    cleanup();
+    assert.equal(listener, null);
   });
 });

@@ -113,8 +113,12 @@ together.
   engine:
   - `map-transform-compat.ts` gives `@deck.gl/mapbox` a `map.transform` that
     reads `height`, `elevation` and `_nearZ`/`_farZ` from the live
-    `projectedCamera` (`tests/map-transform-compat.test.ts`). Without it deck.gl
-    overlays throw every frame once terrain is on.
+    `projectedCamera`, and re-exposes `map.painter.transform` delegating to
+    `map.transform` for `@dvt3d/maplibre-three-plugin` (used by
+    `maplibre-gl-splat`, which reads `painter.transform.fov` and camera fields
+    in `MapScene` / `CameraSync`) (`tests/map-transform-compat.test.ts` and
+    `tests/upstream-contracts.test.ts`). Without it deck.gl overlays throw once
+    terrain is on and Gaussian Splatting fails to open.
   - `cameraAltitudeFromProjectedCamera` (same file) mirrors MapLibre's
     `getCameraAltitude` for the Eye alt readout; its test compares it with the
     installed engine's own camera math on Mercator and globe cameras.
@@ -598,6 +602,15 @@ so a restore can put the asset back, and `hide`/`show` keep a control mounted
 only for a restore out of sight. The compiler checks all of it;
 `tests/splatting-restore.test.ts` drives a fake with that API. After a bump,
 load a splat, save and reopen the project, and check it comes back in place.
+
+Because `maplibre-gl-splat`'s `sampleData` dropdown only writes the URL input,
+`bindSamplePresetSync` / `applySplattingSamplePlacement` in `splatting.ts`
+listens (capture phase) on the control container for clicks on
+`.splat-sample-option` buttons, looks up the preset by `option.title`, and
+populates the `Lng`/`Lat`/`Alt` (`placeholder`), `X`/`Y`/`Z` (`span` label),
+and `Scale` numeric inputs via `input` events. `tests/upstream-contracts.test.ts`
+checks those selectors and listeners against the published bundle; if a bump
+adds native per-sample placement to `sampleData`, drop the DOM sync.
 
 ### `maplibre-gl-geo-editor` — edit mode names
 
