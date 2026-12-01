@@ -1,12 +1,16 @@
 import {
+  arcgisLocatorRequiresStructuredInput,
+  arcgisLocatorStructuredFields,
   shouldZoomToNewLayers,
   csvRowsToGeocodeRequests,
+  csvRowsToStructuredGeocodeRequests,
   geocodeForward,
   geocodeMatchToFeature,
   geocoderMinIntervalMs,
   geocoderNeedsApiKey,
   GEOCODING_PROVIDERS,
   getGeocodingProvider,
+  matchCsvColumnsToLocatorFields,
   nextDelayMs,
   normalizeGeocodingProviderId,
   resolveGeocoderConfig,
@@ -32,50 +36,11 @@ import { useTranslation } from "react-i18next";
 import { parseDelimitedTextRows } from "../../lib/delimited-text";
 import { sniffDelimiter } from "../../lib/deck-viz-input";
 import { openLocalDataFileWithFallback } from "../../lib/tauri-io";
+import { isAbortError, layerNameFromFile, sleep, type ParsedCsv } from "./geocode-dialog-helpers";
+import { GeocodeStructuredFieldsEditor } from "./GeocodeStructuredFieldsEditor";
 
 interface GeocodeDialogProps {
   mapControllerRef: React.RefObject<MapEngine | null>;
-}
-
-interface ParsedCsv {
-  fileName: string;
-  fields: string[];
-  rows: Record<string, string>[];
-}
-
-/** Resolve a layer name from a CSV file name, dropping the extension. */
-function layerNameFromFile(fileName: string): string {
-  const leaf = fileName.split(/[\\/]/).pop() ?? fileName;
-  const base = leaf.replace(/\.[^.]+$/, "");
-  return `${base || "addresses"} (geocoded)`;
-}
-
-/** A cancellable delay that rejects with an AbortError when the signal fires. */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (ms <= 0) {
-      resolve();
-      return;
-    }
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-    };
-    const onAbort = () => {
-      cleanup();
-      reject(new DOMException("Aborted", "AbortError"));
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort);
-  });
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
 }
 
 /**
@@ -103,6 +68,11 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
   const [providerId, setProviderId] = useState<string>(() =>
     normalizeGeocodingProviderId(geocodingPrefs.providerId),
   );
+  const [selectedLocatorId, setSelectedLocatorId] = useState<string>(
+    () => geocodingPrefs.locatorId ?? geocodingPrefs.locators?.[0]?.id ?? "",
+  );
+  const [useStructuredFields, setUseStructuredFields] = useState(false);
+  const [fieldMapping, setFieldMapping] = useState<Record<string, string>>({});
   const [log, setLog] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -110,27 +80,72 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
   const [keepAttributes, setKeepAttributes] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
+  const runningRef = useRef(false);
+  runningRef.current = running;
 
-  // Default the run to the configured provider: reset on open (so a prior
-  // one-off choice does not persist into the next session) and follow a
-  // settings change while the dialog is open and idle.
+  const locators = geocodingPrefs.locators ?? [];
+
+  // Default the run to the configured provider and active locator: reset on
+  // open (so a prior one-off choice does not persist into the next session)
+  // and follow a settings change while the dialog is open and idle. Read
+  // `runningRef` so finishing/cancelling a run never resets user choices.
   useEffect(() => {
-    if (open && !running) {
+    if (open && !runningRef.current) {
       setProviderId(normalizeGeocodingProviderId(geocodingPrefs.providerId));
+      setSelectedLocatorId(geocodingPrefs.locatorId ?? geocodingPrefs.locators?.[0]?.id ?? "");
     }
-  }, [open, geocodingPrefs.providerId, running]);
+  }, [open, geocodingPrefs.providerId, geocodingPrefs.locatorId, geocodingPrefs.locators]);
 
   const config = useMemo(
-    () => resolveGeocoderConfig({ ...geocodingPrefs, providerId }),
-    [geocodingPrefs, providerId],
+    () =>
+      resolveGeocoderConfig({
+        ...geocodingPrefs,
+        providerId,
+        ...(providerId === "arcgis-locator" && selectedLocatorId
+          ? { locatorId: selectedLocatorId }
+          : {}),
+      }),
+    [geocodingPrefs, providerId, selectedLocatorId],
   );
   const provider = getGeocodingProvider(providerId);
   const missingApiKey = geocoderNeedsApiKey(config) && !config.apiKey;
+  const missingLocator = providerId === "arcgis-locator" && !config.locator;
+  const structuredFields = useMemo(
+    () => (providerId === "arcgis-locator" ? arcgisLocatorStructuredFields(config.locator) : []),
+    [providerId, config.locator],
+  );
+  const structuredFieldsRef = useRef(structuredFields);
+  structuredFieldsRef.current = structuredFields;
+  const requiresStructured =
+    providerId === "arcgis-locator" && arcgisLocatorRequiresStructuredInput(config.locator);
+  const structuredActive =
+    structuredFields.length > 0 && (requiresStructured || useStructuredFields);
+  const structuredFieldsKey = `${config.locator?.id ?? ""}:${structuredFields.join(",")}`;
+
+  // Default to structured column mapping when the chosen locator has no
+  // single-line field, and auto-map matching CSV column names. Keyed only on
+  // locator fields and loaded CSV so finishing a run or unrelated store
+  // updates preserve manual mappings.
+  useEffect(() => {
+    setUseStructuredFields(requiresStructured);
+    setFieldMapping(
+      csv ? matchCsvColumnsToLocatorFields(structuredFieldsRef.current, csv.fields) : {},
+    );
+  }, [structuredFieldsKey, requiresStructured, csv]);
+
+  const hasMappedStructuredField = structuredFields.some(
+    (field) => Object.hasOwn(fieldMapping, field) && Boolean(fieldMapping[field]),
+  );
   const cap = rowCap(config.forwardEndpoint);
   // Count only rows that will actually be geocoded (non-empty address), so the
   // cap warning matches the requests sent rather than the raw CSV row count.
-  const geocodableCount =
-    csv && addressColumn ? csvRowsToGeocodeRequests(csv.rows, [addressColumn]).length : 0;
+  const geocodableCount = csv
+    ? structuredActive
+      ? csvRowsToStructuredGeocodeRequests(csv.rows, structuredFields, fieldMapping).length
+      : addressColumn
+        ? csvRowsToGeocodeRequests(csv.rows, [addressColumn]).length
+        : 0
+    : 0;
   const willCap = Number.isFinite(cap) && geocodableCount > cap;
 
   const appendLog = useCallback((line: string) => {
@@ -169,14 +184,17 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
   }, [appendLog, t]);
 
   const handleRun = useCallback(async () => {
-    if (!csv || !addressColumn) return;
+    if (!csv || missingLocator) return;
+    if (structuredActive ? !hasMappedStructuredField : !addressColumn) return;
     const controller = new AbortController();
     abortRef.current = controller;
     const { signal } = controller;
     setRunning(true);
     setLog([]);
 
-    const requests = csvRowsToGeocodeRequests(csv.rows, [addressColumn]);
+    const requests = structuredActive
+      ? csvRowsToStructuredGeocodeRequests(csv.rows, structuredFields, fieldMapping)
+      : csvRowsToGeocodeRequests(csv.rows, [addressColumn]);
     const skippedEmpty = csv.rows.length - requests.length;
     const toProcess = Number.isFinite(cap) ? requests.slice(0, cap) : requests;
     const interval = geocoderMinIntervalMs(config.forwardEndpoint);
@@ -216,6 +234,7 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
             config,
             limit: 1,
             attributes: providerId === "arcgis-locator" && keepAttributes,
+            ...(request.structuredFields ? { structuredFields: request.structuredFields } : {}),
           });
           const feature = results[0]
             ? geocodeMatchToFeature(results[0], request.row, {
@@ -270,6 +289,11 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
   }, [
     csv,
     addressColumn,
+    missingLocator,
+    structuredActive,
+    hasMappedStructuredField,
+    structuredFields,
+    fieldMapping,
     cap,
     willCap,
     config,
@@ -281,6 +305,23 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
     mapControllerRef,
     t,
   ]);
+
+  const singleColumnField = csv ? (
+    <div className="flex flex-col gap-1">
+      <Label className="text-xs">{t("geocode.addressColumn")}</Label>
+      <Select
+        value={addressColumn}
+        onChange={(e) => setAddressColumn(e.target.value)}
+        disabled={running}
+      >
+        {csv.fields.map((field) => (
+          <option key={field} value={field}>
+            {field}
+          </option>
+        ))}
+      </Select>
+    </div>
+  ) : null;
 
   return (
     <Dialog
@@ -353,35 +394,30 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
             <p className="text-xs text-amber-600 dark:text-amber-500">{t("geocode.corsNote")}</p>
           ) : null}
 
-          {csv ? (
-            <div className="flex flex-col gap-1">
-              <Label className="text-xs">{t("geocode.addressColumn")}</Label>
-              <Select
-                value={addressColumn}
-                onChange={(e) => setAddressColumn(e.target.value)}
-                disabled={running}
-              >
-                {csv.fields.map((field) => (
-                  <option key={field} value={field}>
-                    {field}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          ) : null}
-
           {providerId === "arcgis-locator" ? (
-            <label className="flex items-start gap-2 text-xs">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={keepAttributes}
-                disabled={running}
-                onChange={(event) => setKeepAttributes(event.target.checked)}
-              />
-              <span>{t("geocode.keepLocatorAttributes")}</span>
-            </label>
-          ) : null}
+            <GeocodeStructuredFieldsEditor
+              locators={locators}
+              selectedLocatorId={config.locator?.id ?? ""}
+              missingLocator={missingLocator}
+              hasCsv={Boolean(csv)}
+              structuredFields={structuredFields}
+              csvColumns={csv?.fields ?? []}
+              fieldMapping={fieldMapping}
+              requiresStructured={requiresStructured}
+              useStructuredFields={useStructuredFields}
+              keepAttributes={keepAttributes}
+              disabled={running}
+              singleColumnField={singleColumnField}
+              onSelectLocator={setSelectedLocatorId}
+              onToggleStructured={setUseStructuredFields}
+              onToggleKeepAttributes={setKeepAttributes}
+              onChangeMapping={(field, column) =>
+                setFieldMapping((current) => ({ ...current, [field]: column }))
+              }
+            />
+          ) : (
+            singleColumnField
+          )}
 
           {csv && willCap ? (
             <p className="text-xs text-amber-600 dark:text-amber-500">
@@ -392,7 +428,13 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
           <div className="flex gap-2">
             <Button
               onClick={handleRun}
-              disabled={running || !csv || !addressColumn || missingApiKey}
+              disabled={
+                running ||
+                !csv ||
+                missingApiKey ||
+                missingLocator ||
+                (structuredActive ? !hasMappedStructuredField : !addressColumn)
+              }
               className="gap-2"
             >
               {running ? (
