@@ -77,8 +77,8 @@ export interface NativeLocalVectorUrlOptions {
 function appendVectorQueryParams(path: string, options?: NativeLocalVectorUrlOptions): string {
   const params = new URLSearchParams();
   params.set("path", path);
-  if (options?.layer?.trim()) params.set("layer", options.layer.trim());
-  if (options?.crs?.trim()) params.set("crs", options.crs.trim());
+  if (options?.layer && options.layer.trim()) params.set("layer", options.layer);
+  if (options?.crs && options.crs.trim()) params.set("crs", options.crs.trim());
   return params.toString();
 }
 
@@ -115,10 +115,10 @@ export type NativeLocalStreamKind = "vector" | "cog" | "lidar" | "pmtiles" | "mb
  */
 export function classifyNativeLocalStreamKind(path: string): NativeLocalStreamKind | null {
   const lower = path.trim().toLowerCase();
+  const basename = lower.split(/[\\/]/).pop() ?? "";
   if (
     lower.endsWith(".parquet") ||
     lower.endsWith(".geoparquet") ||
-    lower.endsWith(".gpq") ||
     lower.endsWith(".gpkg") ||
     lower.endsWith(".fgb")
   ) {
@@ -130,7 +130,8 @@ export function classifyNativeLocalStreamKind(path: string): NativeLocalStreamKi
     lower.endsWith(".laz") ||
     lower.endsWith(".las") ||
     lower.endsWith(".ply") ||
-    lower.endsWith(".ept.json")
+    lower.endsWith(".ept.json") ||
+    basename === "ept.json"
   ) {
     return "lidar";
   }

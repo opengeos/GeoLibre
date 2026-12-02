@@ -820,6 +820,21 @@ pub(crate) fn authorized_mbtiles_source(app: &AppHandle, path: &str) -> Result<P
     canonicalize_scoped_media_path(app, path, &[".mbtiles"])
 }
 
+fn matches_allowed_media_path(path: &str, allowed_extensions: &[&str]) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let basename = Path::new(&lower)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    allowed_extensions.iter().any(|entry| {
+        if entry.starts_with('.') {
+            lower.ends_with(entry)
+        } else {
+            basename == *entry
+        }
+    })
+}
+
 pub(crate) fn canonicalize_scoped_media_path(
     app: &AppHandle,
     path: &str,
@@ -828,8 +843,7 @@ pub(crate) fn canonicalize_scoped_media_path(
     if !crate::local_files::is_safe_absolute_path(path) {
         return Err(format!("Refusing to stream \"{path}\": unsafe path"));
     }
-    let lower = path.to_ascii_lowercase();
-    if !allowed_extensions.iter().any(|ext| lower.ends_with(ext)) {
+    if !matches_allowed_media_path(path, allowed_extensions) {
         return Err(format!(
             "Refusing to stream \"{path}\": unsupported file extension"
         ));
@@ -842,7 +856,7 @@ pub(crate) fn canonicalize_scoped_media_path(
             "Refusing to stream \"{path}\": resolves to a network path"
         ));
     }
-    if !allowed_extensions.iter().any(|ext| resolved.ends_with(ext)) || !canonical.is_file() {
+    if !matches_allowed_media_path(&resolved, allowed_extensions) || !canonical.is_file() {
         return Err(format!(
             "Refusing to stream \"{path}\": resolves to a disallowed file"
         ));

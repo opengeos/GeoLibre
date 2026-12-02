@@ -32,6 +32,19 @@ export interface NativeLocalVectorMetadata {
   minzoom: number;
   maxzoom: number;
   backend: string;
+  /** Optional CRS override bound to this metadata response (propagated to tile URLs). */
+  requestedCrs?: string;
+}
+
+/** Options controlling native Rust local stream resolution. */
+export interface ResolveNativeLocalStreamOptions extends NativeLocalVectorUrlOptions {
+  /**
+   * Whether the desktop binary was built with the `native-duckdb` Cargo feature.
+   * When `false` (default builds), only `.gpkg` files are resolved as
+   * `local-vector://` streams; GeoParquet/FlatGeobuf/Shapefile return `null` so
+   * callers fall back to another loader instead of hitting a 500 route.
+   */
+  nativeDuckDbAvailable?: boolean;
 }
 
 /** Descriptor for streaming any supported local geospatial file over Rust protocols. */
@@ -47,18 +60,23 @@ export interface NativeLocalStreamDescriptor {
  */
 export function resolveNativeLocalStream(
   path: string,
-  options?: NativeLocalVectorUrlOptions,
+  options?: ResolveNativeLocalStreamOptions,
 ): NativeLocalStreamDescriptor | null {
   const kind = classifyNativeLocalStreamKind(path);
   if (!kind) return null;
   const platform: NativeMediaPlatform | undefined = options?.platform;
   switch (kind) {
-    case "vector":
+    case "vector": {
+      const isGpkg = path.trim().toLowerCase().endsWith(".gpkg");
+      if (!isGpkg && !options?.nativeDuckDbAvailable) {
+        return null;
+      }
       return {
         kind,
         url: nativeLocalVectorTileUrl(path, options),
         metadataUrl: nativeLocalVectorMetadataUrl(path, options),
       };
+    }
     case "cog":
       return { kind, url: nativeLocalCogProtocolUrl(path, platform) };
     case "lidar":
@@ -104,6 +122,7 @@ export async function fetchNativeLocalVectorMetadata(
     minzoom: typeof raw.minzoom === "number" && Number.isFinite(raw.minzoom) ? raw.minzoom : 0,
     maxzoom: typeof raw.maxzoom === "number" && Number.isFinite(raw.maxzoom) ? raw.maxzoom : 16,
     backend: typeof raw.backend === "string" ? raw.backend : "rust-local-vector",
+    ...(options?.crs?.trim() ? { requestedCrs: options.crs.trim() } : {}),
   };
 }
 
@@ -127,7 +146,12 @@ export function buildNativeLocalVectorTileLayer(
   metadata: NativeLocalVectorMetadata,
   options?: NativeLocalVectorUrlOptions,
 ): GeoLibreLayer {
-  const tileUrl = nativeLocalVectorTileUrl(path, options);
+  const effectiveOptions: NativeLocalVectorUrlOptions = {
+    ...options,
+    layer: options?.layer && options.layer.trim() ? options.layer : metadata.layerName,
+    crs: options?.crs?.trim() || metadata.requestedCrs,
+  };
+  const tileUrl = nativeLocalVectorTileUrl(path, effectiveOptions);
   const geometryFamily = normalizeGeometryFamily(metadata.geometryType);
   return {
     id: uuidv4(),
@@ -136,6 +160,7 @@ export function buildNativeLocalVectorTileLayer(
     source: {
       type: "vector",
       tiles: [tileUrl],
+      sourceLayer: metadata.layerName,
       minzoom: metadata.minzoom,
       maxzoom: metadata.maxzoom,
       ...(metadata.bounds ? { bounds: metadata.bounds } : {}),
@@ -147,6 +172,7 @@ export function buildNativeLocalVectorTileLayer(
     metadata: {
       sourceKind: "native-local-vector",
       sourceLayer: metadata.layerName,
+      sourceLayers: [metadata.layerName],
       backend: metadata.backend,
       featureCount: metadata.featureCount,
       fields: metadata.fields,

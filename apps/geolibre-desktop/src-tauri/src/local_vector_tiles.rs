@@ -35,7 +35,6 @@ pub(crate) const MAX_FEATURES_PER_TILE: usize = 50_000;
 pub(crate) const LOCAL_VECTOR_EXTENSIONS: &[&str] = &[
     ".parquet",
     ".geoparquet",
-    ".gpq",
     ".gpkg",
     ".fgb",
     ".shp",
@@ -188,6 +187,7 @@ pub(crate) enum DecodedGeometry {
     MultiLineString(Vec<Vec<(f64, f64)>>),
     Polygon(Vec<Vec<(f64, f64)>>),
     MultiPolygon(Vec<Vec<Vec<(f64, f64)>>>),
+    GeometryCollection(Vec<DecodedGeometry>),
 }
 
 struct ByteReader<'a> {
@@ -278,6 +278,105 @@ pub(crate) fn strip_gpkg_wkb_header(bytes: &[u8]) -> Result<&[u8], String> {
     }
 }
 
+/// Extract the 2D bounding box `[minx, miny, maxx, maxy]` from a GeoPackage
+/// Binary (`GP`) header envelope if present, without decoding the full WKB body.
+fn gpkg_header_envelope(bytes: &[u8]) -> Option<[f64; 4]> {
+    if bytes.len() < 8 || bytes[0] != b'G' || bytes[1] != b'P' {
+        return None;
+    }
+    let flags = bytes[3];
+    if (flags & 0x10) != 0 {
+        return None;
+    }
+    let le = (flags & 0x01) != 0;
+    let envelope_indicator = (flags >> 1) & 0x07;
+    if envelope_indicator == 0 || envelope_indicator > 4 || bytes.len() < 40 {
+        return None;
+    }
+    let read_f64 = |offset: usize| -> f64 {
+        let mut arr = [0u8; 8];
+        arr.copy_from_slice(&bytes[offset..offset + 8]);
+        if le {
+            f64::from_le_bytes(arr)
+        } else {
+            f64::from_be_bytes(arr)
+        }
+    };
+    let minx = read_f64(8);
+    let maxx = read_f64(16);
+    let miny = read_f64(24);
+    let maxy = read_f64(32);
+    if minx.is_finite() && miny.is_finite() && maxx.is_finite() && maxy.is_finite() {
+        Some([minx, miny, maxx, maxy])
+    } else {
+        None
+    }
+}
+
+fn geometry_bbox(geom: &DecodedGeometry) -> Option<[f64; 4]> {
+    let mut minx = f64::INFINITY;
+    let mut miny = f64::INFINITY;
+    let mut maxx = f64::NEG_INFINITY;
+    let mut maxy = f64::NEG_INFINITY;
+    fn visit(
+        geom: &DecodedGeometry,
+        minx: &mut f64,
+        miny: &mut f64,
+        maxx: &mut f64,
+        maxy: &mut f64,
+    ) {
+        let mut push = |x: f64, y: f64| {
+            if x.is_finite() && y.is_finite() {
+                *minx = minx.min(x);
+                *miny = miny.min(y);
+                *maxx = maxx.max(x);
+                *maxy = maxy.max(y);
+            }
+        };
+        match geom {
+            DecodedGeometry::Point(x, y) => push(*x, *y),
+            DecodedGeometry::MultiPoint(pts) | DecodedGeometry::LineString(pts) => {
+                for &(x, y) in pts {
+                    push(x, y);
+                }
+            }
+            DecodedGeometry::MultiLineString(lines) | DecodedGeometry::Polygon(lines) => {
+                for line in lines {
+                    for &(x, y) in line {
+                        push(x, y);
+                    }
+                }
+            }
+            DecodedGeometry::MultiPolygon(polys) => {
+                for poly in polys {
+                    for ring in poly {
+                        for &(x, y) in ring {
+                            push(x, y);
+                        }
+                    }
+                }
+            }
+            DecodedGeometry::GeometryCollection(items) => {
+                for item in items {
+                    visit(item, minx, miny, maxx, maxy);
+                }
+            }
+        }
+    }
+    visit(geom, &mut minx, &mut miny, &mut maxx, &mut maxy);
+    if minx.is_finite() && miny.is_finite() && maxx.is_finite() && maxy.is_finite() {
+        Some([minx, miny, maxx, maxy])
+    } else {
+        None
+    }
+}
+
+fn bboxes_intersect(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[2] >= b[0] && a[0] <= b[2] && a[3] >= b[1] && a[1] <= b[3]
+}
+
+const MAX_WKB_NESTING_DEPTH: usize = 8;
+
 /// Decode standard ISO WKB, EWKB, or GeoPackage Binary WKB into a 2D geometry.
 pub(crate) fn decode_wkb_geometry(raw: &[u8]) -> Result<Option<DecodedGeometry>, String> {
     let wkb = strip_gpkg_wkb_header(raw)?;
@@ -285,7 +384,7 @@ pub(crate) fn decode_wkb_geometry(raw: &[u8]) -> Result<Option<DecodedGeometry>,
         return Ok(None);
     }
     let mut reader = ByteReader::new(wkb);
-    decode_wkb_inner(&mut reader)
+    decode_wkb_inner(&mut reader, 0)
 }
 
 fn read_point_xy(
@@ -323,7 +422,13 @@ fn read_coord_seq(
     Ok(coords)
 }
 
-fn decode_wkb_inner(reader: &mut ByteReader<'_>) -> Result<Option<DecodedGeometry>, String> {
+fn decode_wkb_inner(
+    reader: &mut ByteReader<'_>,
+    depth: usize,
+) -> Result<Option<DecodedGeometry>, String> {
+    if depth > MAX_WKB_NESTING_DEPTH {
+        return Err("WKB geometry nesting exceeds maximum depth".to_string());
+    }
     let byte_order = reader.read_u8()?;
     let le = match byte_order {
         0 => false,
@@ -364,13 +469,23 @@ fn decode_wkb_inner(reader: &mut ByteReader<'_>) -> Result<Option<DecodedGeometr
                 return Err("WKB polygon ring count exceeds buffer".to_string());
             }
             let mut rings = Vec::with_capacity(num_rings);
-            for _ in 0..num_rings {
+            let mut exterior_valid = false;
+            for ring_idx in 0..num_rings {
                 let ring = read_coord_seq(reader, le, has_z, has_m)?;
-                if ring.len() >= 3 {
+                if ring_idx == 0 {
+                    if ring.len() < 3 {
+                        // Consume remaining rings so nested readers stay aligned,
+                        // but never promote an interior hole to exterior.
+                        exterior_valid = false;
+                    } else {
+                        exterior_valid = true;
+                        rings.push(ring);
+                    }
+                } else if exterior_valid && ring.len() >= 3 {
                     rings.push(ring);
                 }
             }
-            if rings.is_empty() {
+            if !exterior_valid || rings.is_empty() {
                 return Ok(None);
             }
             Ok(Some(DecodedGeometry::Polygon(rings)))
@@ -382,7 +497,7 @@ fn decode_wkb_inner(reader: &mut ByteReader<'_>) -> Result<Option<DecodedGeometr
             }
             let mut pts = Vec::with_capacity(num_pts);
             for _ in 0..num_pts {
-                if let Some(DecodedGeometry::Point(x, y)) = decode_wkb_inner(reader)? {
+                if let Some(DecodedGeometry::Point(x, y)) = decode_wkb_inner(reader, depth + 1)? {
                     pts.push((x, y));
                 }
             }
@@ -398,7 +513,9 @@ fn decode_wkb_inner(reader: &mut ByteReader<'_>) -> Result<Option<DecodedGeometr
             }
             let mut lines = Vec::with_capacity(num_lines);
             for _ in 0..num_lines {
-                if let Some(DecodedGeometry::LineString(line)) = decode_wkb_inner(reader)? {
+                if let Some(DecodedGeometry::LineString(line)) =
+                    decode_wkb_inner(reader, depth + 1)?
+                {
                     lines.push(line);
                 }
             }
@@ -414,7 +531,8 @@ fn decode_wkb_inner(reader: &mut ByteReader<'_>) -> Result<Option<DecodedGeometr
             }
             let mut polys = Vec::with_capacity(num_polys);
             for _ in 0..num_polys {
-                if let Some(DecodedGeometry::Polygon(rings)) = decode_wkb_inner(reader)? {
+                if let Some(DecodedGeometry::Polygon(rings)) = decode_wkb_inner(reader, depth + 1)?
+                {
                     polys.push(rings);
                 }
             }
@@ -422,6 +540,22 @@ fn decode_wkb_inner(reader: &mut ByteReader<'_>) -> Result<Option<DecodedGeometr
                 return Ok(None);
             }
             Ok(Some(DecodedGeometry::MultiPolygon(polys)))
+        }
+        7 => {
+            let num_geoms = reader.read_u32(le)? as usize;
+            if num_geoms > reader.remaining() / 5 {
+                return Err("WKB GeometryCollection count exceeds buffer".to_string());
+            }
+            let mut members = Vec::with_capacity(num_geoms);
+            for _ in 0..num_geoms {
+                if let Some(member) = decode_wkb_inner(reader, depth + 1)? {
+                    members.push(member);
+                }
+            }
+            if members.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(DecodedGeometry::GeometryCollection(members)))
         }
         _ => Ok(None),
     }
@@ -491,17 +625,240 @@ fn project_to_tile(lon: f64, lat: f64, z: u32, x: u32, y: u32, extent: i32) -> (
     )
 }
 
-fn signed_ring_area(ring: &[(i32, i32)]) -> i64 {
+fn signed_ring_area(ring: &[(i32, i32)]) -> i128 {
     if ring.len() < 3 {
         return 0;
     }
-    let mut area: i64 = 0;
+    let mut area: i128 = 0;
     for i in 0..ring.len() {
         let (x1, y1) = ring[i];
         let (x2, y2) = ring[(i + 1) % ring.len()];
-        area += (x1 as i64) * (y2 as i64) - (x2 as i64) * (y1 as i64);
+        area += (x1 as i128) * (y2 as i128) - (x2 as i128) * (y1 as i128);
     }
     area
+}
+
+/// Clip a single segment `(x0, y0) -> (x1, y1)` against the axis-aligned
+/// rectangle `[min_x, max_x] x [min_y, max_y]` via Liang-Barsky.
+fn clip_segment_to_rect(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+) -> Option<((f64, f64), (f64, f64))> {
+    let dx = p1.0 - p0.0;
+    let dy = p1.1 - p0.1;
+    let mut t0 = 0.0f64;
+    let mut t1 = 1.0f64;
+
+    let checks = [
+        (-dx, p0.0 - min_x),
+        (dx, max_x - p0.0),
+        (-dy, p0.1 - min_y),
+        (dy, max_y - p0.1),
+    ];
+    for (p, q) in checks {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    Some((
+        (p0.0 + t0 * dx, p0.1 + t0 * dy),
+        (p0.0 + t1 * dx, p0.1 + t1 * dy),
+    ))
+}
+
+/// Clip a projected polyline to `[min_v, max_v] x [min_v, max_v]`, preserving
+/// geometry already inside the box untouched and splitting lines that leave and
+/// re-enter the buffered tile.
+fn clip_polyline_to_rect(coords: &[(i32, i32)], min_v: i32, max_v: i32) -> Vec<Vec<(i32, i32)>> {
+    if coords.len() < 2 {
+        return Vec::new();
+    }
+    if coords
+        .iter()
+        .all(|&(x, y)| x >= min_v && x <= max_v && y >= min_v && y <= max_v)
+    {
+        return vec![coords.to_vec()];
+    }
+    let min_f = min_v as f64;
+    let max_f = max_v as f64;
+    let mut out: Vec<Vec<(i32, i32)>> = Vec::new();
+    let mut current: Vec<(i32, i32)> = Vec::new();
+
+    for window in coords.windows(2) {
+        let a = (window[0].0 as f64, window[0].1 as f64);
+        let b = (window[1].0 as f64, window[1].1 as f64);
+        if let Some((ca, cb)) = clip_segment_to_rect(a, b, min_f, min_f, max_f, max_f) {
+            let ia = (
+                ca.0.round().clamp(min_f, max_f) as i32,
+                ca.1.round().clamp(min_f, max_f) as i32,
+            );
+            let ib = (
+                cb.0.round().clamp(min_f, max_f) as i32,
+                cb.1.round().clamp(min_f, max_f) as i32,
+            );
+            if current.last() != Some(&ia) {
+                if !current.is_empty() {
+                    if current.len() >= 2 {
+                        out.push(std::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                }
+                current.push(ia);
+            }
+            if current.last() != Some(&ib) {
+                current.push(ib);
+            }
+            // If the segment exited before reaching `window[1]`, flush this part.
+            if (cb.0 - b.0).abs() > 0.5 || (cb.1 - b.1).abs() > 0.5 {
+                if current.len() >= 2 {
+                    out.push(std::mem::take(&mut current));
+                } else {
+                    current.clear();
+                }
+            }
+        } else if !current.is_empty() {
+            if current.len() >= 2 {
+                out.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+        }
+    }
+    if current.len() >= 2 {
+        out.push(current);
+    }
+    out
+}
+
+/// Sutherland-Hodgman clip of a closed polygon ring against `[min_v, max_v]^2`.
+fn clip_ring_to_rect(ring: &[(i32, i32)], min_v: i32, max_v: i32) -> Vec<(i32, i32)> {
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+    if ring
+        .iter()
+        .all(|&(x, y)| x >= min_v && x <= max_v && y >= min_v && y <= max_v)
+    {
+        return ring.to_vec();
+    }
+    let min_f = min_v as f64;
+    let max_f = max_v as f64;
+    let mut poly: Vec<(f64, f64)> = ring.iter().map(|&(x, y)| (x as f64, y as f64)).collect();
+    if poly.len() >= 2 && poly.first() == poly.last() {
+        poly.pop();
+    }
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+
+    let clip_edge = |input: &[(f64, f64)], edge: u8| -> Vec<(f64, f64)> {
+        if input.is_empty() {
+            return Vec::new();
+        }
+        let inside = |p: (f64, f64)| -> bool {
+            match edge {
+                0 => p.0 >= min_f,
+                1 => p.0 <= max_f,
+                2 => p.1 >= min_f,
+                _ => p.1 <= max_f,
+            }
+        };
+        let intersect = |a: (f64, f64), b: (f64, f64)| -> (f64, f64) {
+            let dx = b.0 - a.0;
+            let dy = b.1 - a.1;
+            match edge {
+                0 => {
+                    let t = if dx.abs() > 1e-12 {
+                        (min_f - a.0) / dx
+                    } else {
+                        0.0
+                    };
+                    (min_f, a.1 + t * dy)
+                }
+                1 => {
+                    let t = if dx.abs() > 1e-12 {
+                        (max_f - a.0) / dx
+                    } else {
+                        0.0
+                    };
+                    (max_f, a.1 + t * dy)
+                }
+                2 => {
+                    let t = if dy.abs() > 1e-12 {
+                        (min_f - a.1) / dy
+                    } else {
+                        0.0
+                    };
+                    (a.0 + t * dx, min_f)
+                }
+                _ => {
+                    let t = if dy.abs() > 1e-12 {
+                        (max_f - a.1) / dy
+                    } else {
+                        0.0
+                    };
+                    (a.0 + t * dx, max_f)
+                }
+            }
+        };
+        let mut output = Vec::with_capacity(input.len() + 4);
+        let mut prev = *input.last().expect("non-empty");
+        let mut prev_in = inside(prev);
+        for &curr in input {
+            let curr_in = inside(curr);
+            if curr_in {
+                if !prev_in {
+                    output.push(intersect(prev, curr));
+                }
+                output.push(curr);
+            } else if prev_in {
+                output.push(intersect(prev, curr));
+            }
+            prev = curr;
+            prev_in = curr_in;
+        }
+        output
+    };
+
+    for edge in 0..4u8 {
+        poly = clip_edge(&poly, edge);
+        if poly.len() < 3 {
+            return Vec::new();
+        }
+    }
+
+    poly.into_iter()
+        .map(|(x, y)| {
+            (
+                x.round().clamp(min_f, max_f) as i32,
+                y.round().clamp(min_f, max_f) as i32,
+            )
+        })
+        .collect()
 }
 
 fn encode_point_commands(points: &[(i32, i32)]) -> Vec<u32> {
@@ -560,7 +917,12 @@ fn encode_polygon_commands(polygons: &[Vec<Vec<(i32, i32)>>]) -> Vec<u32> {
     let mut cy = 0i32;
 
     for rings in polygons {
+        let mut exterior_emitted = false;
         for (ring_idx, raw_ring) in rings.iter().enumerate() {
+            let is_exterior = ring_idx == 0;
+            if !is_exterior && !exterior_emitted {
+                break;
+            }
             let mut ring: Vec<(i32, i32)> = Vec::with_capacity(raw_ring.len());
             for &pt in raw_ring {
                 if ring.last() != Some(&pt) {
@@ -571,17 +933,25 @@ fn encode_polygon_commands(polygons: &[Vec<Vec<(i32, i32)>>]) -> Vec<u32> {
                 ring.pop();
             }
             if ring.len() < 3 {
+                if is_exterior {
+                    break;
+                }
                 continue;
             }
             let area = signed_ring_area(&ring);
             if area == 0 {
+                if is_exterior {
+                    break;
+                }
                 continue;
             }
             // MVT spec 2.1: in Y-down tile space, exterior rings have positive
             // signed area (clockwise visually) and interior holes have negative area.
-            let is_exterior = ring_idx == 0;
             if (is_exterior && area < 0) || (!is_exterior && area > 0) {
                 ring.reverse();
+            }
+            if is_exterior {
+                exterior_emitted = true;
             }
 
             cmds.push(cmd_integer(1, 1)); // MoveTo
@@ -658,6 +1028,17 @@ fn coords_intersect_tile(coords: &[(i32, i32)], extent: i32, buffer: i32) -> boo
     max_x >= -buffer && min_x <= extent + buffer && max_y >= -buffer && min_y <= extent + buffer
 }
 
+fn flatten_geometry(geom: DecodedGeometry, out: &mut Vec<DecodedGeometry>) {
+    match geom {
+        DecodedGeometry::GeometryCollection(items) => {
+            for item in items {
+                flatten_geometry(item, out);
+            }
+        }
+        other => out.push(other),
+    }
+}
+
 /// Encode decoded native features into a binary MVT v2 PBF tile.
 /// Returns `Ok(None)` when no features intersect or project into the tile.
 pub(crate) fn encode_mvt_v2_tile(
@@ -677,143 +1058,173 @@ pub(crate) fn encode_mvt_v2_tile(
     let mut values: Vec<NativeTileValue> = Vec::new();
     let mut value_map: HashMap<ValueKey, u32> = HashMap::new();
     let mut encoded_features: Vec<Vec<u8>> = Vec::new();
+    let clip_min = -MVT_BUFFER;
+    let clip_max = extent + MVT_BUFFER;
 
     for feat in features {
-        let Some(geom) = decode_wkb_geometry(&feat.wkb)? else {
-            continue;
+        let decoded = match decode_wkb_geometry(&feat.wkb) {
+            Ok(Some(geom)) => geom,
+            Ok(None) | Err(_) => continue,
         };
+        let mut atomic_geoms = Vec::new();
+        flatten_geometry(decoded, &mut atomic_geoms);
+        let keep_feature_id = atomic_geoms.len() == 1;
 
-        let (mvt_geom_type, geom_cmds) = match geom {
-            DecodedGeometry::Point(lon, lat) => {
-                let pt = project_to_tile(lon, lat, z, x, y, extent);
-                if !point_in_buffered_tile(pt.0, pt.1, extent, MVT_BUFFER) {
-                    continue;
+        for geom in atomic_geoms {
+            let (mvt_geom_type, geom_cmds) = match geom {
+                DecodedGeometry::Point(lon, lat) => {
+                    let pt = project_to_tile(lon, lat, z, x, y, extent);
+                    if !point_in_buffered_tile(pt.0, pt.1, extent, MVT_BUFFER) {
+                        continue;
+                    }
+                    (1u32, encode_point_commands(&[pt]))
                 }
-                (1u32, encode_point_commands(&[pt]))
-            }
-            DecodedGeometry::MultiPoint(pts) => {
-                let projected: Vec<(i32, i32)> = pts
-                    .into_iter()
-                    .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                    .filter(|&(px, py)| point_in_buffered_tile(px, py, extent, MVT_BUFFER))
-                    .collect();
-                if projected.is_empty() {
-                    continue;
+                DecodedGeometry::MultiPoint(pts) => {
+                    let projected: Vec<(i32, i32)> = pts
+                        .into_iter()
+                        .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                        .filter(|&(px, py)| point_in_buffered_tile(px, py, extent, MVT_BUFFER))
+                        .collect();
+                    if projected.is_empty() {
+                        continue;
+                    }
+                    (1u32, encode_point_commands(&projected))
                 }
-                (1u32, encode_point_commands(&projected))
-            }
-            DecodedGeometry::LineString(coords) => {
-                let projected: Vec<(i32, i32)> = coords
-                    .into_iter()
-                    .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                    .collect();
-                if !coords_intersect_tile(&projected, extent, MVT_BUFFER) {
-                    continue;
+                DecodedGeometry::LineString(coords) => {
+                    let projected: Vec<(i32, i32)> = coords
+                        .into_iter()
+                        .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                        .collect();
+                    if !coords_intersect_tile(&projected, extent, MVT_BUFFER) {
+                        continue;
+                    }
+                    let clipped = clip_polyline_to_rect(&projected, clip_min, clip_max);
+                    if clipped.is_empty() {
+                        continue;
+                    }
+                    (2u32, encode_line_commands(&clipped))
                 }
-                (2u32, encode_line_commands(&[projected]))
-            }
-            DecodedGeometry::MultiLineString(lines) => {
-                let projected: Vec<Vec<(i32, i32)>> = lines
-                    .into_iter()
-                    .map(|line| {
-                        line.into_iter()
+                DecodedGeometry::MultiLineString(lines) => {
+                    let mut clipped_lines: Vec<Vec<(i32, i32)>> = Vec::new();
+                    for line in lines {
+                        let projected: Vec<(i32, i32)> = line
+                            .into_iter()
                             .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|line| coords_intersect_tile(line, extent, MVT_BUFFER))
-                    .collect();
-                if projected.is_empty() {
-                    continue;
+                            .collect();
+                        if coords_intersect_tile(&projected, extent, MVT_BUFFER) {
+                            clipped_lines
+                                .extend(clip_polyline_to_rect(&projected, clip_min, clip_max));
+                        }
+                    }
+                    if clipped_lines.is_empty() {
+                        continue;
+                    }
+                    (2u32, encode_line_commands(&clipped_lines))
                 }
-                (2u32, encode_line_commands(&projected))
-            }
-            DecodedGeometry::Polygon(rings) => {
-                let projected: Vec<Vec<(i32, i32)>> = rings
-                    .into_iter()
-                    .map(|ring| {
-                        ring.into_iter()
-                            .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect();
-                if projected
-                    .first()
-                    .map(|outer| !coords_intersect_tile(outer, extent, MVT_BUFFER))
-                    .unwrap_or(true)
-                {
-                    continue;
+                DecodedGeometry::Polygon(rings) => {
+                    let projected: Vec<Vec<(i32, i32)>> = rings
+                        .into_iter()
+                        .map(|ring| {
+                            ring.into_iter()
+                                .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    if projected
+                        .first()
+                        .map(|outer| !coords_intersect_tile(outer, extent, MVT_BUFFER))
+                        .unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    let clipped: Vec<Vec<(i32, i32)>> = projected
+                        .iter()
+                        .map(|ring| clip_ring_to_rect(ring, clip_min, clip_max))
+                        .collect();
+                    if clipped.first().map(|r| r.len() < 3).unwrap_or(true) {
+                        continue;
+                    }
+                    (3u32, encode_polygon_commands(&[clipped]))
                 }
-                (3u32, encode_polygon_commands(&[projected]))
-            }
-            DecodedGeometry::MultiPolygon(polys) => {
-                let projected: Vec<Vec<Vec<(i32, i32)>>> = polys
-                    .into_iter()
-                    .map(|rings| {
-                        rings
+                DecodedGeometry::MultiPolygon(polys) => {
+                    let mut clipped_polys: Vec<Vec<Vec<(i32, i32)>>> = Vec::new();
+                    for rings in polys {
+                        let projected: Vec<Vec<(i32, i32)>> = rings
                             .into_iter()
                             .map(|ring| {
                                 ring.into_iter()
                                     .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
                                     .collect::<Vec<_>>()
                             })
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|rings| {
-                        rings
+                            .collect();
+                        if projected
                             .first()
-                            .map(|outer| coords_intersect_tile(outer, extent, MVT_BUFFER))
-                            .unwrap_or(false)
-                    })
-                    .collect();
-                if projected.is_empty() {
-                    continue;
+                            .map(|outer| !coords_intersect_tile(outer, extent, MVT_BUFFER))
+                            .unwrap_or(true)
+                        {
+                            continue;
+                        }
+                        let clipped: Vec<Vec<(i32, i32)>> = projected
+                            .iter()
+                            .map(|ring| clip_ring_to_rect(ring, clip_min, clip_max))
+                            .collect();
+                        if clipped.first().map(|r| r.len() >= 3).unwrap_or(false) {
+                            clipped_polys.push(clipped);
+                        }
+                    }
+                    if clipped_polys.is_empty() {
+                        continue;
+                    }
+                    (3u32, encode_polygon_commands(&clipped_polys))
                 }
-                (3u32, encode_polygon_commands(&projected))
+                DecodedGeometry::GeometryCollection(_) => continue,
+            };
+
+            if geom_cmds.is_empty() {
+                continue;
             }
-        };
 
-        if geom_cmds.is_empty() {
-            continue;
-        }
+            let mut tags: Vec<u32> = Vec::with_capacity(feat.properties.len() * 2);
+            for (k, v) in &feat.properties {
+                let key_idx = if let Some(&idx) = key_map.get(k) {
+                    idx
+                } else {
+                    let idx = keys.len() as u32;
+                    keys.push(k.clone());
+                    key_map.insert(k.clone(), idx);
+                    idx
+                };
+                let v_key = match v {
+                    NativeTileValue::String(s) => ValueKey::String(s.clone()),
+                    NativeTileValue::Int(i) => ValueKey::Int(*i),
+                    NativeTileValue::Double(d) => ValueKey::Double(d.to_bits()),
+                    NativeTileValue::Bool(b) => ValueKey::Bool(*b),
+                };
+                let val_idx = if let Some(&idx) = value_map.get(&v_key) {
+                    idx
+                } else {
+                    let idx = values.len() as u32;
+                    values.push(v.clone());
+                    value_map.insert(v_key, idx);
+                    idx
+                };
+                tags.push(key_idx);
+                tags.push(val_idx);
+            }
 
-        let mut tags: Vec<u32> = Vec::with_capacity(feat.properties.len() * 2);
-        for (k, v) in &feat.properties {
-            let key_idx = if let Some(&idx) = key_map.get(k) {
-                idx
-            } else {
-                let idx = keys.len() as u32;
-                keys.push(k.clone());
-                key_map.insert(k.clone(), idx);
-                idx
-            };
-            let v_key = match v {
-                NativeTileValue::String(s) => ValueKey::String(s.clone()),
-                NativeTileValue::Int(i) => ValueKey::Int(*i),
-                NativeTileValue::Double(d) => ValueKey::Double(d.to_bits()),
-                NativeTileValue::Bool(b) => ValueKey::Bool(*b),
-            };
-            let val_idx = if let Some(&idx) = value_map.get(&v_key) {
-                idx
-            } else {
-                let idx = values.len() as u32;
-                values.push(v.clone());
-                value_map.insert(v_key, idx);
-                idx
-            };
-            tags.push(key_idx);
-            tags.push(val_idx);
+            let mut f_buf = Vec::new();
+            if keep_feature_id {
+                if let Some(id) = feat.id {
+                    write_tag(&mut f_buf, 1, 0);
+                    write_varint(&mut f_buf, id);
+                }
+            }
+            write_packed_u32_field(&mut f_buf, 2, &tags);
+            write_tag(&mut f_buf, 3, 0);
+            write_varint(&mut f_buf, mvt_geom_type as u64);
+            write_packed_u32_field(&mut f_buf, 4, &geom_cmds);
+            encoded_features.push(f_buf);
         }
-
-        let mut f_buf = Vec::new();
-        if let Some(id) = feat.id {
-            write_tag(&mut f_buf, 1, 0);
-            write_varint(&mut f_buf, id);
-        }
-        write_packed_u32_field(&mut f_buf, 2, &tags);
-        write_tag(&mut f_buf, 3, 0);
-        write_varint(&mut f_buf, mvt_geom_type as u64);
-        write_packed_u32_field(&mut f_buf, 4, &geom_cmds);
-        encoded_features.push(f_buf);
     }
 
     if encoded_features.is_empty() {
@@ -923,11 +1334,11 @@ fn resolve_gpkg_layer(conn: &Connection, requested: Option<&str>) -> Result<Gpkg
     result.map_err(|error| format!("Could not resolve GeoPackage feature layer: {error}"))
 }
 
-fn list_gpkg_property_columns(
+fn list_gpkg_schema(
     conn: &Connection,
     table_name: &str,
     geom_column: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Option<String>), String> {
     let pragma = format!("PRAGMA table_info({})", quote_sqlite_ident(table_name));
     let mut stmt = conn
         .prepare(&pragma)
@@ -936,6 +1347,8 @@ fn list_gpkg_property_columns(
         .query([])
         .map_err(|error| format!("Could not read GeoPackage schema rows: {error}"))?;
     let mut cols = Vec::new();
+    let mut int_pk_col: Option<String> = None;
+    let mut pk_count = 0usize;
     while let Some(row) = rows
         .next()
         .map_err(|error| format!("Could not iterate GeoPackage schema: {error}"))?
@@ -943,11 +1356,53 @@ fn list_gpkg_property_columns(
         let name: String = row
             .get(1)
             .map_err(|error| format!("Invalid GeoPackage column name: {error}"))?;
+        let col_type: String = row.get(2).unwrap_or_default();
+        let pk: i64 = row.get(5).unwrap_or(0);
+        if pk > 0 {
+            pk_count += 1;
+            if pk == 1 && col_type.to_ascii_uppercase().contains("INT") {
+                int_pk_col = Some(name.clone());
+            } else {
+                int_pk_col = None;
+            }
+        }
         if !name.eq_ignore_ascii_case(geom_column) {
             cols.push(name);
         }
     }
-    Ok(cols)
+    if pk_count != 1 {
+        int_pk_col = None;
+    }
+    Ok((cols, int_pk_col))
+}
+
+fn is_wgs84_crs_label(crs: &str) -> bool {
+    let norm = crs.trim().to_ascii_uppercase();
+    matches!(
+        norm.as_str(),
+        "EPSG:4326" | "OGC:CRS84" | "CRS:84" | "WGS84" | "4326"
+    )
+}
+
+fn validate_gpkg_sqlite_crs(
+    table_name: &str,
+    srs_id: i64,
+    override_crs: Option<&str>,
+) -> Result<(), String> {
+    if let Some(crs) = override_crs.map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_wgs84_crs_label(crs) {
+            return Err(format!(
+                "GeoPackage layer \"{table_name}\" requested CRS override \"{crs}\" (enable native-duckdb for on-the-fly CRS reprojection)."
+            ));
+        }
+        return Ok(());
+    }
+    if srs_id != 4326 && srs_id != 0 {
+        return Err(format!(
+            "GeoPackage layer \"{table_name}\" uses SRID {srs_id} (enable native-duckdb for on-the-fly CRS reprojection)."
+        ));
+    }
+    Ok(())
 }
 
 fn gpkg_has_rtree(conn: &Connection, table_name: &str, geom_column: &str) -> bool {
@@ -963,10 +1418,12 @@ fn gpkg_has_rtree(conn: &Connection, table_name: &str, geom_column: &str) -> boo
 pub(crate) fn read_gpkg_metadata(
     path: &Path,
     requested_layer: Option<&str>,
+    override_crs: Option<&str>,
 ) -> Result<NativeVectorTileMetadata, String> {
     let conn = open_gpkg_readonly(path)?;
     let info = resolve_gpkg_layer(&conn, requested_layer)?;
-    let fields = list_gpkg_property_columns(&conn, &info.table_name, &info.geom_column)?;
+    validate_gpkg_sqlite_crs(&info.table_name, info.srs_id, override_crs)?;
+    let (fields, _) = list_gpkg_schema(&conn, &info.table_name, &info.geom_column)?;
     let count_sql = format!(
         "SELECT COUNT(*) FROM {}",
         quote_sqlite_ident(&info.table_name)
@@ -990,23 +1447,25 @@ pub(crate) fn read_gpkg_metadata(
 pub(crate) fn query_gpkg_tile_features(
     path: &Path,
     requested_layer: Option<&str>,
+    override_crs: Option<&str>,
     bbox: [f64; 4],
     max_features: usize,
 ) -> Result<(String, Vec<NativeTileFeature>), String> {
     let conn = open_gpkg_readonly(path)?;
     let info = resolve_gpkg_layer(&conn, requested_layer)?;
-    // GeoPackage native SQLite path serves geographic WGS84 (4326 / 0) layers directly.
-    if info.srs_id != 4326 && info.srs_id != 0 {
-        return Err(format!(
-            "GeoPackage layer \"{}\" uses SRID {} (enable native-duckdb for on-the-fly CRS reprojection).",
-            info.table_name, info.srs_id
-        ));
-    }
+    validate_gpkg_sqlite_crs(&info.table_name, info.srs_id, override_crs)?;
 
-    let prop_cols = list_gpkg_property_columns(&conn, &info.table_name, &info.geom_column)?;
+    let (prop_cols, pk_col) = list_gpkg_schema(&conn, &info.table_name, &info.geom_column)?;
     let table_q = quote_sqlite_ident(&info.table_name);
     let geom_q = quote_sqlite_ident(&info.geom_column);
-    let mut select_list = vec![format!("t.rowid"), format!("t.{geom_q}")];
+    // Prefer the declared single integer primary key (e.g. `fid`) so a user
+    // attribute literally named `rowid` never shadows the R-tree join key;
+    // fall back to SQLite's `_rowid_` alias otherwise.
+    let pk_expr = match pk_col {
+        Some(ref col) => format!("t.{}", quote_sqlite_ident(col)),
+        None => "t._rowid_".to_string(),
+    };
+    let mut select_list = vec![pk_expr.clone(), format!("t.{geom_q}")];
     for col in &prop_cols {
         select_list.push(format!("t.{}", quote_sqlite_ident(col)));
     }
@@ -1017,15 +1476,19 @@ pub(crate) fn query_gpkg_tile_features(
             quote_sqlite_ident(&format!("rtree_{}_{}", info.table_name, info.geom_column));
         format!(
             "SELECT {} FROM {table_q} t \
-             JOIN {rtree_q} r ON t.rowid = r.id \
+             JOIN {rtree_q} r ON {pk_expr} = r.id \
              WHERE r.maxx >= ?1 AND r.minx <= ?2 AND r.maxy >= ?3 AND r.miny <= ?4 \
              AND t.{geom_q} IS NOT NULL \
+             ORDER BY {pk_expr} \
              LIMIT ?5",
             select_list.join(", ")
         )
     } else {
+        // Without an R-tree, stream in deterministic PK order and apply the
+        // spatial bbox filter in Rust BEFORE enforcing `max_features` so late
+        // rows intersecting the tile are never silently truncated.
         format!(
-            "SELECT {} FROM {table_q} t WHERE t.{geom_q} IS NOT NULL LIMIT ?1",
+            "SELECT {} FROM {table_q} t WHERE t.{geom_q} IS NOT NULL ORDER BY {pk_expr}",
             select_list.join(", ")
         )
     };
@@ -1042,7 +1505,7 @@ pub(crate) fn query_gpkg_tile_features(
             max_features as i64
         ])
     } else {
-        stmt.query(params![max_features as i64])
+        stmt.query([])
     }
     .map_err(|error| format!("Could not execute GeoPackage tile query: {error}"))?;
 
@@ -1056,6 +1519,18 @@ pub(crate) fn query_gpkg_tile_features(
             Ok(bytes) => bytes,
             Err(_) => continue,
         };
+        if !has_rtree {
+            let feature_bbox = gpkg_header_envelope(&wkb).or_else(|| {
+                decode_wkb_geometry(&wkb)
+                    .ok()
+                    .flatten()
+                    .and_then(|g| geometry_bbox(&g))
+            });
+            match feature_bbox {
+                Some(fb) if bboxes_intersect(fb, bbox) => {}
+                _ => continue,
+            }
+        }
         let mut properties = Vec::with_capacity(prop_cols.len());
         for (idx, col_name) in prop_cols.iter().enumerate() {
             let val_ref = row.get_ref(idx + 2);
@@ -1082,6 +1557,9 @@ pub(crate) fn query_gpkg_tile_features(
             wkb,
             properties,
         });
+        if !has_rtree && features.len() >= max_features {
+            break;
+        }
     }
 
     Ok((info.table_name, features))
@@ -1098,27 +1576,28 @@ fn read_tile_metadata_for_path(
 ) -> Result<NativeVectorTileMetadata, String> {
     #[cfg(feature = "native-duckdb")]
     {
-        if let Some(path_str) = canonical.to_str() {
-            return crate::native_duckdb::read_native_vector_tile_metadata(
-                path_str.to_string(),
-                layer.map(str::to_string),
-                override_crs.map(str::to_string),
-            );
+        let path_str = crate::local_files::canonical_local_path_string(canonical)?;
+        return crate::native_duckdb::read_native_vector_tile_metadata(
+            path_str,
+            layer.map(str::to_string),
+            override_crs.map(str::to_string),
+        );
+    }
+    #[cfg(not(feature = "native-duckdb"))]
+    {
+        let is_gpkg = canonical
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("gpkg"))
+            .unwrap_or(false);
+        if is_gpkg {
+            return read_gpkg_metadata(canonical, layer, override_crs);
         }
+        Err(
+            "Streaming non-GeoPackage local vector files over local-vector:// requires a build with the native-duckdb feature."
+                .to_string(),
+        )
     }
-    let _ = override_crs;
-    let is_gpkg = canonical
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("gpkg"))
-        .unwrap_or(false);
-    if is_gpkg {
-        return read_gpkg_metadata(canonical, layer);
-    }
-    Err(
-        "Streaming non-GeoPackage local vector files over local-vector:// requires a build with the native-duckdb feature."
-            .to_string(),
-    )
 }
 
 fn read_tile_pbf_for_path(
@@ -1134,32 +1613,38 @@ fn read_tile_pbf_for_path(
 
     #[cfg(feature = "native-duckdb")]
     {
-        if let Some(path_str) = canonical.to_str() {
-            let (layer_name, features) = crate::native_duckdb::query_native_vector_tile_features(
-                path_str.to_string(),
-                layer.map(str::to_string),
-                override_crs.map(str::to_string),
+        let path_str = crate::local_files::canonical_local_path_string(canonical)?;
+        let (layer_name, features) = crate::native_duckdb::query_native_vector_tile_features(
+            path_str,
+            layer.map(str::to_string),
+            override_crs.map(str::to_string),
+            bbox,
+            MAX_FEATURES_PER_TILE,
+        )?;
+        return encode_mvt_v2_tile(&layer_name, z, x, y, MVT_EXTENT, &features);
+    }
+    #[cfg(not(feature = "native-duckdb"))]
+    {
+        let is_gpkg = canonical
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("gpkg"))
+            .unwrap_or(false);
+        if is_gpkg {
+            let (layer_name, features) = query_gpkg_tile_features(
+                canonical,
+                layer,
+                override_crs,
                 bbox,
                 MAX_FEATURES_PER_TILE,
             )?;
             return encode_mvt_v2_tile(&layer_name, z, x, y, MVT_EXTENT, &features);
         }
+        Err(
+            "Streaming non-GeoPackage local vector files over local-vector:// requires a build with the native-duckdb feature."
+                .to_string(),
+        )
     }
-    let _ = override_crs;
-    let is_gpkg = canonical
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("gpkg"))
-        .unwrap_or(false);
-    if is_gpkg {
-        let (layer_name, features) =
-            query_gpkg_tile_features(canonical, layer, bbox, MAX_FEATURES_PER_TILE)?;
-        return encode_mvt_v2_tile(&layer_name, z, x, y, MVT_EXTENT, &features);
-    }
-    Err(
-        "Streaming non-GeoPackage local vector files over local-vector:// requires a build with the native-duckdb feature."
-            .to_string(),
-    )
 }
 
 /// Handle a `local-vector://` asynchronous Tauri custom URI scheme request.
@@ -1459,29 +1944,183 @@ mod tests {
             .expect("insert rtree");
         }
 
-        let meta = read_gpkg_metadata(&tmp, None).expect("metadata read");
+        let meta = read_gpkg_metadata(&tmp, None, None).expect("metadata read");
         assert_eq!(meta.layer_name, "airports");
         assert_eq!(meta.feature_count, 2);
         assert_eq!(meta.geometry_type.as_deref(), Some("POINT"));
         assert_eq!(meta.fields, vec!["fid", "code", "elev_ft"]);
 
+        // Reject unsupported CRS override consistently on metadata and tile paths.
+        assert!(read_gpkg_metadata(&tmp, None, Some("EPSG:3857")).is_err());
+
         // Query a z=4 tile over California (x=2, y=6): should match ONLY SFO via R-tree!
         let ca_bbox = tile_bounds_wgs84(4, 2, 6, 64.0 / 4096.0);
         let (layer_name, feats) =
-            query_gpkg_tile_features(&tmp, None, ca_bbox, 1000).expect("tile query");
+            query_gpkg_tile_features(&tmp, None, None, ca_bbox, 1000).expect("tile query");
         assert_eq!(layer_name, "airports");
         assert_eq!(feats.len(), 1);
+        assert_eq!(feats[0].id, Some(1));
         assert!(feats[0]
             .properties
             .iter()
             .any(|(k, v)| k == "code" && v == &NativeTileValue::String("SFO".to_string())));
 
-        let pbf = read_tile_pbf_for_path(&tmp, None, None, 4, 2, 6)
-            .expect("pbf render")
+        let direct_pbf = encode_mvt_v2_tile(&layer_name, 4, 2, 6, MVT_EXTENT, &feats)
+            .expect("direct sqlite pbf render")
             .expect("non-empty CA tile");
-        assert!(pbf.windows(3).any(|w| w == b"SFO"));
-        assert!(!pbf.windows(3).any(|w| w == b"JFK"));
+        assert!(direct_pbf.windows(3).any(|w| w == b"SFO"));
+        assert!(!direct_pbf.windows(3).any(|w| w == b"JFK"));
+
+        #[cfg(not(feature = "native-duckdb"))]
+        {
+            let pbf = read_tile_pbf_for_path(&tmp, None, None, 4, 2, 6)
+                .expect("pbf render")
+                .expect("non-empty CA tile");
+            assert!(pbf.windows(3).any(|w| w == b"SFO"));
+            assert!(!pbf.windows(3).any(|w| w == b"JFK"));
+        }
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn filters_unindexed_geopackage_beyond_feature_cap_and_rejects_projected_srid() {
+        let tmp = std::env::temp_dir().join(format!(
+            "geolibre-local-vector-unindexed-{}.gpkg",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        {
+            let conn = Connection::open(&tmp).expect("create gpkg");
+            conn.execute_batch(
+                "CREATE TABLE gpkg_contents (
+                    table_name TEXT NOT NULL PRIMARY KEY,
+                    data_type TEXT NOT NULL,
+                    min_x DOUBLE, min_y DOUBLE, max_x DOUBLE, max_y DOUBLE,
+                    srs_id INTEGER
+                 );
+                 CREATE TABLE gpkg_geometry_columns (
+                    table_name TEXT NOT NULL,
+                    column_name TEXT NOT NULL,
+                    geometry_type_name TEXT NOT NULL,
+                    srs_id INTEGER NOT NULL
+                 );
+                 CREATE TABLE sites (
+                    fid INTEGER PRIMARY KEY,
+                    rowid INTEGER,
+                    geom BLOB,
+                    label TEXT
+                 );
+                 CREATE TABLE projected_sites (
+                    fid INTEGER PRIMARY KEY,
+                    geom BLOB
+                 );
+                 INSERT INTO gpkg_contents VALUES ('sites', 'features', -123.0, 35.0, -70.0, 42.0, 4326);
+                 INSERT INTO gpkg_geometry_columns VALUES ('sites', 'geom', 'POINT', 4326);
+                 INSERT INTO gpkg_contents VALUES ('projected_sites', 'features', 0, 0, 1000, 1000, 3857);
+                 INSERT INTO gpkg_geometry_columns VALUES ('projected_sites', 'geom', 'POINT', 3857);",
+            )
+            .expect("init schema");
+
+            // Insert 5 East Coast points first, then 1 California point at fid=6.
+            for fid in 1..=5 {
+                let ny = wrap_gpkg_wkb(&wkb_point_le(-73.9, 40.7));
+                conn.execute(
+                    "INSERT INTO sites (fid, rowid, geom, label) VALUES (?1, 999, ?2, 'NYC')",
+                    params![fid, ny],
+                )
+                .expect("insert NYC");
+            }
+            let sfo = wrap_gpkg_wkb(&wkb_point_le(-122.375, 37.619));
+            conn.execute(
+                "INSERT INTO sites (fid, rowid, geom, label) VALUES (6, 888, ?1, 'SFO')",
+                params![sfo],
+            )
+            .expect("insert SFO");
+        }
+
+        // Projected SRID 3857 must be rejected consistently at metadata time.
+        assert!(read_gpkg_metadata(&tmp, Some("projected_sites"), None).is_err());
+
+        // Even with max_features = 2 (< 5), scanning unindexed rows must find fid=6 in California.
+        let ca_bbox = tile_bounds_wgs84(4, 2, 6, 64.0 / 4096.0);
+        let (_, feats) =
+            query_gpkg_tile_features(&tmp, Some("sites"), None, ca_bbox, 2).expect("unindexed");
+        assert_eq!(feats.len(), 1);
+        assert_eq!(feats[0].id, Some(6));
+        assert!(feats[0]
+            .properties
+            .iter()
+            .any(|(k, v)| k == "label" && v == &NativeTileValue::String("SFO".to_string())));
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn clips_lines_and_polygons_handles_geometry_collection_and_skips_malformed_wkb() {
+        // Long line at z=16 crossing tile (32768, 32768) from (0, 0) to (1, 0):
+        // clipped vertices must stay strictly within [-MVT_BUFFER, MVT_EXTENT + MVT_BUFFER].
+        let p0 = project_to_tile(0.0, 0.0, 16, 32768, 32768, MVT_EXTENT);
+        let p1 = project_to_tile(1.0, 0.0, 16, 32768, 32768, MVT_EXTENT);
+        assert!(p1.0 > MVT_EXTENT * 10);
+        let clipped_lines = clip_polyline_to_rect(&[p0, p1], -MVT_BUFFER, MVT_EXTENT + MVT_BUFFER);
+        assert_eq!(clipped_lines.len(), 1);
+        for &(cx, cy) in &clipped_lines[0] {
+            assert!((-MVT_BUFFER..=MVT_EXTENT + MVT_BUFFER).contains(&cx));
+            assert!((-MVT_BUFFER..=MVT_EXTENT + MVT_BUFFER).contains(&cy));
+        }
+
+        // Huge polygon extending well outside tile bounds clips cleanly into the buffered tile.
+        let huge_ring = vec![
+            (-100_000, -100_000),
+            (100_000, -100_000),
+            (100_000, 100_000),
+            (-100_000, 100_000),
+        ];
+        let clipped_ring = clip_ring_to_rect(&huge_ring, -MVT_BUFFER, MVT_EXTENT + MVT_BUFFER);
+        assert!(clipped_ring.len() >= 4);
+        for &(cx, cy) in &clipped_ring {
+            assert!((-MVT_BUFFER..=MVT_EXTENT + MVT_BUFFER).contains(&cx));
+            assert!((-MVT_BUFFER..=MVT_EXTENT + MVT_BUFFER).contains(&cy));
+        }
+
+        // Degenerate exterior ring must NOT emit its interior hole.
+        let bad_poly = vec![vec![
+            vec![(10, 10), (10, 10), (10, 10)], // zero-area exterior
+            vec![(100, 100), (200, 100), (200, 200), (100, 200)], // valid hole
+        ]];
+        assert!(encode_polygon_commands(&bad_poly).is_empty());
+
+        // GeometryCollection containing a point + a malformed feature in the same tile:
+        // malformed feature is skipped without failing the tile, and GeometryCollection member encodes.
+        let mut gc_wkb = Vec::new();
+        gc_wkb.push(1);
+        gc_wkb.extend_from_slice(&7u32.to_le_bytes()); // GeometryCollection
+        gc_wkb.extend_from_slice(&1u32.to_le_bytes());
+        gc_wkb.extend_from_slice(&wkb_point_le(0.0, 0.0));
+
+        let feats = vec![
+            NativeTileFeature {
+                id: Some(1),
+                wkb: vec![0xFF, 0x00, 0x01], // malformed WKB
+                properties: vec![(
+                    "tag".to_string(),
+                    NativeTileValue::String("bad".to_string()),
+                )],
+            },
+            NativeTileFeature {
+                id: Some(2),
+                wkb: gc_wkb,
+                properties: vec![(
+                    "tag".to_string(),
+                    NativeTileValue::String("okgc".to_string()),
+                )],
+            },
+        ];
+        let pbf = encode_mvt_v2_tile("mixed", 0, 0, 0, MVT_EXTENT, &feats)
+            .expect("malformed feature must not fail tile")
+            .expect("GeometryCollection member must be encoded");
+        assert!(pbf.windows(4).any(|w| w == b"okgc"));
+        assert!(!pbf.windows(3).any(|w| w == b"bad"));
     }
 }

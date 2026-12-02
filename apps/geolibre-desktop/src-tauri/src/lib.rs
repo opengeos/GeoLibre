@@ -285,7 +285,7 @@ pub fn run() {
                 ctx.app_handle().clone(),
                 request,
                 responder,
-                &[".copc.laz", ".laz", ".las", ".ply", ".ept.json"],
+                &[".copc.laz", ".laz", ".las", ".ply", ".ept.json", "ept.json"],
                 "application/octet-stream",
             );
         })

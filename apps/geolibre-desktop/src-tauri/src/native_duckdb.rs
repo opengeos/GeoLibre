@@ -521,6 +521,132 @@ fn load_native_vector_file_binary_blocking(
     }
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct TileQueryCacheKey {
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedTileQuery {
+    sql: String,
+    geometry_wgs84_sql: String,
+    property_columns: Vec<String>,
+    stable_id_col_idx: Option<usize>,
+    stable_id_col_name: Option<String>,
+    parquet_bbox_col: Option<String>,
+    source_is_wgs84: bool,
+}
+
+static TILE_DUCKDB_CONN: std::sync::OnceLock<std::sync::Mutex<Option<Connection>>> =
+    std::sync::OnceLock::new();
+static TILE_QUERY_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<TileQueryCacheKey, CachedTileQuery>>,
+> = std::sync::OnceLock::new();
+
+fn with_cached_tile_duckdb<T, F>(f: F) -> Result<T, String>
+where
+    F: FnOnce(&Connection) -> Result<T, String>,
+{
+    let lock = TILE_DUCKDB_CONN.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = lock
+        .lock()
+        .map_err(|_| "Native DuckDB tile connection lock poisoned".to_string())?;
+    if guard.is_none() {
+        *guard = Some(open_native_duckdb()?);
+    }
+    let conn = guard.as_ref().expect("initialized above");
+    f(conn)
+}
+
+fn find_stable_id_column(property_columns: &[String]) -> Option<(usize, String)> {
+    const CANDIDATES: &[&str] = &["fid", "ogc_fid", "objectid", "gid", "id"];
+    for candidate in CANDIDATES {
+        if let Some((idx, name)) = property_columns
+            .iter()
+            .enumerate()
+            .find(|(_, col)| col.eq_ignore_ascii_case(candidate))
+        {
+            return Some((idx, name.clone()));
+        }
+    }
+    None
+}
+
+fn detect_geoparquet_bbox_column(conn: &Connection, sql: &str) -> Option<String> {
+    let describe_sql = format!("DESCRIBE SELECT * FROM ({sql}) AS data");
+    let mut stmt = conn.prepare(&describe_sql).ok()?;
+    let mut rows = stmt.query([]).ok()?;
+    while let Ok(Some(row)) = rows.next() {
+        let name: String = row.get(0).unwrap_or_default();
+        let col_type: String = row.get(1).unwrap_or_default();
+        let upper = col_type.to_ascii_uppercase();
+        if upper.starts_with("STRUCT(")
+            && upper.contains("XMIN")
+            && upper.contains("XMAX")
+            && upper.contains("YMIN")
+            && upper.contains("YMAX")
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn get_or_prepare_tile_query(
+    conn: &Connection,
+    path: &str,
+    layer: &Option<String>,
+    override_source_crs: &Option<String>,
+) -> Result<CachedTileQuery, String> {
+    let key = TileQueryCacheKey {
+        path: path.to_string(),
+        layer: layer.clone(),
+        override_source_crs: override_source_crs.clone(),
+    };
+    let cache_lock =
+        TILE_QUERY_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(cache) = cache_lock.lock() {
+        if let Some(hit) = cache.get(&key) {
+            return Ok(hit.clone());
+        }
+    }
+
+    let options = native_options_with_bbox(
+        path.to_string(),
+        layer.clone(),
+        override_source_crs.clone(),
+        None,
+    )?;
+    let prepared = prepare_vector_query(conn, &options)?;
+    let stable_id = find_stable_id_column(&prepared.property_columns);
+    let source_is_wgs84 = !prepared.geometry_wgs84_sql.contains("ST_Transform");
+    let parquet_bbox_col = if is_parquet_extension(&options.extension) && source_is_wgs84 {
+        detect_geoparquet_bbox_column(conn, &prepared.sql)
+    } else {
+        None
+    };
+
+    let entry = CachedTileQuery {
+        sql: prepared.sql,
+        geometry_wgs84_sql: prepared.geometry_wgs84_sql,
+        property_columns: prepared.property_columns,
+        stable_id_col_idx: stable_id.as_ref().map(|(i, _)| *i),
+        stable_id_col_name: stable_id.map(|(_, n)| n),
+        parquet_bbox_col,
+        source_is_wgs84,
+    };
+
+    if let Ok(mut cache) = cache_lock.lock() {
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, entry.clone());
+    }
+    Ok(entry)
+}
+
 /// Query TileJSON metadata (bounds, count, geometry type, fields) for a local
 /// GeoParquet/GeoPackage/vector file directly via native DuckDB Spatial.
 pub(crate) fn read_native_vector_tile_metadata(
@@ -528,57 +654,57 @@ pub(crate) fn read_native_vector_tile_metadata(
     layer: Option<String>,
     override_source_crs: Option<String>,
 ) -> Result<crate::local_vector_tiles::NativeVectorTileMetadata, String> {
-    let options = native_options_with_bbox(path.clone(), layer.clone(), override_source_crs, None)?;
-    let conn = open_native_duckdb()?;
-    let prepared = prepare_vector_query(&conn, &options)?;
-    let meta_sql = format!(
-        "SELECT count(*), \
-         MIN(ST_XMin({geom})), MIN(ST_YMin({geom})), \
-         MAX(ST_XMax({geom})), MAX(ST_YMax({geom})), \
-         ANY_VALUE(ST_GeometryType({geom})) \
-         FROM ({sql}) AS data",
-        geom = prepared.geometry_wgs84_sql,
-        sql = prepared.sql,
-    );
-    let (feature_count, bounds, geometry_type) = conn
-        .query_row(&meta_sql, [], |row| {
-            let count: i64 = row.get(0)?;
-            let min_x: Option<f64> = row.get(1)?;
-            let min_y: Option<f64> = row.get(2)?;
-            let max_x: Option<f64> = row.get(3)?;
-            let max_y: Option<f64> = row.get(4)?;
-            let gtype: Option<String> = row.get(5)?;
-            let bounds = match (min_x, min_y, max_x, max_y) {
-                (Some(w), Some(s), Some(e), Some(n))
-                    if w.is_finite() && s.is_finite() && e.is_finite() && n.is_finite() =>
-                {
-                    Some([w, s, e, n])
-                }
-                _ => None,
-            };
-            Ok((count.max(0) as usize, bounds, gtype))
-        })
-        .map_err(|error| format!("Could not read native DuckDB tile metadata: {error}"))?;
+    with_cached_tile_duckdb(|conn| {
+        let prepared = get_or_prepare_tile_query(conn, &path, &layer, &override_source_crs)?;
+        let meta_sql = format!(
+            "SELECT count(*), \
+             MIN(ST_XMin({geom})), MIN(ST_YMin({geom})), \
+             MAX(ST_XMax({geom})), MAX(ST_YMax({geom})), \
+             ANY_VALUE(ST_GeometryType({geom})) \
+             FROM ({sql}) AS data",
+            geom = prepared.geometry_wgs84_sql,
+            sql = prepared.sql,
+        );
+        let (feature_count, bounds, geometry_type) = conn
+            .query_row(&meta_sql, [], |row| {
+                let count: i64 = row.get(0)?;
+                let min_x: Option<f64> = row.get(1)?;
+                let min_y: Option<f64> = row.get(2)?;
+                let max_x: Option<f64> = row.get(3)?;
+                let max_y: Option<f64> = row.get(4)?;
+                let gtype: Option<String> = row.get(5)?;
+                let bounds = match (min_x, min_y, max_x, max_y) {
+                    (Some(w), Some(s), Some(e), Some(n))
+                        if w.is_finite() && s.is_finite() && e.is_finite() && n.is_finite() =>
+                    {
+                        Some([w, s, e, n])
+                    }
+                    _ => None,
+                };
+                Ok((count.max(0) as usize, bounds, gtype))
+            })
+            .map_err(|error| format!("Could not read native DuckDB tile metadata: {error}"))?;
 
-    let layer_name = layer
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            Path::new(&path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "layer".to_string());
+        let layer_name = layer
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                Path::new(&path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "layer".to_string());
 
-    Ok(crate::local_vector_tiles::NativeVectorTileMetadata {
-        layer_name,
-        bounds,
-        feature_count,
-        geometry_type,
-        fields: prepared.property_columns,
-        minzoom: 0,
-        maxzoom: 16,
-        backend: "rust-native-duckdb".to_string(),
+        Ok(crate::local_vector_tiles::NativeVectorTileMetadata {
+            layer_name,
+            bounds,
+            feature_count,
+            geometry_type,
+            fields: prepared.property_columns,
+            minzoom: 0,
+            maxzoom: 16,
+            backend: "rust-native-duckdb".to_string(),
+        })
     })
 }
 
@@ -593,112 +719,157 @@ pub(crate) fn query_native_vector_tile_features(
 ) -> Result<(String, Vec<crate::local_vector_tiles::NativeTileFeature>), String> {
     use crate::local_vector_tiles::{NativeTileFeature, NativeTileValue};
 
-    let options =
-        native_options_with_bbox(path.clone(), layer.clone(), override_source_crs, Some(bbox))?;
-    let conn = open_native_duckdb()?;
-    let prepared = prepare_vector_query(&conn, &options)?;
-    let wkb_col = "__geolibre_tile_wkb";
-    let mut select_columns: Vec<String> = prepared
-        .property_columns
-        .iter()
-        .map(|column| quote_identifier(column))
-        .collect();
-    select_columns.push(format!(
-        "ST_AsWKB({}) AS {}",
-        prepared.geometry_wgs84_sql,
-        quote_identifier(wkb_col)
-    ));
-    let query_sql = format!(
-        "SELECT {} FROM ({}) AS data{} LIMIT {}",
-        select_columns.join(", "),
-        prepared.sql,
-        prepared.bbox_where_clause,
-        max_features.max(1)
-    );
+    with_cached_tile_duckdb(|conn| {
+        let prepared = get_or_prepare_tile_query(conn, &path, &layer, &override_source_crs)?;
+        let wkb_col = "__geolibre_tile_wkb";
+        let mut select_columns: Vec<String> = prepared
+            .property_columns
+            .iter()
+            .map(|column| quote_identifier(column))
+            .collect();
+        select_columns.push(format!(
+            "ST_AsWKB({}) AS {}",
+            prepared.geometry_wgs84_sql,
+            quote_identifier(wkb_col)
+        ));
 
-    let mut stmt = conn
-        .prepare(&query_sql)
-        .map_err(|error| format!("Could not prepare native DuckDB tile query: {error}"))?;
-    let mut rows = stmt
-        .query([])
-        .map_err(|error| format!("Could not execute native DuckDB tile query: {error}"))?;
-
-    let wkb_idx = prepared.property_columns.len();
-    let mut features = Vec::new();
-    let mut seq_id: u64 = 1;
-    while let Some(row) = rows
-        .next()
-        .map_err(|error| format!("Could not iterate native DuckDB tile rows: {error}"))?
-    {
-        let wkb: Vec<u8> = match row.get(wkb_idx) {
-            Ok(bytes) => bytes,
-            Err(_) => continue,
+        let [west, south, east, north] = bbox;
+        let spatial_pred = format!(
+            "ST_Intersects({}, ST_MakeEnvelope({}, {}, {}, {}))",
+            prepared.geometry_wgs84_sql, west, south, east, north
+        );
+        let where_clause = if let Some(ref bbox_col) = prepared.parquet_bbox_col {
+            if prepared.source_is_wgs84 {
+                let q = quote_identifier(bbox_col);
+                format!(
+                    " WHERE {q}.xmax >= {west} AND {q}.xmin <= {east} \
+                     AND {q}.ymax >= {south} AND {q}.ymin <= {north} \
+                     AND {spatial_pred}"
+                )
+            } else {
+                format!(" WHERE {spatial_pred}")
+            }
+        } else {
+            format!(" WHERE {spatial_pred}")
         };
-        let mut properties = Vec::with_capacity(prepared.property_columns.len());
-        for (idx, col_name) in prepared.property_columns.iter().enumerate() {
-            if let Ok(val) = row.get_ref(idx) {
-                match val {
-                    ValueRef::Null => {}
-                    ValueRef::Boolean(b) => {
-                        properties.push((col_name.clone(), NativeTileValue::Bool(b)));
-                    }
-                    ValueRef::TinyInt(i) => {
-                        properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
-                    }
-                    ValueRef::SmallInt(i) => {
-                        properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
-                    }
-                    ValueRef::Int(i) => {
-                        properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
-                    }
-                    ValueRef::BigInt(i) => {
-                        properties.push((col_name.clone(), NativeTileValue::Int(i)));
-                    }
-                    ValueRef::Float(f) if f.is_finite() => {
-                        properties.push((col_name.clone(), NativeTileValue::Double(f64::from(f))));
-                    }
-                    ValueRef::Double(f) if f.is_finite() => {
-                        properties.push((col_name.clone(), NativeTileValue::Double(f)));
-                    }
-                    ValueRef::Text(bytes) => {
-                        let text = String::from_utf8_lossy(bytes).into_owned();
-                        properties.push((col_name.clone(), NativeTileValue::String(text)));
-                    }
-                    other => {
-                        let json_val = duckdb_value_to_json(&other.to_owned());
-                        if let Some(s) = json_val.as_str() {
-                            properties
-                                .push((col_name.clone(), NativeTileValue::String(s.to_string())));
-                        } else if let Some(n) = json_val.as_i64() {
-                            properties.push((col_name.clone(), NativeTileValue::Int(n)));
-                        } else if let Some(f) = json_val.as_f64() {
-                            properties.push((col_name.clone(), NativeTileValue::Double(f)));
-                        } else if let Some(b) = json_val.as_bool() {
+
+        let order_clause = prepared
+            .stable_id_col_name
+            .as_ref()
+            .map(|col| format!(" ORDER BY {}", quote_identifier(col)))
+            .unwrap_or_default();
+
+        let query_sql = format!(
+            "SELECT {} FROM ({}) AS data{}{} LIMIT {}",
+            select_columns.join(", "),
+            prepared.sql,
+            where_clause,
+            order_clause,
+            max_features.max(1)
+        );
+
+        let mut stmt = conn
+            .prepare(&query_sql)
+            .map_err(|error| format!("Could not prepare native DuckDB tile query: {error}"))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|error| format!("Could not execute native DuckDB tile query: {error}"))?;
+
+        let wkb_idx = prepared.property_columns.len();
+        let mut features = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|error| format!("Could not iterate native DuckDB tile rows: {error}"))?
+        {
+            let wkb: Vec<u8> = match row.get(wkb_idx) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+            let mut stable_feature_id: Option<u64> = None;
+            let mut properties = Vec::with_capacity(prepared.property_columns.len());
+            for (idx, col_name) in prepared.property_columns.iter().enumerate() {
+                if let Ok(val) = row.get_ref(idx) {
+                    let is_id_col = prepared.stable_id_col_idx == Some(idx);
+                    match val {
+                        ValueRef::Null => {}
+                        ValueRef::Boolean(b) => {
                             properties.push((col_name.clone(), NativeTileValue::Bool(b)));
+                        }
+                        ValueRef::TinyInt(i) => {
+                            if is_id_col {
+                                stable_feature_id = u64::try_from(i).ok();
+                            }
+                            properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
+                        }
+                        ValueRef::SmallInt(i) => {
+                            if is_id_col {
+                                stable_feature_id = u64::try_from(i).ok();
+                            }
+                            properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
+                        }
+                        ValueRef::Int(i) => {
+                            if is_id_col {
+                                stable_feature_id = u64::try_from(i).ok();
+                            }
+                            properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
+                        }
+                        ValueRef::BigInt(i) => {
+                            if is_id_col {
+                                stable_feature_id = u64::try_from(i).ok();
+                            }
+                            properties.push((col_name.clone(), NativeTileValue::Int(i)));
+                        }
+                        ValueRef::Float(f) if f.is_finite() => {
+                            properties
+                                .push((col_name.clone(), NativeTileValue::Double(f64::from(f))));
+                        }
+                        ValueRef::Double(f) if f.is_finite() => {
+                            properties.push((col_name.clone(), NativeTileValue::Double(f)));
+                        }
+                        ValueRef::Text(bytes) => {
+                            let text = String::from_utf8_lossy(bytes).into_owned();
+                            properties.push((col_name.clone(), NativeTileValue::String(text)));
+                        }
+                        other => {
+                            let json_val = duckdb_value_to_json(&other.to_owned());
+                            if let Some(s) = json_val.as_str() {
+                                properties.push((
+                                    col_name.clone(),
+                                    NativeTileValue::String(s.to_string()),
+                                ));
+                            } else if let Some(n) = json_val.as_i64() {
+                                if is_id_col {
+                                    stable_feature_id = u64::try_from(n).ok();
+                                }
+                                properties.push((col_name.clone(), NativeTileValue::Int(n)));
+                            } else if let Some(f) = json_val.as_f64() {
+                                properties.push((col_name.clone(), NativeTileValue::Double(f)));
+                            } else if let Some(b) = json_val.as_bool() {
+                                properties.push((col_name.clone(), NativeTileValue::Bool(b)));
+                            }
                         }
                     }
                 }
             }
+            features.push(NativeTileFeature {
+                id: stable_feature_id,
+                wkb,
+                properties,
+            });
         }
-        features.push(NativeTileFeature {
-            id: Some(seq_id),
-            wkb,
-            properties,
-        });
-        seq_id += 1;
-    }
 
-    let layer_name = layer
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            Path::new(&path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "layer".to_string());
+        let layer_name = layer
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                Path::new(&path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "layer".to_string());
 
-    Ok((layer_name, features))
+        Ok((layer_name, features))
+    })
 }
 
 fn open_native_duckdb() -> Result<Connection, String> {
