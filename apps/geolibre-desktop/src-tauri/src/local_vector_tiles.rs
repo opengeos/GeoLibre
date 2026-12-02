@@ -1083,6 +1083,28 @@ fn coords_intersect_tile(coords: &[(i32, i32)], extent: i32, buffer: i32) -> boo
     max_x >= -buffer && min_x <= extent + buffer && max_y >= -buffer && min_y <= extent + buffer
 }
 
+fn point_in_ring_i32(px: i32, py: i32, ring: &[(i32, i32)]) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let x = px as f64;
+    let y = py as f64;
+    let mut inside = false;
+    let mut j = ring.len() - 1;
+    for i in 0..ring.len() {
+        let (xi, yi) = (ring[i].0 as f64, ring[i].1 as f64);
+        let (xj, yj) = (ring[j].0 as f64, ring[j].1 as f64);
+        if (yi > y) != (yj > y) {
+            let x_int = (xj - xi) * (y - yi) / (yj - yi) + xi;
+            if x < x_int {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
 fn clip_polygon_to_tile_polygons(
     projected: &[Vec<(i32, i32)>],
     clip_min: i32,
@@ -1107,22 +1129,29 @@ fn clip_polygon_to_tile_polygons(
         return vec![rings];
     }
     // When clipping splits a U-shaped polygon into multiple exterior rings,
-    // assign each hole to the exterior ring whose bbox contains it (or first).
+    // assign each hole to the exterior ring that actually encloses it via
+    // point-in-ring testing (falling back to bbox containment if on an edge).
     let mut polys: Vec<Vec<Vec<(i32, i32)>>> =
         simple_outers.into_iter().map(|ext| vec![ext]).collect();
     for hole in clipped_holes {
-        let Some(&(hx, hy)) = hole.first() else {
+        if hole.is_empty() {
             continue;
-        };
+        }
+        let cx = (hole.iter().map(|p| p.0 as i64).sum::<i64>() / hole.len() as i64) as i32;
+        let cy = (hole.iter().map(|p| p.1 as i64).sum::<i64>() / hole.len() as i64) as i32;
         let target_idx = polys
             .iter()
-            .position(|poly| {
-                let ext = &poly[0];
-                let min_x = ext.iter().map(|p| p.0).min().unwrap_or(i32::MAX);
-                let max_x = ext.iter().map(|p| p.0).max().unwrap_or(i32::MIN);
-                let min_y = ext.iter().map(|p| p.1).min().unwrap_or(i32::MAX);
-                let max_y = ext.iter().map(|p| p.1).max().unwrap_or(i32::MIN);
-                (min_x..=max_x).contains(&hx) && (min_y..=max_y).contains(&hy)
+            .position(|poly| point_in_ring_i32(cx, cy, &poly[0]))
+            .or_else(|| {
+                let (hx, hy) = hole[0];
+                polys.iter().position(|poly| {
+                    let ext = &poly[0];
+                    let min_x = ext.iter().map(|p| p.0).min().unwrap_or(i32::MAX);
+                    let max_x = ext.iter().map(|p| p.0).max().unwrap_or(i32::MIN);
+                    let min_y = ext.iter().map(|p| p.1).min().unwrap_or(i32::MAX);
+                    let max_y = ext.iter().map(|p| p.1).max().unwrap_or(i32::MIN);
+                    (min_x..=max_x).contains(&hx) && (min_y..=max_y).contains(&hy)
+                })
             })
             .unwrap_or(0);
         polys[target_idx].push(hole);
@@ -1616,7 +1645,7 @@ pub(crate) fn read_gpkg_metadata(
     );
     let feature_count = conn
         .query_row(&count_sql, [], |row| row.get::<_, i64>(0))
-        .unwrap_or(0)
+        .map_err(|error| format!("Could not count GeoPackage features: {error}"))?
         .max(0) as usize;
     Ok(NativeVectorTileMetadata {
         layer_name: info.table_name,
@@ -1661,13 +1690,15 @@ pub(crate) fn query_gpkg_tile_features(
     let sql = if has_rtree {
         let rtree_q =
             quote_sqlite_ident(&format!("rtree_{}_{}", info.table_name, info.geom_column));
+        // Stream R-tree bbox matches in deterministic PK order and apply
+        // `max_features` AFTER tile renderability filtering so bbox-only hits
+        // that miss the clipped tile cannot exhaust the cap prematurely.
         format!(
             "SELECT {} FROM {table_q} t \
              JOIN {rtree_q} r ON {pk_expr} = r.id \
              WHERE r.maxx >= ?1 AND r.minx <= ?2 AND r.maxy >= ?3 AND r.miny <= ?4 \
              AND t.{geom_q} IS NOT NULL \
-             ORDER BY {pk_expr} \
-             LIMIT ?5",
+             ORDER BY {pk_expr}",
             select_list.join(", ")
         )
     } else {
@@ -1684,13 +1715,7 @@ pub(crate) fn query_gpkg_tile_features(
         .prepare(&sql)
         .map_err(|error| format!("Could not prepare GeoPackage tile query: {error}"))?;
     let mut rows = if has_rtree {
-        stmt.query(params![
-            bbox[0],
-            bbox[2],
-            bbox[1],
-            bbox[3],
-            max_features as i64
-        ])
+        stmt.query(params![bbox[0], bbox[2], bbox[1], bbox[3]])
     } else {
         stmt.query([])
     }
@@ -1717,10 +1742,10 @@ pub(crate) fn query_gpkg_tile_features(
                 Some(fb) if bboxes_intersect(fb, bbox) => {}
                 _ => continue,
             }
-            if let Some((z, x, y)) = tile_coords {
-                if !feature_has_renderable_tile_geometry(&wkb, z, x, y, MVT_EXTENT) {
-                    continue;
-                }
+        }
+        if let Some((z, x, y)) = tile_coords {
+            if !feature_has_renderable_tile_geometry(&wkb, z, x, y, MVT_EXTENT) {
+                continue;
             }
         }
         let mut properties = Vec::with_capacity(prop_cols.len());
@@ -1749,7 +1774,7 @@ pub(crate) fn query_gpkg_tile_features(
             wkb,
             properties,
         });
-        if !has_rtree && features.len() >= max_features {
+        if features.len() >= max_features {
             break;
         }
     }
