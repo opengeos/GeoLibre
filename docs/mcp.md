@@ -455,7 +455,7 @@ is dropped or rewritten.
 | `live_list_whitebox_tools` / `live_run_whitebox_tool` | List or run bundled Whitebox/WASM tools on the open map. |
 | `live_run_model_builder` | Execute a serialized Model Builder graph on the open map. |
 | `live_to_image` | Capture the current viewport as a PNG data URL or save a `.png` in the workspace. |
-| `live_list_plugins` / `live_set_plugin_active` / `live_call_plugin_tool` | List installed plugins and the assistant tools of active ones, turn a plugin on or off, or run one of its tools. Desktop relay only (see below). |
+| `live_list_plugins` / `live_set_plugin_active` / `live_call_plugin_tool` | List installed plugins and the assistant tools of active ones (by the plugin's own tool name), turn a plugin on or off, or run one of its tools and get its JSON result. Desktop relay only (see below). |
 
 Processing is live-only. The algorithm catalog and the engines that run it
 (Turf.js, DuckDB-WASM) live in the app, so there is nothing a file tool could

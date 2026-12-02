@@ -283,7 +283,7 @@ def test_live_list_plugins_returns_the_app_listing(relay_server, monkeypatch, tm
     server = _live_server(tmp_path)
     monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
     plugins = [
-        {"id": "rndt", "name": "RNDT", "active": True, "tools": [{"name": "plugin_4_rndt_search"}]},
+        {"id": "rndt", "name": "RNDT", "active": True, "tools": [{"name": "search"}]},
         {"id": "other", "name": "Other", "active": False, "tools": []},
     ]
     relay_server.response = {"delivered": 1, "ok": True, "value": plugins}
@@ -317,18 +317,23 @@ def test_live_call_plugin_tool_sends_the_call(relay_server, monkeypatch, tmp_pat
     from geolibre.mcp.server import PLUGIN_TOOL_TIMEOUT_SECONDS
 
     monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
-    relay_server.response = {"delivered": 1, "ok": True, "value": [{"type": "json"}]}
+    relay_server.response = {"delivered": 1, "ok": True, "value": [{"id": "r1"}, {"id": "r2"}]}
     result = asyncio.run(
         server.call_tool(
             "live_call_plugin_tool",
-            {"plugin_id": "rndt", "tool": "plugin_4_rndt_search", "arguments": {"text": "alberi"}},
+            {"plugin_id": "rndt", "tool": "search", "arguments": {"text": "alberi"}},
         )
     )
-    assert [json.loads(item.text) for item in result.content] == [{"type": "json"}]
+    # One structured result, whatever the tool returned: a list stays one list.
+    assert result.structured_content == {
+        "pluginId": "rndt",
+        "tool": "search",
+        "result": [{"id": "r1"}, {"id": "r2"}],
+    }
     assert [body["method"] for body in relay_server.bodies] == ["callPluginTool"]
     params = relay_server.body["params"]
     assert params["pluginId"] == "rndt"
-    assert params["tool"] == "plugin_4_rndt_search"
+    assert params["tool"] == "search"
     assert params["arguments"] == {"text": "alberi"}
     assert isinstance(params["token"], str) and params["token"]
     assert relay_server.body["timeoutSeconds"] == PLUGIN_TOOL_TIMEOUT_SECONDS
@@ -350,7 +355,7 @@ def test_live_call_plugin_tool_cancels_in_the_app_on_a_relay_error(
         asyncio.run(
             server.call_tool(
                 "live_call_plugin_tool",
-                {"plugin_id": "rndt", "tool": "plugin_4_rndt_search"},
+                {"plugin_id": "rndt", "tool": "search"},
             )
         )
     call, cancel = relay_server.bodies
@@ -360,23 +365,25 @@ def test_live_call_plugin_tool_cancels_in_the_app_on_a_relay_error(
     assert cancel["params"] == {"token": call["params"]["token"]}
 
 
-def test_live_call_plugin_tool_does_not_cancel_a_failed_tool(relay_server, monkeypatch, tmp_path):
-    """An error the app reports means the call is over, so no cancel follows."""
+def test_live_call_plugin_tool_cancels_after_an_error_reply(relay_server, monkeypatch, tmp_path):
+    """The relay returns the first window's answer, so another may still be running."""
     import asyncio
 
     server = _live_server(tmp_path)
     from mcp.server.mcpserver.exceptions import ToolError
 
     monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
-    relay_server.response = {"delivered": 1, "ok": False, "error": "Inactive plugin"}
+    relay_server.response = {"delivered": 2, "ok": False, "error": "Inactive plugin"}
     with pytest.raises(ToolError, match="Inactive plugin"):
         asyncio.run(
             server.call_tool(
                 "live_call_plugin_tool",
-                {"plugin_id": "rndt", "tool": "plugin_4_rndt_search"},
+                {"plugin_id": "rndt", "tool": "search"},
             )
         )
-    assert [body["method"] for body in relay_server.bodies] == ["callPluginTool"]
+    call, cancel = relay_server.bodies
+    assert cancel["method"] == "cancelPluginTool"
+    assert cancel["params"] == {"token": call["params"]["token"]}
 
 
 def test_live_call_plugin_tool_forwards_cancellation(monkeypatch, tmp_path):
@@ -406,7 +413,7 @@ def test_live_call_plugin_tool_forwards_cancellation(monkeypatch, tmp_path):
         job = asyncio.create_task(
             server.call_tool(
                 "live_call_plugin_tool",
-                {"plugin_id": "rndt", "tool": "plugin_4_rndt_search", "arguments": {}},
+                {"plugin_id": "rndt", "tool": "search", "arguments": {}},
             )
         )
         assert await asyncio.to_thread(started.wait, 5)

@@ -1,5 +1,5 @@
 import type { AssistantToolEntry } from "@geolibre/plugins/assistant-tool-registry";
-import type { JSONValue, Tool, ToolContext } from "@strands-agents/sdk";
+import type { JSONValue, Tool, ToolContext, ToolResultContent } from "@strands-agents/sdk";
 import type { ActivatablePlugin } from "./assistant/plugin-activation";
 import type { ScriptingHandlers } from "./scripting/scriptingApi";
 
@@ -18,6 +18,14 @@ export interface LivePluginHost {
   listToolEntries: () => AssistantToolEntry[];
   /** Wait until a just-activated plugin has registered its tools. */
   waitForTools: (pluginId: string) => Promise<unknown>;
+}
+
+/**
+ * The registry scopes a plugin's tool names as `plugin_<id length>_<id>_<name>`
+ * (registerAssistantTool). Live MCP shows and takes the plugin's own name.
+ */
+function scopedPrefix(pluginId: string): string {
+  return `plugin_${pluginId.length}_${pluginId}_`;
 }
 
 /** Cancelled tokens remembered for a call that has not started yet, oldest dropped first. */
@@ -59,7 +67,11 @@ export function createLivePluginCommands(host: LivePluginHost): {
             ? host
                 .listToolEntries()
                 .filter((entry) => entry.ownerPluginId === id)
-                .map(({ tool }) => tool.toolSpec)
+                .map(({ tool }) => ({
+                  name: tool.name.slice(scopedPrefix(id).length),
+                  description: tool.toolSpec.description,
+                  inputSchema: tool.toolSpec.inputSchema,
+                }))
             : [],
         };
       }),
@@ -116,9 +128,10 @@ export function createLivePluginCommands(host: LivePluginHost): {
       if (typeof pluginId !== "string" || !host.isActive(pluginId)) {
         throw new Error("Inactive plugin");
       }
+      const scopedName = typeof name === "string" ? scopedPrefix(pluginId) + name : undefined;
       const tool = host
         .listToolEntries()
-        .find((entry) => entry.ownerPluginId === pluginId && entry.tool.name === name)?.tool;
+        .find((entry) => entry.ownerPluginId === pluginId && entry.tool.name === scopedName)?.tool;
       if (
         !tool ||
         typeof token !== "string" ||
@@ -161,5 +174,32 @@ async function runPluginTool(
   if (next.value.status === "error") {
     throw new Error(next.value.error?.message ?? "Plugin tool failed");
   }
-  return next.value.content;
+  return unwrapToolResult(next.value.content);
+}
+
+/**
+ * Undo the SDK's wrapping of a tool's return value (FunctionTool
+ * `_wrapInToolResult`), so the caller gets the plugin's JSON back: an object
+ * is a JSON block, an array a JSON block holding `{ $value: array }`, a
+ * string a text block. A bare number, boolean or null also becomes a text
+ * block, so it comes back as its string form. Content that is none of these
+ * (several blocks, images) is returned as the SDK gave it.
+ */
+export function unwrapToolResult(content: ToolResultContent[]): unknown {
+  if (content.length !== 1) return content;
+  const [block] = content;
+  if (block.type === "textBlock") return block.text;
+  if (block.type !== "jsonBlock") return content;
+  const json = block.json;
+  if (
+    json !== null &&
+    typeof json === "object" &&
+    !Array.isArray(json) &&
+    Object.keys(json).length === 1 &&
+    "$value" in json &&
+    Array.isArray(json.$value)
+  ) {
+    return json.$value;
+  }
+  return json;
 }

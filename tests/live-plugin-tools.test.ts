@@ -43,7 +43,7 @@ function fakeHost(active: Set<string> = new Set()) {
   return { host, calls, active };
 }
 
-/** Register an RNDT search tool whose callback the test controls. */
+/** Register an RNDT search tool whose callback the test controls; returns its name. */
 function registerSearch(
   callback: (input: unknown, context?: { signal: AbortSignal }) => unknown,
 ): string {
@@ -56,9 +56,9 @@ function registerSearch(
     },
     "rndt",
   );
-  const entry = listAssistantToolEntries().find((item) => item.ownerPluginId === "rndt");
-  assert.ok(entry);
-  return entry.tool.name;
+  // The registry scopes the name; Live MCP shows and takes the plugin's own.
+  assert.ok(listAssistantToolEntries().some((item) => item.tool.name === "plugin_4_rndt_search"));
+  return "search";
 }
 
 /** Register an RNDT search that runs until its cancel signal aborts. */
@@ -147,7 +147,7 @@ test("callPluginTool runs the plugin's tool and returns its content", async () =
     token: "t1",
   });
   assert.deepEqual(inputs, [{ text: "alberi monumentali" }]);
-  assert.match(JSON.stringify(content), /"records":41/);
+  assert.deepEqual(content, { records: 41 });
 });
 
 test("callPluginTool refuses an inactive plugin or another plugin's tool", async () => {
@@ -253,4 +253,28 @@ test("setPluginActive does not wait for an active plugin that declares no tools"
   const handlers = createLivePluginCommands(host).handlers;
   assert.equal(await handlers.setPluginActive({ pluginId: "other", active: true }), true);
   assert.deepEqual(calls, []);
+});
+
+test("callPluginTool returns the plugin's JSON, not the SDK's content blocks", async () => {
+  let value: unknown;
+  const name = registerSearch(() => value);
+  const handlers = createLivePluginCommands(fakeHost(new Set(["rndt"])).host).handlers;
+  const call = (token: string) =>
+    handlers.callPluginTool({ pluginId: "rndt", tool: name, arguments: {}, token });
+  const cases: [unknown, unknown][] = [
+    [{ records: [{ id: "r1" }] }, { records: [{ id: "r1" }] }],
+    [
+      [{ id: "r1" }, { id: "r2" }],
+      [{ id: "r1" }, { id: "r2" }],
+    ],
+    [[], []],
+    ["no records", "no records"],
+    // The SDK turns bare scalars into text, so they come back as strings.
+    [41, "41"],
+    [null, "null"],
+  ];
+  for (const [index, [returned, expected]] of cases.entries()) {
+    value = returned;
+    assert.deepEqual(await call(`u${index}`), expected, JSON.stringify(returned));
+  }
 });

@@ -3228,21 +3228,26 @@ def build_server(workspace: Workspace) -> MCPServer:
     @tool()
     async def live_call_plugin_tool(
         plugin_id: str, tool: str, arguments: dict[str, Any] | None = None
-    ) -> Any:
+    ) -> dict[str, Any]:
         """Run one assistant tool of an active plugin and return its result.
 
         Args:
             plugin_id: The plugin's id, from ``live_list_plugins``.
-            tool: The tool's ``name``, from ``live_list_plugins``.
+            tool: The tool's ``name`` as the plugin declares it, from
+                ``live_list_plugins``.
             arguments: Arguments matching the tool's ``inputSchema``; omit for
                 a tool that takes none.
 
         Cancelling the call asks the app to stop the tool (best effort).
+
+        Returns:
+            ``pluginId``, ``tool``, and ``result``: the JSON the tool returned.
+            A bare number, boolean, or null comes back as a string.
         """
         relay = await anyio.to_thread.run_sync(live.require)
         token = secrets.token_hex(16)
         try:
-            return await anyio.to_thread.run_sync(
+            result = await anyio.to_thread.run_sync(
                 functools.partial(
                     relay.call,
                     "callPluginTool",
@@ -3256,14 +3261,14 @@ def build_server(workspace: Workspace) -> MCPServer:
                 ),
                 abandon_on_cancel=True,
             )
-        except live.LiveCommandError:
-            # The app ran the tool and reported its failure: nothing to stop.
-            raise
         except (anyio.get_cancelled_exc_class(), live.LiveError):
             # A cancelled call, a relay timeout, or a lost connection can all
-            # leave the tool running in the app: tell it to stop. An unknown
-            # token is a no-op there, and a cancel that cannot be delivered
-            # must not replace the original error.
+            # leave the tool running in the app. So can an error reply: the
+            # relay sends the call to every listening window and returns the
+            # first answer, so another window may still be running it. Tell
+            # them all to stop. An unknown token is a no-op there, and a
+            # cancel that cannot be delivered must not replace the original
+            # error.
             with anyio.move_on_after(3, shield=True), contextlib.suppress(live.LiveError):
                 await anyio.to_thread.run_sync(
                     relay.call,
@@ -3272,6 +3277,7 @@ def build_server(workspace: Workspace) -> MCPServer:
                     abandon_on_cancel=True,
                 )
             raise
+        return {"pluginId": plugin_id, "tool": tool, "result": result}
 
     @tool()
     def live_get_view() -> dict[str, Any]:
