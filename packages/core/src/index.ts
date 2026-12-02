@@ -335,3 +335,4 @@ export {
 
 export * from "./geoarrow";
 export * from "./vector-dataset-store";
+export * from "./reactive-dataflow";

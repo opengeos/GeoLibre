@@ -8,6 +8,7 @@ import {
   DEFAULT_STORY_MAP,
   MAX_DASHBOARD_COLUMNS,
   MIN_DASHBOARD_COLUMNS,
+  type AppParameter,
   type CommentReply,
   type DashboardWidget,
   type ProjectBookmark,
@@ -17,12 +18,19 @@ import {
   type StoryChapter,
   type StoryMap,
 } from "../types";
+import {
+  normalizeAppParameters,
+  resetAppParametersToDefaults,
+  type AppParameterValue,
+} from "../reactive-dataflow";
 import type { SliceCreator } from "./types";
 
 export interface ProjectContentSlice {
   storymap: StoryMap | null;
   /** Saved Dashboard panel chart widgets (issue #401). */
   widgets: DashboardWidget[];
+  /** Project-level reactive controls driving derived layers and parameterized apps. */
+  appParameters: AppParameter[];
   /** Number of columns in the Dashboard widget grid. */
   dashboardColumns: number;
   /** Saved map views from the Bookmarks panel, in panel order (#2869). */
@@ -55,6 +63,19 @@ export interface ProjectContentSlice {
   /** Set the Dashboard widget-grid column count (clamped into range). */
   setDashboardColumns: (columns: number) => void;
 
+  /** Append a new project-level reactive parameter (ignores duplicate ids). */
+  addAppParameter: (param: AppParameter) => void;
+  /** Replace/update an existing project-level parameter definition by id. */
+  updateAppParameter: (id: string, next: AppParameter) => void;
+  /** Update the live value of one project-level parameter (validated/clamped by type). */
+  setAppParameterValue: (id: string, value: AppParameterValue) => void;
+  /** Remove a project-level parameter by id. */
+  removeAppParameter: (id: string) => void;
+  /** Reset all project-level parameters to their default values. */
+  resetAppParameters: () => void;
+  /** Replace all project-level parameters. */
+  setAppParameters: (params: AppParameter[]) => void;
+
   setStorymap: (storymap: StoryMap | null) => void;
   updateStorymapSettings: (patch: Partial<Omit<StoryMap, "chapters">>) => void;
   addStoryChapter: (chapter: StoryChapter, atIndex?: number) => void;
@@ -76,6 +97,7 @@ export interface ProjectContentSlice {
 export const createProjectContentSlice: SliceCreator<ProjectContentSlice> = (set) => ({
   storymap: null,
   widgets: [],
+  appParameters: [],
   dashboardColumns: DEFAULT_DASHBOARD_COLUMNS,
   bookmarks: [],
   bookmarkGroups: [],
@@ -149,6 +171,60 @@ export const createProjectContentSlice: SliceCreator<ProjectContentSlice> = (set
       widgets: s.widgets.filter((w) => w.id !== id),
       isDirty: true,
     })),
+
+  addAppParameter: (param) =>
+    set((s) => {
+      const normalized = normalizeAppParameters([param]);
+      if (!normalized || normalized.length === 0) return s;
+      const valid = normalized[0];
+      if (s.appParameters.some((p) => p.id === valid.id)) return s;
+      return { appParameters: [...s.appParameters, valid], isDirty: true };
+    }),
+  updateAppParameter: (id, next) =>
+    set((s) => {
+      if (!s.appParameters.some((p) => p.id === id)) return s;
+      const normalized = normalizeAppParameters([{ ...next, id }]);
+      if (!normalized || normalized.length === 0) return s;
+      const valid = normalized[0];
+      return {
+        appParameters: s.appParameters.map((p) => (p.id === id ? valid : p)),
+        isDirty: true,
+      };
+    }),
+  setAppParameterValue: (id, value) =>
+    set((s) => {
+      const existing = s.appParameters.find((p) => p.id === id);
+      if (!existing) return s;
+      const normalized = normalizeAppParameters([{ ...existing, value }]);
+      if (!normalized || normalized.length === 0) return s;
+      const updated = normalized[0];
+      if (JSON.stringify(existing.value) === JSON.stringify(updated.value)) return s;
+      return {
+        appParameters: s.appParameters.map((p) => (p.id === id ? updated : p)),
+        isDirty: true,
+      };
+    }),
+  removeAppParameter: (id) =>
+    set((s) => {
+      if (!s.appParameters.some((p) => p.id === id)) return s;
+      return {
+        appParameters: s.appParameters.filter((p) => p.id !== id),
+        isDirty: true,
+      };
+    }),
+  resetAppParameters: () =>
+    set((s) => {
+      if (s.appParameters.length === 0) return s;
+      return {
+        appParameters: resetAppParametersToDefaults(s.appParameters),
+        isDirty: true,
+      };
+    }),
+  setAppParameters: (params) =>
+    set({
+      appParameters: normalizeAppParameters(params) ?? [],
+      isDirty: true,
+    }),
   moveWidget: (id, toIndex) =>
     set((s) => {
       const from = s.widgets.findIndex((w) => w.id === id);

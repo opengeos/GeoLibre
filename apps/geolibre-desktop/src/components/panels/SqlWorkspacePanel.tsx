@@ -1,4 +1,11 @@
-import { createLayerSliceSelector, useAppStore, useLayerSlices } from "@geolibre/core";
+import {
+  createLayerSliceSelector,
+  extractSqlParameterIds,
+  interpolateSqlParameters,
+  useAppStore,
+  useLayerSlices,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import { Button, Input, ScrollArea, Select, cn } from "@geolibre/ui";
 import {
   AlertCircle,
@@ -60,6 +67,40 @@ const MAX_EDITOR_FRACTION = 0.8;
 type SqlEngine = "duckdb" | "postgis" | "sedona";
 
 const ENGINE_STORAGE_KEY = "geolibre.sqlWorkspace.engine";
+
+interface SqlSourceLayerRef {
+  id: string;
+  name: string;
+  geojson: unknown;
+  datasetId: unknown;
+}
+
+function snapshotSqlSourceRefs(layersList: readonly GeoLibreLayer[]): SqlSourceLayerRef[] {
+  return layersList.map((l) => ({
+    id: l.id,
+    name: l.name,
+    geojson: l.geojson,
+    datasetId: l.datasetId,
+  }));
+}
+
+function sqlSourceRefsDiffer(
+  a: readonly SqlSourceLayerRef[],
+  b: readonly SqlSourceLayerRef[],
+): boolean {
+  if (a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].name !== b[i].name ||
+      a[i].geojson !== b[i].geojson ||
+      a[i].datasetId !== b[i].datasetId
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Load the last-used engine from localStorage, defaulting to DuckDB. */
 function loadEngine(): SqlEngine {
@@ -331,8 +372,15 @@ export function SqlWorkspacePanel({
   // even if the editor has been modified since. Set together with setResult.
   const [lastRun, setLastRun] = useState<{
     sql: string;
+    interpolatedSql: string;
+    sourceLayerRefs: SqlSourceLayerRef[];
     engine: SqlEngine;
   } | null>(null);
+  const [autoUpdateQueryLayer, setAutoUpdateQueryLayer] = useState(false);
+  const [addingQueryLayer, setAddingQueryLayer] = useState(false);
+  const addingQueryLayerRef = useRef(false);
+  const autoUpdateTouchedRef = useRef(false);
+  const previewTokenRef = useRef(0);
   // The statement (and engine) behind the query error on screen, captured at
   // run time for the same reason as `lastRun`: "Fix" must send the SQL that
   // actually failed, not whatever the editor holds by the time it is clicked.
@@ -410,9 +458,12 @@ export function SqlWorkspacePanel({
       if (inProgress && inProgress !== pending.trim() && inProgress !== SAMPLE_QUERY) {
         setHistory((current) => saveQueryToHistory(current, inProgress));
       }
+      previewTokenRef.current += 1;
+      autoUpdateTouchedRef.current = false;
       setEngine("duckdb");
       setSql(pending);
       setResult(null);
+      setLastRun(null);
       setError(null);
       setNotice(null);
       editorRef.current?.focus();
@@ -445,6 +496,7 @@ export function SqlWorkspacePanel({
     if (!trimmed || runningRef.current) return;
     completion.close();
     setHistory((current) => saveQueryToHistory(current, trimmed));
+    const runToken = ++previewTokenRef.current;
     runningRef.current = true;
     setRunning(true);
     setError(null);
@@ -455,16 +507,30 @@ export function SqlWorkspacePanel({
     setResult(null);
     try {
       // The query reads every layer as it is now, not a render-time snapshot.
-      const layers = useAppStore.getState().layers;
+      const state = useAppStore.getState();
+      const layers = state.layers;
+      const sourceLayerRefs = snapshotSqlSourceRefs(layers);
+      const effectiveSql =
+        engine === "duckdb" && state.appParameters.length > 0
+          ? interpolateSqlParameters(
+              trimmed,
+              new Map(state.appParameters.map((p) => [p.id, p] as const)),
+            )
+          : trimmed;
       const queryResult =
         engine === "postgis"
           ? await services.runPostgisQuery(trimmed, layers)
           : engine === "sedona"
             ? await services.runSedonaQuery(trimmed, layers)
-            : await services.runSqlQuery(trimmed, layers);
+            : await services.runSqlQuery(effectiveSql, layers);
+      if (previewTokenRef.current !== runToken) return;
       setResult(queryResult);
-      setLastRun({ sql: trimmed, engine });
+      setLastRun({ sql: trimmed, interpolatedSql: effectiveSql, sourceLayerRefs, engine });
+      if (engine === "duckdb" && !autoUpdateTouchedRef.current) {
+        setAutoUpdateQueryLayer(extractSqlParameterIds(trimmed).length > 0);
+      }
     } catch (err) {
+      if (previewTokenRef.current !== runToken) return;
       setResult(null);
       setError(describeQueryError(err));
       setFailedRun({ sql: trimmed, engine });
@@ -518,8 +584,12 @@ export function SqlWorkspacePanel({
   };
 
   const clearWorkspace = () => {
+    previewTokenRef.current += 1;
+    autoUpdateTouchedRef.current = false;
     setSql("");
     setResult(null);
+    setLastRun(null);
+    setAutoUpdateQueryLayer(false);
     setError(null);
     setNotice(null);
     setLayerName("");
@@ -544,22 +614,123 @@ export function SqlWorkspacePanel({
   const canAddAsQueryLayer = !!result?.geojson && lastRun?.engine === "duckdb";
 
   // Like handleAddAsLayer, but the executed SQL is stored on the layer so it
-  // can be re-run later (Refresh / auto-refresh in the Layers panel).
-  const handleAddAsQueryLayer = () => {
-    if (!result?.geojson || lastRun?.engine !== "duckdb") return;
+  // can be re-run later (Refresh / auto-refresh in the Layers panel, or
+  // reactively when auto-update is enabled).
+  const handleAddAsQueryLayer = async () => {
+    if (addingQueryLayerRef.current || !result?.geojson || lastRun?.engine !== "duckdb") return;
+    addingQueryLayerRef.current = true;
+    setAddingQueryLayer(true);
     setError(null);
-    const featureCount = result.geojson.features.length;
+    const ownedToken = previewTokenRef.current;
     const name = layerName.trim() || `SQL query ${new Date().toLocaleTimeString()}`;
-    addGeoJsonLayer(name, result.geojson, undefined, null, {
-      metadata: sqlQueryLayerMetadata(lastRun.sql),
-    });
+    const parameterIds = extractSqlParameterIds(lastRun.sql);
+    let layerGeoJson = result.geojson;
 
-    setNotice(
-      t("toolbar.sqlWorkspace.addedAsQueryLayer", {
-        count: featureCount,
-        name,
-      }),
-    );
+    try {
+      // If parameters or source layers changed since the preview ran and
+      // auto-update is enabled, re-execute against live inputs (re-verifying
+      // after the async query completes) so the newly inserted layer never seeds
+      // its live fingerprint against stale rows.
+      if (autoUpdateQueryLayer) {
+        let previewInterpolated = lastRun.interpolatedSql;
+        let previewSources = lastRun.sourceLayerRefs;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const state = useAppStore.getState();
+          let liveInterpolated: string;
+          try {
+            liveInterpolated =
+              state.appParameters.length > 0
+                ? interpolateSqlParameters(
+                    lastRun.sql,
+                    new Map(state.appParameters.map((p) => [p.id, p] as const)),
+                  )
+                : lastRun.sql;
+          } catch (err) {
+            if (previewTokenRef.current === ownedToken) {
+              setError(describeQueryError(err));
+            }
+            return;
+          }
+          const liveSources = snapshotSqlSourceRefs(state.layers);
+          if (
+            liveInterpolated === previewInterpolated &&
+            !sqlSourceRefsDiffer(liveSources, previewSources)
+          ) {
+            break;
+          }
+          try {
+            const fresh = await services.runSqlQuery(liveInterpolated, state.layers);
+            if (previewTokenRef.current !== ownedToken) return;
+            if (!fresh.geojson) {
+              setError(t("appControls.errors.sqlNoGeometry", { layer: name }));
+              return;
+            }
+            layerGeoJson = fresh.geojson;
+            previewInterpolated = liveInterpolated;
+            previewSources = liveSources;
+            setResult(fresh);
+            setLastRun({
+              ...lastRun,
+              interpolatedSql: liveInterpolated,
+              sourceLayerRefs: liveSources,
+            });
+          } catch (err) {
+            if (previewTokenRef.current === ownedToken) {
+              setError(describeQueryError(err));
+            }
+            return;
+          }
+        }
+
+        // Final check: do not commit rows if inputs changed again while awaiting.
+        if (previewTokenRef.current !== ownedToken) return;
+        const finalState = useAppStore.getState();
+        let finalInterpolated: string;
+        try {
+          finalInterpolated =
+            finalState.appParameters.length > 0
+              ? interpolateSqlParameters(
+                  lastRun.sql,
+                  new Map(finalState.appParameters.map((p) => [p.id, p] as const)),
+                )
+              : lastRun.sql;
+        } catch (err) {
+          if (previewTokenRef.current === ownedToken) {
+            setError(describeQueryError(err));
+          }
+          return;
+        }
+        if (
+          finalInterpolated !== previewInterpolated ||
+          sqlSourceRefsDiffer(snapshotSqlSourceRefs(finalState.layers), previewSources)
+        ) {
+          setError(t("appControls.errors.sqlInputsChanged"));
+          return;
+        }
+      }
+
+      const featureCount = layerGeoJson.features.length;
+      addGeoJsonLayer(name, layerGeoJson, undefined, null, {
+        metadata: sqlQueryLayerMetadata(lastRun.sql),
+        derivation: {
+          kind: "sql-query",
+          engine: "duckdb",
+          sql: lastRun.sql,
+          ...(parameterIds.length > 0 ? { parameterIds } : {}),
+          autoUpdate: autoUpdateQueryLayer,
+        },
+      });
+
+      setNotice(
+        t("toolbar.sqlWorkspace.addedAsQueryLayer", {
+          count: featureCount,
+          name,
+        }),
+      );
+    } finally {
+      addingQueryLayerRef.current = false;
+      setAddingQueryLayer(false);
+    }
   };
 
   const saveBinary = async (payload: BinaryVectorExportResult, label: string) => {
@@ -1031,16 +1202,30 @@ export function SqlWorkspacePanel({
               {t("toolbar.sqlWorkspace.addAsLayer")}
             </Button>
             {canAddAsQueryLayer ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleAddAsQueryLayer}
-                disabled={exporting}
-                title={t("toolbar.sqlWorkspace.addAsQueryLayerHint")}
-              >
-                <DatabaseZap className="h-4 w-4" />
-                {t("toolbar.sqlWorkspace.addAsQueryLayer")}
-              </Button>
+              <>
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={autoUpdateQueryLayer}
+                    onChange={(e) => {
+                      autoUpdateTouchedRef.current = true;
+                      setAutoUpdateQueryLayer(e.target.checked);
+                    }}
+                    className="h-3.5 w-3.5 accent-primary"
+                  />
+                  <span>{t("toolbar.sqlWorkspace.autoUpdateQueryLayer")}</span>
+                </label>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleAddAsQueryLayer()}
+                  disabled={exporting || running || addingQueryLayer}
+                  title={t("toolbar.sqlWorkspace.addAsQueryLayerHint")}
+                >
+                  <DatabaseZap className="h-4 w-4" />
+                  {t("toolbar.sqlWorkspace.addAsQueryLayer")}
+                </Button>
+              </>
             ) : null}
             <Button
               variant="outline"

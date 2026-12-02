@@ -1,5 +1,11 @@
 import type { FeatureCollection } from "geojson";
-import { SQL_QUERY_SOURCE_KIND, type GeoLibreLayer } from "@geolibre/core";
+import {
+  hasDisallowedAutomaticSqlAccess,
+  interpolateSqlParameters,
+  SQL_QUERY_SOURCE_KIND,
+  type AppParameter,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 
 /**
  * Live SQL query layers (issue #1295): GeoJSON-backed layers whose features are
@@ -110,17 +116,51 @@ export function sourceLayersForQueryRefresh(
  *   (DuckDB's message is surfaced as-is), or the result no longer has a
  *   geometry column (e.g. after a source schema change).
  */
+/**
+ * Resolve the executable SQL string for a SQL query layer from its
+ * `metadata.sqlQuery` definition, interpolating any `{{param}}` tokens.
+ */
+export function resolveSqlQueryLayerSql(
+  layer: Pick<GeoLibreLayer, "metadata">,
+  appParameters: readonly AppParameter[] = [],
+): string | null {
+  const config = getSqlQueryLayerConfig(layer);
+  if (!config) return null;
+  return appParameters.length > 0
+    ? interpolateSqlParameters(config.sql, new Map(appParameters.map((p) => [p.id, p] as const)))
+    : config.sql;
+}
+
+export interface RefreshSqlQueryLayerOptions {
+  /** When true (interval or load-time auto-refresh), block external file/URL SQL access. */
+  automatic?: boolean;
+  /** Pre-resolved SQL string from {@link resolveSqlQueryLayerSql} so callers check and run the exact same SQL. */
+  resolvedSql?: string;
+}
+
 export async function refreshSqlQueryLayer(
   layer: GeoLibreLayer,
   layers: GeoLibreLayer[],
+  appParameters: readonly AppParameter[] = [],
+  options?: RefreshSqlQueryLayerOptions,
 ): Promise<{ geojson: FeatureCollection; featureCount: number }> {
-  const config = getSqlQueryLayerConfig(layer);
-  if (!config) {
+  const sql = options?.resolvedSql ?? resolveSqlQueryLayerSql(layer, appParameters);
+  if (sql === null) {
     throw new Error("This layer does not carry a SQL query definition.");
+  }
+  if (options?.automatic && hasDisallowedAutomaticSqlAccess(sql)) {
+    throw new Error(
+      `Reactive SQL derivation for "${layer.name}" cannot access external files or remote URLs automatically.`,
+    );
   }
   // Deferred so this module stays importable without the DuckDB-WASM bundle.
   const { runSqlQuery } = await import("./sql-workspace");
-  const result = await runSqlQuery(config.sql, sourceLayersForQueryRefresh(layer, layers));
+  const result = await runSqlQuery(
+    sql,
+    sourceLayersForQueryRefresh(layer, layers),
+    undefined,
+    options?.automatic ? { allowExternalAccess: false } : undefined,
+  );
   if (!result.geojson) {
     throw new Error(
       "The query result no longer has a geometry column. Edit the query in the SQL Workspace.",

@@ -5423,6 +5423,7 @@
       "addedAsLayer_other": "Added {{count}} features to the map as \"{{name}}\".",
       "addAsQueryLayer": "Add as query layer",
       "addAsQueryLayerHint": "Add the result as a live layer that re-runs this SQL when refreshed",
+      "autoUpdateQueryLayer": "Auto-update",
       "addedAsQueryLayer_one": "Added {{count}} feature to the map as query layer \"{{name}}\". Refresh it from the Layers panel to re-run the SQL.",
       "addedAsQueryLayer_other": "Added {{count}} features to the map as query layer \"{{name}}\". Refresh it from the Layers panel to re-run the SQL.",
       "savedAs": "Saved {{label}} as {{name}}.",
@@ -7328,7 +7329,12 @@
       "cancel": "Cancel",
       "cancelled": "Cancelled. Nothing was added to the map.",
       "outputPlaceholder": "Output will appear here.",
-      "resolutionRange": "Resolution (0-{{max}})"
+      "resolutionRange": "Resolution (0-{{max}})",
+      "keepLinked": "Keep linked (auto-update when inputs or controls change)",
+      "bindParameter": "Bind {{name}} to control",
+      "bindNone": "Fixed value",
+      "linkedSourceChanged": "Source layer changed while running \"{{tool}}\"; please re-run to create an up-to-date linked layer.",
+      "aoiClearedPassthrough": "AOI parameter is cleared; passing \"{{layer}}\" through \"{{tool}}\" unchanged."
     },
     "toolMeta": {
       "vector": {
@@ -13511,6 +13517,66 @@
       "invalidPadding": "Enter a padding percentage between 0 and {{max}}.",
       "invalidMaxFeatures": "Enter a positive whole number for max features, or leave it blank.",
       "exportFailed": "Could not export feature images."
+    }
+  },
+  "appControls": {
+    "title": "App Controls",
+    "updating": "Updating linked layers…",
+    "liveBadge_one": "{{count}} live",
+    "liveBadge_other": "{{count}} live",
+    "liveLayersHint_one": "{{count}} reactive layer updates automatically when inputs or controls change.",
+    "liveLayersHint_other": "{{count}} reactive layers update automatically when inputs or controls change.",
+    "resetDefaults": "Reset controls to defaults",
+    "addParameter": "Add parameter control",
+    "removeParameter": "Remove parameter",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "captureAoiView": "Use current map view",
+    "updateAoiView": "Update from map view",
+    "clearAoi": "Clear",
+    "labelPlaceholder": "Label (e.g. Buffer Radius)",
+    "idPlaceholder": "ID (optional, e.g. buffer_km)",
+    "typeLabel": "Control type",
+    "optionsPlaceholder": "Comma-separated options (e.g. km, miles)",
+    "minPlaceholder": "Min",
+    "maxPlaceholder": "Max",
+    "stepPlaceholder": "Step",
+    "unitPlaceholder": "Unit",
+    "defaultPlaceholder": "Default",
+    "startDateLabel": "Start date",
+    "endDateLabel": "End date",
+    "dateStartLabel": "{{label}} start",
+    "dateEndLabel": "{{label}} end",
+    "create": "Create",
+    "emptyHint": "Add sliders, dropdowns, toggles, date ranges, or AOI controls to build a reactive map app.",
+    "types": {
+      "number": "Number slider",
+      "select": "Dropdown",
+      "boolean": "Toggle",
+      "dateRange": "Date range",
+      "aoi": "Area of interest"
+    },
+    "errorLabelRequired": "Enter a label for the parameter.",
+    "errorInvalidId": "ID must start with a letter or underscore and use letters, digits, underscores, or hyphens.",
+    "errorDuplicateId": "Parameter \"{{id}}\" already exists.",
+    "errorInvalidRange": "Max must be greater than or equal to Min.",
+    "errorOptionsRequired": "Enter at least one option.",
+    "errorDatesRequired": "Enter both start and end dates.",
+    "errorDateOrder": "End date must be on or after start date.",
+    "errors": {
+      "noDerivation": "Layer \"{{layer}}\" has no reactive derivation.",
+      "unknownTool": "Unknown vector tool \"{{tool}}\".",
+      "sqlNoGeometry": "SQL derivation for \"{{layer}}\" did not return a geometry column.",
+      "sqlRemoteDisallowed": "Reactive SQL derivation for \"{{layer}}\" cannot access external files or remote URLs automatically.",
+      "sqlInputsChanged": "Parameters or source layers changed while refreshing the query. Please click Add as query layer again.",
+      "modelNotFound": "Model \"{{model}}\" not found for reactive layer \"{{layer}}\".",
+      "modelUnsupportedProvider": "Reactive model execution only supports vector tools (got {{provider}}).",
+      "modelMissingOutput": "Model \"{{model}}\" did not emit output \"{{output}}\".",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "Unsupported layer derivation kind.",
+      "upstreamFailed": "Skipped because upstream layer \"{{upstream}}\" failed.",
+      "circularDependency": "Circular reactive dependency detected.",
+      "blockedByCycle": "Blocked by an upstream circular reactive dependency."
     }
   }
 }

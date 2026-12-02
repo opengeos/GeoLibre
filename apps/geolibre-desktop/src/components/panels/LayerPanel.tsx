@@ -53,6 +53,7 @@ import { participantCanEditLayer } from "../../lib/collab-protocol";
 import type { CollaborationApi } from "../../hooks/useCollaboration";
 import { BasemapPickerDialog } from "./BasemapPickerDialog";
 import { LayerPanelPlaceSearch } from "./LayerPanelPlaceSearch";
+import { AppControlsPanel } from "./AppControlsPanel";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
 import {
   ADD_DATA_DIALOG_SOURCES,
@@ -691,6 +692,11 @@ export function LayerPanel({
           />
         </div>
       </ScrollArea>
+      <AppControlsPanel
+        mapControllerRef={mapControllerRef}
+        editable
+        className="max-h-[min(22rem,42vh)] overflow-y-auto"
+      />
       <Separator />
       <LayerPanelPlaceSearch mapControllerRef={mapControllerRef} />
       <BasemapPickerDialog open={basemapPickerOpen} onOpenChange={setBasemapPickerOpen} />

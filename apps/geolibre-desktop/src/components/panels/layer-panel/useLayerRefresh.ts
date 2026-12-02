@@ -1,7 +1,14 @@
 import { arcGISLayerHasPendingEdits } from "@geolibre/plugins/arcgis-layer";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { createLayerSliceSelector, useAppStore, useLayerIds, useLayerSlices } from "@geolibre/core";
+import {
+  createLayerSliceSelector,
+  extractDerivationDependencies,
+  hasDisallowedAutomaticSqlAccess,
+  useAppStore,
+  useLayerIds,
+  useLayerSlices,
+} from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import {
   reloadVectorControlLayer,
@@ -24,7 +31,12 @@ import {
   reloadLocalFileLayer,
   setLayerWatchConfig,
 } from "../../../lib/local-file-watch";
-import { isSqlQueryLayer, refreshSqlQueryLayer } from "../../../lib/sql-query-layer";
+import {
+  getSqlQueryLayerConfig,
+  isSqlQueryLayer,
+  refreshSqlQueryLayer,
+  resolveSqlQueryLayerSql,
+} from "../../../lib/sql-query-layer";
 import { isTauri } from "../../../lib/is-tauri";
 import {
   REFRESH_STATUS_DURATION_MS,
@@ -191,6 +203,81 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         },
       }));
 
+      let sqlResolvedAtStart: string | null = null;
+      let sqlSourcesAtStart: Array<{
+        id: string;
+        name: string;
+        geojson: unknown;
+        datasetId: unknown;
+      }> | null = null;
+      const clearLayerRefreshStatus = () => {
+        setRefreshStatuses((current) => {
+          if (!(layer.id in current)) return current;
+          const next = { ...current };
+          delete next[layer.id];
+          return next;
+        });
+      };
+      const snapshotSqlSources = (
+        targetLayer: GeoLibreLayer,
+        allLayers: readonly GeoLibreLayer[],
+      ) => {
+        const config = getSqlQueryLayerConfig(targetLayer);
+        // Extract only the upstream layers referenced by the exact metadata SQL
+        // that refreshSqlQueryLayer executes (even when autoUpdate is false).
+        const probeLayer: GeoLibreLayer = config
+          ? {
+              ...targetLayer,
+              derivation: {
+                kind: "sql-query",
+                engine: config.engine,
+                sql: config.sql,
+                autoUpdate: true,
+              },
+            }
+          : targetLayer;
+        const referencedIds = new Set(
+          extractDerivationDependencies(probeLayer, allLayers).upstreamLayerIds,
+        );
+        return allLayers
+          .filter((candidate) => candidate.id !== targetLayer.id && referencedIds.has(candidate.id))
+          .map((candidate) => ({
+            id: candidate.id,
+            name: candidate.name,
+            geojson: candidate.geojson,
+            datasetId: candidate.datasetId,
+          }));
+      };
+      const isSqlRefreshSuperseded = (): boolean => {
+        if (sqlResolvedAtStart === null) return false;
+        const liveState = useAppStore.getState();
+        const liveLayer = liveState.layers.find((candidate) => candidate.id === layer.id);
+        if (!liveLayer) return true;
+        try {
+          const liveResolved = resolveSqlQueryLayerSql(liveLayer, liveState.appParameters);
+          if (liveResolved === null || liveResolved !== sqlResolvedAtStart) {
+            return true;
+          }
+        } catch {
+          return true;
+        }
+        if (sqlSourcesAtStart) {
+          const liveSources = snapshotSqlSources(liveLayer, liveState.layers);
+          if (liveSources.length !== sqlSourcesAtStart.length) return true;
+          for (let i = 0; i < liveSources.length; i++) {
+            if (
+              liveSources[i].id !== sqlSourcesAtStart[i].id ||
+              liveSources[i].name !== sqlSourcesAtStart[i].name ||
+              liveSources[i].geojson !== sqlSourcesAtStart[i].geojson ||
+              liveSources[i].datasetId !== sqlSourcesAtStart[i].datasetId
+            ) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
       try {
         if (mssqlRecoveryRefresh) {
           const connectionId =
@@ -251,13 +338,39 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         if (isSqlQueryLayer(layer)) {
           // SQL query layers refresh by re-executing their stored DuckDB
           // statement against the current layers (the query layer itself is
-          // excluded so it cannot shadow a source table name).
+          // excluded so it cannot shadow a source table name). Resolve the SQL
+          // once from `metadata.sqlQuery` so policy checks and execution always
+          // inspect the exact same statement.
+          const state = useAppStore.getState();
+          sqlResolvedAtStart = resolveSqlQueryLayerSql(layer, state.appParameters);
+          if (sqlResolvedAtStart !== null) {
+            sqlSourcesAtStart = snapshotSqlSources(layer, state.layers);
+            // Apply the same local-only SQL policy to automatic interval /
+            // load-time refreshes as reactive derivations so shared projects
+            // cannot trigger unattended external reads in viewer mode.
+            if (automatic && hasDisallowedAutomaticSqlAccess(sqlResolvedAtStart)) {
+              throw new Error(t("appControls.errors.sqlRemoteDisallowed", { layer: layer.name }));
+            }
+          }
           const { geojson, featureCount } = await refreshSqlQueryLayer(
             layer,
-            useAppStore.getState().layers,
+            state.layers,
+            state.appParameters,
+            {
+              automatic,
+              resolvedSql: sqlResolvedAtStart ?? undefined,
+            },
           );
           const latest = getCurrentRequestLayer();
           if (!latest) return;
+
+          // Discard stale SQL refresh results only when the query's own
+          // resolved SQL inputs changed while in flight, and clear the
+          // in-progress status so "Refreshing..." never stays stuck.
+          if (isSqlRefreshSuperseded()) {
+            clearLayerRefreshStatus();
+            return;
+          }
 
           updateLayer(layer.id, {
             geojson,
@@ -447,6 +560,10 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       } catch (error) {
         const latest = getCurrentRequestLayer();
         if (!latest) return;
+        if (isSqlRefreshSuperseded()) {
+          clearLayerRefreshStatus();
+          return;
+        }
         const message =
           error instanceof MssqlReconnectRequiredError
             ? t("layers.saveEditsMssqlNoConnection")

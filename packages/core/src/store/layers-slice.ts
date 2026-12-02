@@ -43,6 +43,7 @@ import {
   type LayerQuickFilter,
   type LayerStyle,
   type LevelFilterMode,
+  type LayerDerivation,
   type LayerVirtualField,
 } from "../types";
 import { featureCollectionToGeoArrow, type GeoArrowBatch } from "../geoarrow";
@@ -217,7 +218,12 @@ export interface LayersSlice {
     geojson: FeatureCollection,
     sourcePath?: string,
     beforeLayerId?: string | null,
-    extra?: { geoarrow?: GeoArrowBatch; datasetId?: string; metadata?: Record<string, unknown> },
+    extra?: {
+      geoarrow?: GeoArrowBatch;
+      datasetId?: string;
+      metadata?: Record<string, unknown>;
+      derivation?: LayerDerivation;
+    },
   ) => string;
   /**
    * Add a georeferenced image overlay (a MapLibre `image` source rendered as a
@@ -658,6 +664,7 @@ export const createLayersSlice: SliceCreator<LayersSlice> = (set, get) => ({
       geojson,
       ...(geoarrow ? { geoarrow } : {}),
       ...(datasetId ? { datasetId } : {}),
+      ...(extra?.derivation ? { derivation: extra.derivation } : {}),
       sourcePath,
     };
     get().addLayer(layer, beforeLayerId);

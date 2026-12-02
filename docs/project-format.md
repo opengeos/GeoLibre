@@ -46,6 +46,7 @@ file contents do not change.
 | `processingHistory` | array | Optional record of processing tool runs (Processing History)                                                 |
 | `obia`            | object  | Optional Object-Based Analysis workbench state: settings, classes, and run provenance (see [Object-Based Analysis](user-guide/obia.md#saving-and-provenance)); omitted until the workbench is used |
 | `widgets`         | array   | Optional Dashboard panel chart widgets (see below); omitted when there are none                              |
+| `appParameters`   | array   | Optional project-level reactive controls (`number`, `select`, `boolean`, `date-range`, `aoi`) driving derived layers in both authoring and `layout=viewer` modes; omitted when empty |
 | `dashboardColumns`| number  | Optional Dashboard widget-grid column count (1-6, default 2); omitted when default                          |
 | `mapLayout`       | object  | Optional multi-map grid (`rows`, `cols`, `syncView`); omitted for a single map                               |
 | `secondaryMapViews` | array | Optional panes past the primary one, each with its own camera and layer visibility; omitted for a single map |
@@ -494,7 +495,14 @@ Manual refresh uses the same saved source URL without requiring this metadata.
 Reloadable layers also persist a top-level `connection` record, which is the
 primary source of truth for the refresh cadence and carries the durable
 synchronization status shown in the Layers panel. `metadata.refresh` is kept as
-a legacy fallback for projects saved before `connection` existed:
+a legacy fallback for projects saved before `connection` existed.
+
+Reactive derived layers may also persist a `derivation` record (`vector-tool`,
+`sql-query`, or `model-graph`, with optional `autoUpdate`). `vector-tool` and
+`model-graph` derivations use `parameterBindings` to bind tool inputs to
+`appParameters` controls, while `sql-query` derivations interpolate `{{id}}`
+placeholders directly in `sql` (with optional `parameterIds` for dependency
+tracking):
 
 ```json
 {
