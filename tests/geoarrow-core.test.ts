@@ -258,7 +258,15 @@ describe("GeoArrow core data structures and conversions", () => {
 
   it("packs columnar attributes across int32, float64, bool, dict-string, string, and json with lossless round-trip", () => {
     const rows = [
-      { i: 1, f: 1.5, big: Number.MAX_SAFE_INTEGER, b: true, cat: "urban", nil: null, obj: { a: 1 } },
+      {
+        i: 1,
+        f: 1.5,
+        big: Number.MAX_SAFE_INTEGER,
+        b: true,
+        cat: "urban",
+        nil: null,
+        obj: { a: 1 },
+      },
       { i: -42, f: null, big: 0, b: false, cat: "rural", nil: null },
       { i: 0, f: -3.25, big: 99, b: null, cat: "urban", nil: null, obj: { a: 2 } },
       { i: null, f: 4.5, big: 100, b: true, cat: null, nil: null },
@@ -327,7 +335,11 @@ describe("GeoArrow core data structures and conversions", () => {
     const resolved = resolveLayerGeoArrow(added);
     assert.ok(resolved);
     assert.equal(resolved.featureCount, count);
-    assert.equal(resolved.properties, undefined, "out-of-store batch should use columnar attributes");
+    assert.equal(
+      resolved.properties,
+      undefined,
+      "out-of-store batch should use columnar attributes",
+    );
     assert.ok(resolved.columns);
     assert.equal(getVectorDataset(added.datasetId), resolved);
 

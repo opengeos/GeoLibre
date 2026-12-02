@@ -447,26 +447,39 @@ function isValidGeoArrowColumns(
     switch (col.kind) {
       case "int32":
         if (!(col.values instanceof Int32Array) || col.values.length !== featureCount) return false;
-        if (col.nulls !== undefined && (!(col.nulls instanceof Uint8Array) || col.nulls.length < minNullBytes)) {
+        if (
+          col.nulls !== undefined &&
+          (!(col.nulls instanceof Uint8Array) || col.nulls.length < minNullBytes)
+        ) {
           return false;
         }
         break;
       case "float64":
-        if (!(col.values instanceof Float64Array) || col.values.length !== featureCount) return false;
-        if (col.nulls !== undefined && (!(col.nulls instanceof Uint8Array) || col.nulls.length < minNullBytes)) {
+        if (!(col.values instanceof Float64Array) || col.values.length !== featureCount)
+          return false;
+        if (
+          col.nulls !== undefined &&
+          (!(col.nulls instanceof Uint8Array) || col.nulls.length < minNullBytes)
+        ) {
           return false;
         }
         break;
       case "bool":
         if (!(col.values instanceof Uint8Array) || col.values.length !== featureCount) return false;
-        if (col.nulls !== undefined && (!(col.nulls instanceof Uint8Array) || col.nulls.length < minNullBytes)) {
+        if (
+          col.nulls !== undefined &&
+          (!(col.nulls instanceof Uint8Array) || col.nulls.length < minNullBytes)
+        ) {
           return false;
         }
         break;
       case "dict-string":
         if (!Array.isArray(col.dictionary)) return false;
         if (!(col.codes instanceof Uint32Array) || col.codes.length !== featureCount) return false;
-        if (col.nulls !== undefined && (!(col.nulls instanceof Uint8Array) || col.nulls.length < minNullBytes)) {
+        if (
+          col.nulls !== undefined &&
+          (!(col.nulls instanceof Uint8Array) || col.nulls.length < minNullBytes)
+        ) {
           return false;
         }
         break;
@@ -830,8 +843,7 @@ export function featureCollectionToGeoArrow(
   let primaryType: GeoArrowGeometryType | null = null;
   let hasZ = false;
 
-  const positionHasZ = (position: Position) =>
-    position.length > 2 && Number.isFinite(position[2]);
+  const positionHasZ = (position: Position) => position.length > 2 && Number.isFinite(position[2]);
 
   for (const f of features) {
     const g = f.geometry;

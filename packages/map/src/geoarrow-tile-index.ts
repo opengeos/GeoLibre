@@ -12,10 +12,7 @@
 //      straight from the columnar attribute arrays without intermediate Feature,
 //      Geometry, Point, or property row allocations.
 
-import {
-  isColumnValueValid,
-  type GeoArrowBatch,
-} from "@geolibre/core/worker-safe";
+import { isColumnValueValid, type GeoArrowBatch } from "@geolibre/core/worker-safe";
 import type { GeoJSONVTTile } from "@maplibre/geojson-vt";
 
 const DEFAULT_EXTENT = 4096;
@@ -184,14 +181,7 @@ function projectY(lat: number): number {
   return y < 0 ? 0 : y > 1 ? 1 : y;
 }
 
-function sqSegDist(
-  px: number,
-  py: number,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-): number {
+function sqSegDist(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
   let x = ax;
   let y = ay;
   let dx = bx - x;
@@ -1063,8 +1053,7 @@ export class GeoArrowTileIndex {
       return new ArrayBuffer(0);
     }
 
-    const sqTol =
-      z >= this.maxZoom ? 0 : (this.tolerance / (this.extent * z2)) ** 2;
+    const sqTol = z >= this.maxZoom ? 0 : (this.tolerance / (this.extent * z2)) ** 2;
 
     const layerWriter = this.layerWriter;
     layerWriter.reset();

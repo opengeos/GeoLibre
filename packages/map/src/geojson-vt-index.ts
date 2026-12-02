@@ -11,10 +11,7 @@
 
 import { GeoJSONVT, Supercluster, type GeoJSONVTTile } from "@maplibre/geojson-vt";
 import { fromGeojsonVt } from "@maplibre/vt-pbf";
-import {
-  getGeoArrowFeatureProperties,
-  type GeoArrowBatch,
-} from "@geolibre/core/worker-safe";
+import { getGeoArrowFeatureProperties, type GeoArrowBatch } from "@geolibre/core/worker-safe";
 import { GeoArrowTileIndex } from "./geoarrow-tile-index";
 
 /**

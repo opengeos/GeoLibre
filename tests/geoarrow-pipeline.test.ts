@@ -299,9 +299,7 @@ describe("Arrow WKB streaming to columnar GeoArrowBatch", () => {
       ],
     };
     const batch2 = {
-      toArray: () => [
-        { id: 3, kind: "city", __wkb: makeWkbPoint(-87.63, 41.88), geom: "raw" },
-      ],
+      toArray: () => [{ id: 3, kind: "city", __wkb: makeWkbPoint(-87.63, 41.88), geom: "raw" }],
     };
 
     const result = await wkbArrowBatchesToGeoArrowBatch([batch1, batch2], {
@@ -317,7 +315,10 @@ describe("Arrow WKB streaming to columnar GeoArrowBatch", () => {
     assert.deepEqual(result.columns.names, ["id", "kind"]);
     assert.equal(result.columns.columns[0].kind, "int32");
     assert.equal(result.columns.columns[1].kind, "dict-string");
-    assert.deepEqual(Array.from(result.coordinates), [-73.98, 40.75, -122.42, 37.77, -87.63, 41.88]);
+    assert.deepEqual(
+      Array.from(result.coordinates),
+      [-73.98, 40.75, -122.42, 37.77, -87.63, 41.88],
+    );
   });
 
   it("generates ST_AsWKB SQL with optional CRS transform", () => {
