@@ -216,10 +216,11 @@ export interface ArrowWkbBatchOptions {
  *
  * Rows are buffered across Arrow batches so geometry promotion and attribute
  * column widths can be inferred in one pass before packing into typed arrays.
- * Yields to the event loop whenever row collection, header/property scanning,
- * WKB decoding, coordinate extraction, or columnar attribute packing exceeds
- * `sliceBudgetMs`, keeping the UI responsive on large imports. Returns `null` if
- * the dataset contains mixed incompatible geometry families (e.g. Points mixed
+ * Yields to the event loop across row collection, header/property scanning,
+ * WKB decoding, point coordinate extraction, and between attribute columns
+ * whenever a slice exceeds `sliceBudgetMs` (geometry buffer flattening and
+ * single-column packing run synchronously per pass). Returns `null` if the
+ * dataset contains mixed incompatible geometry families (e.g. Points mixed
  * with Polygons).
  */
 export async function wkbArrowBatchesToGeoArrowBatch(

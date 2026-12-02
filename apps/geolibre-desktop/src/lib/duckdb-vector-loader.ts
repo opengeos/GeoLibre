@@ -1,6 +1,5 @@
 import type * as duckdb from "@duckdb/duckdb-wasm";
 import {
-  deleteVectorDataset,
   geoArrowToFeatureCollection,
   LARGE_VECTOR_FEATURE_THRESHOLD,
   registerVectorDataset,
@@ -745,16 +744,29 @@ export async function loadDuckDbVectorFile(
   file: DuckDbVectorFile,
   options: DuckDbVectorLoadOptions = {},
 ): Promise<FeatureCollection> {
-  const result = await loadDuckDbVectorFileWithDataset(file, options);
-  if (result.datasetId) {
-    deleteVectorDataset(result.datasetId);
-  }
+  const result = await loadDuckDbVectorInternal(file, options, false);
   return result.geojson;
 }
 
+/**
+ * Load a vector file via DuckDB and, for large datasets above
+ * {@link LARGE_VECTOR_FEATURE_THRESHOLD}, also register its columnar
+ * {@link GeoArrowBatch} in the out-of-store dataset registry for direct MVT
+ * tiling. On that binary fast path, mixed single/multi geometries within one
+ * family (e.g. `Polygon` + `MultiPolygon`) are promoted to the multi type and
+ * 2D positions in a mixed-Z file are padded with `z = 0`.
+ */
 export async function loadDuckDbVectorFileWithDataset(
   file: DuckDbVectorFile,
   options: DuckDbVectorLoadOptions = {},
+): Promise<LoadedDuckDbVectorResult> {
+  return loadDuckDbVectorInternal(file, options, true);
+}
+
+async function loadDuckDbVectorInternal(
+  file: DuckDbVectorFile,
+  options: DuckDbVectorLoadOptions,
+  registerDataset: boolean,
 ): Promise<LoadedDuckDbVectorResult> {
   // GeoPackages are read without GDAL to avoid the single-threaded-WASM thread
   // crash in DuckDB's ST_Read (issue #393). A file mislabelled `.gpkg` that is
@@ -765,7 +777,6 @@ export async function loadDuckDbVectorFileWithDataset(
 
   const db = await getDatabase();
   const connection = await db.connect();
-  let registeredDatasetId: string | undefined;
 
   try {
     // Capture the `.prj` sidecar CRS before registering the file buffers, which
@@ -841,7 +852,9 @@ export async function loadDuckDbVectorFileWithDataset(
       // Binary GeoArrow fast path for large datasets: stream ST_AsWKB bytes
       // directly into columnar GeoArrow buffers without ST_AsGeoJSON text
       // serialization or JSON.parse, and register the batch out-of-store.
+      // Collection-only callers (`registerDataset === false`) skip this path.
       if (
+        registerDataset &&
         !dxfCodepage &&
         knownFeatureCount !== null &&
         knownFeatureCount > LARGE_VECTOR_FEATURE_THRESHOLD
@@ -869,7 +882,6 @@ export async function loadDuckDbVectorFileWithDataset(
           // error never leaves an unowned entry in the dataset registry.
           const geojson = geoArrowToFeatureCollection(batch) as FeatureCollection;
           const datasetId = registerVectorDataset(batch);
-          registeredDatasetId = datasetId;
           return { geojson, datasetId };
         }
       }
@@ -922,10 +934,9 @@ export async function loadDuckDbVectorFileWithDataset(
     try {
       await connection.close();
     } catch (closeError) {
-      if (registeredDatasetId) {
-        deleteVectorDataset(registeredDatasetId);
-      }
-      throw closeError;
+      // Log rather than throw in finally so neither a returned datasetId nor a
+      // load error from the try block is discarded.
+      console.warn("[GeoLibre] Failed to close DuckDB connection", closeError);
     }
   }
 }
