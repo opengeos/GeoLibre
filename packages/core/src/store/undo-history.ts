@@ -29,7 +29,11 @@ import {
   type GeoLibreProject,
   type LayerGroup,
 } from "../types";
-import { pruneVectorDatasets, resolveLayerGeoArrow } from "../vector-dataset-store";
+import {
+  materializeLayerGeoJson,
+  pruneVectorDatasets,
+  resolveLayerGeoArrow,
+} from "../vector-dataset-store";
 import {
   IDENTITY_VECTOR_PATCH,
   applyVectorFeaturePatch,
@@ -361,9 +365,10 @@ function hydrateTopHistoryEntry(
     const patch = getHistoryLayerPatch(layer);
     if (!patch) return layer;
     const liveLayer = liveById.get(layer.id);
-    if (!liveLayer?.geojson) return layer;
+    const liveGeojson = materializeLayerGeoJson(liveLayer);
+    if (!liveGeojson) return layer;
     try {
-      const restoredGeojson = applyVectorFeaturePatch(liveLayer.geojson, patch, direction);
+      const restoredGeojson = applyVectorFeaturePatch(liveGeojson, patch, direction);
       applied.set(layer.id, patch);
       changed = true;
       return { ...layer, geojson: restoredGeojson };

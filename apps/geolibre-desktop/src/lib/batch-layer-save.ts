@@ -1066,7 +1066,7 @@ export async function saveGeojsonCopiesToDirectory(
           fileName: candidateName,
           path: targetPath,
           capturedGeojson: item.sourceGeojson,
-          capturedDatasetId: item.layer.datasetId,
+          capturedDatasetId: item.sourceDatasetId,
         });
         saved = true;
         if (isStaleGeneration()) {

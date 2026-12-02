@@ -228,6 +228,8 @@ export function geoArrowGeometryFamily(
 /** Remove one registered dataset handle explicitly. */
 export function deleteVectorDataset(id: string): boolean {
   pinnedCounts.delete(id);
+  const existing = datasets.get(id);
+  if (existing) clearMaterializedGeoJsonCache(existing);
   return datasets.delete(id);
 }
 
@@ -239,8 +241,9 @@ export function deleteVectorDataset(id: string): boolean {
  */
 export function pruneVectorDatasets(activeIds: ReadonlySet<string>): number {
   let removed = 0;
-  for (const id of datasets.keys()) {
+  for (const [id, batch] of datasets.entries()) {
     if (!activeIds.has(id) && !pinnedCounts.has(id)) {
+      clearMaterializedGeoJsonCache(batch);
       datasets.delete(id);
       removed++;
     }

@@ -23,7 +23,7 @@
  * MapLibre code; the live session is injected by the registration module.
  */
 
-import type { GeoLibreLayer } from "@geolibre/core";
+import { materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import {
   describeArcGISEditError,
   planArcGISEdits,
@@ -524,7 +524,7 @@ export async function reconcileArcGISLayerAfterSync(
 ): Promise<boolean> {
   const layer = deps.getLayer(entry.layerId);
   const target = entry.target as ArcGISOutboxTarget;
-  if (!layer?.geojson || !deps.session) return false;
+  if (!layer || !materializeLayerGeoJson(layer) || !deps.session) return false;
   const current = arcgisOutboxTarget(layer);
   if (!current || arcgisOutboxId(current, entry.layerId) !== entry.id) return false;
   const field = target.objectIdField;
@@ -575,12 +575,13 @@ export async function reconcileArcGISLayerAfterSync(
     }
   }
   const live = deps.getLayer(entry.layerId);
-  if (!live?.geojson) return false;
+  const liveGeojson = materializeLayerGeoJson(live);
+  if (!live || !liveGeojson) return false;
   const baseline = baselineOf(live) ?? { type: "FeatureCollection", features: [] };
 
   const seen = new Set<string>();
   const features: Feature[] = [];
-  for (const feature of live.geojson.features) {
+  for (const feature of liveGeojson.features) {
     const oid =
       feature.id !== undefined && assigned.has(feature.id) ? assigned.get(feature.id) : undefined;
     const withId =
@@ -629,7 +630,9 @@ export async function reconcileArcGISLayerAfterSync(
   }
   const { geometryEdited: _cleared, ...metadata } = live.metadata;
   deps.updateLayer(entry.layerId, {
-    geojson: { ...live.geojson, features },
+    geojson: { ...liveGeojson, features },
+    ...(live.datasetId !== undefined ? { datasetId: undefined } : {}),
+    ...(live.geoarrow !== undefined ? { geoarrow: undefined } : {}),
     metadata: {
       ...metadata,
       ...(outcome.entry ? { geometryEdited: true } : {}),

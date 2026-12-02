@@ -21,7 +21,7 @@ import type { Feature, FeatureCollection } from "geojson";
 export function selectionHolderLayer(): GeoLibreLayer | null {
   const store = useAppStore.getState();
   const layer = store.layers.find((l) => l.id === store.selectedLayerId);
-  return hasLayerVectorData(layer) ? layer! : null;
+  return layer && hasLayerVectorData(layer) ? layer : null;
 }
 
 /** The selected features of the active layer, in layer order. */
