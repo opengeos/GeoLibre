@@ -11,9 +11,7 @@ import { waitForPluginTools } from "./assistant/plugin-activation";
 import type { ScriptingHandlers } from "./scripting/scriptingApi";
 
 /** Only installed on the consent-gated desktop relay, not the general scripting API. */
-export function livePluginHandlers(
-  ref: RefObject<MapEngine | null>
-): ScriptingHandlers {
+export function livePluginHandlers(ref: RefObject<MapEngine | null>): ScriptingHandlers {
   const running = new Map<string, AbortController>();
   const manager = getPluginManager();
   return {
@@ -37,23 +35,16 @@ export function livePluginHandlers(
       if (!active) return deactivateLivePlugin(pluginId, ref);
       if (!listAssistantActivatablePlugins().some((p) => p.id === pluginId))
         throw new Error("Plugin unavailable for assistant activation");
-      if (!(await activatePluginForAssistant(pluginId, ref)))
-        throw new Error("Activation failed");
+      if (!(await activatePluginForAssistant(pluginId, ref))) throw new Error("Activation failed");
       await waitForPluginTools(pluginId, listAssistantToolEntries);
       return true;
     },
-    cancelPluginTool: ({ token }) =>
-      typeof token === "string" && running.get(token)?.abort(),
-    callPluginTool: async ({
-      pluginId,
-      tool: name,
-      arguments: input,
-      token,
-    }) => {
+    cancelPluginTool: ({ token }) => typeof token === "string" && running.get(token)?.abort(),
+    callPluginTool: async ({ pluginId, tool: name, arguments: input, token }) => {
       if (typeof pluginId !== "string" || !manager.isActive(pluginId))
         throw new Error("Inactive plugin");
       const tool = listAssistantToolEntries().find(
-        (e) => e.ownerPluginId === pluginId && e.tool.name === name
+        (e) => e.ownerPluginId === pluginId && e.tool.name === name,
       )?.tool;
       if (
         !tool ||

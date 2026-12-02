@@ -3205,15 +3205,26 @@ def build_server(workspace: Workspace) -> MCPServer:
         token = secrets.token_hex(16)
         try:
             return await anyio.to_thread.run_sync(
-                functools.partial(relay.call, "callPluginTool", {
-                    "pluginId": plugin_id, "tool": tool, "arguments": arguments, "token": token,
-                }, timeout=120),
+                functools.partial(
+                    relay.call,
+                    "callPluginTool",
+                    {
+                        "pluginId": plugin_id,
+                        "tool": tool,
+                        "arguments": arguments,
+                        "token": token,
+                    },
+                    timeout=120,
+                ),
                 abandon_on_cancel=True,
             )
         except anyio.get_cancelled_exc_class():
             with anyio.move_on_after(3, shield=True):
                 await anyio.to_thread.run_sync(
-                    relay.call, "cancelPluginTool", {"token": token}, abandon_on_cancel=True,
+                    relay.call,
+                    "cancelPluginTool",
+                    {"token": token},
+                    abandon_on_cancel=True,
                 )
             raise
 
