@@ -1,15 +1,12 @@
-"""Validation, error-wrapping, and summary helpers shared across MCP tool modules."""
+"""Validation and summary helpers shared across MCP tool modules (SDK-free)."""
 
 from __future__ import annotations
 
-import functools
 import inspect
 import math
 import re
 from pathlib import Path
 from typing import Any, Callable
-
-from mcp.server.mcpserver.exceptions import ToolError
 
 from .. import authoring
 from .workspace import WorkspaceError
@@ -362,42 +359,6 @@ def _build_layer(
             f"style contains a key this layer type takes as its own "
             f"parameter — pass it as that parameter instead ({exc})."
         ) from exc
-
-
-def _reports_its_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Expose anticipated validation failures for synchronous and async tools.
-
-    The MCP SDK hides unexpected exception messages from clients. Our builders,
-    workspace checks, and preview checks raise ValueError for anticipated input
-    failures, with explanations the caller needs to correct the request.
-    Restating those as ToolError preserves their messages across the SDK
-    boundary. Other exceptions remain unexpected and keep the SDK's masking.
-
-    Args:
-        fn: The synchronous or asynchronous tool function to wrap.
-
-    Returns:
-        A wrapper preserving the function's metadata and sync/async behavior.
-    """
-    if inspect.iscoroutinefunction(fn):
-
-        @functools.wraps(fn)
-        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-            try:
-                return await fn(*args, **kwargs)
-            except ValueError as exc:
-                raise ToolError(str(exc)) from exc
-
-        return async_wrapper
-
-    @functools.wraps(fn)
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
-        try:
-            return fn(*args, **kwargs)
-        except ValueError as exc:
-            raise ToolError(str(exc)) from exc
-
-    return wrapper
 
 
 def _summarize(path: Path, project: dict[str, Any], **extra: Any) -> dict[str, Any]:

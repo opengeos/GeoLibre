@@ -8,10 +8,6 @@ import secrets
 from pathlib import Path
 from typing import Any, Callable
 
-from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ResourceError
-from mcp.types import CallToolResult
-
 from .. import authoring
 from .. import project as _project
 from ._helpers import (
@@ -34,18 +30,21 @@ from .workspace import PROJECT_SUFFIXES, Workspace, WorkspaceError
 
 
 def register_preview_tools(
-    server: MCPServer,
+    resource: Callable[..., Callable[[Callable[..., Any]], Any]],
     tool: Callable[..., Callable[[Callable[..., Any]], Any]],
     workspace: Workspace,
     preview_sessions: PreviewSessions,
     show_map_html: Callable[[], Path] | None = None,
+    missing_resource_error: Callable[[str], Exception] = FileNotFoundError,
+    structured_tool_result: Callable[[dict[str, Any]], Any] | None = None,
 ) -> None:
-    """Register MCP Apps interactive preview resource and write-back tools on *server*."""
+    """Register MCP Apps interactive preview resource and write-back tools via SDK-neutral hooks."""
     get_show_map_html = show_map_html or (lambda: SHOW_MAP_HTML)
+    wrap_structured_result = structured_tool_result or (lambda payload: payload)
 
     # -- in-chat preview (MCP Apps) -----------------------------------------
 
-    @server.resource(
+    @resource(
         SHOW_MAP_URI,
         name="show_map_view",
         title="GeoLibre map preview",
@@ -64,7 +63,7 @@ def register_preview_tools(
     def show_map_view() -> str:
         html_path = get_show_map_html()
         if not html_path.is_file():
-            raise ResourceError(
+            raise missing_resource_error(
                 f"The map preview view is not built ({html_path} is missing). "
                 "Run `npm run build:mcp-app` from a GeoLibre checkout, or install a geolibre wheel."
             )
@@ -281,7 +280,7 @@ def register_preview_tools(
         url: str,
         offset: int | None = None,
         length: int | None = None,
-    ) -> CallToolResult:
+    ) -> Any:
         """Internal: fetch bounded binary resource bytes through an approved grant.
 
         ``offset`` and ``length`` request one byte range (at most 4 MiB), which
@@ -289,7 +288,7 @@ def register_preview_tools(
         """
         result = await fetch_resource(preview_sessions, preview_id, grant, url, offset, length)
         # Avoid emitting a second, plain-text JSON copy of a potentially 4 MiB body.
-        return CallToolResult(content=[], structured_content=result)
+        return wrap_structured_result(result)
 
     @tool(meta={"ui": {"visibility": ["app"]}})
     def close_map_preview(preview_id: str) -> dict[str, bool]:

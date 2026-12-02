@@ -17,12 +17,16 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
+import inspect
 import os
 import sys
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
+from mcp.types import CallToolResult
 
 from .. import __version__, authoring
 from .. import project as _project
@@ -48,9 +52,6 @@ from ._helpers import (
 )
 from ._helpers import (
     _preview_style_mode as _preview_style_mode,
-)
-from ._helpers import (
-    _reports_its_errors as _reports_its_errors,
 )
 from ._helpers import (
     _require_previewable as _require_previewable,
@@ -160,6 +161,42 @@ Layers are referenced by id or by display name. `describe_project` is the cheap
 way to see what a project currently holds; it never echoes back inlined
 feature data.
 """
+
+
+def _reports_its_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Expose anticipated validation failures for synchronous and async tools.
+
+    The MCP SDK hides unexpected exception messages from clients. Our builders,
+    workspace checks, and preview checks raise ValueError for anticipated input
+    failures, with explanations the caller needs to correct the request.
+    Restating those as ToolError preserves their messages across the SDK
+    boundary. Other exceptions remain unexpected and keep the SDK's masking.
+
+    Args:
+        fn: The synchronous or asynchronous tool function to wrap.
+
+    Returns:
+        A wrapper preserving the function's metadata and sync/async behavior.
+    """
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await fn(*args, **kwargs)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+
+        return async_wrapper
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+
+    return wrapper
 
 
 def build_server(workspace: Workspace) -> MCPServer:
@@ -2519,11 +2556,15 @@ def build_server(workspace: Workspace) -> MCPServer:
         }
 
     register_preview_tools(
-        server,
+        server.resource,
         tool,
         workspace,
         preview_sessions,
         show_map_html=lambda: SHOW_MAP_HTML,
+        missing_resource_error=ResourceError,
+        structured_tool_result=lambda payload: CallToolResult(
+            content=[], structured_content=payload
+        ),
     )
     register_live_tools(tool, workspace, load_geojson)
 

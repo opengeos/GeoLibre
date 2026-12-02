@@ -147,7 +147,6 @@ export function useProjectExports({
         ],
         mimeType: "text/html",
       });
-      if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
       return savedPath !== null;
     } catch (error) {
       setActionError(
@@ -484,13 +483,6 @@ export function useProjectExports({
           dedupeKey: "save-layer-copies",
         });
       }
-      if (result.errors.length > 0) {
-        const details = result.errors
-          .map((err) => (err.message ? `${err.layerName}: ${err.message}` : err.layerName))
-          .join("; ");
-        setActionError(details || t("toolbar.error.couldNotSaveLayerCopies"));
-        return false;
-      }
       if (result.blockedDraftLayers.length > 0) {
         notify.warning(
           t("toolbar.item.geojsonZipBlockedDrafts", {
@@ -509,6 +501,13 @@ export function useProjectExports({
           { dedupeKey: "save-layer-copies-skipped" },
         );
       }
+      if (result.errors.length > 0) {
+        const details = result.errors
+          .map((err) => (err.message ? `${err.layerName}: ${err.message}` : err.layerName))
+          .join("; ");
+        setActionError(details || t("toolbar.error.couldNotSaveLayerCopies"));
+        return false;
+      }
       return result.written.length > 0;
     } catch (error) {
       setActionError(
@@ -523,8 +522,8 @@ export function useProjectExports({
   // Restyle the current project's layers from a layer styles file, matching
   // each entry to a layer by name, then report what matched.
   const handleImportLayerStyles = async () => {
+    const importProjectGeneration = useAppStore.getState().projectGeneration;
     try {
-      const importProjectGeneration = useAppStore.getState().projectGeneration;
       const picked = await pickLayerStylesFile();
       if (!picked) return;
       // The styles were picked for the project open when the import started.
@@ -549,6 +548,7 @@ export function useProjectExports({
         unused,
       });
     } catch (error) {
+      if (useAppStore.getState().projectGeneration !== importProjectGeneration) return;
       console.error("Failed to import layer styles", error);
       setActionError(
         error instanceof Error ? error.message : t("toolbar.error.couldNotImportLayerStyles"),
