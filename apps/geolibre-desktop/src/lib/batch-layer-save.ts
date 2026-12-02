@@ -505,7 +505,7 @@ export async function writeLayerEditsToSource(
       if (target && sourceGeojson) {
         // New features need a stable id to receive their assigned object ID.
         const geojsonWithIds = withLocalFeatureIds(sourceGeojson, target.objectIdField);
-        if (geojsonWithIds !== layer.geojson) {
+        if (geojsonWithIds !== sourceGeojson) {
           updateLayer(layer.id, {
             geojson: geojsonWithIds,
             datasetId: undefined,
@@ -948,6 +948,8 @@ export interface WrittenExternalCopy {
   path: string;
   /** The layer's live `geojson` reference captured when the copy was built. */
   capturedGeojson?: FeatureCollection;
+  /** The layer's out-of-store `datasetId` captured when the copy was built. */
+  capturedDatasetId?: string;
 }
 
 /** Outcome of writing external GeoJSON copies into a local folder (desktop). */
@@ -1064,6 +1066,7 @@ export async function saveGeojsonCopiesToDirectory(
           fileName: candidateName,
           path: targetPath,
           capturedGeojson: item.sourceGeojson,
+          capturedDatasetId: item.layer.datasetId,
         });
         saved = true;
         if (isStaleGeneration()) {
@@ -1124,7 +1127,9 @@ function isPlainLocalReloadableLayer(layer: GeoLibreLayer): boolean {
 }
 
 /** Reference to a written external copy, optionally pinned to the captured revision. */
-export type ExternalCopyTarget = string | { path: string; capturedGeojson?: FeatureCollection };
+export type ExternalCopyTarget =
+  | string
+  | { path: string; capturedGeojson?: FeatureCollection; capturedDatasetId?: string };
 
 /**
  * Build the layer list for a project save after external GeoJSON copies were
@@ -1146,10 +1151,11 @@ export function applyExternalCopyReferences(
     if (target && isPlainLocalReloadableLayer(layer)) {
       const copyPath = typeof target === "string" ? target : target.path;
       const capturedGeojson = typeof target === "string" ? undefined : target.capturedGeojson;
+      const capturedDatasetId = typeof target === "string" ? undefined : target.capturedDatasetId;
       const revisionMatches =
-        capturedGeojson === undefined ||
-        layer.geojson === capturedGeojson ||
-        (!layer.geojson && Boolean(layer.datasetId));
+        capturedDatasetId !== undefined
+          ? !layer.geojson && layer.datasetId === capturedDatasetId
+          : capturedGeojson === undefined || layer.geojson === capturedGeojson;
       if (revisionMatches) {
         const { geometryEdited: _edited, sourceLayer: _table, ...restMetadata } = layer.metadata;
         return {

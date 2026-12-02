@@ -365,9 +365,15 @@ export function buildStoryMapHtml(options: StoryMapExportOptions): string {
  *   it has no inline features or no excluded fields.
  */
 function withoutExcludedFields(layer: GeoLibreLayer): GeoLibreLayer {
-  if (!layer.geojson || !layer.fieldVisibility) return layer;
-  const geojson = excludeHiddenFieldsFromGeojson(layer.geojson, layer.fieldVisibility);
-  return geojson === layer.geojson ? layer : { ...layer, geojson };
+  if (!layer.fieldVisibility) return layer;
+  const hasExcluded = Object.values(layer.fieldVisibility).some((v) => v === "excluded");
+  if (!hasExcluded) return layer;
+  const sourceGeojson = materializeLayerGeoJson(layer);
+  if (!sourceGeojson) return layer;
+  const geojson = excludeHiddenFieldsFromGeojson(sourceGeojson, layer.fieldVisibility);
+  return geojson === layer.geojson
+    ? layer
+    : { ...layer, geojson, datasetId: undefined, geoarrow: undefined };
 }
 
 /**

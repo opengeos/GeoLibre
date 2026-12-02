@@ -378,7 +378,9 @@ function hydrateTopHistoryEntry(
   });
 
   if (failed) {
-    temporalStore.setState({ [stack]: entries.slice(0, topIndex) });
+    // Clear the remaining entries on this stack so older delta stubs cannot be
+    // applied against a diverged live state on subsequent undo/redo calls.
+    temporalStore.setState({ [stack]: [] });
     return null;
   }
 

@@ -1,5 +1,9 @@
 import type { LayerLevelFilter, LevelFilterMode } from "./types";
-import { getGeoArrowFeatureProperties, type GeoArrowBatch } from "./geoarrow";
+import {
+  getGeoArrowColumnValue,
+  getGeoArrowFeatureProperties,
+  type GeoArrowBatch,
+} from "./geoarrow";
 import { resolveLayerGeoArrow } from "./vector-dataset-store";
 
 /**
@@ -319,9 +323,20 @@ function cachedSelectLevel(
     } else {
       const features: readonly LevelFeature[] = Array.isArray(featuresOrBatch)
         ? featuresOrBatch
-        : Array.from({ length: (featuresOrBatch as GeoArrowBatch).featureCount }, (_, index) => ({
-            properties: getGeoArrowFeatureProperties(featuresOrBatch as GeoArrowBatch, index),
-          }));
+        : (() => {
+            const batch = featuresOrBatch as GeoArrowBatch;
+            const colIdx = batch.columns?.names.indexOf(link.field) ?? -1;
+            if (batch.columns && colIdx >= 0) {
+              const col = batch.columns.columns[colIdx];
+              const field = link.field;
+              return Array.from({ length: batch.featureCount }, (_, index) => ({
+                properties: { [field]: getGeoArrowColumnValue(col, index) },
+              }));
+            }
+            return Array.from({ length: batch.featureCount }, (_, index) => ({
+              properties: getGeoArrowFeatureProperties(batch, index),
+            }));
+          })();
       next = selectLevel(link, features, choice.level, choice.mode);
     }
     byChoice.set(key, next);

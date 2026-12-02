@@ -238,7 +238,7 @@ export function applyDraftsToFeatures(
 export function computeFormDraftErrors(
   formForRow: RowFormResolver,
   drafts: AttributeDrafts,
-  featureById: Map<string, Feature> | null,
+  featureById: ReadonlyMap<string, Feature> | null,
   contingencies?: ContingencyContext,
 ): Record<string, Record<string, AttributeFormFieldError>> {
   const result: Record<string, Record<string, AttributeFormFieldError>> = {};
@@ -311,7 +311,7 @@ export interface ContingencyContext {
  */
 export function contingencyNotices(
   drafts: AttributeDrafts,
-  featureById: Map<string, Feature> | null,
+  featureById: ReadonlyMap<string, Feature> | null,
   formForRow: RowFormResolver,
   checks: ContingencyContext["checks"],
 ): Array<{ featureId: string; check: ArcGISContingencyCheck }> {

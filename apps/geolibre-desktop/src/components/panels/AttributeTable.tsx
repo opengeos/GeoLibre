@@ -26,6 +26,7 @@ import {
   resolveLayerCapabilities,
   type AttributeTableDrafts as AttributeDrafts,
   type AttributeTableDraftTarget,
+  type GeoArrowBatch,
   type GeoLibreLayer,
   useLayer,
 } from "@geolibre/core";
@@ -162,6 +163,66 @@ import {
   VERTICAL_SCROLLBAR_GUTTER,
 } from "./attribute-table/table-layout";
 import { AttributeTableGrid } from "./attribute-table/AttributeTableGrid";
+
+/**
+ * Lazy `ReadonlyMap` over a columnar {@link GeoArrowBatch} that materializes a
+ * full GeoJSON `Feature` (including geometry) only for rows actually requested
+ * via `.get(featureId)`, avoiding O(N) geometry reconstruction while browsing
+ * or editing single rows in large dataset-backed layers.
+ */
+function createLazyGeoArrowFeatureMap(
+  batch: GeoArrowBatch,
+  rows: readonly { featureId: string }[],
+): ReadonlyMap<string, Feature> {
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < rows.length; i++) {
+    indexById.set(rows[i].featureId, i);
+  }
+  const cache = new Map<string, Feature>();
+  const getFeature = (featureId: string): Feature | undefined => {
+    const cached = cache.get(featureId);
+    if (cached) return cached;
+    const index = indexById.get(featureId);
+    if (index === undefined) return undefined;
+    const feature = getGeoArrowFeature(batch, index) as Feature | null;
+    if (!feature) return undefined;
+    cache.set(featureId, feature);
+    return feature;
+  };
+  return {
+    get size() {
+      return indexById.size;
+    },
+    has(featureId: string) {
+      return indexById.has(featureId);
+    },
+    get: getFeature,
+    forEach(callbackfn, thisArg) {
+      for (const featureId of indexById.keys()) {
+        const feature = getFeature(featureId);
+        if (feature) callbackfn.call(thisArg, feature, featureId, this);
+      }
+    },
+    *entries(): MapIterator<[string, Feature]> {
+      for (const featureId of indexById.keys()) {
+        const feature = getFeature(featureId);
+        if (feature) yield [featureId, feature];
+      }
+    },
+    keys() {
+      return indexById.keys();
+    },
+    *values(): MapIterator<Feature> {
+      for (const featureId of indexById.keys()) {
+        const feature = getFeature(featureId);
+        if (feature) yield feature;
+      }
+    },
+    [Symbol.iterator]() {
+      return this.entries();
+    },
+  };
+}
 import { useFieldCalculator } from "./attribute-table/useFieldCalculator";
 import { useColumnManagement } from "./attribute-table/useColumnManagement";
 import { useAttributeEditing } from "./attribute-table/useAttributeEditing";
@@ -490,16 +551,9 @@ export function AttributeTable({
       return new Map(features.map((feature, index) => [String(feature.id ?? index), feature]));
     }
     if (geoArrowBatch && (isEditing || hasEdits)) {
-      // Preserve full geometry identity for positional draft reconciliation on
-      // id-less dataset-backed rows without materializing while browsing read-only.
-      const map = new Map<string, AttributeTableDraftTarget>();
-      for (let i = 0; i < geoArrowBatch.featureCount; i++) {
-        const feature = getGeoArrowFeature(geoArrowBatch, i);
-        if (feature) {
-          map.set(String(feature.id ?? i), feature as AttributeTableDraftTarget);
-        }
-      }
-      return map;
+      // Materialize full geometry on demand per edited featureId so draft
+      // reconciliation keeps geometry identity without O(N) upfront work.
+      return createLazyGeoArrowFeatureMap(geoArrowBatch, attributeRows);
     }
     return new Map(
       attributeRows.map((row) => [
@@ -579,7 +633,7 @@ export function AttributeTable({
   const hasRowForms = Boolean(attributeForm?.fields.length || serviceConstraints);
   // Feature index for validation, rebuilt only when the layer data (not a
   // draft keystroke) changes; null when no form config is active.
-  const formFeatureIndex = useMemo(() => {
+  const formFeatureIndex: ReadonlyMap<string, Feature> | null = useMemo(() => {
     if (!hasRowForms) return null;
     if (layer?.geojson) {
       return new Map(
@@ -590,15 +644,8 @@ export function AttributeTable({
       );
     }
     if (!geoArrowBatch) return new Map<string, Feature>();
-    const map = new Map<string, Feature>();
-    for (let index = 0; index < geoArrowBatch.featureCount; index++) {
-      const feature = getGeoArrowFeature(geoArrowBatch, index);
-      if (feature) {
-        map.set(String(feature.id ?? index), feature as Feature);
-      }
-    }
-    return map;
-  }, [hasRowForms, layer?.geojson, geoArrowBatch]);
+    return createLazyGeoArrowFeatureMap(geoArrowBatch, attributeRows);
+  }, [attributeRows, geoArrowBatch, hasRowForms, layer?.geojson]);
   const contingencyContext = useMemo((): ContingencyContext | undefined => {
     if (!serviceConstraints) return undefined;
     return {

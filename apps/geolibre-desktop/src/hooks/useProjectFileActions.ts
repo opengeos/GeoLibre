@@ -1887,7 +1887,11 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       const writtenByLayerId = new Map(
         copyResult.written.map((item) => [
           item.layerId,
-          { path: item.path, capturedGeojson: item.capturedGeojson },
+          {
+            path: item.path,
+            capturedGeojson: item.capturedGeojson,
+            capturedDatasetId: item.capturedDatasetId,
+          },
         ]),
       );
       const currentLiveLayers = useAppStore.getState().layers;
