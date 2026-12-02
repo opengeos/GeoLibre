@@ -161,6 +161,7 @@ test("an explicit zoomTo overrides the project's zoom preference", async () => {
   const state = useAppStore.getState();
   const previous = state.preferences.map.zoomToNewLayers;
   state.setPreferences({
+    ...state.preferences,
     map: { ...state.preferences.map, zoomToNewLayers: false },
   });
   try {
@@ -176,6 +177,7 @@ test("an explicit zoomTo overrides the project's zoom preference", async () => {
   } finally {
     const current = useAppStore.getState();
     current.setPreferences({
+      ...current.preferences,
       map: { ...current.preferences.map, zoomToNewLayers: previous },
     });
   }
