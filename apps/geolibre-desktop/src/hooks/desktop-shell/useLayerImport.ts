@@ -214,7 +214,7 @@ export function useLayerImport({
                 ...(layer.visible === false && !layer.timeSpan ? { visible: false } : {}),
               });
             }
-          } else if (!viewer) {
+          } else if (!viewer && importedLayers.length === 1) {
             const storeState = useAppStore.getState();
             const added = storeState.layers.find((item) => item.id === lastLayerId);
             if (added && !added.style.simpleStyleEnabled) {

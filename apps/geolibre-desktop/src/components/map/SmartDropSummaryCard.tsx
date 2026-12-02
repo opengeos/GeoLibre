@@ -154,7 +154,9 @@ export function SmartDropSummaryCard() {
                     : "border-border text-muted-foreground hover:text-foreground"
                 }`}
                 disabled={disabled}
-                onClick={() => applyHandle({ kind: "mode", mode })}
+                onClick={() =>
+                  applyHandle({ kind: "mode", mode, property: summary.chosenProperty })
+                }
                 type="button"
               >
                 {t(`smartDropCard.modes.${mode}`)}

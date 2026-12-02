@@ -570,7 +570,7 @@ export type DirectCanvasStyleHandleUpdate =
   | { kind: "size"; value: number; geometryFamily?: GeometryFamily }
   | { kind: "labels"; enabled: boolean }
   | { kind: "colorRamp"; ramp: string }
-  | { kind: "mode"; mode: SmartCartographyMode };
+  | { kind: "mode"; mode: SmartCartographyMode; property?: string | null };
 
 /**
  * Translate a direct-on-canvas styling handle interaction from the drop
@@ -677,41 +677,32 @@ export function buildDirectCanvasStylePatch(
         };
       }
       const fc = resolveFeatureCollection(layer);
-      if (fc && style.vectorStyleProperty) {
+      const targetProp = style.vectorStyleProperty || update.property || undefined;
+      if (fc && targetProp) {
         const ramp = style.vectorStyleColorRamp || "viridis";
         const scheme = style.vectorStyleClassificationScheme || "quantile";
         if (update.mode === "graduated") {
-          const stops = createGraduatedStops(
-            { geojson: fc },
-            style.vectorStyleProperty,
-            5,
-            ramp,
-            scheme,
-          );
+          const stops = createGraduatedStops({ geojson: fc }, targetProp, 5, ramp, scheme);
           if (stops.length < 2) return {};
           return {
             style: {
               ...style,
               pointRenderer: "single",
               vectorStyleMode: "graduated",
+              vectorStyleProperty: targetProp,
               vectorStyleColorRamp: ramp,
               vectorStyleStops: stops,
             },
           };
         }
-        const stops = createCategorizedStops(
-          { geojson: fc },
-          style.vectorStyleProperty,
-          8,
-          ramp,
-          scheme,
-        );
+        const stops = createCategorizedStops({ geojson: fc }, targetProp, 8, ramp, scheme);
         if (stops.length < 2) return {};
         return {
           style: {
             ...style,
             pointRenderer: "single",
             vectorStyleMode: "categorized",
+            vectorStyleProperty: targetProp,
             vectorStyleColorRamp: ramp,
             vectorStyleStops: stops,
           },

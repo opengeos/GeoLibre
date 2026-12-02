@@ -185,6 +185,7 @@ const COMMAND_PRIVILEGE_PREFIXES: ReadonlyArray<readonly [string, CommandPrivile
   ["plugin.", any("plugins:install")],
   ["settings.manage-plugins", any("plugins:install")],
   ["settings.", any("settings:manage")],
+  ["workspace.", any("settings:manage")],
   // `project.new` / `project.open-*`, `control.`, `view.`, and `help.` are
   // unprivileged: this vocabulary has no "may author the project at all" term,
   // and the rest move the camera, toggle decorations, and open documentation.
