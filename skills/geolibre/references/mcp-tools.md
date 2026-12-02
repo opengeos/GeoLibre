@@ -502,7 +502,7 @@ live_run_model_builder(graph, timeout_seconds=None)
 live_to_image(out_path=None, overwrite=False)
 live_list_plugins()
 live_set_plugin_active(plugin_id, active)
-live_call_plugin_tool(plugin_id, tool, arguments)
+live_call_plugin_tool(plugin_id, tool, arguments=None)
 ```
 
 Processing runs in the app, so it is live-only: there is no file tool for it.
@@ -527,7 +527,8 @@ assistant tools of the active ones (name, description, input schema).
 `live_set_plugin_active` turns a plugin on or off, as the Plugins menu does.
 `live_call_plugin_tool` runs one of an active plugin's tools with arguments that
 match its input schema and returns its result; cancelling the call cancels the
-tool in the app.
+tool in the app. These three answer only while Settings → Startup → "Allow AI
+agents to drive the map" is on: the Jupyter Notebook relay does not carry them.
 
 `live_set_basemap` takes a catalog name (`liberty`, `bright`, `positron`,
 `dark`, `fiord`) or an `http(s)` style URL. `live_add_geojson` confines a

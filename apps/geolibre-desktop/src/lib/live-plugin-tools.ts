@@ -1,51 +1,104 @@
-import type { RefObject } from "react";
-import type { MapEngine } from "@geolibre/map";
-import { listAssistantToolEntries } from "@geolibre/plugins/assistant-tool-registry";
-import {
-  activatePluginForAssistant,
-  deactivateLivePlugin,
-  getPluginManager,
-  listAssistantActivatablePlugins,
-} from "../hooks/usePlugins";
-import { waitForPluginTools } from "./assistant/plugin-activation";
+import type { AssistantToolEntry } from "@geolibre/plugins/assistant-tool-registry";
+import type { Tool } from "@strands-agents/sdk";
+import type { ActivatablePlugin } from "./assistant/plugin-activation";
 import type { ScriptingHandlers } from "./scripting/scriptingApi";
 
-/** Only installed on the consent-gated desktop relay, not the general scripting API. */
-export function livePluginHandlers(ref: RefObject<MapEngine | null>): ScriptingHandlers {
+/** How the Live MCP plugin commands reach the plugin manager. */
+export interface LivePluginHost {
+  /** Installed plugins, active or not. */
+  list: () => { id: string; name: string }[];
+  isActive: (pluginId: string) => boolean;
+  /** Plugins the assistant may turn on (declare assistant tools, supported, visible). */
+  listActivatable: () => ActivatablePlugin[];
+  /** Turn a plugin on, as the Plugins menu does. Resolves to whether it is on. */
+  activate: (pluginId: string) => Promise<boolean>;
+  /** Turn a plugin off, as the Plugins menu does. Resolves to whether it is still on. */
+  deactivate: (pluginId: string) => Promise<boolean>;
+  /** Registered plugin tools, each with its owning plugin. */
+  listToolEntries: () => AssistantToolEntry[];
+  /** Wait until a just-activated plugin has registered its tools. */
+  waitForTools: (pluginId: string) => Promise<unknown>;
+}
+
+/** Cancelled tokens remembered for a call that has not started yet, oldest dropped first. */
+const MAX_PENDING_CANCELS = 64;
+
+/**
+ * Build the Live MCP plugin commands. They are installed only on the
+ * consent-gated desktop relay, never on the general scripting API, so they
+ * exist only while "Allow AI agents to drive the map" is on.
+ *
+ * @param host The plugin manager bridge.
+ * @returns The `listPlugins`, `setPluginActive`, `callPluginTool` and
+ *   `cancelPluginTool` handlers, and `abortAll`, which cancels every running
+ *   plugin tool call when that consent is withdrawn.
+ */
+export function createLivePluginCommands(host: LivePluginHost): {
+  handlers: ScriptingHandlers;
+  abortAll: () => void;
+} {
   const running = new Map<string, AbortController>();
-  const manager = getPluginManager();
-  return {
+  // A cancel can reach the app before its call does (separate relay requests).
+  const cancelled = new Set<string>();
+
+  const abortAll = () => {
+    for (const controller of running.values()) controller.abort();
+    cancelled.clear();
+  };
+
+  const handlers: ScriptingHandlers = {
     listPlugins: () =>
-      manager.list().map(({ id, name }) => ({
-        id,
-        name,
-        active: manager.isActive(id),
-        tools: listAssistantToolEntries()
-          .filter((e) => e.ownerPluginId === id && manager.isActive(id))
-          .map(({ tool }) => tool.toolSpec),
-      })),
+      host.list().map(({ id, name }) => {
+        const active = host.isActive(id);
+        return {
+          id,
+          name,
+          active,
+          tools: active
+            ? host
+                .listToolEntries()
+                .filter((entry) => entry.ownerPluginId === id)
+                .map(({ tool }) => tool.toolSpec)
+            : [],
+        };
+      }),
     setPluginActive: async ({ pluginId, active }) => {
       if (
         typeof pluginId !== "string" ||
         typeof active !== "boolean" ||
-        !manager.list().some((p) => p.id === pluginId)
-      )
+        !host.list().some((plugin) => plugin.id === pluginId)
+      ) {
         throw new Error("Invalid plugin or state");
-      if (active === manager.isActive(pluginId)) return active;
-      if (!active) return deactivateLivePlugin(pluginId, ref);
-      if (!listAssistantActivatablePlugins().some((p) => p.id === pluginId))
+      }
+      if (active === host.isActive(pluginId)) return active;
+      if (!active) return host.deactivate(pluginId);
+      if (!host.listActivatable().some((plugin) => plugin.id === pluginId)) {
         throw new Error("Plugin unavailable for assistant activation");
-      if (!(await activatePluginForAssistant(pluginId, ref))) throw new Error("Activation failed");
-      await waitForPluginTools(pluginId, listAssistantToolEntries);
+      }
+      if (!(await host.activate(pluginId))) throw new Error("Activation failed");
+      await host.waitForTools(pluginId);
       return true;
     },
-    cancelPluginTool: ({ token }) => typeof token === "string" && running.get(token)?.abort(),
+    cancelPluginTool: ({ token }) => {
+      if (typeof token !== "string") return false;
+      const controller = running.get(token);
+      if (controller) {
+        controller.abort();
+        return true;
+      }
+      cancelled.add(token);
+      if (cancelled.size > MAX_PENDING_CANCELS) {
+        cancelled.delete(cancelled.values().next().value as string);
+      }
+      return false;
+    },
     callPluginTool: async ({ pluginId, tool: name, arguments: input, token }) => {
-      if (typeof pluginId !== "string" || !manager.isActive(pluginId))
+      if (typeof pluginId !== "string" || !host.isActive(pluginId)) {
         throw new Error("Inactive plugin");
-      const tool = listAssistantToolEntries().find(
-        (e) => e.ownerPluginId === pluginId && e.tool.name === name,
-      )?.tool;
+      }
+      const tool = host
+        .listToolEntries()
+        .find((entry) => entry.ownerPluginId === pluginId && entry.tool.name === name)?.tool;
       if (
         !tool ||
         typeof token !== "string" ||
@@ -53,23 +106,44 @@ export function livePluginHandlers(ref: RefObject<MapEngine | null>): ScriptingH
         !input ||
         typeof input !== "object" ||
         Array.isArray(input)
-      )
+      ) {
         throw new Error("Invalid plugin tool call");
+      }
+      if (cancelled.delete(token)) throw new Error("Plugin tool call cancelled");
       const controller = new AbortController();
       running.set(token, controller);
       try {
-        const stream = tool.stream({
-          toolUse: { name, toolUseId: token, input },
-          cancelSignal: controller.signal,
-        } as Parameters<typeof tool.stream>[0]);
-        let next = await stream.next();
-        while (!next.done) next = await stream.next();
-        if (next.value.status === "error")
-          throw new Error(next.value.error?.message ?? "Plugin tool failed");
-        return next.value.content;
+        return await runPluginTool(
+          tool,
+          token,
+          input as Record<string, unknown>,
+          controller.signal,
+        );
       } finally {
         running.delete(token);
       }
     },
   };
+  return { handlers, abortAll };
+}
+
+/** Drain one tool run and return its content, or throw its error. */
+async function runPluginTool(
+  tool: Tool,
+  toolUseId: string,
+  input: Record<string, unknown>,
+  cancelSignal: AbortSignal,
+): Promise<unknown> {
+  // The SDK's ToolContext also carries the agent; plugin tools read only
+  // toolUse and cancelSignal (see registerAssistantToolSpec).
+  const stream = tool.stream({
+    toolUse: { name: tool.name, toolUseId, input },
+    cancelSignal,
+  } as Parameters<Tool["stream"]>[0]);
+  let next = await stream.next();
+  while (!next.done) next = await stream.next();
+  if (next.value.status === "error") {
+    throw new Error(next.value.error?.message ?? "Plugin tool failed");
+  }
+  return next.value.content;
 }

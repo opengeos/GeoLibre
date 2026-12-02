@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import anyio
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import CallToolResult
@@ -506,6 +507,14 @@ def _summarize(path: Path, project: dict[str, Any], **extra: Any) -> dict[str, A
         "layerCount": len(authoring.layers_of(project)),
         **extra,
     }
+
+
+#: How long ``live_set_plugin_active`` waits for a plugin to turn on and
+#: register its tools.
+PLUGIN_ACTIVATION_TIMEOUT_SECONDS = 30.0
+
+#: How long ``live_call_plugin_tool`` waits for a plugin tool's result.
+PLUGIN_TOOL_TIMEOUT_SECONDS = 120.0
 
 
 def build_server(workspace: Workspace) -> MCPServer:
@@ -3188,19 +3197,47 @@ def build_server(workspace: Workspace) -> MCPServer:
 
     @tool()
     def live_list_plugins() -> list[dict[str, Any]]:
-        """List installed desktop plugins and the tools registered by active plugins."""
+        """List the plugins installed in GeoLibre Desktop.
+
+        Returns:
+            One dict per plugin with ``id``, ``name``, ``active``, and ``tools``:
+            the assistant tools of an active plugin (``name``, ``description``,
+            ``inputSchema``), empty for an inactive one.
+        """
         return live.require().call("listPlugins")
 
     @tool()
     def live_set_plugin_active(plugin_id: str, active: bool) -> bool:
-        """Turn an installed desktop plugin on or off; return the resulting state."""
-        return live.require().call("setPluginActive", {"pluginId": plugin_id, "active": active})
+        """Turn an installed plugin on or off, as the Plugins menu does.
+
+        Only plugins that declare assistant tools can be turned on this way.
+        Turning one on waits for it to register its tools.
+
+        Returns:
+            Whether the plugin is on afterwards.
+        """
+        # Activation can lazy-load the plugin and then wait up to 3 s for its
+        # tools, longer than the relay's 5 s default leaves room for.
+        return live.require().call(
+            "setPluginActive",
+            {"pluginId": plugin_id, "active": active},
+            timeout=PLUGIN_ACTIVATION_TIMEOUT_SECONDS,
+        )
 
     @tool()
-    async def live_call_plugin_tool(plugin_id: str, tool: str, arguments: dict[str, Any]) -> Any:
-        """Call a scoped tool from live_list_plugins with its declared arguments."""
-        import anyio
+    async def live_call_plugin_tool(
+        plugin_id: str, tool: str, arguments: dict[str, Any] | None = None
+    ) -> Any:
+        """Run one assistant tool of an active plugin and return its result.
 
+        Args:
+            plugin_id: The plugin's id, from ``live_list_plugins``.
+            tool: The tool's ``name``, from ``live_list_plugins``.
+            arguments: Arguments matching the tool's ``inputSchema``; omit for
+                a tool that takes none.
+
+        Cancelling the call cancels the tool in the app.
+        """
         relay = await anyio.to_thread.run_sync(live.require)
         token = secrets.token_hex(16)
         try:
@@ -3211,15 +3248,19 @@ def build_server(workspace: Workspace) -> MCPServer:
                     {
                         "pluginId": plugin_id,
                         "tool": tool,
-                        "arguments": arguments,
+                        "arguments": arguments or {},
                         "token": token,
                     },
-                    timeout=120,
+                    timeout=PLUGIN_TOOL_TIMEOUT_SECONDS,
                 ),
                 abandon_on_cancel=True,
             )
-        except anyio.get_cancelled_exc_class():
-            with anyio.move_on_after(3, shield=True):
+        except (anyio.get_cancelled_exc_class(), live.LiveError):
+            # A cancelled call, a relay timeout, or a lost connection can all
+            # leave the tool running in the app: tell it to stop. An unknown
+            # token is a no-op there, and a cancel that cannot be delivered
+            # must not replace the original error.
+            with anyio.move_on_after(3, shield=True), contextlib.suppress(live.LiveError):
                 await anyio.to_thread.run_sync(
                     relay.call,
                     "cancelPluginTool",

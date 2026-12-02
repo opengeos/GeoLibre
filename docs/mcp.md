@@ -455,7 +455,7 @@ is dropped or rewritten.
 | `live_list_whitebox_tools` / `live_run_whitebox_tool` | List or run bundled Whitebox/WASM tools on the open map. |
 | `live_run_model_builder` | Execute a serialized Model Builder graph on the open map. |
 | `live_to_image` | Capture the current viewport as a PNG data URL or save a `.png` in the workspace. |
-| `live_list_plugins` / `live_set_plugin_active` / `live_call_plugin_tool` | List installed plugins and the assistant tools of active ones, turn a plugin on or off, or run one of its tools. |
+| `live_list_plugins` / `live_set_plugin_active` / `live_call_plugin_tool` | List installed plugins and the assistant tools of active ones, turn a plugin on or off, or run one of its tools. Desktop relay only (see below). |
 
 Processing is live-only. The algorithm catalog and the engines that run it
 (Turf.js, DuckDB-WASM) live in the app, so there is nothing a file tool could
@@ -466,6 +466,15 @@ three run tools take `timeout_seconds` (0.5 seconds to 4 hours) to change that.
 A run that outlasts the wait keeps going in the app, and the tool reports that
 it did not finish in time instead of its result layer ids, so check
 `live_list_layers` before running it again.
+
+The plugin tools give an external agent what the in-app AI Assistant already
+has: turning on an installed plugin and calling the tools it registers with
+`registerAssistantToolSpec`. They sit behind the same consent as the rest of
+Live MCP and are answered only by GeoLibre Desktop with Settings → Startup →
+"Allow AI agents to drive the map" on; the Jupyter Notebook relay does not
+carry them. Only plugins that declare assistant tools can be turned on this
+way. `live_call_plugin_tool` waits up to two minutes for a result, and
+cancelling the call, or a relay timeout, cancels the tool in the app.
 
 ### Export
 

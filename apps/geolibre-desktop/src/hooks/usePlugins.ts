@@ -1480,11 +1480,26 @@ export async function activatePluginForAssistant(
   return true;
 }
 
-export async function deactivateLivePlugin(id: string, ref: RefObject<MapEngine | null>) {
+/**
+ * Turns a plugin off for Live MCP, as the Plugins menu does: a throw is
+ * contained in diagnostics, and the project records the plugin as off.
+ *
+ * @param pluginId - The id of an installed plugin.
+ * @param mapControllerRef - The primary map engine.
+ * @returns Whether the plugin is still on afterwards.
+ */
+export async function deactivatePluginForLiveMcp(
+  pluginId: string,
+  mapControllerRef: RefObject<MapEngine | null>,
+): Promise<boolean> {
   const before = JSON.stringify(projectPluginStateSnapshot());
-  await manager.deactivate(id, createAppAPI(ref));
+  try {
+    await manager.deactivate(pluginId, createAppAPI(mapControllerRef));
+  } catch (error) {
+    reportPluginError(pluginId, "deactivate", error);
+  }
   persistProjectPluginState(before);
-  return manager.isActive(id);
+  return manager.isActive(pluginId);
 }
 
 function persistProjectPluginState(previousJson: string): void {

@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import {
+  listAssistantToolEntries,
+  registerAssistantToolSpec,
+  unregisterAssistantToolsByOwner,
+} from "../packages/plugins/src/assistant-tool-registry";
+import {
+  createLivePluginCommands,
+  type LivePluginHost,
+} from "../apps/geolibre-desktop/src/lib/live-plugin-tools";
+
+afterEach(() => unregisterAssistantToolsByOwner("rndt"));
+
+/** A plugin manager stand-in: `rndt` declares assistant tools, `other` does not. */
+function fakeHost(active: Set<string> = new Set()) {
+  const calls: string[] = [];
+  const host: LivePluginHost = {
+    list: () => [
+      { id: "rndt", name: "RNDT catalogue" },
+      { id: "other", name: "Other" },
+    ],
+    isActive: (pluginId) => active.has(pluginId),
+    listActivatable: () =>
+      active.has("rndt")
+        ? []
+        : [{ id: "rndt", name: "RNDT catalogue", description: "Search RNDT" }],
+    activate: async (pluginId) => {
+      calls.push(`activate:${pluginId}`);
+      active.add(pluginId);
+      return true;
+    },
+    deactivate: async (pluginId) => {
+      calls.push(`deactivate:${pluginId}`);
+      active.delete(pluginId);
+      return false;
+    },
+    listToolEntries: listAssistantToolEntries,
+    waitForTools: async (pluginId) => {
+      calls.push(`wait:${pluginId}`);
+    },
+  };
+  return { host, calls, active };
+}
+
+/** Register an RNDT search tool whose callback the test controls. */
+function registerSearch(
+  callback: (input: unknown, context?: { signal: AbortSignal }) => unknown,
+): string {
+  registerAssistantToolSpec(
+    {
+      name: "search",
+      description: "Search RNDT.",
+      inputSchema: { type: "object", properties: { text: { type: "string" } } },
+      callback,
+    },
+    "rndt",
+  );
+  const entry = listAssistantToolEntries().find((item) => item.ownerPluginId === "rndt");
+  assert.ok(entry);
+  return entry.tool.name;
+}
+
+test("listPlugins lists every plugin and only an active plugin's tools", async () => {
+  const name = registerSearch(() => null);
+  const { host } = fakeHost(new Set(["rndt"]));
+  const listing = (await createLivePluginCommands(host).handlers.listPlugins({})) as {
+    id: string;
+    active: boolean;
+    tools: { name: string }[];
+  }[];
+  assert.deepEqual(
+    listing.map(({ id, active, tools }) => [id, active, tools.map((tool) => tool.name)]),
+    [
+      ["rndt", true, [name]],
+      ["other", false, []],
+    ],
+  );
+});
+
+test("setPluginActive turns on an activatable plugin and waits for its tools", async () => {
+  const { host, calls, active } = fakeHost();
+  const handlers = createLivePluginCommands(host).handlers;
+  assert.equal(await handlers.setPluginActive({ pluginId: "rndt", active: true }), true);
+  assert.deepEqual(calls, ["activate:rndt", "wait:rndt"]);
+  assert.ok(active.has("rndt"));
+  assert.equal(await handlers.setPluginActive({ pluginId: "rndt", active: false }), false);
+  assert.deepEqual(calls.at(-1), "deactivate:rndt");
+});
+
+test("setPluginActive refuses a plugin the assistant may not turn on", async () => {
+  const { host, calls } = fakeHost();
+  const handlers = createLivePluginCommands(host).handlers;
+  await assert.rejects(
+    async () => handlers.setPluginActive({ pluginId: "other", active: true }),
+    /unavailable for assistant activation/,
+  );
+  await assert.rejects(
+    async () => handlers.setPluginActive({ pluginId: "missing", active: true }),
+    /Invalid plugin/,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("callPluginTool runs the plugin's tool and returns its content", async () => {
+  const inputs: unknown[] = [];
+  const name = registerSearch((input) => {
+    inputs.push(input);
+    return { records: 41 };
+  });
+  const handlers = createLivePluginCommands(fakeHost(new Set(["rndt"])).host).handlers;
+  const content = await handlers.callPluginTool({
+    pluginId: "rndt",
+    tool: name,
+    arguments: { text: "alberi monumentali" },
+    token: "t1",
+  });
+  assert.deepEqual(inputs, [{ text: "alberi monumentali" }]);
+  assert.match(JSON.stringify(content), /"records":41/);
+});
+
+test("callPluginTool refuses an inactive plugin or another plugin's tool", async () => {
+  const name = registerSearch(() => null);
+  const inactive = createLivePluginCommands(fakeHost().host).handlers;
+  await assert.rejects(
+    async () =>
+      inactive.callPluginTool({ pluginId: "rndt", tool: name, arguments: {}, token: "a" }),
+    /Inactive plugin/,
+  );
+  const handlers = createLivePluginCommands(fakeHost(new Set(["rndt", "other"])).host).handlers;
+  await assert.rejects(
+    async () =>
+      handlers.callPluginTool({ pluginId: "other", tool: name, arguments: {}, token: "b" }),
+    /Invalid plugin tool call/,
+  );
+});
+
+test("cancelPluginTool aborts the running tool's signal", async () => {
+  let signal: AbortSignal | undefined;
+  let started!: () => void;
+  const running = new Promise<void>((resolve) => (started = resolve));
+  const name = registerSearch(
+    (_input, context) =>
+      new Promise((resolve) => {
+        signal = context?.signal;
+        started();
+        context?.signal.addEventListener("abort", () => resolve("stopped"));
+      }),
+  );
+  const handlers = createLivePluginCommands(fakeHost(new Set(["rndt"])).host).handlers;
+  const call = handlers.callPluginTool({
+    pluginId: "rndt",
+    tool: name,
+    arguments: {},
+    token: "t2",
+  });
+  await running;
+  assert.equal(await handlers.cancelPluginTool({ token: "t2" }), true);
+  await call;
+  assert.equal(signal?.aborted, true);
+});
+
+test("a cancel that arrives before its call stops the call from running", async () => {
+  let ran = false;
+  const name = registerSearch(() => {
+    ran = true;
+  });
+  const handlers = createLivePluginCommands(fakeHost(new Set(["rndt"])).host).handlers;
+  assert.equal(await handlers.cancelPluginTool({ token: "early" }), false);
+  await assert.rejects(
+    async () =>
+      handlers.callPluginTool({ pluginId: "rndt", tool: name, arguments: {}, token: "early" }),
+    /cancelled/,
+  );
+  assert.equal(ran, false);
+  // The remembered cancel is used up: the same token can run afterwards.
+  await handlers.callPluginTool({ pluginId: "rndt", tool: name, arguments: {}, token: "early" });
+  assert.equal(ran, true);
+});
+
+test("abortAll cancels a running call when consent is withdrawn", async () => {
+  let signal: AbortSignal | undefined;
+  let started!: () => void;
+  const running = new Promise<void>((resolve) => (started = resolve));
+  const name = registerSearch(
+    (_input, context) =>
+      new Promise((resolve) => {
+        signal = context?.signal;
+        started();
+        context?.signal.addEventListener("abort", () => resolve("stopped"));
+      }),
+  );
+  const { handlers, abortAll } = createLivePluginCommands(fakeHost(new Set(["rndt"])).host);
+  const call = handlers.callPluginTool({
+    pluginId: "rndt",
+    tool: name,
+    arguments: {},
+    token: "t3",
+  });
+  await running;
+  abortAll();
+  await call;
+  assert.equal(signal?.aborted, true);
+});

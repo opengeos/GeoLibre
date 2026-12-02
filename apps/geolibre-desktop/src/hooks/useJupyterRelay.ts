@@ -12,7 +12,15 @@ import {
 } from "../lib/jupyter-relay";
 import { connectLiveRelay, subscribeLiveRelayReady } from "../lib/live-relay";
 import { isDesktopRuntime } from "../lib/is-mobile";
-import { livePluginHandlers } from "../lib/live-plugin-tools";
+import { listAssistantToolEntries } from "@geolibre/plugins/assistant-tool-registry";
+import { waitForPluginTools } from "../lib/assistant/plugin-activation";
+import { createLivePluginCommands } from "../lib/live-plugin-tools";
+import {
+  activatePluginForAssistant,
+  deactivatePluginForLiveMcp,
+  getPluginManager,
+  listAssistantActivatablePlugins,
+} from "./usePlugins";
 import { type ScriptingHandlers, createScriptingHandlers } from "../lib/scripting/scriptingApi";
 
 // The app side of the desktop map-command relays. This is the SIBLING of
@@ -154,16 +162,47 @@ export function useJupyterRelay(mapControllerRef: RefObject<MapEngine | null>): 
       handlers,
       "Jupyter relay",
     );
-    const stopDesktop = isDesktopRuntime()
-      ? connectLiveRelay(subscribeLiveRelayReady, {
-          ...handlers,
-          ...livePluginHandlers(mapControllerRef),
-        })
-      : null;
+    const stopDesktop = isDesktopRuntime() ? connectDesktopRelay(handlers, mapControllerRef) : null;
     return () => {
       stopJupyter();
       stopDesktop?.();
     };
     // Mount-only: the ref is stable and read lazily inside the handlers.
   }, [mapControllerRef]);
+}
+
+/**
+ * Subscribe to the Live MCP relay with the scripting commands plus the plugin
+ * commands, which only this consent-gated relay carries. Withdrawing consent
+ * cancels any plugin tool call it accepted, not just its reply.
+ *
+ * @param handlers - The scripting command surface.
+ * @param mapControllerRef - Ref to the live map controller.
+ * @returns Stops the relay and cancels running plugin tool calls.
+ */
+function connectDesktopRelay(
+  handlers: ScriptingHandlers,
+  mapControllerRef: RefObject<MapEngine | null>,
+): () => void {
+  const plugins = createLivePluginCommands({
+    list: () => getPluginManager().list(),
+    isActive: (pluginId) => getPluginManager().isActive(pluginId),
+    listActivatable: listAssistantActivatablePlugins,
+    activate: (pluginId) => activatePluginForAssistant(pluginId, mapControllerRef),
+    deactivate: (pluginId) => deactivatePluginForLiveMcp(pluginId, mapControllerRef),
+    listToolEntries: listAssistantToolEntries,
+    waitForTools: (pluginId) => waitForPluginTools(pluginId, listAssistantToolEntries),
+  });
+  const stopRelay = connectLiveRelay(subscribeLiveRelayReady, {
+    ...handlers,
+    ...plugins.handlers,
+  });
+  const stopRevocation = subscribeLiveRelayReady((ready) => {
+    if (!ready) plugins.abortAll();
+  });
+  return () => {
+    stopRevocation();
+    stopRelay();
+    plugins.abortAll();
+  };
 }
