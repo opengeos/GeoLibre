@@ -13,13 +13,13 @@ import re
 from pathlib import Path
 
 import pytest
+from _ts_types import read_core_types_source
 
 import geolibre.geolibre as gmod
 from geolibre import Map, authoring, project
 
 REPO = Path(__file__).resolve().parents[2]
 TYPES_TS = REPO / "packages" / "core" / "src" / "types.ts"
-TYPES_DIR = REPO / "packages" / "core" / "src" / "types"
 
 
 def _fc(*levels):
@@ -96,10 +96,7 @@ def test_level_filter_rejects_bad_input(kwargs):
     not TYPES_TS.is_file(), reason="the TypeScript sources ship in the repo, not in the package"
 )
 def test_level_filter_modes_mirror_types_ts():
-    parts = [TYPES_TS.read_text(encoding="utf-8")]
-    if TYPES_DIR.is_dir():
-        parts.extend(path.read_text(encoding="utf-8") for path in sorted(TYPES_DIR.glob("*.ts")))
-    source = "\n".join(parts)
+    source = read_core_types_source(REPO)
     match = re.search(r"export type LevelFilterMode = ([^;]+);", source)
     assert match, "LevelFilterMode not found in packages/core/src/types(.ts|/*.ts)"
     modes = tuple(re.findall(r'"([^"]+)"', match.group(1)))

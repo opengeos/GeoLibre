@@ -179,6 +179,8 @@ def mcp_tool_signatures() -> dict[str, list[tuple[str, str | None]]]:
         source = module_path.read_text(encoding="utf-8")
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and registers_a_tool(node):
+                if node.name in signatures:
+                    raise AssertionError(f"duplicate MCP tool name {node.name!r}")
                 signatures[node.name] = parameters(node)
     return signatures
 
