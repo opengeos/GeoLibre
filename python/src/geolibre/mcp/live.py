@@ -80,6 +80,10 @@ METHOD_TIMEOUT_SECONDS: dict[str, float] = {
     "callPluginTool": 5 * 60.0,
 }
 
+#: Commands whose app-side handler reads its wait from ``params.timeoutSeconds``
+#: to abort the work once the caller stops waiting.
+PARAM_TIMEOUT_METHODS = frozenset({"callPluginTool"})
+
 #: Bounds a caller-supplied timeout is clamped to (the relay clamps the same way).
 MIN_TIMEOUT_SECONDS = 0.5
 MAX_TIMEOUT_SECONDS = 4 * 60 * 60.0
@@ -217,11 +221,16 @@ class Relay:
                 the command failed in the app, or it did not finish in time.
         """
         wait = command_timeout_seconds(method, timeout)
+        params = dict(params or {})
+        if method in PARAM_TIMEOUT_METHODS:
+            # The relays drop the envelope's wait before dispatch, so a command
+            # that aborts its own work when the caller gives up needs it here.
+            params.setdefault("timeoutSeconds", wait)
         body = {
             "type": "geolibre:command",
             "requestId": uuid.uuid4().hex,
             "method": method,
-            "params": params or {},
+            "params": params,
             "timeoutSeconds": wait,
         }
         payload = self._exchange("POST", "/command", body, timeout=wait + SOCKET_GRACE_SECONDS)

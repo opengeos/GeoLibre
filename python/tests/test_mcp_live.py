@@ -731,6 +731,18 @@ def test_command_sends_a_per_method_timeout(relay_server, monkeypatch, method, e
     assert relay_server.body["timeoutSeconds"] == expected
 
 
+def test_plugin_tool_calls_carry_their_wait_in_params(relay_server, monkeypatch):
+    """The relays drop the envelope wait, so callPluginTool gets it in params."""
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    require().call("callPluginTool", {"pluginId": "p", "tool": "t"}, timeout=600)
+    assert relay_server.body["params"]["timeoutSeconds"] == 600.0
+    assert relay_server.body["timeoutSeconds"] == 600.0
+    require().call("callPluginTool", {"pluginId": "p", "tool": "t", "timeoutSeconds": 9})
+    assert relay_server.body["params"]["timeoutSeconds"] == 9
+    require().call("getView")
+    assert "timeoutSeconds" not in relay_server.body["params"]
+
+
 def test_command_timeout_override_is_clamped_and_validated(relay_server, monkeypatch):
     from geolibre.mcp.live import MAX_TIMEOUT_SECONDS, command_timeout_seconds
 

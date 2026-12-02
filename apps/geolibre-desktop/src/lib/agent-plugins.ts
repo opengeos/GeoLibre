@@ -24,7 +24,11 @@ export interface AgentPluginHost {
   plugins: () => AgentPluginRecord[];
   /** The activation still settling for a plugin, if any. */
   pendingActivation: (pluginId: string) => Promise<boolean> | undefined;
-  /** Turn a plugin on as the Plugins menu does; resolves whether it is on. */
+  /**
+   * Turn a plugin on as the AI Assistant's `activate_plugin` does; resolves
+   * whether it is on. Menu-only side effects (the swipe toggle collapsing a
+   * split-map grid) do not apply.
+   */
   activate: (pluginId: string) => Promise<boolean>;
   /** Turn a plugin off as the Plugins menu does; throws when the plugin's teardown did. */
   deactivate: (pluginId: string) => void;
@@ -129,6 +133,9 @@ export async function setAgentPluginActive(
  */
 export const DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS = 5 * 60;
 
+/** The longest wait any relay accepts (`MAX_TIMEOUT_SECONDS` in `live.py`). */
+export const MAX_PLUGIN_TOOL_TIMEOUT_SECONDS = 4 * 60 * 60;
+
 /** Runs one plugin tool: plugin id, tool name, input, cancel signal. */
 export type PluginToolCaller = (
   pluginId: string,
@@ -145,16 +152,25 @@ export type PluginToolCaller = (
  * @param params The command parameters: `pluginId`, `tool`, `arguments`,
  *   and an optional `timeoutSeconds`.
  * @param call Runs the tool.
+ * @param host When given, the plugin must be one {@link listAgentPlugins}
+ *   shows as active.
  * @returns What the tool returned.
- * @throws When `pluginId` or `tool` is missing, or the tool fails.
+ * @throws When `pluginId` or `tool` is missing, the plugin is hidden or off,
+ *   or the tool fails.
  */
 export async function runPluginToolCommand(
   params: Record<string, unknown>,
   call: PluginToolCaller,
+  host?: AgentPluginHost,
 ): Promise<unknown> {
   const pluginId = requirePluginId(params);
   const name = params.tool;
   if (typeof name !== "string" || !name) throw new Error("tool must be a non-empty string");
+  // The same boundary as listing and toggling: a plugin the UI profile hides
+  // stays out of reach even if it was turned on before it was hidden.
+  if (host && !listAgentPlugins(host).some((plugin) => plugin.id === pluginId && plugin.active)) {
+    throw new Error(`No active plugin with id ${pluginId}. Turn it on first.`);
+  }
   const input =
     params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
       ? params.arguments
@@ -164,8 +180,11 @@ export async function runPluginToolCommand(
   // wait for this command rather than letting the tool outlive the caller.
   const controller = new AbortController();
   const requested = Number(params.timeoutSeconds);
+  // Clamped like the relays' own wait: setTimeout fires at once past 2^31 ms.
   const seconds =
-    Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS;
+    Number.isFinite(requested) && requested > 0
+      ? Math.min(requested, MAX_PLUGIN_TOOL_TIMEOUT_SECONDS)
+      : DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS;
   const timer = setTimeout(
     () => controller.abort(new Error("The Live MCP call timed out.")),
     seconds * 1000,

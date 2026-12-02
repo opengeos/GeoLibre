@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS,
+  MAX_PLUGIN_TOOL_TIMEOUT_SECONDS,
   listAgentPlugins,
   runPluginToolCommand,
   setAgentPluginActive,
@@ -165,12 +166,43 @@ test("callPluginTool validates its params and aborts the tool when the wait runs
   }) as typeof setTimeout;
   try {
     await runPluginToolCommand({ pluginId: "rndt", tool: "search" }, async () => null);
+    // A huge wait is clamped, or setTimeout would fire at once.
+    await runPluginToolCommand(
+      { pluginId: "rndt", tool: "search", timeoutSeconds: 1e9 },
+      async () => null,
+    );
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }
-  assert.deepEqual(timers, [DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS * 1000]);
+  assert.deepEqual(timers, [
+    DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS * 1000,
+    MAX_PLUGIN_TOOL_TIMEOUT_SECONDS * 1000,
+  ]);
 
   const never = async () => null;
   await assert.rejects(runPluginToolCommand({ tool: "search" }, never), /pluginId/);
   await assert.rejects(runPluginToolCommand({ pluginId: "rndt" }, never), /tool must/);
+});
+
+test("callPluginTool only reaches active plugins the UI profile shows", async () => {
+  const { host } = fakeHost([
+    { ...rndt, active: true },
+    { ...rndt, id: "hidden", active: true, visible: false },
+    { ...rndt, id: "off" },
+  ]);
+  const ran: string[] = [];
+  const call = async (pluginId: string) => {
+    ran.push(pluginId);
+    return null;
+  };
+  await runPluginToolCommand({ pluginId: "rndt", tool: "search" }, call, host);
+  await assert.rejects(
+    runPluginToolCommand({ pluginId: "hidden", tool: "search" }, call, host),
+    /No active plugin with id hidden/,
+  );
+  await assert.rejects(
+    runPluginToolCommand({ pluginId: "off", tool: "search" }, call, host),
+    /Turn it on first/,
+  );
+  assert.deepEqual(ran, ["rndt"]);
 });

@@ -883,7 +883,12 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
         params.active,
       );
     },
-    callPluginTool: (params) => runPluginToolCommand(params, callPluginAssistantTool),
+    callPluginTool: (params) =>
+      runPluginToolCommand(
+        params,
+        callPluginAssistantTool,
+        agentPluginHost(controllerRefFrom(getController)),
+      ),
   };
   return handlers;
 }

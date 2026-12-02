@@ -4076,8 +4076,9 @@ def build_server(workspace: Workspace) -> MCPServer:
     def live_set_plugin_active(plugin_id: str, active: bool = True) -> dict[str, Any]:
         """Turn an installed plugin on or off in the open GeoLibre Desktop.
 
-        This is the Plugins menu toggle: turning a plugin on may open its
-        panel, and the project records the change. Turning one on waits a few
+        Turning a plugin on goes the way the in-app AI Assistant's
+        ``activate_plugin`` does (it may open the plugin's panel), and the
+        project records the change. Turning one on waits a few
         seconds for the assistant tools it registers; a plugin that registers
         later comes back with an empty ``tools`` list, so call
         ``live_list_plugins`` again to get them.

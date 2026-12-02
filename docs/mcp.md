@@ -456,7 +456,7 @@ is dropped or rewritten.
 | `live_run_model_builder` | Execute a serialized Model Builder graph on the open map. |
 | `live_to_image` | Capture the current viewport as a PNG data URL or save a `.png` in the workspace. |
 | `live_list_plugins` | List installed plugins with their active state, the `assistantDescription` of those that declare assistant tools, and the tools (name, description, input schema) of the active ones. |
-| `live_set_plugin_active` | Turn a plugin on or off, as the Plugins menu does. Turning one on returns the tools it registered. |
+| `live_set_plugin_active` | Turn a plugin on or off, the way the in-app AI Assistant does. Turning one on returns the tools it registered. |
 | `live_call_plugin_tool` | Run one of an active plugin's assistant tools, as the in-app AI Assistant would, and return its result. |
 
 Processing is live-only. The algorithm catalog and the engines that run it
