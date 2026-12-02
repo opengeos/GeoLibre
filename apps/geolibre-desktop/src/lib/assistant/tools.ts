@@ -33,7 +33,9 @@ import { guardMapForScript } from "./map-script-guard";
 import { resolveSystemOneEndpoint } from "./system-one";
 import { typesafeFetch } from "./typesafe-fetch";
 import { searchWhiteboxTools } from "../whitebox-tool-search";
+import { captureMapViewWithDiagnostics } from "./map-vision-qa";
 import { webSearch } from "./web-search";
+import { generateWorkflowNotebook, inspectLayerSanity } from "./workflow-verifier";
 
 /** Dependencies the assistant tools need beyond the global store. */
 export interface AssistantToolDeps {
@@ -1245,8 +1247,85 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
     },
   });
 
+  const captureMapView = tool({
+    name: "capture_map_view",
+    description:
+      "Capture a screenshot of the current rendered map canvas along with structured cartographic QA diagnostics (basemap contrast, clipped/off-screen extents, label crowding, non-geographic CRS misalignment, and layer occlusion) so you can inspect and fix visual issues.",
+    inputSchema: z.object({
+      maxWidth: z
+        .number()
+        .int()
+        .min(128)
+        .max(2048)
+        .optional()
+        .describe("Maximum screenshot width in pixels (default 1024)."),
+      includeImage: z
+        .boolean()
+        .optional()
+        .describe("Include base64 PNG data URL in addition to QA diagnostics (default true)."),
+    }),
+    callback: async (input) => {
+      const state = useAppStore.getState();
+      const captured = captureMapViewWithDiagnostics({
+        controller: deps.getMapController(),
+        layers: state.layers,
+        basemapStyleUrl: state.basemapStyleUrl,
+        maxWidth: input.maxWidth,
+        includeImage: input.includeImage,
+      });
+      return json(captured as unknown as JSONValue);
+    },
+  });
+
+  const verifyLayerSanity = tool({
+    name: "verify_layer_sanity",
+    description:
+      "Run Plan-Execute-Verify sanity checks on a vector layer (CRS validity, feature count, null geometries, non-finite coordinates, mixed geometry types, spatial extent, and high-null attribute fields).",
+    inputSchema: z.object({
+      layerId: z.string().describe("Id of the layer to inspect."),
+      nullThreshold: z
+        .number()
+        .min(0)
+        .max(1)
+        .optional()
+        .describe("Null-rate fraction above which fields are flagged (default 0.5)."),
+    }),
+    callback: async (input) => {
+      const layer = useAppStore.getState().layers.find((l) => l.id === input.layerId);
+      if (!layer) throw new Error(`Layer "${input.layerId}" was not found.`);
+      const report = inspectLayerSanity(layer, { nullThreshold: input.nullThreshold });
+      return json(report as unknown as JSONValue);
+    },
+  });
+
+  const exportWorkflowNotebook = tool({
+    name: "export_workflow_notebook",
+    description:
+      "Generate a reproducible Jupyter Notebook (.ipynb v4.5) document from an existing Model Builder model with step parameters, sanity-check assertions, and provenance notes.",
+    inputSchema: z.object({
+      modelId: z.string().describe("Id of a saved Model Builder model."),
+    }),
+    callback: async (input) => {
+      const state = useAppStore.getState();
+      const model = state.models.find((m) => m.id === input.modelId);
+      if (!model) throw new Error(`Model "${input.modelId}" was not found.`);
+      const inputLayerNames: Record<string, string> = {};
+      for (const layer of state.layers) inputLayerNames[layer.id] = layer.name;
+      const notebook = generateWorkflowNotebook(model, { inputLayerNames });
+      return json({
+        modelId: model.id,
+        modelName: model.name,
+        cellCount: notebook.cells.length,
+        notebook: notebook as unknown as JSONValue,
+      });
+    },
+  });
+
   return [
     listLayers,
+    captureMapView,
+    verifyLayerSanity,
+    exportWorkflowNotebook,
     runSql,
     addLayerFromUrl,
     addTileLayer,
