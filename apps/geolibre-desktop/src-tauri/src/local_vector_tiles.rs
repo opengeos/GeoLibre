@@ -1137,11 +1137,12 @@ fn clip_polygon_to_tile_polygons(
         if hole.is_empty() {
             continue;
         }
-        let cx = (hole.iter().map(|p| p.0 as i64).sum::<i64>() / hole.len() as i64) as i32;
-        let cy = (hole.iter().map(|p| p.1 as i64).sum::<i64>() / hole.len() as i64) as i32;
         let target_idx = polys
             .iter()
-            .position(|poly| point_in_ring_i32(cx, cy, &poly[0]))
+            .position(|poly| {
+                hole.iter()
+                    .any(|&(hx, hy)| point_in_ring_i32(hx, hy, &poly[0]))
+            })
             .or_else(|| {
                 let (hx, hy) = hole[0];
                 polys.iter().position(|poly| {
@@ -1188,10 +1189,11 @@ fn feature_has_renderable_tile_geometry(wkb: &[u8], z: u32, x: u32, y: u32, exte
                     .into_iter()
                     .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
                     .collect();
-                if coords_intersect_tile(&projected, extent, MVT_BUFFER)
-                    && !clip_polyline_to_rect(&projected, clip_min, clip_max).is_empty()
-                {
-                    return true;
+                if coords_intersect_tile(&projected, extent, MVT_BUFFER) {
+                    let clipped = clip_polyline_to_rect(&projected, clip_min, clip_max);
+                    if !encode_line_commands(&clipped).is_empty() {
+                        return true;
+                    }
                 }
             }
             DecodedGeometry::MultiLineString(lines) => {
@@ -1200,10 +1202,11 @@ fn feature_has_renderable_tile_geometry(wkb: &[u8], z: u32, x: u32, y: u32, exte
                         .into_iter()
                         .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
                         .collect();
-                    if coords_intersect_tile(&projected, extent, MVT_BUFFER)
-                        && !clip_polyline_to_rect(&projected, clip_min, clip_max).is_empty()
-                    {
-                        return true;
+                    if coords_intersect_tile(&projected, extent, MVT_BUFFER) {
+                        let clipped = clip_polyline_to_rect(&projected, clip_min, clip_max);
+                        if !encode_line_commands(&clipped).is_empty() {
+                            return true;
+                        }
                     }
                 }
             }

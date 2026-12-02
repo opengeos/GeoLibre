@@ -279,6 +279,7 @@ struct PreparedVectorQuery {
     geometry_column: String,
     property_columns: Vec<String>,
     geometry_wgs84_sql: String,
+    source_is_wgs84: bool,
     bbox_where_clause: String,
 }
 
@@ -320,7 +321,9 @@ fn prepare_vector_query(
         Some(crs) => Some(crs),
         None => read_source_crs(conn, options, geo_metadata.as_ref(), &detected.column),
     };
-    let geom_wgs84 = geometry_wgs84_sql(&geometry_expr(&detected), source_crs.as_deref());
+    let geom_expr = geometry_expr(&detected);
+    let geom_wgs84 = geometry_wgs84_sql(&geom_expr, source_crs.as_deref());
+    let source_is_wgs84 = geom_wgs84 == geom_expr;
     let bbox_where_clause = match options.bbox {
         Some(bbox) => format!(" WHERE {}", bbox_filter_sql(&geom_wgs84, bbox)),
         None => String::new(),
@@ -330,6 +333,7 @@ fn prepare_vector_query(
         geometry_column: detected.column,
         property_columns,
         geometry_wgs84_sql: geom_wgs84,
+        source_is_wgs84,
         bbox_where_clause,
     })
 }
@@ -703,7 +707,7 @@ fn get_or_prepare_tile_query(
         None,
     )?;
     let prepared = prepare_vector_query(conn, &options)?;
-    let source_is_wgs84 = !prepared.geometry_wgs84_sql.contains("ST_Transform");
+    let source_is_wgs84 = prepared.source_is_wgs84;
     let parquet_covering = if is_parquet_extension(&options.extension) && source_is_wgs84 {
         extract_declared_geoparquet_covering(conn, &options.path, &prepared.geometry_column)
     } else {
@@ -799,24 +803,18 @@ pub(crate) fn query_native_vector_tile_features(
 
     with_thread_tile_duckdb(|conn| {
         let prepared = get_or_prepare_tile_query(conn, &path, &layer, &override_source_crs)?;
-        let wkb_col = "__geolibre_tile_wkb";
-        let mut select_columns: Vec<String> = prepared
+        let geom_alias = quote_identifier("__geolibre_tile_geom");
+        let wkb_col = quote_identifier("__geolibre_tile_wkb");
+        let prop_idents: Vec<String> = prepared
             .property_columns
             .iter()
             .map(|column| quote_identifier(column))
             .collect();
-        select_columns.push(format!(
-            "ST_AsWKB({}) AS {}",
-            prepared.geometry_wgs84_sql,
-            quote_identifier(wkb_col)
-        ));
+        let mut inner_cols = prop_idents.clone();
+        inner_cols.push(format!("{} AS {geom_alias}", prepared.geometry_wgs84_sql));
 
         let [west, south, east, north] = bbox;
-        let spatial_pred = format!(
-            "ST_Intersects({}, ST_MakeEnvelope({}, {}, {}, {}))",
-            prepared.geometry_wgs84_sql, west, south, east, north
-        );
-        let where_clause = if let Some(ref cov) = prepared.parquet_covering {
+        let covering_where = if let Some(ref cov) = prepared.parquet_covering {
             if prepared.source_is_wgs84 {
                 let xmin = quote_struct_path(&cov.xmin);
                 let ymin = quote_struct_path(&cov.ymin);
@@ -824,27 +822,34 @@ pub(crate) fn query_native_vector_tile_features(
                 let ymax = quote_struct_path(&cov.ymax);
                 format!(
                     " WHERE {xmax} >= {west} AND {xmin} <= {east} \
-                     AND {ymax} >= {south} AND {ymin} <= {north} \
-                     AND {spatial_pred}"
+                     AND {ymax} >= {south} AND {ymin} <= {north}"
                 )
             } else {
-                format!(" WHERE {spatial_pred}")
+                String::new()
             }
         } else {
-            format!(" WHERE {spatial_pred}")
+            String::new()
         };
 
-        let order_clause = format!(
-            " ORDER BY ST_XMin({geom}), ST_YMin({geom})",
-            geom = prepared.geometry_wgs84_sql
-        );
+        let mut outer_cols = prop_idents;
+        outer_cols.push(format!("ST_AsWKB({geom_alias}) AS {wkb_col}"));
 
+        // Compute `geometry_wgs84_sql` once per candidate row in the inner
+        // projection after GeoParquet covering-bbox row-group pruning so
+        // `ST_Transform` never evaluates multiple times per row.
         let query_sql = format!(
-            "SELECT {} FROM ({}) AS data{}{} LIMIT {}",
-            select_columns.join(", "),
+            "SELECT {} FROM (SELECT {} FROM ({}) AS data{}) AS projected \
+             WHERE ST_Intersects({geom_alias}, ST_MakeEnvelope({}, {}, {}, {})) \
+             ORDER BY ST_XMin({geom_alias}), ST_YMin({geom_alias}) \
+             LIMIT {}",
+            outer_cols.join(", "),
+            inner_cols.join(", "),
             prepared.sql,
-            where_clause,
-            order_clause,
+            covering_where,
+            west,
+            south,
+            east,
+            north,
             max_features.max(1)
         );
 
