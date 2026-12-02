@@ -777,6 +777,7 @@ async function loadDuckDbVectorInternal(
 
   const db = await getDatabase();
   const connection = await db.connect();
+  let fallbackConnection: duckdb.AsyncDuckDBConnection | null = null;
 
   try {
     // Capture the `.prj` sidecar CRS before registering the file buffers, which
@@ -853,6 +854,7 @@ async function loadDuckDbVectorInternal(
       // directly into columnar GeoArrow buffers without ST_AsGeoJSON text
       // serialization or JSON.parse, and register the batch out-of-store.
       // Collection-only callers (`registerDataset === false`) skip this path.
+      let geojsonConnection = connection;
       if (
         registerDataset &&
         !dxfCodepage &&
@@ -865,6 +867,7 @@ async function loadDuckDbVectorInternal(
             ? `* EXCLUDE (${quoteIdentifier(detected.column)})`
             : "*";
         let batch: GeoArrowBatch | null = null;
+        let fastPathFailed = false;
         try {
           batch = await queryGeoArrowBatch(
             connection,
@@ -872,6 +875,7 @@ async function loadDuckDbVectorInternal(
             detected.column,
           );
         } catch (fastPathError) {
+          fastPathFailed = true;
           console.warn(
             "[GeoLibre] Binary GeoArrow load failed; falling back to GeoJSON path",
             fastPathError,
@@ -884,11 +888,19 @@ async function loadDuckDbVectorInternal(
           const datasetId = registerVectorDataset(batch);
           return { geojson, datasetId };
         }
+        if (fastPathFailed) {
+          // Re-running ST_Read on a connection after a failed scan can trip a
+          // "Missing DB manager" GDAL assertion in single-threaded WASM, so
+          // open a fresh connection for the GeoJSON fallback read.
+          fallbackConnection = await db.connect();
+          await ensureSpatialExtension(db, fallbackConnection);
+          geojsonConnection = fallbackConnection;
+        }
       }
 
       const geometryJsonSql = geometryGeoJsonSql(geometryExpr(detected), sourceCrs);
       const collection = await queryFeatureCollection(
-        connection,
+        geojsonConnection,
         `SELECT *, ${geometryJsonSql} AS ${quoteIdentifier(
           GEOMETRY_JSON_COLUMN,
         )} FROM (${sql}) AS data`,
@@ -931,6 +943,13 @@ async function loadDuckDbVectorInternal(
       };
     }
   } finally {
+    if (fallbackConnection) {
+      try {
+        await fallbackConnection.close();
+      } catch (closeError) {
+        console.warn("[GeoLibre] Failed to close DuckDB fallback connection", closeError);
+      }
+    }
     try {
       await connection.close();
     } catch (closeError) {
