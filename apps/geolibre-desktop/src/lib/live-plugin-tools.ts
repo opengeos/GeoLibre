@@ -190,7 +190,9 @@ async function runPluginTool(
  * is a JSON block, an array a JSON block holding `{ $value: array }`, a
  * string a text block. A bare number, boolean or null also becomes a text
  * block, so it comes back as its string form. Content that is none of these
- * (several blocks, images) is returned as the SDK gave it.
+ * (several blocks, images) is returned as the SDK gave it. Known limit: an
+ * object whose only key is `$value`, holding an array, is indistinguishable
+ * from a wrapped array and comes back as that array.
  */
 export function unwrapToolResult(content: ToolResultContent[]): unknown {
   if (content.length !== 1) return content;

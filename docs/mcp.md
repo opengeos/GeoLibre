@@ -472,16 +472,17 @@ has: turning on an installed plugin and calling the tools it registers with
 `registerAssistantToolSpec`. They sit behind the same consent as the rest of
 Live MCP and are answered only by GeoLibre Desktop with Settings → Startup →
 "Allow AI agents to drive the map" on; the Jupyter Notebook relay does not
-carry them. Only plugins that declare assistant tools can be turned on or
-off this way, and the change is saved with the project, as from the Plugins
-menu. An activation that outlasts its 30 s wait may still finish
-in the app, so check `live_list_plugins` after a timeout. `live_call_plugin_tool` waits up to two minutes for a result. Cancelling
-the call, or a relay timeout, asks the app to stop the tool through its
-cancel signal. This is best effort: the request is abandoned if the relay
-does not deliver it within three seconds, and a plugin that ignores the
-signal keeps running until it finishes. The arguments reach the plugin as
-the agent sent them: like the in-app Assistant, the host does not check them
-against the tool's `inputSchema`, so a plugin validates its own input.
+carry them. Only plugins that declare assistant tools can be turned on or off
+this way, and the change is saved with the project, as from the Plugins menu.
+An activation that outlasts its 30 s wait may still finish in the app, so
+check `live_list_plugins` after a timeout. `live_call_plugin_tool` waits up to
+two minutes for a result. Cancelling the call, or a relay timeout, asks the
+app to stop the tool through its cancel signal. This is best effort: the
+request is abandoned if the relay does not deliver it within three seconds,
+and a plugin that ignores the signal keeps running until it finishes. The
+arguments reach the plugin as the agent sent them: like the in-app Assistant,
+the host does not check them against the tool's `inputSchema`, so a plugin
+validates its own input.
 
 ### Export
 

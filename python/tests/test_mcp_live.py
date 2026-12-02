@@ -307,7 +307,8 @@ def test_live_set_plugin_active_waits_for_activation(relay_server, monkeypatch, 
     assert result.structured_content == {"result": True}
     assert relay_server.body["method"] == "setPluginActive"
     assert relay_server.body["params"] == {"pluginId": "rndt", "active": True}
-    assert relay_server.body["timeoutSeconds"] == PLUGIN_ACTIVATION_TIMEOUT_SECONDS > 5
+    assert relay_server.body["timeoutSeconds"] == PLUGIN_ACTIVATION_TIMEOUT_SECONDS
+    assert PLUGIN_ACTIVATION_TIMEOUT_SECONDS > 5
 
 
 def test_live_set_plugin_active_reports_a_slow_activation(relay_server, monkeypatch, tmp_path):
@@ -320,7 +321,7 @@ def test_live_set_plugin_active_reports_a_slow_activation(relay_server, monkeypa
     monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
     relay_server.status_code = 504
     relay_server.response = {"message": "GeoLibre did not return a result in time."}
-    with pytest.raises(ToolError, match="live_list_plugins"):
+    with pytest.raises(ToolError, match="may still be running"):
         asyncio.run(
             server.call_tool("live_set_plugin_active", {"plugin_id": "rndt", "active": True})
         )

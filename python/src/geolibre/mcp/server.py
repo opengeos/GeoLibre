@@ -3221,18 +3221,11 @@ def build_server(workspace: Workspace) -> MCPServer:
         """
         # Activation can lazy-load the plugin and then wait up to 3 s for its
         # tools, longer than the relay's 5 s default leaves room for.
-        relay = live.require()
-        try:
-            return relay.call(
-                "setPluginActive",
-                {"pluginId": plugin_id, "active": active},
-                timeout=PLUGIN_ACTIVATION_TIMEOUT_SECONDS,
-            )
-        except live.LiveError as error:
-            # After a timeout the app may still finish turning the plugin on.
-            raise live.LiveError(
-                f"{error} Check live_list_plugins for the plugin's current state."
-            ) from error
+        return live.require().call(
+            "setPluginActive",
+            {"pluginId": plugin_id, "active": active},
+            timeout=PLUGIN_ACTIVATION_TIMEOUT_SECONDS,
+        )
 
     @tool()
     async def live_call_plugin_tool(
