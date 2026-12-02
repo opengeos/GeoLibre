@@ -541,6 +541,15 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
             ) as LayerConnection,
           }
         : {}),
+      ...(layer.streaming
+        ? {
+            streaming: redactConfigurationValue(
+              layer.streaming,
+              `layers[${index}].streaming`,
+              accumulator,
+            ) as typeof layer.streaming,
+          }
+        : {}),
     };
   });
 

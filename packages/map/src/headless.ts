@@ -183,3 +183,10 @@ export { createIdentifyPopupElement, type IdentifyPopupOptions } from "./feature
 export { createBlankMapStyle, resolveMapStyle } from "./basemap-style";
 export { classifyLayer, layerKindSupport } from "./layer-kind";
 export { MAPLIBRE_SUPPORTED_LAYER_KINDS } from "./maplibre-layer-kinds";
+export {
+  StreamingLayerController,
+  type StreamingConnectionStatus,
+  type StreamingLayerControllerCallbacks,
+  type StreamingSubscriptionHandle,
+  type StreamingTransportAdapters,
+} from "./streaming-controller";

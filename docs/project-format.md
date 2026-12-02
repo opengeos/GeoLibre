@@ -849,6 +849,7 @@ service.
 | `video`          | Supported for georeferenced video overlays                                                         |
 | `image`          | Supported for georeferenced image overlays (KML ground overlays, the Georeferencer, NetCDF grids)  |
 | `3d-tiles`       | Supported through the `maplibre-gl-3d-tiles` package; with `source.ionAssetId` and `metadata.sourceKind: "cesium-ion"`, a Cesium Ion tileset the 3D globe loads with the app's Ion token (3D only) |
+| `streaming`      | Live WebSocket, Server-Sent Events (SSE), MQTT, or OGC SensorThings API point and trail layers (`streaming` config block) |
 
 ## API
 

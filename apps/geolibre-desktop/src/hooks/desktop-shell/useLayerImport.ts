@@ -1,4 +1,6 @@
 import {
+  hasSimpleStyleProperties,
+  initialLayerStyle,
   pinVectorDataset,
   shouldZoomToNewLayers,
   detectNonGeographicCoordinates,
@@ -17,6 +19,8 @@ import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEff
 import type { GeotaggedPhotoResult } from "../../lib/geotagged-photos";
 import { groupKmlLayersBySourceFile } from "../../lib/kml-file-group";
 import { buildKmlModelLayer } from "../../lib/kml-model-layer";
+import { computeSmartAutoCartography } from "../../lib/smart-auto-cartography";
+import { useSmartDropCardStore } from "../../lib/smart-drop-card-store";
 import {
   isLoadedImageOverlay,
   isLoadedKmlSuperOverlay,
@@ -39,6 +43,7 @@ interface LayerImportOptions {
   setDropError: Dispatch<SetStateAction<string | null>>;
   setDropMessage: Dispatch<SetStateAction<string | null>>;
   setCrsWarning: Dispatch<SetStateAction<string | null>>;
+  viewer?: boolean;
   t: TFunction;
 }
 
@@ -54,6 +59,7 @@ export function useLayerImport({
   setDropError,
   setDropMessage,
   setCrsWarning,
+  viewer = false,
   t,
 }: LayerImportOptions) {
   const addImageOverlayLayer = useAppStore((s) => s.addImageOverlayLayer);
@@ -180,21 +186,56 @@ export function useLayerImport({
                 `mislabelled — reproject it, or correct its .prj/crs, and load it again.`,
             );
           }
+          const hasLoaderPresentation = Boolean(
+            layer.style ||
+            layer.levelFilter ||
+            layer.filterExpression ||
+            layer.sourceEntry ||
+            layer.visible === false,
+          );
+          let smartDropPlan: ReturnType<typeof computeSmartAutoCartography> | null = null;
+          let smartDropPreviousStyle: ReturnType<typeof initialLayerStyle> | null = null;
+          if (
+            !hasLoaderPresentation &&
+            !viewer &&
+            importedLayers.length === 1 &&
+            !hasSimpleStyleProperties(layer.data)
+          ) {
+            const storeState = useAppStore.getState();
+            smartDropPreviousStyle = initialLayerStyle({
+              geojson: layer.data,
+              layers: storeState.layers,
+              overrides: { simpleStyleEnabled: false },
+            });
+            smartDropPlan = computeSmartAutoCartography(
+              {
+                id: "",
+                name: layerName,
+                type: "geojson",
+                source: { type: "geojson" },
+                visible: true,
+                opacity: 1,
+                style: smartDropPreviousStyle,
+                metadata: {},
+                geojson: layer.data,
+                ...(layer.datasetId ? { datasetId: layer.datasetId } : {}),
+              },
+              {
+                basemapStyleUrl: storeState.basemapStyleUrl,
+                existingLayers: storeState.layers,
+              },
+            );
+          }
           lastLayerId = addGeoJsonLayer(layerName, layer.data, layer.path, null, {
             ...(layer.datasetId ? { datasetId: layer.datasetId } : {}),
+            ...(smartDropPlan ? { style: smartDropPlan.stylePatch } : {}),
             deferGeojson: true,
           });
           recordSourceLayer(layer.path, lastLayerId);
           // Loader-supplied presentation (an IMDF import's stacked floors and
           // floor picker links). `addGeoJsonLayer` picks the default style, so
           // the overrides are merged over it rather than replacing it.
-          if (
-            layer.style ||
-            layer.levelFilter ||
-            layer.filterExpression ||
-            layer.sourceEntry ||
-            layer.visible === false
-          ) {
+          if (hasLoaderPresentation) {
             const added = useAppStore.getState().layers.find((item) => item.id === lastLayerId);
             if (added) {
               useAppStore.getState().updateLayer(lastLayerId, {
@@ -207,6 +248,15 @@ export function useLayerImport({
                 ...(layer.visible === false && !layer.timeSpan ? { visible: false } : {}),
               });
             }
+          } else if (smartDropPlan && smartDropPreviousStyle) {
+            useSmartDropCardStore.getState().showCard(
+              {
+                ...smartDropPlan,
+                summary: { ...smartDropPlan.summary, layerId: lastLayerId },
+              },
+              smartDropPreviousStyle,
+              1,
+            );
           }
           // Time-tagged KML placemarks are Time Slider frames, animated through
           // the same `metadata.timeSpan` visibility toggling as ground overlays.
@@ -344,6 +394,7 @@ export function useLayerImport({
       t,
       mapControllerRef,
       setCrsWarning,
+      viewer,
     ],
   );
 

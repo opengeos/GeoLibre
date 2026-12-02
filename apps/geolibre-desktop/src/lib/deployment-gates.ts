@@ -45,6 +45,7 @@ const COMMAND_CAPABILITY_PREFIXES: ReadonlyArray<readonly [string, DeploymentCap
   ["plugin.", "plugins:install"],
   ["settings.manage-plugins", "plugins:install"],
   ["settings.", "settings:manage"],
+  ["workspace.", "settings:manage"],
   // `control.`, `view.`, and `help.` are unprivileged: they move the camera,
   // toggle map decorations, and open documentation. A locked-down deployment
   // still wants all of them.
@@ -184,6 +185,7 @@ const COMMAND_PRIVILEGE_PREFIXES: ReadonlyArray<readonly [string, CommandPrivile
   ["plugin.", any("plugins:install")],
   ["settings.manage-plugins", any("plugins:install")],
   ["settings.", any("settings:manage")],
+  ["workspace.", any("settings:manage")],
   // `project.new` / `project.open-*`, `control.`, `view.`, and `help.` are
   // unprivileged: this vocabulary has no "may author the project at all" term,
   // and the rest move the camera, toggle decorations, and open documentation.

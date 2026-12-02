@@ -2150,6 +2150,28 @@ export interface GeoLibrePlugin {
  */
 export type GeoLibrePluginCapability = "network" | "filesystem" | "sidecar" | "mapWrite" | "ui";
 
+/** Execution isolation mode for external plugins. */
+export type GeoLibrePluginRuntimeMode = "host" | "worker" | "iframe";
+
+/** Fine-grained runtime-enforced permissions for sandboxed external plugins. */
+export type GeoLibreSandboxCapability =
+  | "mapRead"
+  | "mapWrite"
+  | "layersRead"
+  | "layersWrite"
+  | "ui"
+  | "network"
+  | "storage";
+
+/** Explicit permission manifest enforced by the sandboxed plugin host. */
+export interface GeoLibrePluginPermissionManifest {
+  capabilities: GeoLibreSandboxCapability[];
+  /** Optional HTTPS hostnames allowed for proxied `network` requests. */
+  allowedHosts?: string[];
+  /** Maximum declarative UI nodes per render update (default 250). */
+  maxUiNodes?: number;
+}
+
 export interface GeoLibreExternalPluginManifest {
   id: string;
   name: string;
@@ -2157,6 +2179,18 @@ export interface GeoLibreExternalPluginManifest {
   entry: string;
   description?: string;
   style?: string;
+  /**
+   * Execution runtime isolation mode. `"worker"` runs the plugin inside an
+   * isolated Web Worker and `"iframe"` runs it inside a `<iframe sandbox="allow-scripts">`
+   * with strict CSP and declarative UI messaging instead of host-context `blob:`
+   * script execution. Defaults to `"host"` for legacy manifests.
+   */
+  runtime?: GeoLibrePluginRuntimeMode;
+  /**
+   * Explicit capability-based permission manifest enforced at runtime when the
+   * plugin runs inside `"worker"` or `"iframe"` isolation.
+   */
+  permissions?: GeoLibrePluginPermissionManifest;
   /**
    * Renderers this plugin supports. Defaults to `["maplibre"]`.
    */

@@ -4,6 +4,8 @@ import type { GeoArrowBatch } from "./geoarrow";
 export type { GeoArrowBatch };
 import type { AppParameter, LayerDerivation } from "./reactive-dataflow";
 export type { AppParameter, LayerDerivation };
+import type { StreamingLayerConfig } from "./streaming-layer";
+export type { StreamingLayerConfig };
 import type { PrintLayoutConfig } from "./print-layout-config";
 import projectConstants from "./project-constants.json";
 
@@ -90,6 +92,7 @@ export const LAYER_TYPES = [
   "deckgl-viz",
   "video",
   "image",
+  "streaming",
 ] as const;
 
 export type LayerType = (typeof LAYER_TYPES)[number];
@@ -1531,6 +1534,11 @@ export interface GeoLibreLayer {
    * are reconstructed from this record when a project opens.
    */
   connection?: LayerConnection;
+  /**
+   * Project-persisted streaming subscription configuration for `"streaming"`
+   * layers (WebSocket, SSE, MQTT, OGC SensorThings).
+   */
+  streaming?: StreamingLayerConfig;
 }
 
 /**

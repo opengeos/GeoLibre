@@ -157,7 +157,7 @@ the stroke width, `[]` for solid, e.g. `[4, 2]`), `strokeBlur` (px),
 
 `geojson`, `xyz`, `raster`, `wms`, `wmts`, `vector-tiles`, `mbtiles`, `arcgis`,
 `pmtiles`, `cog`, `flatgeobuf`, `zarr`, `lidar`, `gaussian-splat`, `geoparquet`,
-`duckdb-query`, `3d-tiles`, `deckgl-viz`, `video`, `image`.
+`duckdb-query`, `3d-tiles`, `deckgl-viz`, `video`, `image`, `streaming`.
 
 ArcGIS FeatureServer layers are saved as `geojson`; MapServer and ImageServer as
 `raster`. GeoParquet imported from a local file becomes `geojson`.

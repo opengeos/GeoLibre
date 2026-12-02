@@ -3628,7 +3628,7 @@
       "openS3Browser": "Open the S3 browser at startup",
       "openS3BrowserHint": "Show the S3 browser panel each time GeoLibre starts. It stays open when you open a project.",
       "allowLiveMcp": "Allow AI agents to drive the map",
-      "allowLiveMcpHint": "Let the GeoLibre MCP server's live tools control this map. GeoLibre listens for them itself, so no Jupyter notebook or processing server is needed. Only programs on this computer that can read your user folder can connect.",
+      "allowLiveMcpHint": "Let the GeoLibre MCP server's live tools control this map, turn on installed plugins that offer assistant tools, and run those tools. GeoLibre listens for them itself, so no Jupyter notebook or processing server is needed. Only programs on this computer that can read your user folder can connect.",
       "defaultView": "Default map view",
       "defaultViewHint": "Set the center and zoom for the untitled workspace.",
       "longitude": "Center longitude",
@@ -13579,6 +13579,68 @@
       "upstreamFailed": "Skipped because upstream layer \"{{upstream}}\" failed.",
       "circularDependency": "Circular reactive dependency detected.",
       "blockedByCycle": "Blocked by an upstream circular reactive dependency."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "Switch workspace mode",
+    "switcherTitle": "Switch workspace mode",
+    "switcherDefault": "Workspace",
+    "menuHeading": "Workspace modes",
+    "commandGroup": "Workspace",
+    "switchCommand": "Switch workspace: {{mode}}",
+    "explorer": {
+      "label": "Explorer",
+      "description": "Clean map canvas with essential file and web-layer controls."
+    },
+    "analyst": {
+      "label": "Analyst",
+      "description": "SQL, spatial processing, cloud tables, and attribute workflows."
+    },
+    "cartographer": {
+      "label": "Cartographer",
+      "description": "Symbology, labels, print layouts, and story maps."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D & remote sensing",
+      "description": "COGs, Zarr, STAC, LiDAR, 3D tiles, and terrain analysis."
+    },
+    "field": {
+      "label": "Field",
+      "description": "GPS tracks, geotagged photos, offline tiles, and compact panels."
+    },
+    "developer": {
+      "label": "Developer",
+      "description": "Full toolset with diagnostics, plugins, and all data sources."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "Auto-cartography summary and quick style controls",
+    "summaryLine": "{{count}} features · {{fields}} fields · {{geometry}}",
+    "dismiss": "Dismiss summary",
+    "opacity": "Opacity",
+    "pointSize": "Point size",
+    "strokeWidth": "Stroke width",
+    "colorRamp": "Color ramp",
+    "labels": "Labels",
+    "reset": "Reset",
+    "modes": {
+      "single": "Single",
+      "categorized": "Categorized",
+      "graduated": "Graduated",
+      "heatmap": "Heatmap"
+    },
+    "geometry": {
+      "point": "points",
+      "line": "lines",
+      "polygon": "polygons",
+      "mixed": "mixed geometries"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Blues",
+      "rdbu": "RdBu",
+      "spectral": "Spectral"
     }
   }
 }
