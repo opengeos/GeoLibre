@@ -6,6 +6,7 @@ import html as _html
 import json
 import re
 import urllib.parse
+import warnings
 from typing import Any
 
 from . import project as _project
@@ -77,6 +78,65 @@ _HTML_EXPORT_TEMPLATE = """<!doctype html>
 # Where a standalone export loads the app from by default: the hosted viewer, so
 # the exported file stays portable once the kernel is gone.
 DEFAULT_HTML_APP_URL = "https://web.geolibre.app/"
+
+
+_TILE_SOURCE_LAYER_TYPES = frozenset(
+    {"vector-tiles", "raster", "wms", "wmts", "xyz", "arcgis", "pmtiles", "mbtiles"}
+)
+
+
+def _is_http_url(value: Any) -> bool:
+    """Return True when *value* is a trimmed, case-insensitive HTTP(S) URL."""
+    return isinstance(value, str) and value.strip().lower().startswith(("http://", "https://"))
+
+
+def _layers_emptied_by_export(project: dict[str, Any]) -> list[str]:
+    """Name the layers an HTML export leaves with nothing to draw.
+
+    A layer whose ``capabilities.export`` is ``False`` loses its inline
+    ``geojson`` and ``metadata.embeddedGeoJSON`` on export (see
+    :func:`geolibre.project.redact_credentials`). If it carries inline
+    features and its source has no URL to fetch them from again, the exported
+    page shows the layer empty.
+
+    Args:
+        project: The project dict about to be exported.
+
+    Returns:
+        The names (or ids) of those layers, in project order.
+    """
+    names: list[str] = []
+    for layer in project.get("layers") or []:
+        if not isinstance(layer, dict):
+            continue
+        capabilities = layer.get("capabilities")
+        if not (isinstance(capabilities, dict) and capabilities.get("export") is False):
+            continue
+        metadata = layer.get("metadata")
+        inline = bool(layer.get("geojson")) or (
+            isinstance(metadata, dict) and bool(metadata.get("embeddedGeoJSON"))
+        )
+        layer_type = str(layer.get("type") or "")
+        source = layer.get("source")
+        tiles = source.get("tiles") if isinstance(source, dict) else None
+        has_source_url = isinstance(source, dict) and (
+            isinstance(source.get("data"), dict)
+            or any(_is_http_url(source.get(key)) for key in ("url", "data"))
+        )
+        has_tile_url = (
+            layer_type in _TILE_SOURCE_LAYER_TYPES
+            and isinstance(tiles, list)
+            and any(_is_http_url(tile) for tile in tiles)
+        )
+        has_original_url = (
+            layer_type != "geojson"
+            and isinstance(metadata, dict)
+            and _is_http_url(metadata.get("originalUrl"))
+        )
+        has_url = has_source_url or has_tile_url or has_original_url
+        if inline and not has_url:
+            names.append(str(layer.get("name") or layer.get("id") or "?"))
+    return names
 
 
 def render_project_html(
@@ -196,6 +256,17 @@ def render_project_html(
         raise ValueError(f"to_html: invalid CSS width value {width!r}")
     if not _CSS_DIMENSION_RE.match(height):
         raise ValueError(f"to_html: invalid CSS height value {height!r}")
+    emptied = _layers_emptied_by_export(project)
+    if emptied:
+        # redact_credentials drops the inline features of a layer marked
+        # capabilities.export = false. A layer with no source URL then has
+        # nothing to draw in the exported page, which is easy to miss.
+        warnings.warn(
+            "to_html: these layers have capabilities.export = False and only inline "
+            f"data, so they render empty in the exported page: {', '.join(emptied)}",
+            UserWarning,
+            stacklevel=3,
+        )
     # Inline the project inside a JSON <script> block and escape "<" so a
     # property value can never break out of the script element; "<" is valid
     # JSON that JSON.parse restores to "<".

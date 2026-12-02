@@ -6,6 +6,7 @@ import inspect
 import json
 import sys
 import types
+import warnings
 from unittest.mock import MagicMock
 
 import pytest
@@ -152,6 +153,90 @@ def test_render_project_html_normalizes_app_origin():
 
     html_ipv6 = render_project_html(project, app_url="http://[::1]:5173/")
     assert '"http://[::1]:5173"' in html_ipv6
+
+
+def _no_export_layer(name, source=None, *, layer_type="geojson"):
+    return {
+        "id": name,
+        "name": name,
+        "type": layer_type,
+        "source": source or {"type": "geojson"},
+        "capabilities": {"export": False},
+        "geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {},
+                    "geometry": {"type": "Point", "coordinates": [0, 0]},
+                }
+            ],
+        },
+        "metadata": {},
+    }
+
+
+def test_render_project_html_warns_when_a_layer_is_left_empty():
+    embedded_only = _no_export_layer("EmbeddedOnly")
+    embedded_only["metadata"] = {"embeddedGeoJSON": embedded_only.pop("geojson")}
+    geojson_with_original_url = _no_export_layer("GeoJsonOrigUrl")
+    geojson_with_original_url["metadata"] = {"originalUrl": "https://example.com/only-meta.geojson"}
+    geojson_with_tiles = _no_export_layer(
+        "GeoJsonTiles", {"type": "geojson", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"]}
+    )
+    project = {
+        "layers": [
+            _no_export_layer("Hexagons"),
+            embedded_only,
+            geojson_with_original_url,
+            geojson_with_tiles,
+        ]
+    }
+    with pytest.warns(
+        UserWarning,
+        match=(
+            "render empty in the exported page: "
+            "Hexagons, EmbeddedOnly, GeoJsonOrigUrl, GeoJsonTiles"
+        ),
+    ):
+        html = render_project_html(project)
+    assert '"features"' not in html
+
+
+def test_render_project_html_does_not_warn_for_url_backed_or_exportable_layers():
+    url_backed = _no_export_layer(
+        "Remote", {"type": "geojson", "data": "https://example.com/a.geojson"}
+    )
+    padded_upper_url = _no_export_layer(
+        "Upper", {"type": "geojson", "url": "  HTTPS://example.com/b.geojson  "}
+    )
+    tiles_backed = _no_export_layer(
+        "Tiles",
+        {"type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"]},
+        layer_type="vector-tiles",
+    )
+    original_url_backed = _no_export_layer("OriginalUrl", layer_type="xyz")
+    original_url_backed["metadata"] = {"originalUrl": "https://example.com/{z}/{x}/{y}.png"}
+    inline_source_data = _no_export_layer(
+        "SourceDataObj",
+        {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}},
+    )
+    exportable = _no_export_layer("Open")
+    exportable["capabilities"] = {"export": True}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        render_project_html(
+            {
+                "layers": [
+                    url_backed,
+                    padded_upper_url,
+                    tiles_backed,
+                    original_url_backed,
+                    inline_source_data,
+                    exportable,
+                ]
+            }
+        )
 
 
 def test_tabular_records_raises_for_missing_file_path():
