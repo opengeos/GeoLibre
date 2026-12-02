@@ -12,7 +12,9 @@ import {
   buildIframeSandboxSrcdoc,
   buildWorkerSandboxBootstrap,
   createSandboxedExternalPlugin,
+  getSandboxedPluginHost,
   resolvePluginRuntimeMode,
+  subscribeSandboxedPluginUi,
   validateDeclarativeUiTree,
   type DeclarativeUiNode,
   type SandboxGuestMessage,
@@ -72,11 +74,11 @@ function createFakeAppApi(): GeoLibreAppAPI & {
         visible: true,
       },
     ],
-    addGeoJsonLayer: (name) => {
+    addGeoJsonLayer: (name: string) => {
       addedLayers.push(name);
       return `added-${addedLayers.length}`;
     },
-    removeLayer: (id) => {
+    removeLayer: (id: string) => {
       removedLayers.push(id);
     },
   } as unknown as GeoLibreAppAPI & {
@@ -111,10 +113,16 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     );
     assert.equal(isPluginPermissionManifest({ capabilities: ["ui"], maxUiNodes: 0 }), false);
     assert.equal(isExternalPluginManifest({ ...validManifest, runtime: "eval" }), false);
-    // Manifest with permissions but omitted runtime defaults to worker isolation
-    assert.equal(resolvePluginRuntimeMode({ permissions: { capabilities: ["ui"] } }), "worker");
-    // Untrusted policy forces worker isolation even on legacy manifests
-    assert.equal(resolvePluginRuntimeMode({}, { requireSandboxForUntrusted: true }), "worker");
+    // Contradictory host runtime + declared permissions is rejected
+    assert.equal(isExternalPluginManifest({ ...validManifest, runtime: "host" }), false);
+    assert.throws(
+      () => resolvePluginRuntimeMode({ runtime: "host", permissions: { capabilities: ["ui"] } }),
+      /cannot declare "permissions"/,
+    );
+    // Manifest with permissions but omitted runtime defaults to iframe CSP isolation
+    assert.equal(resolvePluginRuntimeMode({ permissions: { capabilities: ["ui"] } }), "iframe");
+    // Untrusted policy forces iframe CSP isolation even on legacy manifests
+    assert.equal(resolvePluginRuntimeMode({}, { requireSandboxForUntrusted: true }), "iframe");
   });
 
   it("enforces capabilities and blocks non-HTTPS, private-IP, and non-allowlisted network hosts", () => {
@@ -130,6 +138,20 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     // Allowed public HTTPS host succeeds
     const ok = enforcer.assertNetworkUrlAllowed("https://api.open-meteo.com/v1/forecast");
     assert.equal(ok.hostname, "api.open-meteo.com");
+
+    // Public domains starting with "fd" (e.g. fdsn.org) must NOT be misclassified as IPv6 ULA
+    const fdsnEnforcer = new PluginPermissionEnforcer("fdsn-plugin", {
+      capabilities: ["network"],
+      allowedHosts: ["fdsn.org"],
+    });
+    assert.equal(
+      fdsnEnforcer.assertNetworkUrlAllowed("https://fdsn.org/ws/event/1").hostname,
+      "fdsn.org",
+    );
+    assert.throws(
+      () => fdsnEnforcer.assertNetworkUrlAllowed("https://[fd12:3456::1]/secret"),
+      /private\/local host/,
+    );
 
     // Non-HTTPS, localhost/SSRF, and non-allowlisted hosts are blocked
     assert.throws(
@@ -303,8 +325,36 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     assert.equal(addResp.ok, true);
     assert.deepEqual(app.addedLayers, ["Stations"]);
 
-    // Deactivation terminates the worker cleanly
-    plugin.deactivate();
+    // Plugin cannot remove user-owned layers, only layers it created
+    const foreignRemove = await host.handleRpc({
+      kind: "rpc:request",
+      id: "8",
+      method: "layers.remove",
+      params: { layerId: "layer-1" },
+    });
+    assert.equal(foreignRemove.ok, false);
+    assert.match(foreignRemove.error ?? "", /only remove layers created by this plugin/);
+    const ownRemove = await host.handleRpc({
+      kind: "rpc:request",
+      id: "9",
+      method: "layers.remove",
+      params: { layerId: "added-1" },
+    });
+    assert.equal(ownRemove.ok, true);
+    assert.deepEqual(app.removedLayers, ["added-1"]);
+
+    // Global UI subscription observes deactivation cleanup
+    const uiEvents: Array<[string, DeclarativeUiNode | null]> = [];
+    const unsubscribe = subscribeSandboxedPluginUi((pluginId, tree) => {
+      uiEvents.push([pluginId, tree]);
+    });
+
+    // Deactivation terminates the worker cleanly and unregisters the host
+    assert.equal(getSandboxedPluginHost("sandbox-weather"), host);
+    plugin.deactivate(app);
+    unsubscribe();
     assert.equal(mock.isTerminated(), true);
+    assert.equal(getSandboxedPluginHost("sandbox-weather"), undefined);
+    assert.deepEqual(uiEvents, [["sandbox-weather", null]]);
   });
 });

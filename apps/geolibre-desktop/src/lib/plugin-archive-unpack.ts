@@ -190,6 +190,7 @@ export function isExternalPluginManifest(value: unknown): value is GeoLibreExter
       (typeof manifest.style === "string" && manifest.style.endsWith(".css"))) &&
     (manifest.runtime === undefined || isPluginRuntimeMode(manifest.runtime)) &&
     (manifest.permissions === undefined || isPluginPermissionManifest(manifest.permissions)) &&
+    !(manifest.runtime === "host" && manifest.permissions !== undefined) &&
     (manifest.activeByDefault === undefined || typeof manifest.activeByDefault === "boolean") &&
     (manifest.engines === undefined || isPluginEngineList(manifest.engines)) &&
     (manifest.capabilities === undefined || isPluginCapabilityList(manifest.capabilities)) &&
