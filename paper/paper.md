@@ -167,12 +167,12 @@ floors that may not decrease.
 
 # Research impact statement
 
-GeoLibre has been developed in public since May 2026 and has had over 40 tagged
-releases. More than 95 people have contributed code to the repository, the project has been starred by over 8,400
-GitHub users and forked more than 950 times, and its issue tracker and
+GeoLibre has been developed in public since May 2026 and has had over 45 tagged
+releases. Over 100 people have contributed code to the repository, the project has been starred by over 9,100
+GitHub users and forked more than 1,000 times, and its issue tracker and
 discussion forum receive bug reports, feature requests, and questions from
 users outside the development team. The documentation includes a gallery of
-105 reproducible map projects built from public open data, each of which can be
+106 reproducible map projects built from public open data, each of which can be
 opened, inspected, and modified from a single link. GeoLibre is also used in
 teaching: it is the GIS software for the undergraduate course *Our Digital
 Earth* at the University of Tennessee, Knoxville, in Fall 2026, and the basis
