@@ -1260,7 +1260,14 @@ export function itemBbox(item: StacItem): [number, number, number, number] | und
 }
 
 /** A format {@link assetFormat} recognizes, and {@link visualizeAsset} knows how to add. */
-export type StacAssetFormat = "pmtiles" | "geojson" | "cog" | "parquet" | "zarr" | "pointcloud";
+export type StacAssetFormat =
+  | "pmtiles"
+  | "geojson"
+  | "cog"
+  | "parquet"
+  | "iceberg"
+  | "zarr"
+  | "pointcloud";
 export type StacAssetDisplayFormat = StacAssetFormat;
 
 interface AssetFormatRule {
@@ -1269,6 +1276,8 @@ interface AssetFormatRule {
   mediaType: string;
   /** Read only when no rule's media type matched, for a catalog that omits the type. */
   extension: RegExp;
+  /** Test the extension against the URL's path only, ignoring any query string or fragment. */
+  pathOnly?: boolean;
 }
 
 /** Formats the panel labels, and the two ways an asset can name each of them. */
@@ -1277,6 +1286,18 @@ const ASSET_FORMATS: readonly AssetFormatRule[] = [
   { format: "geojson", mediaType: "geo+json", extension: /\.geojson($|\?)/i },
   { format: "cog", mediaType: "geotiff", extension: /\.tiff?($|\?)/i },
   { format: "parquet", mediaType: "parquet", extension: /\.parquet($|\?)/i },
+  // An Iceberg table asset points at the table's metadata JSON
+  // (`application/vnd.apache.iceberg+json`); the host's Iceberg reader scans it from there.
+  // The `.metadata.json` fallback also catches an asset declared as plain `application/json`,
+  // which is how many catalogs type Iceberg metadata. The cost is that an unrelated JSON file
+  // with that name is offered as Iceberg and fails when added; the filename is specific enough
+  // that this is the better side of the trade.
+  {
+    format: "iceberg",
+    mediaType: "iceberg",
+    extension: /\.metadata\.json$/i,
+    pathOnly: true,
+  },
   { format: "zarr", mediaType: "zarr", extension: /\.zarr(\/|$|\?)/i },
   // An Icechunk repository is a Zarr hierarchy behind a manifest; isIcechunkAsset routes it to its
   // own reader.
@@ -1292,7 +1313,14 @@ export function assetDisplayFormat(asset: StacAsset): StacAssetDisplayFormat | n
   const declared = ASSET_FORMATS.find((rule) => mediaType.includes(rule.mediaType));
   if (declared) return declared.format;
 
-  return ASSET_FORMATS.find((rule) => rule.extension.test(asset.href))?.format ?? null;
+  const path = asset.href.split(/[?#]/)[0];
+  // A rule that reads the path alone is certain of what it found, while the others test the whole
+  // href and can be fooled by a query string: `t.metadata.json?filename=data.parquet` is a table,
+  // not a Parquet file. So the path-only rules go first.
+  const byPath = ASSET_FORMATS.find((rule) => rule.pathOnly && rule.extension.test(path));
+  if (byPath) return byPath.format;
+  const byHref = ASSET_FORMATS.find((rule) => !rule.pathOnly && rule.extension.test(asset.href));
+  return byHref?.format ?? null;
 }
 
 /**

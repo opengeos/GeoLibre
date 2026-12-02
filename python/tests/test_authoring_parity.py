@@ -25,6 +25,7 @@ import re
 from pathlib import Path
 
 import pytest
+from _ts_types import read_core_types_source
 
 import geolibre.geolibre as gmod
 from geolibre import Map, authoring, project
@@ -560,7 +561,7 @@ def _ts_literal_values(body: str) -> dict[str, object]:
 
 
 def _ts_union(name: str) -> set[str]:
-    """Return the string members of an exported TS union type in types.ts.
+    """Return the string members of an exported TS union type in core types.
 
     Args:
         name: The type name.
@@ -568,9 +569,9 @@ def _ts_union(name: str) -> set[str]:
     Returns:
         The quoted members.
     """
-    source = TYPES_TS.read_text(encoding="utf-8")
+    source = read_core_types_source(REPO)
     match = re.search(rf"export type {name} =(.*?);", source, re.S)
-    assert match, f"{name} not found in types.ts"
+    assert match, f"{name} not found in packages/core/src/types(.ts|/*.ts)"
     return set(re.findall(r'"([^"]+)"', match.group(1)))
 
 

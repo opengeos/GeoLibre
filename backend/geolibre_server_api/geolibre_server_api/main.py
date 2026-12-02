@@ -6,24 +6,18 @@ import logging
 import os
 import re
 import secrets
-import shutil
-import stat
-import tempfile
 import threading
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Annotated, Any, Callable, Literal
 from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel, Field
 from sqlalchemy import (
     create_engine,
     delete,
@@ -32,10 +26,8 @@ from sqlalchemy import (
     inspect,
     or_,
     select,
-    text,
     update,
 )
-from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 from starlette.concurrency import run_in_threadpool
@@ -65,21 +57,28 @@ from geolibre_server_api.auth import (
 )
 from geolibre_server_api.auth_models import OAUTH_INDEXES, Account, Base
 from geolibre_server_api.broker import (
-    BROKER_ID_PREFIX,
     build_broker_http_client,
     build_broker_router,
     build_broker_transport,
 )
-from geolibre_server_api.broker_models import BROKER_INDEXES, BrokerCredential
+from geolibre_server_api.broker_models import BROKER_INDEXES
 from geolibre_server_api.collab_identity import (
     COLLAB_IDENTITY_SECRET_ENV,
     build_collab_identity_router,
     collab_identity_ttl,
 )
+from geolibre_server_api.db_migrations import (
+    postgresql_upgrade_statements as postgresql_upgrade_statements,
+)
+from geolibre_server_api.db_migrations import (
+    upgrade_postgresql_schema as upgrade_postgresql_schema,
+)
+from geolibre_server_api.db_migrations import (
+    upgrade_sqlite_schema as upgrade_sqlite_schema,
+)
 from geolibre_server_api.enterprise_admin import build_enterprise_admin_router
 from geolibre_server_api.enterprise_models import (
     FEDERATED_IDENTITY_INDEXES,
-    OrganizationIdentityProvider,
 )
 from geolibre_server_api.group_policies import build_group_policy_router
 from geolibre_server_api.group_policy_models import (
@@ -93,16 +92,29 @@ from geolibre_server_api.limits import (
     RateLimitMiddleware,
     parse_rate,
 )
+from geolibre_server_api.middleware import (
+    PathCORSMiddleware as PathCORSMiddleware,
+)
+from geolibre_server_api.middleware import (
+    SecretStoragePolicyMiddleware as SecretStoragePolicyMiddleware,
+)
+from geolibre_server_api.middleware import (
+    _env_bool as _env_bool,
+)
+from geolibre_server_api.middleware import (
+    _env_optional_int as _env_optional_int,
+)
+from geolibre_server_api.middleware import (
+    _prepare_stored_secrets as _prepare_stored_secrets,
+)
 from geolibre_server_api.oidc import build_http_client, build_transport
 from geolibre_server_api.org_models import (
     Group,
     GroupInvitation,
     GroupMember,
-    GroupRole,
     Organization,
     OrganizationInvitation,
     OrganizationMember,
-    OrganizationRole,
 )
 from geolibre_server_api.policy import (
     is_last_active_admin,
@@ -121,19 +133,105 @@ from geolibre_server_api.project_models import (
 )
 from geolibre_server_api.projects import demote_disallowed_public_projects, log_project_activity
 from geolibre_server_api.proxy_identity import client_ip, load_trusted_proxy_config
+from geolibre_server_api.schemas import (
+    DELETE_PROTECTED as DELETE_PROTECTED,
+)
+from geolibre_server_api.schemas import (
+    TRANSFER_INVALID as TRANSFER_INVALID,
+)
+from geolibre_server_api.schemas import (
+    TRANSFER_PENDING as TRANSFER_PENDING,
+)
+from geolibre_server_api.schemas import (
+    TRANSFER_SLUG_CONFLICT as TRANSFER_SLUG_CONFLICT,
+)
+from geolibre_server_api.schemas import (
+    ContentUpdate as ContentUpdate,
+)
+from geolibre_server_api.schemas import (
+    ForkRequest as ForkRequest,
+)
+from geolibre_server_api.schemas import (
+    GroupCreate as GroupCreate,
+)
+from geolibre_server_api.schemas import (
+    GroupInvitationCreate as GroupInvitationCreate,
+)
+from geolibre_server_api.schemas import (
+    GroupMemberChange as GroupMemberChange,
+)
+from geolibre_server_api.schemas import (
+    GroupSettingsPatch as GroupSettingsPatch,
+)
+from geolibre_server_api.schemas import (
+    JoinPolicy as JoinPolicy,
+)
+from geolibre_server_api.schemas import (
+    JoinRequestDecision as JoinRequestDecision,
+)
+from geolibre_server_api.schemas import (
+    OrganizationCreate as OrganizationCreate,
+)
+from geolibre_server_api.schemas import (
+    OrganizationInvitationCreate as OrganizationInvitationCreate,
+)
+from geolibre_server_api.schemas import (
+    OrganizationMemberChange as OrganizationMemberChange,
+)
+from geolibre_server_api.schemas import (
+    OrganizationSettingsPatch as OrganizationSettingsPatch,
+)
+from geolibre_server_api.schemas import (
+    ProjectCreate as ProjectCreate,
+)
+from geolibre_server_api.schemas import (
+    ProjectPatch as ProjectPatch,
+)
+from geolibre_server_api.schemas import (
+    ProjectTransferAccept as ProjectTransferAccept,
+)
+from geolibre_server_api.schemas import (
+    ProjectTransferCreate as ProjectTransferCreate,
+)
+from geolibre_server_api.schemas import (
+    PublicSharingPolicy as PublicSharingPolicy,
+)
+from geolibre_server_api.schemas import (
+    ShareAccessRequest as ShareAccessRequest,
+)
+from geolibre_server_api.schemas import (
+    Visibility as Visibility,
+)
+from geolibre_server_api.schemas import (
+    activity_json as activity_json,
+)
 from geolibre_server_api.scim import SCIM_MEDIA_TYPE, ScimError, build_scim_router
 from geolibre_server_api.secret_crypto import (
-    SECRET_KEYS_ENV,
-    SecretKeyError,
     is_production_url,
-    plaintext_secrets_enabled,
-    reencrypt_stored_secrets,
-    secret_ciphers,
     secret_storage_policy,
 )
+from geolibre_server_api.storage import (
+    SLUG_RE as SLUG_RE,
+)
+from geolibre_server_api.storage import (
+    FileStorage as FileStorage,
+)
+from geolibre_server_api.storage import (
+    S3Storage as S3Storage,
+)
+from geolibre_server_api.storage import (
+    make_storage as make_storage,
+)
+from geolibre_server_api.storage import (
+    parse_content as parse_content,
+)
+from geolibre_server_api.storage import (
+    slugify as slugify,
+)
+from geolibre_server_api.storage import (
+    title_from as title_from,
+)
 
-Visibility = Literal["public", "unlisted", "private", "organization"]
-PublicSharingPolicy = Literal["yes", "publishers", "no"]
 SHARE_ACCESS_MAX_FAILURES = 10
 SHARE_ACCESS_WINDOW_SECONDS = 300
 SHARE_EXPIRY_DELTAS = {
@@ -141,8 +239,6 @@ SHARE_EXPIRY_DELTAS = {
     "7d": timedelta(days=7),
     "30d": timedelta(days=30),
 }
-JoinPolicy = Literal["invite", "request", "open"]
-SLUG_RE = re.compile(r"[^a-z0-9]+")
 # One entity-tag (RFC 9110 §8.8.3): optional weak prefix, then a quoted opaque
 # value. Matching whole tags keeps a comma inside the quotes part of the tag.
 ENTITY_TAG_RE = re.compile(r'(?:W/)?"[^"]*"')
@@ -197,746 +293,6 @@ def _build_engine_kwargs(database_url: str) -> dict[str, Any]:
         engine_kwargs["max_overflow"] = _positive_int_env("GEOLIBRE_DB_MAX_OVERFLOW", 20)
         engine_kwargs["pool_recycle"] = _positive_int_env("GEOLIBRE_DB_POOL_RECYCLE", 1800)
     return engine_kwargs
-
-
-class ProjectCreate(BaseModel):
-    filename: str = Field(max_length=255)
-    content: str
-    visibility: Visibility | None = None
-    organization_id: str | None = Field(default=None, alias="organizationId")
-    group_ids: list[str] = Field(default_factory=list, alias="groupIds", max_length=20)
-    role: Literal["view", "comment", "edit"] = "edit"
-    expires_in: Literal["24h", "7d", "30d", "never"] | None = Field(default=None, alias="expiresIn")
-    password: str | None = Field(default=None, min_length=1, max_length=200)
-
-
-class ProjectPatch(BaseModel):
-    title: str | None = Field(default=None, max_length=100)
-    description: str | None = Field(default=None, max_length=2000)
-    visibility: Visibility | None = None
-    tags: list[str] | None = None
-    organization_id: str | None = Field(default=None, alias="organizationId")
-    group_ids: list[str] | None = Field(default=None, alias="groupIds", max_length=20)
-    delete_protected: bool | None = Field(default=None, alias="deleteProtected")
-
-
-class OrganizationCreate(BaseModel):
-    slug: str = Field(min_length=3, max_length=100)
-    name: str = Field(min_length=1, max_length=100)
-    public_sharing_policy: PublicSharingPolicy = Field(default="yes", alias="publicSharingPolicy")
-    default_visibility: Visibility = Field(default="organization", alias="defaultVisibility")
-    categories: list[str] = Field(default_factory=list, max_length=50)
-
-
-class OrganizationMemberChange(BaseModel):
-    username: str
-    role: OrganizationRole
-
-
-class OrganizationInvitationCreate(BaseModel):
-    username: str | None = None
-    email: str | None = Field(default=None, max_length=320)
-    role: OrganizationRole = "member"
-
-    model_config = {"extra": "forbid"}
-
-
-class OrganizationSettingsPatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=100)
-    public_sharing_policy: PublicSharingPolicy | None = Field(
-        default=None, alias="publicSharingPolicy"
-    )
-    default_visibility: Visibility | None = Field(default=None, alias="defaultVisibility")
-    categories: list[str] | None = Field(default=None, max_length=50)
-
-    model_config = {"extra": "forbid"}
-
-
-class GroupCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
-    description: str = Field(default="", max_length=2000)
-    organization_id: str | None = Field(default=None, alias="organizationId")
-    join_policy: JoinPolicy = Field(default="invite", alias="joinPolicy")
-    shared_update: bool = Field(default=False, alias="sharedUpdate")
-
-
-class GroupMemberChange(BaseModel):
-    username: str
-    role: GroupRole = "member"
-
-
-class GroupInvitationCreate(BaseModel):
-    username: str | None = None
-    email: str | None = Field(default=None, max_length=320)
-    role: GroupRole = "member"
-
-    model_config = {"extra": "forbid"}
-
-
-class GroupSettingsPatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=100)
-    description: str | None = Field(default=None, max_length=2000)
-    join_policy: JoinPolicy | None = Field(default=None, alias="joinPolicy")
-
-    model_config = {"extra": "forbid"}
-
-
-class JoinRequestDecision(BaseModel):
-    decision: Literal["accept", "reject"]
-
-
-class ContentUpdate(BaseModel):
-    content: str
-    expected_version: int | None = Field(default=None, alias="expectedVersion", ge=1)
-
-
-class ForkRequest(BaseModel):
-    visibility: Visibility = "private"
-
-
-class ShareAccessRequest(BaseModel):
-    password: str = Field(min_length=1, max_length=200)
-
-
-class ProjectTransferCreate(BaseModel):
-    """Start a transfer: exactly one of ``username`` / ``organizationId``."""
-
-    username: str | None = None
-    organization_id: str | None = Field(default=None, alias="organizationId")
-    slug: str | None = Field(default=None, min_length=1, max_length=100)
-
-    model_config = {"extra": "forbid"}
-
-
-class ProjectTransferAccept(BaseModel):
-    """Accept a pending transfer, optionally choosing a new slug."""
-
-    slug: str | None = Field(default=None, min_length=1, max_length=100)
-
-    model_config = {"extra": "forbid"}
-
-
-# Stable refusal phrases. The client maps these substrings to typed error codes
-# (see share-gallery.ts), so they are part of the v1 contract; changing one is a
-# breaking change even though the status code stays the same.
-TRANSFER_SLUG_CONFLICT = "slug already exists for the new owner"
-TRANSFER_PENDING = "a transfer is already pending for this project"
-TRANSFER_INVALID = "transfer is no longer valid"
-DELETE_PROTECTED = "project is delete-protected; turn off deleteProtected before deleting it"
-
-
-def activity_json(act: ProjectActivity) -> dict:
-    """Serialize an activity row with the API's camelCase field names."""
-    details = json.loads(act.details_json)
-    if act.bucket_key is not None:
-        details["count"] = act.count
-    return {
-        "id": act.id,
-        "action": act.action,
-        "actorId": act.actor_id,
-        "details": details,
-        "createdAt": act.created_at,
-    }
-
-
-class FileStorage:
-    def __init__(self, root: str):
-        self.root = Path(root).resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
-
-    def put(self, key: str, data: bytes, content_type: str) -> None:
-        path = self.root / key
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="wb", dir=path.parent, prefix=f".{path.name}.", delete=False
-        ) as handle:
-            tmp_path = Path(handle.name)
-            try:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            except BaseException:
-                tmp_path.unlink(missing_ok=True)
-                raise
-        try:
-            if path.exists():
-                os.chmod(tmp_path, stat.S_IMODE(path.stat().st_mode))
-            os.replace(tmp_path, path)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
-
-    def get(self, key: str) -> bytes:
-        try:
-            return (self.root / key).read_bytes()
-        except FileNotFoundError as exc:
-            raise KeyError(key) from exc
-
-    def delete(self, key: str) -> None:
-        (self.root / key).unlink(missing_ok=True)
-
-    def delete_project(self, project_id: str) -> None:
-        shutil.rmtree(self.root / "projects" / project_id, ignore_errors=True)
-
-
-class S3Storage:
-    def __init__(self, bucket: str, endpoint: str | None, region: str | None):
-        try:
-            import boto3
-        except ImportError as exc:
-            raise RuntimeError("S3 storage requires the 's3' optional dependency") from exc
-        self.bucket = bucket
-        self.client = boto3.client("s3", endpoint_url=endpoint, region_name=region)
-
-    def put(self, key: str, data: bytes, content_type: str) -> None:
-        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
-
-    def get(self, key: str) -> bytes:
-        try:
-            return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
-        except self.client.exceptions.NoSuchKey as exc:
-            raise KeyError(key) from exc
-
-    def delete(self, key: str) -> None:
-        self.client.delete_object(Bucket=self.bucket, Key=key)
-
-    def delete_project(self, project_id: str) -> None:
-        prefix = f"projects/{project_id}/"
-        paginator = self.client.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
-            objects = [{"Key": item["Key"]} for item in page.get("Contents", [])]
-            if objects:
-                self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": objects})
-
-
-def make_storage():
-    if os.getenv("GEOLIBRE_STORAGE", "filesystem").lower() == "s3":
-        bucket = os.getenv("GEOLIBRE_S3_BUCKET")
-        if not bucket:
-            raise RuntimeError("GEOLIBRE_S3_BUCKET is required for S3 storage")
-        return S3Storage(bucket, os.getenv("GEOLIBRE_S3_ENDPOINT"), os.getenv("GEOLIBRE_S3_REGION"))
-    return FileStorage(os.getenv("GEOLIBRE_STORAGE_PATH", "./data"))
-
-
-def parse_content(content: str, max_bytes: int) -> dict:
-    if len(content.encode()) > max_bytes:
-        raise HTTPException(413, f"project document exceeds the {max_bytes} byte limit")
-    try:
-        value = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(422, f"content must be valid JSON: {exc.msg}") from exc
-    if not isinstance(value, dict):
-        raise HTTPException(422, "content must contain a JSON object")
-    return value
-
-
-def slugify(value: str) -> str:
-    slug = SLUG_RE.sub("-", value.lower()).strip("-")[:100].rstrip("-")
-    return slug or "project"
-
-
-def title_from(document: dict, filename: str) -> str:
-    candidate = document.get("title")
-    if not isinstance(candidate, str) or not candidate.strip():
-        candidate = Path(filename).name.removesuffix(".geolibre.json").removesuffix(".json")
-    candidate = candidate.strip()
-    if len(candidate) > 100:
-        raise HTTPException(422, "project title must not exceed 100 characters")
-    return candidate or "Untitled"
-
-
-def postgresql_upgrade_statements() -> list[str]:
-    """Return idempotent DDL for databases created by pre-organization releases."""
-    return [
-        "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email VARCHAR(320)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_accounts_email ON accounts (email)",
-        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS organization_id VARCHAR(36)",
-        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS created_by_id VARCHAR(36)",
-        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS delete_protected "
-        "BOOLEAN NOT NULL DEFAULT FALSE",
-        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS share_role VARCHAR(8) "
-        "NOT NULL DEFAULT 'edit'",
-        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS share_expires_at VARCHAR(32)",
-        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS share_password_hash VARCHAR(200)",
-        "ALTER TABLE projects ALTER COLUMN visibility TYPE VARCHAR(16)",
-        "ALTER TABLE projects ALTER COLUMN owner_id DROP NOT NULL",
-        "UPDATE projects SET created_by_id = owner_id WHERE created_by_id IS NULL",
-        "CREATE INDEX IF NOT EXISTS ix_projects_owner_id ON projects (owner_id)",
-        "CREATE INDEX IF NOT EXISTS ix_projects_organization_id ON projects (organization_id)",
-        "CREATE INDEX IF NOT EXISTS ix_projects_created_by_id ON projects (created_by_id)",
-        "CREATE INDEX IF NOT EXISTS ix_projects_updated_at ON projects (updated_at)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_project_org_slug_idx "
-        "ON projects (organization_id, slug)",
-        """
-        DO $$
-        DECLARE constraint_name text;
-        BEGIN
-          FOR constraint_name IN
-            SELECT c.conname
-            FROM pg_constraint c
-            JOIN pg_attribute a ON a.attrelid = c.conrelid
-              AND a.attnum = ANY (c.conkey)
-            WHERE c.conrelid = 'projects'::regclass
-              AND c.contype = 'f'
-              AND a.attname = 'owner_id'
-              AND c.confdeltype <> 'n'
-          LOOP
-            EXECUTE format('ALTER TABLE projects DROP CONSTRAINT %I', constraint_name);
-          END LOOP;
-          IF NOT EXISTS (
-            SELECT 1
-            FROM pg_constraint c
-            JOIN pg_attribute a ON a.attrelid = c.conrelid
-              AND a.attnum = ANY (c.conkey)
-            WHERE c.conrelid = 'projects'::regclass
-              AND c.contype = 'f'
-              AND a.attname = 'owner_id'
-          ) THEN
-            ALTER TABLE projects ADD CONSTRAINT fk_projects_owner_id
-              FOREIGN KEY (owner_id) REFERENCES accounts(id) ON DELETE SET NULL;
-          END IF;
-        END $$
-        """,
-        """
-        DO $$
-        BEGIN
-          IF NOT EXISTS (
-            SELECT 1
-            FROM pg_constraint c
-            JOIN pg_attribute a ON a.attrelid = c.conrelid
-              AND a.attnum = ANY (c.conkey)
-            WHERE c.conrelid = 'projects'::regclass
-              AND c.contype = 'f'
-              AND a.attname = 'created_by_id'
-          ) THEN
-            ALTER TABLE projects ADD CONSTRAINT fk_projects_created_by_id
-              FOREIGN KEY (created_by_id) REFERENCES accounts(id) ON DELETE SET NULL;
-          END IF;
-          IF NOT EXISTS (
-            SELECT 1
-            FROM pg_constraint c
-            JOIN pg_attribute a ON a.attrelid = c.conrelid
-              AND a.attnum = ANY (c.conkey)
-            WHERE c.conrelid = 'projects'::regclass
-              AND c.contype = 'f'
-              AND a.attname = 'organization_id'
-          ) THEN
-            ALTER TABLE projects ADD CONSTRAINT fk_projects_organization_id
-              FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE SET NULL;
-          END IF;
-        END $$
-        """,
-        """
-        UPDATE group_members AS member
-        SET role = 'manager'
-        FROM groups AS owning_group
-        WHERE member.group_id = owning_group.id
-          AND member.role = 'owner'
-          AND member.account_id <> owning_group.owner_id
-        """,
-        """
-        UPDATE group_members AS member
-        SET role = 'owner', status = 'accepted'
-        FROM groups AS owning_group
-        WHERE member.group_id = owning_group.id
-          AND member.account_id = owning_group.owner_id
-        """,
-        """
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_group_accepted_owner
-        ON group_members (group_id)
-        WHERE role = 'owner' AND status = 'accepted'
-        """,
-        "ALTER TABLE oauth_authorization_codes ADD COLUMN IF NOT EXISTS authenticated_at INTEGER",
-        "ALTER TABLE oauth_sessions ADD COLUMN IF NOT EXISTS authenticated_at INTEGER",
-        "ALTER TABLE federated_identities ADD COLUMN IF NOT EXISTS claimed_username VARCHAR(255)",
-        "ALTER TABLE federated_identities ADD COLUMN IF NOT EXISTS claimed_email VARCHAR(320)",
-    ]
-
-
-def upgrade_postgresql_schema(bind) -> None:
-    if isinstance(bind, Connection):
-        for statement in postgresql_upgrade_statements():
-            bind.execute(text(statement))
-        return
-    with bind.begin() as connection:
-        for statement in postgresql_upgrade_statements():
-            connection.execute(text(statement))
-
-
-def upgrade_sqlite_schema(bind) -> None:
-    """Add nullable columns introduced after the initial SQLite release.
-
-    SQLAlchemy's create_all creates new tables but deliberately does not alter
-    existing ones. These additive changes keep old installations bootable; a
-    fresh database still receives the complete constraints from the models.
-    Accepts either a SQLAlchemy ``Engine`` or an active ``Connection`` (for
-    Alembic migrations running inside an existing transaction).
-    """
-    inspector = inspect(bind)
-    tables = set(inspector.get_table_names())
-    additions = {
-        "accounts": [("email", "VARCHAR(320)")],
-        "federated_identities": [
-            ("claimed_username", "VARCHAR(255)"),
-            ("claimed_email", "VARCHAR(320)"),
-        ],
-        "oauth_authorization_codes": [("authenticated_at", "INTEGER")],
-        "oauth_sessions": [("authenticated_at", "INTEGER")],
-        "projects": [
-            ("organization_id", "VARCHAR(36)"),
-            ("created_by_id", "VARCHAR(36)"),
-            ("delete_protected", "BOOLEAN NOT NULL DEFAULT 0"),
-            ("share_role", "VARCHAR(8) NOT NULL DEFAULT 'edit'"),
-            ("share_expires_at", "VARCHAR(32)"),
-            ("share_password_hash", "VARCHAR(200)"),
-        ],
-    }
-
-    def _apply_additive(connection: Connection) -> None:
-        for table_name, columns in additions.items():
-            if table_name not in tables:
-                continue
-            existing = {column["name"] for column in inspector.get_columns(table_name)}
-            for column_name, column_type in columns:
-                if column_name not in existing:
-                    connection.execute(
-                        text(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_type}")
-                    )
-            if table_name == "projects" and "organization_id" not in existing:
-                connection.execute(
-                    text(
-                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_project_org_slug_idx "
-                        "ON projects (organization_id, slug)"
-                    )
-                )
-            if table_name == "projects" and "created_by_id" not in existing:
-                connection.execute(text("UPDATE projects SET created_by_id = owner_id"))
-        if "projects" in tables:
-            connection.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_projects_organization_id "
-                    "ON projects (organization_id)"
-                )
-            )
-            connection.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_projects_created_by_id "
-                    "ON projects (created_by_id)"
-                )
-            )
-        if "accounts" in tables:
-            connection.execute(
-                text("CREATE UNIQUE INDEX IF NOT EXISTS uq_accounts_email ON accounts (email)")
-            )
-        if "group_members" in tables:
-            connection.execute(
-                text(
-                    "UPDATE group_members SET role = 'manager' "
-                    "WHERE role = 'owner' AND EXISTS ("
-                    "SELECT 1 FROM groups WHERE groups.id = group_members.group_id "
-                    "AND groups.owner_id <> group_members.account_id)"
-                )
-            )
-            connection.execute(
-                text(
-                    "UPDATE group_members SET role = 'owner', status = 'accepted' "
-                    "WHERE EXISTS (SELECT 1 FROM groups "
-                    "WHERE groups.id = group_members.group_id "
-                    "AND groups.owner_id = group_members.account_id)"
-                )
-            )
-            connection.execute(
-                text(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_group_accepted_owner "
-                    "ON group_members (group_id) "
-                    "WHERE role = 'owner' AND status = 'accepted'"
-                )
-            )
-
-    if isinstance(bind, Connection):
-        _apply_additive(bind)
-    else:
-        with bind.begin() as connection:
-            _apply_additive(connection)
-
-    inspector = inspect(bind)
-    if "projects" not in tables:
-        return
-    owner_column = next(
-        column for column in inspector.get_columns("projects") if column["name"] == "owner_id"
-    )
-    owner_foreign_key = next(
-        (
-            key
-            for key in inspector.get_foreign_keys("projects")
-            if key["constrained_columns"] == ["owner_id"]
-        ),
-        None,
-    )
-    if (
-        owner_column["nullable"]
-        and owner_foreign_key is not None
-        and (owner_foreign_key.get("options", {}).get("ondelete", "").upper() == "SET NULL")
-    ):
-        return
-
-    # SQLite cannot alter nullability or an FK action. Keep child tables in
-    # place and rebuild only projects with legacy rename behavior enabled so
-    # versions/project_groups continue to reference the new `projects` table.
-    rebuild_statements = [
-        "ALTER TABLE projects RENAME TO projects_legacy",
-        """
-            CREATE TABLE projects (
-                id VARCHAR(36) NOT NULL PRIMARY KEY,
-                owner_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL,
-                created_by_id VARCHAR(36) REFERENCES accounts(id) ON DELETE SET NULL,
-                organization_id VARCHAR(36) REFERENCES organizations(id) ON DELETE SET NULL,
-                slug VARCHAR(100) NOT NULL,
-                title VARCHAR(100) NOT NULL,
-                description TEXT NOT NULL DEFAULT '',
-                visibility VARCHAR(16) NOT NULL,
-                tags_json TEXT NOT NULL DEFAULT '[]',
-                thumbnail_type VARCHAR(20),
-                views INTEGER NOT NULL DEFAULT 0,
-                fork_count INTEGER NOT NULL DEFAULT 0,
-                featured BOOLEAN NOT NULL DEFAULT 0,
-                delete_protected BOOLEAN NOT NULL DEFAULT 0,
-                share_role VARCHAR(8) NOT NULL DEFAULT 'edit',
-                share_expires_at VARCHAR(32),
-                share_password_hash VARCHAR(200),
-                created_at VARCHAR(32) NOT NULL,
-                updated_at VARCHAR(32) NOT NULL,
-                CONSTRAINT uq_project_owner_slug UNIQUE (owner_id, slug),
-                CONSTRAINT uq_project_org_slug UNIQUE (organization_id, slug)
-            )
-        """,
-        """
-            INSERT INTO projects (
-                id, owner_id, created_by_id, organization_id, slug, title,
-                description, visibility, tags_json, thumbnail_type, views,
-                fork_count, featured, delete_protected, share_role, share_expires_at,
-                share_password_hash, created_at, updated_at
-            )
-            SELECT id, owner_id, COALESCE(created_by_id, owner_id), organization_id,
-                slug, title, description, visibility, tags_json, thumbnail_type,
-                views, fork_count, featured, delete_protected, share_role, share_expires_at,
-                share_password_hash, created_at, updated_at
-            FROM projects_legacy
-        """,
-        "DROP TABLE projects_legacy",
-        "CREATE INDEX ix_projects_owner_id ON projects (owner_id)",
-        "CREATE INDEX ix_projects_created_by_id ON projects (created_by_id)",
-        "CREATE INDEX ix_projects_organization_id ON projects (organization_id)",
-        "CREATE INDEX ix_projects_updated_at ON projects (updated_at)",
-    ]
-    if isinstance(bind, Connection):
-        # SQLite ignores PRAGMA foreign_keys inside an active transaction, and
-        # renaming `projects` while FK enforcement is ON rewrites child FKs to
-        # `projects_legacy` so the subsequent DROP fires ON DELETE CASCADE.
-        if bind.execute(text("PRAGMA foreign_keys")).scalar():
-            raise RuntimeError(
-                "upgrade_sqlite_schema cannot rebuild legacy 'projects' on a "
-                "Connection with PRAGMA foreign_keys=ON; disable foreign keys "
-                "before starting the migration transaction or pass an Engine."
-            )
-        # Alembic's SQLite dialect sets transactional_ddl = False and Python's
-        # sqlite3 driver does not implicitly open a transaction for DDL, so
-        # start an explicit transaction when the DBAPI connection is idle.
-        bind.execute(text("PRAGMA legacy_alter_table=ON"))
-        driver_conn = bind.connection.driver_connection
-        started_tx = False
-        try:
-            if not getattr(driver_conn, "in_transaction", False):
-                bind.exec_driver_sql("BEGIN")
-                started_tx = True
-            for statement in rebuild_statements:
-                bind.execute(text(statement))
-            if started_tx:
-                bind.exec_driver_sql("COMMIT")
-        except Exception:
-            if started_tx:
-                bind.exec_driver_sql("ROLLBACK")
-            raise
-        finally:
-            bind.execute(text("PRAGMA legacy_alter_table=OFF"))
-        return
-
-    raw = bind.raw_connection()
-    try:
-        cursor = raw.cursor()
-        cursor.execute("PRAGMA foreign_keys=OFF")
-        cursor.execute("PRAGMA legacy_alter_table=ON")
-        cursor.execute("BEGIN")
-        for statement in rebuild_statements:
-            cursor.execute(statement)
-        raw.commit()
-        cursor.execute("PRAGMA foreign_keys=ON")
-    except Exception:
-        raw.rollback()
-        raise
-    finally:
-        raw.close()
-
-
-class PathCORSMiddleware:
-    """Route CORS by request path.
-
-    API routes keep the deployment's configured CORS (including its wildcard
-    default). OAuth endpoints use only explicitly registered browser origins:
-    registered web callbacks plus, from ``GEOLIBRE_CORS_ORIGINS``, the packaged
-    Tauri origins and desktop development origins. CORS is never authorization:
-    it only decides which origins may *read* cross-origin responses, and a
-    wildcard API policy must not overwrite the narrow OAuth choice.
-
-    The two CORSMiddleware instances are built from the incoming ``app`` (the
-    chain this middleware wraps) rather than captured around an outer object:
-    wrapping the FastAPI app itself would regenerate the full middleware stack
-    -- including this dispatcher -- on every request, recursing forever.
-    """
-
-    def __init__(self, app, api_origins, api_credentials, oauth_origins):
-        self.app = app
-        self.api = CORSMiddleware(
-            app,
-            allow_origins=api_origins,
-            allow_credentials=api_credentials,
-            allow_methods=["*"],
-            allow_headers=["Authorization", "Content-Type"],
-            expose_headers=["WWW-Authenticate"],
-        )
-        self.oauth = CORSMiddleware(
-            app,
-            allow_origins=oauth_origins,
-            allow_credentials=False,
-            allow_methods=["*"],
-            allow_headers=["Authorization", "Content-Type"],
-            expose_headers=["WWW-Authenticate"],
-        )
-
-    async def __call__(self, scope, receive, send):
-        path = scope.get("path", "")
-        root_path = (scope.get("root_path") or "").rstrip("/")
-        if root_path and (path == root_path or path.startswith(root_path + "/")):
-            rel_path = path[len(root_path) :] or "/"
-        else:
-            rel_path = path
-        if rel_path.startswith(f"/broker/{BROKER_ID_PREFIX}"):
-            # Broker routes enforce per-registration origin allowlists and CORS.
-            await self.app(scope, receive, send)
-        elif rel_path.startswith("/oauth/") or rel_path.startswith(
-            "/.well-known/oauth-authorization-server"
-        ):
-            await self.oauth(scope, receive, send)
-        else:
-            await self.api(scope, receive, send)
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return default
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
-
-
-def _env_optional_int(name: str) -> int | None:
-    raw = os.getenv(name)
-    if raw is None or not raw.strip():
-        return None
-    value = int(raw.strip())
-    return value if value > 0 else None
-
-
-def _prepare_stored_secrets(engine, base_url: str) -> bool:
-    """Validate the secret key configuration and encrypt stored secrets.
-
-    Encrypts legacy plaintext identity-provider secrets and re-keys secrets
-    written under an older key, so a database upgraded without Alembic is
-    protected too. Row locks serialize rotation with provider updates.
-
-    Args:
-        engine: The SQLAlchemy engine.
-        base_url: The public API URL, used to restrict the development opt-out.
-
-    Returns:
-        True when secret writes must be refused until a key is configured.
-
-    Raises:
-        RuntimeError: If the key is malformed, cannot decrypt a stored secret,
-            or is required while identity-provider secrets exist.
-    """
-    production = is_production_url(base_url)
-    plaintext_allowed = not production and plaintext_secrets_enabled()
-    try:
-        ciphers = secret_ciphers()
-        secret_columns = (
-            (
-                OrganizationIdentityProvider.__table__,
-                OrganizationIdentityProvider.__table__.c.client_secret,
-                "organization identity provider secret(s)",
-            ),
-            (
-                BrokerCredential.__table__,
-                BrokerCredential.__table__.c.encrypted_secret,
-                "broker credential secret(s)",
-            ),
-        )
-        inspector = inspect(engine)
-        for table, column, label in secret_columns:
-            if not inspector.has_table(table.name):
-                continue
-            with engine.begin() as connection:
-                if ciphers is None and not plaintext_allowed:
-                    stored = connection.scalar(
-                        select(func.count()).select_from(table).where(column.is_not(None))
-                    )
-                    if stored:
-                        raise SecretKeyError(
-                            f"{SECRET_KEYS_ENV} is required: {stored} {label} "
-                            "are stored. Only loopback development may "
-                            "opt out with GEOLIBRE_ALLOW_PLAINTEXT_SECRETS=1"
-                        )
-                reencrypt_stored_secrets(connection, table, column)
-    except SecretKeyError as exc:
-        engine.dispose()
-        raise RuntimeError(str(exc)) from exc
-    if ciphers is None:
-        if plaintext_allowed:
-            logger.warning(
-                "%s is not set; GEOLIBRE_ALLOW_PLAINTEXT_SECRETS explicitly enables "
-                "unencrypted identity-provider secrets for loopback development",
-                SECRET_KEYS_ENV,
-            )
-        else:
-            logger.warning(
-                "%s is not set; storing identity-provider client secrets is disabled",
-                SECRET_KEYS_ENV,
-            )
-    return ciphers is None and not plaintext_allowed
-
-
-class SecretStoragePolicyMiddleware:
-    """Apply the app's storage URL without wrapping streamed receive errors."""
-
-    def __init__(self, app, public_url: str) -> None:
-        """Retain the application and its effective public URL.
-
-        Args:
-            app: The downstream ASGI application.
-            public_url: The URL selected by the application factory.
-        """
-        self.app = app
-        self.public_url = public_url
-
-    async def __call__(self, scope, receive, send) -> None:
-        """Scope route handlers and their worker threads to this app's policy.
-
-        Args:
-            scope: The ASGI connection scope.
-            receive: The incoming ASGI message callback.
-            send: The outgoing ASGI message callback.
-        """
-        with secret_storage_policy(self.public_url):
-            await self.app(scope, receive, send)
 
 
 def create_app(
