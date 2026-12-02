@@ -189,3 +189,15 @@ test("addIcebergLayer surfaces a failed load and adds no layer", async () => {
   await assert.rejects(() => addPluginIcebergLayer(undefined, URL_, {}, loadHost), /no geometry/);
   assert.equal(layerCount(), before);
 });
+
+test("addIcebergLayer rejects a non-string name and accepts null options", async () => {
+  const { loadHost } = fakeHost();
+  await assert.rejects(
+    () =>
+      addPluginIcebergLayer(undefined, URL_, { name: 42 } as unknown as { name: string }, loadHost),
+    /options\.name must be a string/,
+  );
+  const id = await addPluginIcebergLayer(undefined, URL_, null, loadHost);
+  assert.equal(findLayer(id)?.name, "parcels");
+  useAppStore.getState().removeLayer(id);
+});

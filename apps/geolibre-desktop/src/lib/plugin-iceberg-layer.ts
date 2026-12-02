@@ -37,9 +37,15 @@ const loadDefaultHost = (): Promise<IcebergLayerHost> => import("./iceberg-loade
 export async function addPluginIcebergLayer(
   mapControllerRef: RefObject<MapEngine | null> | undefined,
   url: string,
-  options: GeoLibreIcebergLayerOptions = {},
+  options: GeoLibreIcebergLayerOptions | null = {},
   loadHost: () => Promise<IcebergLayerHost> = loadDefaultHost,
 ): Promise<string> {
+  // A JS plugin is not held to the types: treat a null `options` as none, and reject a non-string
+  // name with a message that says which option is wrong instead of a TypeError from `.trim()`.
+  options ??= {};
+  if (options.name !== undefined && typeof options.name !== "string") {
+    throw new Error("addIcebergLayer: options.name must be a string.");
+  }
   const location = normalizeIcebergLocation(typeof url === "string" ? url : "");
   if (!/^https?:\/\//i.test(location)) {
     throw new Error("addIcebergLayer: the table location must be an http(s) URL.");

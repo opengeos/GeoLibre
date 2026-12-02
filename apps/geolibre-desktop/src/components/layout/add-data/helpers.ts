@@ -246,9 +246,7 @@ export function normalizeWmsCrs(crs: unknown, version: unknown): string {
   const code = typeof crs === "string" ? crs.trim().toUpperCase() : "";
   if (code !== "EPSG:3857" && !GEOGRAPHIC_WMS_CRS.has(code) && !/^EPSG:\d{4,6}$/.test(code)) {
     throw new Error(
-      `Unsupported WMS CRS "${String(
-        crs,
-      )}": use EPSG:3857, CRS:84 or an EPSG code such as "EPSG:25832".`,
+      `Unsupported WMS CRS "${String(crs)}": use EPSG:3857, CRS:84 or an EPSG code such as "EPSG:25832".`,
     );
   }
   if (code === "CRS:84" && normalizeWmsVersion(version) !== "1.3.0") {
@@ -971,10 +969,7 @@ export function parseWfsCapabilitiesFeatureTypes(xmlText: string): WfsFeatureTyp
     const name = directChildText(element, "Name");
     if (!name || seen.has(name)) continue;
     seen.add(name);
-    featureTypes.push({
-      name,
-      title: directChildText(element, "Title") || name,
-    });
+    featureTypes.push({ name, title: directChildText(element, "Title") || name });
   }
   return featureTypes;
 }
