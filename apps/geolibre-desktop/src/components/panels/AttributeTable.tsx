@@ -17,7 +17,11 @@ import { useTranslation } from "react-i18next";
 import {
   editorTrackingFieldNames,
   ensureEditorTrackingFields,
+  getGeoArrowFeatureProperties,
+  hasLayerVectorData,
   isDuckDBQueryLayer,
+  materializeLayerGeoJson,
+  resolveLayerGeoArrow,
   useAppStore,
   resolveLayerCapabilities,
   type AttributeTableDrafts as AttributeDrafts,
@@ -335,26 +339,42 @@ export function AttributeTable({
     () => new Set([...derivedColumns, ...trackingColumns]),
     [derivedColumns, trackingColumns],
   );
+  const geoArrowBatch = useMemo(
+    () => (!layer?.geojson ? resolveLayerGeoArrow(layer) : undefined),
+    [layer],
+  );
   const features = useMemo(() => layer?.geojson?.features ?? [], [layer?.geojson]);
   const isDuckDBLayer = isDuckDBQueryLayer(layer);
   const duckdbRows = layer && isDuckDBLayer ? getDuckDBLayerRows(layer.id) : [];
   // Memoized so the analysis adapters below (and everything else keyed on these
   // rows) only rebuild when the layer's features actually change, not on every
-  // render caused by scrolling, filtering or selection. The DuckDB branch stays
-  // unmemoized because `getDuckDBLayerRows` reads a mutable store and returns a
-  // fresh array each call; delimited-text layers — the ones that pay for the
-  // numeric-string adapter below — are geojson-backed and take this path.
-  const geojsonRows: AttributeTableRow[] = useMemo(
-    () =>
-      features.map((feature, index) => ({
+  // render caused by scrolling, filtering or selection. For out-of-store
+  // GeoArrow datasets (`datasetId` without inline `geojson`), rows are read
+  // directly from columnar buffers without materializing geometry objects.
+  const geojsonRows: AttributeTableRow[] = useMemo(() => {
+    if (layer?.geojson) {
+      return features.map((feature, index) => ({
         featureId: String(feature.id ?? index),
         properties:
           layer?.metadata.sourceKind === SKETCHES_SOURCE_KIND
             ? stripEditorProperties(feature.properties)
             : ((feature.properties ?? {}) as Record<string, unknown>),
-      })),
-    [features, layer?.metadata.sourceKind],
-  );
+      }));
+    }
+    if (geoArrowBatch) {
+      const rows: AttributeTableRow[] = new Array(geoArrowBatch.featureCount);
+      const isSketches = layer?.metadata.sourceKind === SKETCHES_SOURCE_KIND;
+      for (let i = 0; i < geoArrowBatch.featureCount; i++) {
+        const rawProps = getGeoArrowFeatureProperties(geoArrowBatch, i);
+        rows[i] = {
+          featureId: String(geoArrowBatch.featureIds ? (geoArrowBatch.featureIds[i] ?? i) : i),
+          properties: isSketches ? stripEditorProperties(rawProps) : rawProps,
+        };
+      }
+      return rows;
+    }
+    return [];
+  }, [features, geoArrowBatch, layer?.geojson, layer?.metadata.sourceKind]);
   const attributeRows: AttributeTableRow[] = useMemo(
     () => (isDuckDBLayer ? duckDBRowsToAttributeRows(duckdbRows) : geojsonRows),
     [duckdbRows, geojsonRows, isDuckDBLayer],
@@ -384,7 +404,8 @@ export function AttributeTable({
   useEffect(() => {
     if (relatedParent === undefined) setRelatedOpen(false);
   }, [relatedParent]);
-  const hasAttributeSource = Boolean((layer?.geojson || isDuckDBLayer) && layerCaps.query);
+  const hasVectorData = hasLayerVectorData(layer);
+  const hasAttributeSource = Boolean((hasVectorData || isDuckDBLayer) && layerCaps.query);
   // Add Vector Layer layers are read-only here (see isReadOnlyAttributeLayer).
   const isReadOnlyVectorLayer = isReadOnlyAttributeLayer(layer);
   // While this layer's geometry is being edited in place, attribute edits would
@@ -401,7 +422,7 @@ export function AttributeTable({
   // table, not rendered tiles, so off-screen rows and original geometry remain
   // available. GeoJSON-mode imports keep their existing map-source fallback.
   useEffect(() => {
-    if (!attributeTableOpen || !layer || layer.geojson || !layerCaps.query) {
+    if (!attributeTableOpen || !layer || hasVectorData || !layerCaps.query) {
       setLoadingVectorGeojson(false);
       return;
     }
@@ -445,7 +466,7 @@ export function AttributeTable({
     return () => {
       cancelled = true;
     };
-  }, [attributeTableOpen, layer, layerCaps.query, mapControllerRef, updateLayer]);
+  }, [attributeTableOpen, hasVectorData, layer, layerCaps.query, mapControllerRef, updateLayer]);
   const hasEdits = hasDraftEdits(drafts);
   // Never partially save missing targets or apply a positional draft to a
   // different feature after refresh/undo/sync. Keep the drafts for recovery.
@@ -455,7 +476,7 @@ export function AttributeTable({
   // properties, which the positional check below treats like GeoJSON rows.
   const currentFeatures: ReadonlyMap<string, AttributeTableDraftTarget> = useMemo(
     () =>
-      isDuckDBLayer
+      isDuckDBLayer || !layer?.geojson
         ? new Map(
             attributeRows.map((row) => [
               row.featureId,
@@ -463,7 +484,7 @@ export function AttributeTable({
             ]),
           )
         : new Map(features.map((feature, index) => [String(feature.id ?? index), feature])),
-    [attributeRows, features, isDuckDBLayer],
+    [attributeRows, features, isDuckDBLayer, layer?.geojson],
   );
   const draftTargets = draftSession?.targets;
   const unsafeTargetIds = useMemo(
@@ -538,14 +559,14 @@ export function AttributeTable({
   // draft keystroke) changes; null when no form config is active.
   const formFeatureIndex = useMemo(() => {
     if (!hasRowForms) return null;
-    const geojsonFeatures = layer?.geojson?.features ?? [];
+    const geojsonFeatures = materializeLayerGeoJson(layer)?.features ?? [];
     return new Map(
       geojsonFeatures.map((feature, index): [string, Feature] => [
         String(feature.id ?? index),
         feature,
       ]),
     );
-  }, [hasRowForms, layer?.geojson]);
+  }, [hasRowForms, layer]);
   const contingencyContext = useMemo((): ContingencyContext | undefined => {
     if (!serviceConstraints) return undefined;
     return {
@@ -897,7 +918,7 @@ export function AttributeTable({
   // only for in-store, editable GeoJSON layers — not DuckDB query results or
   // Add Vector Layer layers (whose geojson is not persisted).
   const canManageColumns =
-    Boolean(layer?.geojson) && !isDuckDBLayer && !isReadOnlyVectorLayer && layerCaps.update;
+    hasVectorData && !isDuckDBLayer && !isReadOnlyVectorLayer && layerCaps.update;
 
   const columnWidth = (key: SortKey) =>
     columnWidths[key] ??
@@ -1632,11 +1653,11 @@ export function AttributeTable({
                 title={
                   !layerCaps.export
                     ? t("attributeTable.exportTitleCapabilityDisabled")
-                    : layer?.geojson
+                    : hasVectorData
                       ? t("attributeTable.exportSelectedLayer")
                       : t("attributeTable.exportTitleDisabled")
                 }
-                disabled={!layer?.geojson || !layerCaps.export}
+                disabled={!hasVectorData || !layerCaps.export}
               >
                 <Download className="h-4 w-4" />
                 {t("attributeTable.buttons.export")}

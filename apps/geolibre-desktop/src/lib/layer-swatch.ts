@@ -4,7 +4,7 @@
  * polygon/raster → square). Reuses {@link legendSwatchesForLayer} for the color
  * so the panel symbol and the legend never disagree.
  */
-import type { GeoLibreLayer } from "@geolibre/core";
+import { geoArrowGeometryFamily, resolveLayerGeoArrow, type GeoLibreLayer } from "@geolibre/core";
 import { legendSwatchesForLayer } from "./print-legend";
 
 export type LayerSwatchShape = "circle" | "line" | "square" | "raster";
@@ -86,6 +86,14 @@ export function layerSwatchShape(layer: GeoLibreLayer): LayerSwatchShape {
     if (hasPolygon) return "square";
     if (hasLine) return "line";
     if (hasPoint) return "circle";
+  }
+
+  const batch = resolveLayerGeoArrow(layer);
+  if (batch) {
+    const family = geoArrowGeometryFamily(batch.geometryType);
+    if (family === "point") return "circle";
+    if (family === "line") return "line";
+    return "square";
   }
 
   return "square";

@@ -1,5 +1,6 @@
 import type { FeatureCollection } from "geojson";
 import type { GeoLibreProject, FieldVisibility } from "./types";
+import { materializeLayerGeoJson } from "./vector-dataset-store";
 
 /**
  * Returns a new FeatureCollection with properties marked as "excluded" removed.
@@ -44,9 +45,10 @@ export function excludeHiddenFieldsFromProject(project: GeoLibreProject): GeoLib
 
     let updatedLayer = layer;
 
-    if (layer.geojson) {
-      const strippedGeojson = excludeHiddenFieldsFromGeojson(layer.geojson, layer.fieldVisibility);
-      if (strippedGeojson !== layer.geojson) {
+    const sourceGeojson = materializeLayerGeoJson(layer);
+    if (sourceGeojson) {
+      const strippedGeojson = excludeHiddenFieldsFromGeojson(sourceGeojson, layer.fieldVisibility);
+      if (strippedGeojson !== sourceGeojson) {
         changed = true;
         const { geoarrow: _staleGeoarrow, datasetId: _staleDatasetId, ...rest } = updatedLayer;
         updatedLayer = { ...rest, geojson: strippedGeojson };

@@ -1,5 +1,6 @@
 import {
   CZML_SOURCE_KIND,
+  hasLayerVectorData,
   isDuckDBQueryLayer,
   resolveLayerCapabilities,
   type GeoLibreLayer,
@@ -63,7 +64,9 @@ export function canEditAttributeValues(
 ): boolean {
   if (!layer) return false;
   const caps = resolveLayerCapabilities(layer);
-  const hasAttributeSource = Boolean((layer.geojson || isDuckDBQueryLayer(layer)) && caps.query);
+  const hasAttributeSource = Boolean(
+    (hasLayerVectorData(layer) || isDuckDBQueryLayer(layer)) && caps.query,
+  );
   return (
     hasAttributeSource &&
     caps.update &&

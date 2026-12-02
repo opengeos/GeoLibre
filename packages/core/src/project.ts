@@ -5,6 +5,7 @@ import { normalizeCesiumBasemap } from "./cesium-imagery";
 import { parseCesiumIonAssetId } from "./cesium-ion";
 import { redactUrlCredentials } from "./credentials";
 import { isFetchedGeoJson } from "./remote-geojson";
+import { materializeLayerGeoJson } from "./vector-dataset-store";
 import { normalizeAppParameters, normalizeLayerDerivation } from "./reactive-dataflow";
 import { normalizeStoryChapterDurationSeconds } from "./storymap-duration";
 import { v4 as uuidv4 } from "uuid";
@@ -1986,8 +1987,15 @@ function withoutZarrHeaders(layer: GeoLibreLayer): GeoLibreLayer {
 
 function withoutRuntimeGeoArrow(layer: GeoLibreLayer): GeoLibreLayer {
   if (layer.geoarrow === undefined && layer.datasetId === undefined) return layer;
+  const skipMaterialize =
+    layer.geojson !== undefined ||
+    layer.metadata.localFileReloadable === true ||
+    layer.metadata.transientGeojson === true ||
+    (layer.metadata.externalNativeLayer === true &&
+      (hasRestorableSourceUrl(layer) || layer.metadata.sourceKind === "maplibre-gl-vector"));
+  const materialized = skipMaterialize ? layer.geojson : materializeLayerGeoJson(layer);
   const { geoarrow: _geoarrow, datasetId: _datasetId, ...rest } = layer;
-  return rest;
+  return materialized && rest.geojson === undefined ? { ...rest, geojson: materialized } : rest;
 }
 
 /**

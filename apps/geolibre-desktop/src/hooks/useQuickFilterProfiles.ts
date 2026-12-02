@@ -1,4 +1,4 @@
-import type { GeoLibreLayer } from "@geolibre/core";
+import { materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { Feature } from "geojson";
 import {
@@ -120,7 +120,10 @@ export function useQuickFilterProfiles(
   mapReadyGeneration = 0,
   { listFields = false }: UseQuickFilterProfilesOptions = {},
 ): QuickFilterProfiles {
-  const features = layer?.geojson?.features;
+  const features = useMemo(
+    () => (layer ? (materializeLayerGeoJson(layer)?.features ?? undefined) : undefined),
+    [layer],
+  );
   const hasLocalFeatures = (features?.length ?? 0) > 0;
   const tileBacked = !hasLocalFeatures && !!layer && isVectorTileLayer(layer);
 

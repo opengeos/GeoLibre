@@ -7,10 +7,24 @@
 // snapshots fast while enabling deterministic memory reclamation when layers
 // are removed and fall off the history stack.
 
-import { estimateGeoArrowByteLength, type GeoArrowBatch } from "./geoarrow";
+import type { Feature, FeatureCollection, Geometry } from "geojson";
+import {
+  estimateGeoArrowByteLength,
+  geoArrowToFeatureCollection,
+  getGeoArrowColumnNames,
+  sampleGeoArrowFeatures,
+  type GeoArrowBatch,
+  type GeoArrowGeometryType,
+} from "./geoarrow";
 
 const datasets = new Map<string, GeoArrowBatch>();
 const pinnedCounts = new Map<string, number>();
+/**
+ * WeakMap cache from immutable {@link GeoArrowBatch} to its lazily materialized
+ * GeoJSON {@link FeatureCollection}. Entries are garbage-collected automatically
+ * once the batch is evicted from {@link datasets} and no layer references it.
+ */
+const materializedGeoJsonCache = new WeakMap<GeoArrowBatch, FeatureCollection>();
 let nextDatasetSeq = 1;
 
 /**
@@ -65,6 +79,115 @@ export function resolveLayerGeoArrow(
     if (stored) return stored;
   }
   return layer.geoarrow;
+}
+
+/** Minimal layer shape accepted by lazy vector-data accessors. */
+export interface VectorDataLayerLike {
+  readonly geojson?: FeatureCollection;
+  readonly datasetId?: string;
+  readonly geoarrow?: GeoArrowBatch;
+}
+
+/**
+ * Return the layer's {@link FeatureCollection}, lazily materializing from its
+ * out-of-store {@link GeoArrowBatch} (cached per immutable batch) when
+ * `layer.geojson` has been omitted to keep bulk payloads out of Zustand.
+ *
+ * Returns `undefined` when the layer carries neither GeoJSON nor GeoArrow data.
+ */
+export function materializeLayerGeoJson(
+  layer: VectorDataLayerLike | undefined,
+): FeatureCollection | undefined {
+  if (!layer) return undefined;
+  if (layer.geojson) return layer.geojson;
+  const batch = resolveLayerGeoArrow(layer);
+  if (!batch) return undefined;
+  let cached = materializedGeoJsonCache.get(batch);
+  if (!cached) {
+    cached = geoArrowToFeatureCollection(batch) as FeatureCollection;
+    materializedGeoJsonCache.set(batch, cached);
+  }
+  return cached;
+}
+
+/**
+ * True when the layer holds local vector features either inline in `geojson`
+ * or out-of-store via `datasetId` / `geoarrow`.
+ */
+export function hasLayerVectorData(layer: VectorDataLayerLike | undefined): boolean {
+  if (!layer) return false;
+  return Boolean(layer.geojson || resolveLayerGeoArrow(layer));
+}
+
+/**
+ * Feature count of a local vector layer in O(1), without materializing GeoJSON
+ * for out-of-store GeoArrow datasets.
+ */
+export function getLayerFeatureCount(layer: VectorDataLayerLike | undefined): number {
+  if (!layer) return 0;
+  if (layer.geojson) return layer.geojson.features.length;
+  return resolveLayerGeoArrow(layer)?.featureCount ?? 0;
+}
+
+/**
+ * Sample up to `maxCount` leading features from a vector layer without
+ * materializing the full collection for out-of-store GeoArrow datasets.
+ */
+export function getLayerSampleFeatures(
+  layer: VectorDataLayerLike | undefined,
+  maxCount: number,
+): Feature<Geometry | null>[] {
+  if (!layer || maxCount <= 0) return [];
+  if (layer.geojson) {
+    return layer.geojson.features.length <= maxCount
+      ? layer.geojson.features
+      : layer.geojson.features.slice(0, maxCount);
+  }
+  const batch = resolveLayerGeoArrow(layer);
+  if (!batch) return [];
+  return sampleGeoArrowFeatures(batch, maxCount).features;
+}
+
+/**
+ * Return the attribute field names of a vector layer in O(columns) for columnar
+ * out-of-store datasets, or by scanning a bounded sample of GeoJSON features.
+ */
+export function getLayerFieldNames(
+  layer: VectorDataLayerLike | undefined,
+  sampleLimit = 500,
+): string[] {
+  if (!layer) return [];
+  const batch = resolveLayerGeoArrow(layer);
+  if (!layer.geojson && batch) {
+    return getGeoArrowColumnNames(batch);
+  }
+  const features = layer.geojson?.features;
+  if (!features || features.length === 0) return [];
+  const names = new Set<string>();
+  const limit = Math.min(features.length, sampleLimit);
+  for (let i = 0; i < limit; i++) {
+    const props = features[i]?.properties;
+    if (!props) continue;
+    for (const key of Object.keys(props)) names.add(key);
+  }
+  return [...names];
+}
+
+/** Map a {@link GeoArrowGeometryType} to its dominant geometry family. */
+export function geoArrowGeometryFamily(
+  geometryType: GeoArrowGeometryType,
+): "point" | "line" | "polygon" {
+  switch (geometryType) {
+    case "Point":
+    case "MultiPoint":
+      return "point";
+    case "LineString":
+    case "MultiLineString":
+      return "line";
+    case "Polygon":
+    case "MultiPolygon":
+      return "polygon";
+  }
 }
 
 /** Remove one registered dataset handle explicitly. */

@@ -3,6 +3,7 @@ import {
   currentEditorIdentity,
   editorTrackingFieldNames,
   excludeHiddenFieldsFromGeojson,
+  materializeLayerGeoJson,
   type AttributeFormFieldError,
 } from "@geolibre/core";
 import { updateDuckDBLayerRows } from "@geolibre/plugins/maplibre-duckdb";
@@ -198,12 +199,13 @@ export function useAttributeEditing({
       return true;
     }
 
-    if (!layer.geojson) return false;
+    const sourceGeojson = materializeLayerGeoJson(layer);
+    if (!sourceGeojson) return false;
 
     const geojson = {
-      ...layer.geojson,
+      ...sourceGeojson,
       features: applyDraftsToFeatures(
-        layer.geojson.features,
+        sourceGeojson.features,
         drafts,
         formForRow,
         editorTrackingFieldNames(layer.editorTracking)
@@ -232,15 +234,16 @@ export function useAttributeEditing({
     return registerPendingAttributeDrafts(pendingDraftsLayerId, saveDrafts);
   });
   const geojsonWithDrafts = () => {
-    if (!layer?.geojson || hasUnsafeDraftTargets) return null;
+    const sourceGeojson = materializeLayerGeoJson(layer);
+    if (!sourceGeojson || hasUnsafeDraftTargets) return null;
 
     return {
-      ...layer.geojson,
-      features: applyDraftsToFeatures(layer.geojson.features, drafts, formForRow),
+      ...sourceGeojson,
+      features: applyDraftsToFeatures(sourceGeojson.features, drafts, formForRow),
     };
   };
   const exportLayer = async (format: VectorExportFormat, precision?: number) => {
-    if (!layer?.geojson) return;
+    if (!layer || !materializeLayerGeoJson(layer)) return;
     if (hasUnsafeDraftTargets) {
       setExportError(t("layers.pendingTableDraftsBlocked"));
       return;

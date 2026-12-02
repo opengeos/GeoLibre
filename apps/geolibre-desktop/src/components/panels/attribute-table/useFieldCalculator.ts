@@ -12,7 +12,12 @@ import type { Dispatch, SetStateAction, RefObject } from "react";
 import type { Geometry, GeoJsonProperties, Feature } from "geojson";
 import type { TFunction } from "i18next";
 import type { CalcOutputType } from "../../../lib/attribute-expression";
-import type { GeoLibreLayer } from "@geolibre/core";
+import {
+  getGeoArrowFeature,
+  getLayerFeatureCount,
+  resolveLayerGeoArrow,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import type { AttributeTableRow } from "./attribute-drafts";
 
 /** The field calculator's live preview of the expression against a sample row. */
@@ -200,8 +205,14 @@ export function useFieldCalculator({
   // so key on the geometry too — a geometry change (not just a property change)
   // must recompute the preview. Only one feature is serialized, and only while
   // the dialog is open.
+  const calcSampleGeometry = useMemo(() => {
+    if (!calcOpen || !calcSampleRow) return undefined;
+    if (features[calcSampleIndex]) return features[calcSampleIndex].geometry;
+    const batch = resolveLayerGeoArrow(layer);
+    return batch ? (getGeoArrowFeature(batch, calcSampleIndex)?.geometry ?? undefined) : undefined;
+  }, [calcOpen, calcSampleRow, calcSampleIndex, features, layer]);
   const calcSampleGeomKey =
-    calcOpen && calcSampleRow ? JSON.stringify(features[calcSampleIndex]?.geometry ?? null) : "";
+    calcOpen && calcSampleRow ? JSON.stringify(calcSampleGeometry ?? null) : "";
   const calcPreview = useMemo<CalcPreview>(() => {
     if (!calcOpen || calcExpression.trim() === "") return { kind: "empty" };
     try {
@@ -214,7 +225,7 @@ export function useFieldCalculator({
         const raw = compiled.evaluate(
           calcSampleRow.properties,
           calcSampleIndex,
-          features[calcSampleIndex]?.geometry,
+          calcSampleGeometry,
         );
         return { kind: "ok", value: coerceComputedValue(raw, calcOutputType) };
       } catch (error) {
@@ -241,7 +252,7 @@ export function useFieldCalculator({
     calcSampleIndex,
   ]);
   const calcCanSubmit =
-    features.length > 0 &&
+    (features.length > 0 || getLayerFeatureCount(layer) > 0) &&
     calcHasTarget &&
     calcExpression.trim() !== "" &&
     calcPreview.kind !== "syntax";

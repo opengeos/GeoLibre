@@ -1,10 +1,14 @@
 import {
   DEFAULT_PROJECT_NAME,
   detachProjectCopy,
+  estimateGeoArrowByteLength,
+  hasLayerVectorData,
   isFetchedGeoJson,
+  materializeLayerGeoJson,
   parseProject,
   projectFromStore,
   redactProjectCredentials,
+  resolveLayerGeoArrow,
   excludeHiddenFieldsFromProject,
   extractLayerStyleEntries,
   serializeLayerStylesFile,
@@ -305,7 +309,7 @@ export interface RemoteSharedProjectTarget {
 function isReloadableLocalFileLayer(layer: GeoLibreLayer): boolean {
   return (
     layer.type === "geojson" &&
-    Boolean(layer.geojson) &&
+    hasLayerVectorData(layer) &&
     typeof layer.sourcePath === "string" &&
     isAbsoluteLocalPath(layer.sourcePath) &&
     layer.metadata.externalNativeLayer !== true &&
@@ -1668,8 +1672,13 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       bytes += featureCollectionByteLength(collection);
     }
     for (const layer of layers) {
-      if (!embeddable.has(layer.id) && isReloadableLocalFileLayer(layer) && layer.geojson) {
-        bytes += featureCollectionByteLength(layer.geojson);
+      if (!embeddable.has(layer.id) && isReloadableLocalFileLayer(layer)) {
+        if (layer.geojson) {
+          bytes += featureCollectionByteLength(layer.geojson);
+        } else {
+          const batch = resolveLayerGeoArrow(layer);
+          if (batch) bytes += estimateGeoArrowByteLength(batch) * 2;
+        }
       }
     }
     return bytes;
@@ -1692,7 +1701,10 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     const embeddable = await materializeEmbeddableVectorLayers(state.layers);
     if (useAppStore.getState().projectGeneration !== state.projectGeneration) return "cancel";
     const editedLayers = state.layers.filter(hasEditedGeometry);
-    for (const layer of editedLayers) embeddable.set(layer.id, layer.geojson!);
+    for (const layer of editedLayers) {
+      const geojson = materializeLayerGeoJson(layer);
+      if (geojson) embeddable.set(layer.id, geojson);
+    }
     const localFileLayers = isTauri()
       ? state.layers.filter(
           (layer) => isReloadableLocalFileLayer(layer) && !embeddable.has(layer.id),

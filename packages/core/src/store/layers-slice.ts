@@ -47,7 +47,11 @@ import {
   type LayerVirtualField,
 } from "../types";
 import { featureCollectionToGeoArrow, type GeoArrowBatch } from "../geoarrow";
-import { registerVectorDataset } from "../vector-dataset-store";
+import {
+  geoArrowGeometryFamily,
+  getVectorDataset,
+  registerVectorDataset,
+} from "../vector-dataset-store";
 import { sameLevelLink, selectLevel } from "../level-filter";
 import { resolveLayerTileAddress } from "../tile-address";
 import { hasSimpleStyleProperties } from "../vector-color";
@@ -221,6 +225,26 @@ export interface LayersSlice {
     extra?: {
       geoarrow?: GeoArrowBatch;
       datasetId?: string;
+      /**
+       * When true and a `datasetId` handle is available (supplied or auto-packed),
+       * keep the bulk `geojson` out of Zustand so consumers materialize lazily.
+       */
+      deferGeojson?: boolean;
+      metadata?: Record<string, unknown>;
+      derivation?: LayerDerivation;
+    },
+  ) => string;
+  /**
+   * Add a local vector layer backed purely by an out-of-store {@link GeoArrowBatch}
+   * handle (`datasetId`), keeping bulk geometry and attributes completely out of
+   * Zustand until an editing or export consumer lazily materializes GeoJSON.
+   */
+  addGeoArrowLayer: (
+    name: string,
+    datasetId: string,
+    sourcePath?: string,
+    beforeLayerId?: string | null,
+    extra?: {
       metadata?: Record<string, unknown>;
       derivation?: LayerDerivation;
     },
@@ -644,6 +668,7 @@ export const createLayersSlice: SliceCreator<LayersSlice> = (set, get) => ({
         console.warn("[GeoLibre] GeoArrow batch conversion failed; falling back to GeoJSON", err);
       }
     }
+    const deferGeojson = Boolean(extra?.deferGeojson && datasetId && !geoarrow);
     const layer: GeoLibreLayer = {
       id,
       name,
@@ -661,9 +686,36 @@ export const createLayersSlice: SliceCreator<LayersSlice> = (set, get) => ({
         },
       }),
       metadata: { ...extra?.metadata },
-      geojson,
+      ...(!deferGeojson ? { geojson } : {}),
       ...(geoarrow ? { geoarrow } : {}),
       ...(datasetId ? { datasetId } : {}),
+      ...(extra?.derivation ? { derivation: extra.derivation } : {}),
+      sourcePath,
+    };
+    get().addLayer(layer, beforeLayerId);
+    return id;
+  },
+
+  addGeoArrowLayer: (name, datasetId, sourcePath, beforeLayerId = null, extra) => {
+    const id = uuidv4();
+    const batch = getVectorDataset(datasetId);
+    const geometry = batch ? geoArrowGeometryFamily(batch.geometryType) : undefined;
+    const layer: GeoLibreLayer = {
+      id,
+      name,
+      type: "geojson",
+      source: { type: "geojson" },
+      visible: true,
+      opacity: 1,
+      style: initialLayerStyle({
+        geometry,
+        layers: get().layers,
+      }),
+      metadata: {
+        ...(geometry ? { geometryType: geometry } : {}),
+        ...extra?.metadata,
+      },
+      datasetId,
       ...(extra?.derivation ? { derivation: extra.derivation } : {}),
       sourcePath,
     };

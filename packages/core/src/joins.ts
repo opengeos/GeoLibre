@@ -1,5 +1,6 @@
 import type { Feature, FeatureCollection, GeoJsonProperties } from "geojson";
 import type { GeoLibreLayer, LayerJoin, LayerVirtualField } from "./types";
+import { materializeLayerGeoJson } from "./vector-dataset-store";
 import { applyLayerVirtualFields, stripVirtualFieldColumns } from "./virtual-fields";
 
 /**
@@ -266,7 +267,7 @@ export function applyJoinsToLayer(
   nextJoins?: LayerJoin[],
   nextVirtualFields?: LayerVirtualField[],
 ): GeoLibreLayer {
-  const geojson = layer.geojson;
+  const geojson = materializeLayerGeoJson(layer);
   const joins = nextJoins ?? layer.joins ?? [];
   const virtualFields = nextVirtualFields ?? layer.virtualFields ?? [];
   if (!geojson) {
@@ -285,7 +286,7 @@ export function applyJoinsToLayer(
   );
   const applied = applyLayerJoins(base, joins, (joinLayerId) => {
     if (joinLayerId === layer.id) return undefined;
-    return allLayers.find((candidate) => candidate.id === joinLayerId)?.geojson;
+    return materializeLayerGeoJson(allLayers.find((candidate) => candidate.id === joinLayerId));
   });
   const withVirtual = applyLayerVirtualFields(applied.features, virtualFields);
   const { geoarrow: _staleGeoarrow, datasetId: _staleDatasetId, ...rest } = layer;

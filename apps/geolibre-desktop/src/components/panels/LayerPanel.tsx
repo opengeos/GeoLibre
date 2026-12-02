@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import {
   BLANK_BASEMAP,
   DEFAULT_BASEMAP,
+  getLayerFeatureCount,
   getPlanetaryBasemapById,
   getPlanetaryBasemapByStyleUrl,
   PLANET_SWITCHER_OPTIONS,
@@ -230,7 +231,7 @@ export function LayerPanel({
   const selectedFeatureCount = useAppStore((s) => s.selectedFeatureIds.length);
   // Select by Location needs a second layer to compare against (see EditMenu).
   const hasTwoSelectableLayers = useAppStore(
-    (s) => s.layers.filter((layer) => (layer.geojson?.features?.length ?? 0) > 0).length >= 2,
+    (s) => s.layers.filter((layer) => getLayerFeatureCount(layer) > 0).length >= 2,
   );
   const identifyLayerId = useAppStore((s) => s.identifyLayerId);
   const basemapVisible = useAppStore((s) => s.basemapVisible);
