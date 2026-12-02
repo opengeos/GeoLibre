@@ -6,6 +6,7 @@ import html as _html
 import json
 import re
 import urllib.parse
+import warnings
 from typing import Any
 
 from . import project as _project
@@ -77,6 +78,42 @@ _HTML_EXPORT_TEMPLATE = """<!doctype html>
 # Where a standalone export loads the app from by default: the hosted viewer, so
 # the exported file stays portable once the kernel is gone.
 DEFAULT_HTML_APP_URL = "https://web.geolibre.app/"
+
+
+def _layers_emptied_by_export(project: dict[str, Any]) -> list[str]:
+    """Name the layers an HTML export leaves with nothing to draw.
+
+    A layer whose ``capabilities.export`` is ``False`` loses its inline
+    ``geojson`` and ``metadata.embeddedGeoJSON`` on export (see
+    :func:`geolibre.project.redact_credentials`). If it carries inline
+    features and its source has no URL to fetch them from again, the exported
+    page shows the layer empty.
+
+    Args:
+        project: The project dict about to be exported.
+
+    Returns:
+        The names (or ids) of those layers, in project order.
+    """
+    names: list[str] = []
+    for layer in project.get("layers") or []:
+        if not isinstance(layer, dict):
+            continue
+        capabilities = layer.get("capabilities")
+        if not (isinstance(capabilities, dict) and capabilities.get("export") is False):
+            continue
+        metadata = layer.get("metadata")
+        inline = bool(layer.get("geojson")) or (
+            isinstance(metadata, dict) and bool(metadata.get("embeddedGeoJSON"))
+        )
+        source = layer.get("source")
+        has_url = isinstance(source, dict) and any(
+            isinstance(source.get(key), str) and source[key].startswith(("http://", "https://"))
+            for key in ("url", "data")
+        )
+        if inline and not has_url:
+            names.append(str(layer.get("name") or layer.get("id") or "?"))
+    return names
 
 
 def render_project_html(
@@ -199,6 +236,17 @@ def render_project_html(
     # Inline the project inside a JSON <script> block and escape "<" so a
     # property value can never break out of the script element; "<" is valid
     # JSON that JSON.parse restores to "<".
+    emptied = _layers_emptied_by_export(project)
+    if emptied:
+        # redact_credentials drops the inline features of a layer marked
+        # capabilities.export = false. A layer with no source URL then has
+        # nothing to draw in the exported page, which is easy to miss.
+        warnings.warn(
+            "to_html: these layers have capabilities.export = False and only inline "
+            f"data, so they render empty in the exported page: {', '.join(emptied)}",
+            UserWarning,
+            stacklevel=3,
+        )
     project_json = json.dumps(_project.redact_credentials(project), allow_nan=False).replace(
         "<", "\\u003c"
     )
