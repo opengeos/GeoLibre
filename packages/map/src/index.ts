@@ -266,3 +266,10 @@ export {
   type WmsIdentifyProjection,
   type WmsIdentifyProjectionResolver,
 } from "./identify-sources";
+export {
+  StreamingLayerController,
+  type StreamingConnectionStatus,
+  type StreamingLayerControllerCallbacks,
+  type StreamingSubscriptionHandle,
+  type StreamingTransportAdapters,
+} from "./streaming-controller";

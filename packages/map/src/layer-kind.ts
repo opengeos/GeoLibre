@@ -56,6 +56,7 @@ const KIND_BY_TYPE: { readonly [T in LayerType]: LayerKind } = {
   "deckgl-viz": "deckgl-viz",
   video: "video",
   image: "image",
+  streaming: "geojson",
 };
 
 /**
