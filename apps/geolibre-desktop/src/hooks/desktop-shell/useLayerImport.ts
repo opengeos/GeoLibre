@@ -217,6 +217,7 @@ export function useLayerImport({
             const added = storeState.layers.find((item) => item.id === lastLayerId);
             if (added && !added.style.simpleStyleEnabled) {
               const previousStyle = { ...added.style };
+              const previousOpacity = added.opacity;
               const plan = computeSmartAutoCartography(added, {
                 basemapStyleUrl: storeState.basemapStyleUrl,
                 existingLayers: storeState.layers.filter((item) => item.id !== added.id),
@@ -224,7 +225,7 @@ export function useLayerImport({
               useAppStore.getState().updateLayer(lastLayerId, {
                 style: { ...added.style, ...plan.stylePatch },
               });
-              useSmartDropCardStore.getState().showCard(plan, previousStyle);
+              useSmartDropCardStore.getState().showCard(plan, previousStyle, previousOpacity);
             }
           }
           // Time-tagged KML placemarks are Time Slider frames, animated through

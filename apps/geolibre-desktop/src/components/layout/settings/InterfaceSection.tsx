@@ -172,7 +172,7 @@ export function InterfaceSection({ profilePlugins, reconciling = false }: Interf
   const updateUiProfile = (patch: Partial<UiProfileSettings>) => {
     setDraftDesktopSettings((current) => ({
       ...current,
-      uiProfile: { ...current.uiProfile, ...patch },
+      uiProfile: { ...current.uiProfile, workspaceMode: undefined, ...patch },
     }));
     setError(null);
   };
@@ -209,6 +209,7 @@ export function InterfaceSection({ profilePlugins, reconciling = false }: Interf
           ...current.uiProfile,
           enabled: true,
           level: null,
+          workspaceMode: undefined,
           hiddenDataSources: [...hidden],
         },
       };
@@ -227,6 +228,7 @@ export function InterfaceSection({ profilePlugins, reconciling = false }: Interf
           ...current.uiProfile,
           enabled: true,
           level: null,
+          workspaceMode: undefined,
           hiddenPlugins: [...hidden],
         },
       };
@@ -245,6 +247,7 @@ export function InterfaceSection({ profilePlugins, reconciling = false }: Interf
           ...current.uiProfile,
           enabled: true,
           level: null,
+          workspaceMode: undefined,
           hiddenMenus: [...hidden],
         },
       };
@@ -263,6 +266,7 @@ export function InterfaceSection({ profilePlugins, reconciling = false }: Interf
           ...current.uiProfile,
           enabled: true,
           level: null,
+          workspaceMode: undefined,
           hiddenMenuItems: [...hidden],
         },
       };

@@ -237,6 +237,12 @@ const FULL_REGISTRY_IDS = [
   "settings.manage-plugins",
   "settings.style-manager",
   "settings.simplify-interface",
+  "workspace.mode.explorer",
+  "workspace.mode.analyst",
+  "workspace.mode.cartographer",
+  "workspace.mode.3d-remote-sensing",
+  "workspace.mode.field",
+  "workspace.mode.developer",
 ];
 
 describe("buildToolbarCommands", () => {

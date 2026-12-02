@@ -18,7 +18,7 @@ import {
   initialLayerStyle,
   normalizeHexColor,
   resolveLayerGeoArrow,
-  geoArrowToFeatureCollection,
+  sampleGeoArrowFeatures,
   type GeoLibreLayer,
   type GraduatedClassificationScheme,
   type LayerStyle,
@@ -120,9 +120,9 @@ export function chooseBasemapContrastingStroke(
 ): string {
   const candidates =
     basemapTone === "dark"
-      ? ["#f8fafc", "#e2e8f0", "#0f172a"]
+      ? ["#f8fafc", "#e2e8f0", "#facc15"]
       : basemapTone === "light"
-        ? ["#0f172a", "#1e293b", "#ffffff"]
+        ? ["#0f172a", "#1e293b", "#334155"]
         : ["#ffffff", "#0f172a"];
 
   const basemapRef = basemapTone === "dark" ? "#0f172a" : "#f8fafc";
@@ -326,11 +326,37 @@ function discoverFieldNames(features: readonly Feature[]): string[] {
   return [...keys];
 }
 
-function resolveFeatureCollection(layer: GeoLibreLayer): FeatureCollection | null {
-  if (layer.geojson) return layer.geojson;
+const MAX_AUTO_CARTOGRAPHY_SAMPLE = 5000;
+
+function resolveSampledFeatureCollection(layer: GeoLibreLayer): {
+  fc: FeatureCollection | null;
+  totalFeatureCount: number;
+} {
+  if (layer.geojson) {
+    const all = layer.geojson.features;
+    if (all.length <= MAX_AUTO_CARTOGRAPHY_SAMPLE) {
+      return { fc: layer.geojson, totalFeatureCount: all.length };
+    }
+    const stride = all.length / MAX_AUTO_CARTOGRAPHY_SAMPLE;
+    const sampled: Feature[] = [];
+    for (let i = 0; i < MAX_AUTO_CARTOGRAPHY_SAMPLE; i++) {
+      sampled.push(all[Math.floor(i * stride)]);
+    }
+    return {
+      fc: { type: "FeatureCollection", features: sampled },
+      totalFeatureCount: all.length,
+    };
+  }
   const batch = resolveLayerGeoArrow(layer);
-  if (!batch) return null;
-  return geoArrowToFeatureCollection(batch) as FeatureCollection;
+  if (!batch) return { fc: null, totalFeatureCount: 0 };
+  return {
+    fc: sampleGeoArrowFeatures(batch, MAX_AUTO_CARTOGRAPHY_SAMPLE) as FeatureCollection,
+    totalFeatureCount: batch.featureCount,
+  };
+}
+
+function resolveFeatureCollection(layer: GeoLibreLayer): FeatureCollection | null {
+  return resolveSampledFeatureCollection(layer).fc;
 }
 
 /**
@@ -344,9 +370,8 @@ export function computeSmartAutoCartography(
   } = {},
 ): SmartCartographyPlan {
   const basemapTone = inferBasemapTone(options.basemapStyleUrl);
-  const fc = resolveFeatureCollection(layer);
+  const { fc, totalFeatureCount: featureCount } = resolveSampledFeatureCollection(layer);
   const features = fc?.features ?? [];
-  const featureCount = features.length;
   const geometryFamily = detectGeometryFamily(features);
   const fields = discoverFieldNames(features);
 
@@ -451,7 +476,7 @@ export function computeSmartAutoCartography(
     chosenMode = "heatmap";
     colorRampId = basemapTone === "dark" ? "plasma" : "viridis";
     stylePatch.pointRenderer = "heatmap";
-    stylePatch.vectorStyleColorRamp = colorRampId;
+    stylePatch.heatmapColorRamp = colorRampId;
   }
 
   return {
@@ -495,7 +520,8 @@ export function buildDirectCanvasStylePatch(
       return { opacity: Math.min(1, Math.max(0.05, update.opacity)) };
     case "size": {
       const clamped = Math.min(24, Math.max(0.5, update.value));
-      const family = detectGeometryFamily(layer.geojson?.features ?? []);
+      const fc = resolveFeatureCollection(layer);
+      const family = detectGeometryFamily(fc?.features ?? []);
       return {
         style:
           family === "point"
@@ -516,14 +542,35 @@ export function buildDirectCanvasStylePatch(
       };
     case "colorRamp": {
       const ramp = getVectorColorRamp(update.ramp).value;
-      if (style.vectorStyleMode === "graduated" && style.vectorStyleProperty && layer.geojson) {
+      if (style.pointRenderer === "heatmap") {
+        return { style: { ...style, heatmapColorRamp: ramp } };
+      }
+      const fc = resolveFeatureCollection(layer);
+      if (style.vectorStyleMode === "graduated" && style.vectorStyleProperty && fc) {
         const count = Math.max(2, style.vectorStyleStops?.length ?? 5);
         const stops = createGraduatedStops(
-          { geojson: layer.geojson },
+          { geojson: fc },
           style.vectorStyleProperty,
           count,
           ramp,
           style.vectorStyleClassificationScheme ?? "quantile",
+        );
+        return {
+          style: {
+            ...style,
+            vectorStyleColorRamp: ramp,
+            vectorStyleStops: stops,
+          },
+        };
+      }
+      if (style.vectorStyleMode === "categorized" && style.vectorStyleProperty && fc) {
+        const count = Math.max(2, style.vectorStyleStops?.length ?? 8);
+        const stops = createCategorizedStops(
+          { geojson: fc },
+          style.vectorStyleProperty,
+          count,
+          ramp,
+          style.vectorStyleClassificationScheme ?? "equal-interval",
         );
         return {
           style: {
@@ -551,20 +598,23 @@ export function buildDirectCanvasStylePatch(
             ...style,
             vectorStyleMode: "single",
             pointRenderer: "heatmap",
+            heatmapColorRamp: style.heatmapColorRamp || style.vectorStyleColorRamp || "viridis",
           },
         };
       }
-      if (layer.geojson && style.vectorStyleProperty) {
+      const fc = resolveFeatureCollection(layer);
+      if (fc && style.vectorStyleProperty) {
         const ramp = style.vectorStyleColorRamp || "viridis";
         const scheme = style.vectorStyleClassificationScheme || "quantile";
         if (update.mode === "graduated") {
           const stops = createGraduatedStops(
-            { geojson: layer.geojson },
+            { geojson: fc },
             style.vectorStyleProperty,
             5,
             ramp,
             scheme,
           );
+          if (stops.length < 2) return {};
           return {
             style: {
               ...style,
@@ -576,22 +626,25 @@ export function buildDirectCanvasStylePatch(
           };
         }
         const stops = createCategorizedStops(
-          { geojson: layer.geojson },
+          { geojson: fc },
           style.vectorStyleProperty,
           8,
           ramp,
           scheme,
         );
+        if (stops.length < 2) return {};
         return {
           style: {
             ...style,
             pointRenderer: "single",
             vectorStyleMode: "categorized",
+            vectorStyleColorRamp: ramp,
             vectorStyleStops: stops,
           },
         };
       }
-      return { style: { ...style, vectorStyleMode: update.mode } };
+      // Do not switch into graduated/categorized without a compatible property.
+      return {};
     }
   }
 }

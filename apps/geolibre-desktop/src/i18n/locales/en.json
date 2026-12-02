@@ -13626,6 +13626,19 @@
       "categorized": "Categorized",
       "graduated": "Graduated",
       "heatmap": "Heatmap"
+    },
+    "geometry": {
+      "point": "points",
+      "line": "lines",
+      "polygon": "polygons",
+      "mixed": "mixed geometries"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Blues",
+      "rdbu": "RdBu",
+      "spectral": "Spectral"
     }
   }
 }

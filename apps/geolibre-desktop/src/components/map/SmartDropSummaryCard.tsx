@@ -63,7 +63,7 @@ export function SmartDropSummaryCard() {
             {t("smartDropCard.summaryLine", {
               count: summary.featureCount,
               fields: summary.fieldCount,
-              geometry: summary.geometryFamily,
+              geometry: t(`smartDropCard.geometry.${summary.geometryFamily}`),
             })}
           </p>
         </div>
@@ -109,43 +109,52 @@ export function SmartDropSummaryCard() {
           />
         </label>
 
-        {summary.chosenMode === "graduated" || summary.chosenMode === "heatmap" ? (
+        {activeMode === "graduated" || activeMode === "categorized" || activeMode === "heatmap" ? (
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground">{t("smartDropCard.colorRamp")}</span>
             <div className="flex items-center gap-1">
-              {QUICK_RAMPS.map((ramp) => (
-                <button
-                  key={ramp}
-                  className={`rounded border px-1.5 py-0.5 text-[10px] ${
-                    style.vectorStyleColorRamp === ramp
-                      ? "border-primary bg-primary/10 font-medium text-foreground"
-                      : "border-border text-muted-foreground hover:text-foreground"
-                  }`}
-                  onClick={() => applyHandle({ kind: "colorRamp", ramp })}
-                  type="button"
-                >
-                  {ramp}
-                </button>
-              ))}
+              {QUICK_RAMPS.map((ramp) => {
+                const activeRamp =
+                  activeMode === "heatmap" ? style.heatmapColorRamp : style.vectorStyleColorRamp;
+                return (
+                  <button
+                    key={ramp}
+                    className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                      activeRamp === ramp
+                        ? "border-primary bg-primary/10 font-medium text-foreground"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    }`}
+                    onClick={() => applyHandle({ kind: "colorRamp", ramp })}
+                    type="button"
+                  >
+                    {t(`smartDropCard.ramps.${ramp}`)}
+                  </button>
+                );
+              })}
             </div>
           </div>
         ) : null}
 
         <div className="flex flex-wrap items-center gap-1 pt-1">
-          {(["single", "categorized", "graduated"] as const).map((mode) => (
-            <button
-              key={mode}
-              className={`rounded border px-1.5 py-0.5 text-[10px] ${
-                activeMode === mode
-                  ? "border-primary bg-primary/10 font-medium text-foreground"
-                  : "border-border text-muted-foreground hover:text-foreground"
-              }`}
-              onClick={() => applyHandle({ kind: "mode", mode })}
-              type="button"
-            >
-              {t(`smartDropCard.modes.${mode}`)}
-            </button>
-          ))}
+          {(["single", "categorized", "graduated"] as const).map((mode) => {
+            const disabled =
+              mode !== "single" && !style.vectorStyleProperty && !summary.chosenProperty;
+            return (
+              <button
+                key={mode}
+                className={`rounded border px-1.5 py-0.5 text-[10px] disabled:opacity-40 ${
+                  activeMode === mode
+                    ? "border-primary bg-primary/10 font-medium text-foreground"
+                    : "border-border text-muted-foreground hover:text-foreground"
+                }`}
+                disabled={disabled}
+                onClick={() => applyHandle({ kind: "mode", mode })}
+                type="button"
+              >
+                {t(`smartDropCard.modes.${mode}`)}
+              </button>
+            );
+          })}
           {summary.labelField ? (
             <Button
               className="ms-auto h-6 gap-1 px-1.5 text-[10px]"
@@ -162,6 +171,7 @@ export function SmartDropSummaryCard() {
             onClick={() => {
               updateLayer(layer.id, {
                 style: { ...DEFAULT_LAYER_STYLE, ...activeCard.previousStyle },
+                opacity: activeCard.previousOpacity,
               });
               dismissCard();
             }}

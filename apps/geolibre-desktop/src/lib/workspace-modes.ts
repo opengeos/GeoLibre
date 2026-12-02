@@ -7,6 +7,10 @@
  */
 
 import type { ParseKeys } from "i18next";
+import { applyRightPanelVisibility } from "./persisted-right-panel";
+
+const BROWSER_PANEL_ID = "browser";
+const COMMENTS_PANEL_ID = "comments";
 import {
   DEFAULT_UI_PROFILE_SETTINGS,
   useDesktopSettingsStore,
@@ -36,6 +40,8 @@ export interface WorkspaceModeDefinition {
   readonly hiddenMenus?: readonly string[];
   /** Menu items explicitly hidden in this persona. */
   readonly hiddenMenuItems?: readonly string[];
+  /** Menu items explicitly kept visible in this persona even if base level hides them. */
+  readonly extraMenuItems?: readonly string[];
   /** Plugin ids explicitly kept visible in this persona. */
   readonly preferredPlugins?: readonly string[];
   /** Recommended panel visibility defaults when switching into this persona. */
@@ -51,7 +57,7 @@ export const WORKSPACE_MODES: readonly WorkspaceModeDefinition[] = [
     visibleSections: ["files", "webServices"],
     extraDataSources: ["vector", "raster", "delimited-text", "xyz", "wms", "pmtiles", "mbtiles"],
     hiddenMenus: ["processing"],
-    preferredPlugins: ["maplibre-basemap-control", "maplibre-geocoder", "maplibre-measure"],
+    preferredPlugins: ["maplibre-basemap-control"],
     recommendedLayout: {
       browserPanelVisible: false,
       commentsPanelVisible: false,
@@ -79,12 +85,7 @@ export const WORKSPACE_MODES: readonly WorkspaceModeDefinition[] = [
       "iceberg",
       "gdb",
     ],
-    preferredPlugins: [
-      "maplibre-duckdb",
-      "maplibre-geo-editor",
-      "maplibre-measure",
-      "maplibre-basemap-control",
-    ],
+    preferredPlugins: ["maplibre-duckdb", "maplibre-geo-editor", "maplibre-basemap-control"],
     recommendedLayout: {
       browserPanelVisible: true,
       commentsPanelVisible: false,
@@ -101,12 +102,8 @@ export const WORKSPACE_MODES: readonly WorkspaceModeDefinition[] = [
     visibleSections: ["files", "webServices", "cloud"],
     extraDataSources: ["vector", "raster", "geopdf", "vtpk", "pmtiles", "mbtiles", "xyz", "wmts"],
     hiddenMenus: ["processing"],
-    preferredPlugins: [
-      "maplibre-basemap-control",
-      "maplibre-geo-editor",
-      "maplibre-storymap",
-      "maplibre-swipe",
-    ],
+    extraMenuItems: ["project.storymap"],
+    preferredPlugins: ["maplibre-basemap-control", "maplibre-geo-editor", "maplibre-swipe"],
     recommendedLayout: {
       browserPanelVisible: false,
       commentsPanelVisible: true,
@@ -133,13 +130,7 @@ export const WORKSPACE_MODES: readonly WorkspaceModeDefinition[] = [
       "cesium-ion",
       "gltf-model",
     ],
-    preferredPlugins: [
-      "maplibre-lidar",
-      "maplibre-cog-explorer",
-      "maplibre-stac",
-      "maplibre-swipe",
-      "maplibre-basemap-control",
-    ],
+    preferredPlugins: ["maplibre-stac", "maplibre-swipe", "maplibre-basemap-control"],
     recommendedLayout: {
       browserPanelVisible: true,
       commentsPanelVisible: false,
@@ -156,12 +147,7 @@ export const WORKSPACE_MODES: readonly WorkspaceModeDefinition[] = [
     visibleSections: ["files", "webServices"],
     extraDataSources: ["vector", "photos", "gpx", "mbtiles", "pmtiles", "xyz"],
     hiddenMenus: ["processing"],
-    preferredPlugins: [
-      "maplibre-geo-editor",
-      "maplibre-geolocate",
-      "maplibre-measure",
-      "maplibre-basemap-control",
-    ],
+    preferredPlugins: ["maplibre-geo-editor", "maplibre-basemap-control"],
     recommendedLayout: {
       browserPanelVisible: false,
       commentsPanelVisible: false,
@@ -241,10 +227,11 @@ export function buildWorkspaceModeProfile(
     (menu) => menu.id,
   );
 
+  const extraItemSet = new Set(def.extraMenuItems ?? []);
   const hiddenItemSet = new Set([...base.hiddenMenuItems, ...(def.hiddenMenuItems ?? [])]);
-  const hiddenMenuItems = MENU_ITEM_CATALOG.filter((item) => hiddenItemSet.has(item.id)).map(
-    (item) => item.id,
-  );
+  const hiddenMenuItems = MENU_ITEM_CATALOG.filter(
+    (item) => hiddenItemSet.has(item.id) && !extraItemSet.has(item.id),
+  ).map((item) => item.id);
 
   return {
     ...currentProfile,
@@ -290,5 +277,10 @@ export function applyWorkspaceMode(
     uiProfile: nextProfile,
     layout: nextLayout,
   });
+
+  if (applyLayout) {
+    applyRightPanelVisibility(BROWSER_PANEL_ID, nextLayout.browserPanelVisible);
+    applyRightPanelVisibility(COMMENTS_PANEL_ID, nextLayout.commentsPanelVisible);
+  }
   return true;
 }
