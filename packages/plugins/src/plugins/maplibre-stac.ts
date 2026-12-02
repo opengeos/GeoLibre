@@ -1017,10 +1017,20 @@ function assetFormatLabel(asset: StacAsset): string {
   }
 }
 
+/**
+ * {@link canAddAsset}, narrowed to what this host can do: an Iceberg table is read by the host's
+ * own reader, so a host without `addIcebergLayer` is offered the asset as not addable rather than
+ * a button that always fails.
+ */
+function canAdd(item: StacItem, key: string, asset: StacAsset): boolean {
+  if (!canAddAsset(item, key, asset)) return false;
+  return assetFormat(asset) !== "iceberg" || Boolean(appRef?.addIcebergLayer);
+}
+
 /** The Add button's tooltip: what it would add, or why it will not. */
 function addReason(item: StacItem, key: string, asset: StacAsset): string {
-  if (canAddAsset(item, key, asset)) return asset.href;
-  if (!isVisualizableAsset(asset)) return labels.addUnsupported;
+  if (canAdd(item, key, asset)) return asset.href;
+  if (!isVisualizableAsset(asset) || assetFormat(asset) === "iceberg") return labels.addUnsupported;
   if (requiresTarget(asset) && !zarrStoreTakesKeys(zarrStorePath(asset.href).url)) {
     return labels.zarrProblem("unsupported-url");
   }
@@ -1028,7 +1038,7 @@ function addReason(item: StacItem, key: string, asset: StacAsset): string {
 }
 
 function assetOptionLabel(item: StacItem, key: string, asset: StacAsset): string {
-  const addability = canAddAsset(item, key, asset) ? "" : ` (${labels.notAddable})`;
+  const addability = canAdd(item, key, asset) ? "" : ` (${labels.notAddable})`;
   return `${assetLabel(key, asset)} — ${assetFormatLabel(asset)}${addability}`;
 }
 
@@ -1148,7 +1158,7 @@ async function visualizeAsset(
       if (!appRef?.addIcebergLayer) throw new Error(labels.addUnsupported);
       // Unsigned: DuckDB's iceberg extension resolves the table's data files itself, and a
       // signature on the metadata URL would not carry over to them.
-      await appRef.addIcebergLayer(asset.href, { name });
+      await appRef.addIcebergLayer(asset.href, { name, signal });
       return;
     }
     case "zarr": {
@@ -1822,7 +1832,7 @@ function buildPanel(container: HTMLElement): () => void {
         const addEntries = new Map<string, { key: string; asset: StacAsset; target?: string }>();
         const addSelect = menu(labels.addAsset, labels.addAssetHint);
         for (const [key, asset] of assets) {
-          const addable = canAddAsset(item, key, asset);
+          const addable = canAdd(item, key, asset);
           const targets = addable ? assetTargets(item, key, asset) : [];
           const choices =
             targets.length > 1

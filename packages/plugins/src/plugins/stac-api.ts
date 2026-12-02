@@ -1269,6 +1269,8 @@ interface AssetFormatRule {
   mediaType: string;
   /** Read only when no rule's media type matched, for a catalog that omits the type. */
   extension: RegExp;
+  /** Test the extension against the URL's path only, ignoring any query string or fragment. */
+  pathOnly?: boolean;
 }
 
 /** Formats the panel labels, and the two ways an asset can name each of them. */
@@ -1279,7 +1281,12 @@ const ASSET_FORMATS: readonly AssetFormatRule[] = [
   { format: "parquet", mediaType: "parquet", extension: /\.parquet($|\?)/i },
   // An Iceberg table asset points at the table's metadata JSON
   // (`application/vnd.apache.iceberg+json`); the host's Iceberg reader scans it from there.
-  { format: "iceberg", mediaType: "iceberg", extension: /\.metadata\.json($|\?)/i },
+  {
+    format: "iceberg",
+    mediaType: "iceberg",
+    extension: /\.metadata\.json$/i,
+    pathOnly: true,
+  },
   { format: "zarr", mediaType: "zarr", extension: /\.zarr(\/|$|\?)/i },
   // An Icechunk repository is a Zarr hierarchy behind a manifest; isIcechunkAsset routes it to its
   // own reader.
@@ -1295,7 +1302,11 @@ export function assetDisplayFormat(asset: StacAsset): StacAssetDisplayFormat | n
   const declared = ASSET_FORMATS.find((rule) => mediaType.includes(rule.mediaType));
   if (declared) return declared.format;
 
-  return ASSET_FORMATS.find((rule) => rule.extension.test(asset.href))?.format ?? null;
+  const path = asset.href.split(/[?#]/)[0];
+  return (
+    ASSET_FORMATS.find((rule) => rule.extension.test(rule.pathOnly ? path : asset.href))?.format ??
+    null
+  );
 }
 
 /**

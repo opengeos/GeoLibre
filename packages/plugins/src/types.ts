@@ -388,6 +388,21 @@ export interface GeoLibreCogLayerOptions {
 }
 
 /**
+ * Options for {@link GeoLibreAppAPI.addIcebergLayer}: an Iceberg table read through the host's
+ * DuckDB `iceberg` reader and added as a vector layer.
+ */
+export interface GeoLibreIcebergLayerOptions {
+  /** Name shown in the Layers panel. Defaults to the table name derived from the URL. */
+  name?: string;
+  /** Maximum rows to read (default 5,000; clamped by the host). */
+  rowLimit?: number;
+  /** Fly the map to the layer once it loads (default `true`). */
+  zoomTo?: boolean;
+  /** Abandon the load: no layer is added once this aborts, and the call rejects. */
+  signal?: AbortSignal;
+}
+
+/**
  * Options for {@link GeoLibreAppAPI.addPointCloudLayer}: a LAS/LAZ/COPC file or
  * an EPT dataset rendered by the host's own LiDAR layer.
  */
@@ -1125,7 +1140,7 @@ export interface GeoLibreAppAPI {
    */
   addIcebergLayer?: (
     url: string,
-    options?: { name?: string; rowLimit?: number; zoomTo?: boolean },
+    options?: GeoLibreIcebergLayerOptions,
   ) => Promise<string>;
   /**
    * Ask the user for a folder to save several downloads into, for

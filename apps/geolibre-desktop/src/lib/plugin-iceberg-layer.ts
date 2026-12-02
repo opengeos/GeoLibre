@@ -1,6 +1,7 @@
 import { shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
 import type { RefObject } from "react";
 import type { MapEngine } from "@geolibre/map";
+import { abortReason, untilAborted } from "./abortable";
 import { createBaseLayer } from "../components/layout/add-data/helpers";
 import {
   DEFAULT_ICEBERG_ROW_LIMIT,
@@ -15,6 +16,7 @@ export interface PluginIcebergLayerOptions {
   name?: string;
   rowLimit?: number;
   zoomTo?: boolean;
+  signal?: AbortSignal;
 }
 
 /**
@@ -28,22 +30,29 @@ export interface PluginIcebergLayerOptions {
 export async function addPluginIcebergLayer(
   mapControllerRef: RefObject<MapEngine | null> | undefined,
   url: string,
-  options: PluginIcebergLayerOptions = {},
+  options: PluginIcebergLayerOptions = {}
 ): Promise<string> {
   const location = typeof url === "string" ? url.trim() : "";
   if (!/^https?:\/\//i.test(location)) {
-    throw new Error("addIcebergLayer: the table location must be an http(s) URL.");
+    throw new Error(
+      "addIcebergLayer: the table location must be an http(s) URL."
+    );
   }
   const tableName = icebergNameFromLocation(location);
   const config: IcebergLayerConfig = {
     mode: "table",
     location,
     table: { name: tableName },
-    rowLimit: clampIcebergRowLimit(options.rowLimit ?? DEFAULT_ICEBERG_ROW_LIMIT),
+    rowLimit: clampIcebergRowLimit(
+      options.rowLimit ?? DEFAULT_ICEBERG_ROW_LIMIT
+    ),
   };
   // DuckDB-WASM stays out of the initial chunk until a table is actually added.
   const { loadIcebergTable } = await import("./iceberg-loader");
-  const result = await loadIcebergTable(config);
+  // The load cannot be interrupted, so it is raced: an aborted caller settles at once, and a
+  // load that finishes afterwards is dropped below instead of adding a layer nobody waits for.
+  const result = await untilAborted(loadIcebergTable(config), options.signal);
+  if (options.signal?.aborted) throw abortReason(options.signal);
   const layer = {
     ...createBaseLayer(
       options.name?.trim() || tableName,
@@ -55,7 +64,7 @@ export async function addPluginIcebergLayer(
         icebergTotalRows: result.totalRows,
         icebergTruncated: result.truncated,
       },
-      { geojson: result.geojson },
+      { geojson: result.geojson }
     ),
     geojson: result.geojson,
   };
