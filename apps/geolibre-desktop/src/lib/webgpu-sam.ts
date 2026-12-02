@@ -52,14 +52,15 @@ export interface SamSegmentationResult {
   mask: Uint8Array;
   width: number;
   height: number;
-  score: number;
+  /** Predicted mask IoU score when provided by the SAM decoder, else undefined. */
+  score?: number;
   geojson: FeatureCollection<Polygon>;
   executionProvider: "webgpu" | "wasm";
 }
 
 /**
  * Preprocess an RGBA pixel buffer (`width * height * 4`) into a SAM-normalized
- * Float32 CHW tensor `[1, 3, targetSize, targetSize]` using nearest/bilinear
+ * Float32 CHW tensor `[1, 3, targetSize, targetSize]` using nearest-neighbor
  * scaling and ImageNet channel normalization.
  */
 export function preprocessSamImagePatch(
@@ -68,8 +69,16 @@ export function preprocessSamImagePatch(
   height: number,
   targetSize = SAM_IMAGE_SIZE,
 ): { tensor: Float32Array; dims: [1, 3, number, number]; scaleX: number; scaleY: number } {
-  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
-    throw new Error("Invalid RGBA image buffer for SAM preprocessing.");
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    !Number.isInteger(targetSize) ||
+    width <= 0 ||
+    height <= 0 ||
+    targetSize <= 0 ||
+    rgba.length < width * height * 4
+  ) {
+    throw new Error("Invalid RGBA image buffer or dimensions for SAM preprocessing.");
   }
   const plane = targetSize * targetSize;
   const tensor = new Float32Array(3 * plane);
@@ -134,10 +143,21 @@ export function encodeSamPrompts(options: {
   return { coords, labels, count };
 }
 
+function signedGeoRingArea(ring: readonly Position[]): number {
+  let sum = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    sum += a[0] * b[1] - b[0] * a[1];
+  }
+  return sum / 2;
+}
+
 /**
  * Convert a binary segmentation mask (`0`/`1` per pixel) into georeferenced
  * WGS84 GeoJSON Polygon features by extracting 4-connected foreground regions
- * and tracing each region's outer pixel boundary ring.
+ * and tracing both exterior rings (CCW per RFC 7946 §3.1.6) and interior holes
+ * (CW per RFC 7946 §3.1.6).
  */
 export function maskToGeoJsonPolygons(
   mask: Uint8Array,
@@ -149,14 +169,13 @@ export function maskToGeoJsonPolygons(
   const minPixels = options?.minPixels ?? 4;
   const visited = new Uint8Array(width * height);
   const features: Feature<Polygon>[] = [];
+  const stride = width + 1;
 
   const pxToLonLat = (px: number, py: number): Position => [
     bounds.west + (px / width) * (bounds.east - bounds.west),
     bounds.north - (py / height) * (bounds.north - bounds.south),
   ];
 
-  // Extract connected components via BFS and trace each component's outer contour
-  // from its directed boundary edges (pixel-grid marching contour).
   const queue = new Int32Array(width * height);
   let regionId = 0;
 
@@ -169,88 +188,138 @@ export function maskToGeoJsonPolygons(
       let tail = 0;
       queue[tail++] = startIdx;
       visited[startIdx] = 1;
-      const pixels: number[] = [];
 
       while (head < tail) {
         const cur = queue[head++];
-        pixels.push(cur);
         const cx = cur % width;
         const cy = (cur - cx) / width;
-        const neighbors = [
-          cx > 0 ? cur - 1 : -1,
-          cx + 1 < width ? cur + 1 : -1,
-          cy > 0 ? cur - width : -1,
-          cy + 1 < height ? cur + width : -1,
-        ];
-        for (const n of neighbors) {
-          if (n >= 0 && mask[n] && !visited[n]) {
-            visited[n] = 1;
-            queue[tail++] = n;
-          }
+        if (cx > 0 && mask[cur - 1] && !visited[cur - 1]) {
+          visited[cur - 1] = 1;
+          queue[tail++] = cur - 1;
+        }
+        if (cx + 1 < width && mask[cur + 1] && !visited[cur + 1]) {
+          visited[cur + 1] = 1;
+          queue[tail++] = cur + 1;
+        }
+        if (cy > 0 && mask[cur - width] && !visited[cur - width]) {
+          visited[cur - width] = 1;
+          queue[tail++] = cur - width;
+        }
+        if (cy + 1 < height && mask[cur + width] && !visited[cur + width]) {
+          visited[cur + width] = 1;
+          queue[tail++] = cur + width;
         }
       }
 
-      if (pixels.length < minPixels) continue;
+      if (tail < minPixels) continue;
 
-      // Build directed boundary edges around this component's pixels in CW order.
-      const pixelSet = new Set(pixels);
-      const nextEdge = new Map<string, [number, number]>();
-      let firstKey: string | null = null;
-      let firstPt: [number, number] | null = null;
-
+      // Build directed boundary edges around this 4-connected component.
+      // Because any 4-adjacent foreground pixel belongs to the same component,
+      // `mask[n] === 1` answers membership in O(1) without extra allocations.
+      // Storing outgoing edge lists handles pinch vertices with 2 outgoing edges.
+      const outgoing = new Map<number, number[]>();
       const addEdge = (x0: number, y0: number, x1: number, y1: number) => {
-        const key = `${x0},${y0}`;
-        if (!nextEdge.has(key)) {
-          nextEdge.set(key, [x1, y1]);
-          if (firstKey === null) {
-            firstKey = key;
-            firstPt = [x0, y0];
-          }
-        }
+        const from = y0 * stride + x0;
+        const to = y1 * stride + x1;
+        const list = outgoing.get(from);
+        if (list) list.push(to);
+        else outgoing.set(from, [to]);
       };
 
-      for (const p of pixels) {
+      for (let i = 0; i < tail; i++) {
+        const p = queue[i];
         const x = p % width;
         const y = (p - x) / width;
         // Top edge (left -> right)
-        if (y === 0 || !pixelSet.has((y - 1) * width + x)) addEdge(x, y, x + 1, y);
+        if (y === 0 || !mask[(y - 1) * width + x]) addEdge(x, y, x + 1, y);
         // Right edge (top -> bottom)
-        if (x + 1 === width || !pixelSet.has(y * width + (x + 1))) addEdge(x + 1, y, x + 1, y + 1);
+        if (x + 1 === width || !mask[y * width + (x + 1)]) addEdge(x + 1, y, x + 1, y + 1);
         // Bottom edge (right -> left)
-        if (y + 1 === height || !pixelSet.has((y + 1) * width + x)) addEdge(x + 1, y + 1, x, y + 1);
+        if (y + 1 === height || !mask[(y + 1) * width + x]) addEdge(x + 1, y + 1, x, y + 1);
         // Left edge (bottom -> top)
-        if (x === 0 || !pixelSet.has(y * width + (x - 1))) addEdge(x, y + 1, x, y);
+        if (x === 0 || !mask[y * width + (x - 1)]) addEdge(x, y + 1, x, y);
       }
 
-      if (!firstPt || nextEdge.size < 4) continue;
+      // Trace all boundary loops (one exterior ring plus any interior holes).
+      const loops: Array<{ ring: Position[]; area: number }> = [];
+      for (const [startVertex, targets] of outgoing) {
+        while (targets.length > 0) {
+          const rawRing: [number, number][] = [];
+          let curVertex = startVertex;
+          let prevDirX = 0;
+          let prevDirY = 0;
+          let firstEdge = true;
 
-      // Trace the outer loop and collapse collinear vertices.
-      const rawRing: [number, number][] = [firstPt];
-      let curPt: [number, number] = firstPt;
-      const maxSteps = nextEdge.size + 1;
-      for (let step = 0; step < maxSteps; step++) {
-        const next = nextEdge.get(`${curPt[0]},${curPt[1]}`);
-        if (!next) break;
-        if (next[0] === firstPt[0] && next[1] === firstPt[1]) break;
-        rawRing.push(next);
-        curPt = next;
-      }
+          while (true) {
+            const list = outgoing.get(curVertex);
+            if (!list || list.length === 0) break;
+            const cx = curVertex % stride;
+            const cy = (curVertex - cx) / stride;
+            rawRing.push([cx, cy]);
 
-      const simplified: Position[] = [];
-      for (let i = 0; i < rawRing.length; i++) {
-        const prev = rawRing[(i - 1 + rawRing.length) % rawRing.length];
-        const curr = rawRing[i];
-        const next = rawRing[(i + 1) % rawRing.length];
-        const dx1 = curr[0] - prev[0];
-        const dy1 = curr[1] - prev[1];
-        const dx2 = next[0] - curr[0];
-        const dy2 = next[1] - curr[1];
-        if (dx1 * dy2 !== dy1 * dx2) {
-          simplified.push(pxToLonLat(curr[0], curr[1]));
+            // At a pinch vertex with 2 outgoing edges, prefer turning right
+            // (clockwise in Y-down image space) to keep loops simple.
+            let pickIdx = 0;
+            if (!firstEdge && list.length > 1) {
+              for (let j = 0; j < list.length; j++) {
+                const nx = list[j] % stride;
+                const ny = (list[j] - nx) / stride;
+                const dx = nx - cx;
+                const dy = ny - cy;
+                // Right turn in Y-down coords: cross(prev, next) > 0
+                if (prevDirX * dy - prevDirY * dx > 0) {
+                  pickIdx = j;
+                  break;
+                }
+              }
+            }
+            const nextVertex = list.splice(pickIdx, 1)[0];
+            const nx = nextVertex % stride;
+            const ny = (nextVertex - nx) / stride;
+            prevDirX = nx - cx;
+            prevDirY = ny - cy;
+            firstEdge = false;
+            curVertex = nextVertex;
+            if (curVertex === startVertex) break;
+          }
+
+          if (rawRing.length < 4) continue;
+          const simplified: Position[] = [];
+          for (let i = 0; i < rawRing.length; i++) {
+            const prev = rawRing[(i - 1 + rawRing.length) % rawRing.length];
+            const curr = rawRing[i];
+            const next = rawRing[(i + 1) % rawRing.length];
+            const dx1 = curr[0] - prev[0];
+            const dy1 = curr[1] - prev[1];
+            const dx2 = next[0] - curr[0];
+            const dy2 = next[1] - curr[1];
+            if (dx1 * dy2 !== dy1 * dx2) {
+              simplified.push(pxToLonLat(curr[0], curr[1]));
+            }
+          }
+          if (simplified.length < 3) continue;
+          const area = signedGeoRingArea(simplified);
+          if (Math.abs(area) < 1e-18) continue;
+          loops.push({ ring: simplified, area });
         }
       }
-      if (simplified.length < 3) continue;
-      simplified.push(simplified[0]);
+
+      if (loops.length === 0) continue;
+
+      // Largest-magnitude loop is the exterior ring (CCW: positive area in lon/lat);
+      // remaining loops are interior holes (CW: negative area in lon/lat).
+      loops.sort((a, b) => Math.abs(b.area) - Math.abs(a.area));
+      const coords: Position[][] = [];
+      for (let i = 0; i < loops.length; i++) {
+        const ring = [...loops[i].ring];
+        const isExterior = i === 0;
+        const area = loops[i].area;
+        if ((isExterior && area < 0) || (!isExterior && area > 0)) {
+          ring.reverse();
+        }
+        ring.push(ring[0]);
+        coords.push(ring);
+      }
 
       regionId += 1;
       features.push({
@@ -258,11 +327,11 @@ export function maskToGeoJsonPolygons(
         id: `sam-region-${regionId}`,
         geometry: {
           type: "Polygon",
-          coordinates: [simplified],
+          coordinates: coords,
         },
         properties: {
           source: "webgpu-sam",
-          pixelCount: pixels.length,
+          pixelCount: tail,
           ...(options?.score !== undefined ? { score: Number(options.score.toFixed(4)) } : {}),
         },
       });
@@ -312,12 +381,10 @@ export class WebGpuSamSession {
     maskThreshold?: number;
   }): Promise<SamSegmentationResult> {
     const threshold = options.maskThreshold ?? 0.0;
-    const pre = preprocessSamImagePatch(
-      options.rgba,
-      options.width,
-      options.height,
-      this.targetSize,
-    );
+    const width = options.width;
+    const height = options.height;
+    const bounds: SamGeoBounds = { ...options.bounds };
+    const pre = preprocessSamImagePatch(options.rgba, width, height, this.targetSize);
     const encOut = await this.encoder.run({
       image: { dims: pre.dims, data: pre.tensor },
     });
@@ -336,31 +403,56 @@ export class WebGpuSamSession {
       image_embeddings: embeddings,
       point_coords: { dims: [1, prompts.count, 2], data: prompts.coords },
       point_labels: { dims: [1, prompts.count], data: prompts.labels },
-      orig_im_size: { dims: [2], data: new Float32Array([options.height, options.width]) },
+      orig_im_size: { dims: [2], data: new Float32Array([height, width]) },
     });
 
-    const logits = decOut.masks ?? Object.values(decOut)[0];
+    const logits = decOut.masks ?? decOut.low_res_masks ?? decOut.mask;
     if (!logits) {
-      throw new Error("SAM decoder did not return masks.");
+      throw new Error("SAM decoder did not return a recognized masks tensor.");
     }
-    const score = decOut.iou_predictions?.data?.[0] ?? 1.0;
+    const dims = logits.dims;
+    if (dims.length < 2 || dims[dims.length - 2] !== height || dims[dims.length - 1] !== width) {
+      throw new Error(
+        `SAM decoder mask dimensions [${dims.join(", ")}] do not match requested patch ${height}x${width}.`,
+      );
+    }
+    const maskCount = dims.length >= 3 ? Math.max(1, dims[dims.length - 3]) : 1;
+    const iouData = decOut.iou_predictions?.data;
+    let bestMaskIdx = 0;
+    if (iouData && iouData.length > 0) {
+      let bestIou = -Infinity;
+      const limit = Math.min(maskCount, iouData.length);
+      for (let i = 0; i < limit; i++) {
+        if (iouData[i] > bestIou) {
+          bestIou = iouData[i];
+          bestMaskIdx = i;
+        }
+      }
+    }
+    const score =
+      iouData && bestMaskIdx < iouData.length && Number.isFinite(iouData[bestMaskIdx])
+        ? iouData[bestMaskIdx]
+        : undefined;
 
-    const pixelCount = options.width * options.height;
+    const pixelCount = width * height;
+    const offset = bestMaskIdx * pixelCount;
+    if (offset + pixelCount > logits.data.length) {
+      throw new Error("SAM decoder mask tensor buffer is smaller than its declared dimensions.");
+    }
     const mask = new Uint8Array(pixelCount);
-    const limit = Math.min(pixelCount, logits.data.length);
-    for (let i = 0; i < limit; i++) {
-      mask[i] = logits.data[i] > threshold ? 1 : 0;
+    for (let i = 0; i < pixelCount; i++) {
+      mask[i] = logits.data[offset + i] > threshold ? 1 : 0;
     }
 
-    const geojson = maskToGeoJsonPolygons(mask, options.width, options.height, options.bounds, {
-      score,
+    const geojson = maskToGeoJsonPolygons(mask, width, height, bounds, {
+      ...(score !== undefined ? { score } : {}),
     });
 
     return {
       mask,
-      width: options.width,
-      height: options.height,
-      score,
+      width,
+      height,
+      ...(score !== undefined ? { score } : {}),
       geojson,
       executionProvider: this.executionProvider,
     };

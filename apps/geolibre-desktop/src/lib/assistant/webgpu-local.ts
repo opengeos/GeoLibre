@@ -104,8 +104,10 @@ export async function detectWebGpuCapabilities(
       typeof adapter.limits?.maxBufferSize === "number"
         ? adapter.limits.maxBufferSize
         : 256 * 1024 * 1024;
-    const fitting = WEBGPU_LOCAL_MODELS.find((m) => maxBufferSize >= m.minBufferBytes);
-    const recommendedModelId = fitting?.id ?? WEBGPU_LOCAL_MODELS[1].id;
+    const fitting = [...WEBGPU_LOCAL_MODELS]
+      .sort((a, b) => b.minBufferBytes - a.minBufferBytes)
+      .find((m) => maxBufferSize >= m.minBufferBytes);
+    const recommendedModelId = fitting?.id ?? null;
     return {
       available: true,
       shaderF16,
@@ -215,7 +217,52 @@ async function defaultWebGpuEngineLoader(
 
 interface StrandsMessageLike {
   role: string;
-  content?: Array<{ text?: string; type?: string }>;
+  content?: Array<{
+    text?: string;
+    type?: string;
+    name?: string;
+    toolUseId?: string;
+    input?: unknown;
+    toolUse?: { name?: string; toolUseId?: string; input?: unknown };
+    toolResult?: {
+      toolUseId?: string;
+      status?: string;
+      content?: Array<{ text?: string; json?: unknown }>;
+    };
+    content?: Array<{ text?: string; json?: unknown }>;
+  }>;
+}
+
+function serializeStrandsContentBlock(
+  block: NonNullable<StrandsMessageLike["content"]>[number],
+): string {
+  if (typeof block.text === "string" && block.text.length > 0) {
+    return block.text;
+  }
+  const toolUse =
+    block.toolUse ?? (block.type === "toolUseBlock" || block.name ? block : undefined);
+  if (toolUse && typeof toolUse.name === "string") {
+    return `<tool_call>${JSON.stringify({
+      name: toolUse.name,
+      arguments: toolUse.input ?? {},
+    })}</tool_call>`;
+  }
+  const toolResult =
+    block.toolResult ?? (block.type === "toolResultBlock" || block.content ? block : undefined);
+  if (toolResult && Array.isArray(toolResult.content)) {
+    const parts = toolResult.content
+      .map((item) => {
+        if (typeof item.text === "string") return item.text;
+        if (item.json !== undefined) return JSON.stringify(item.json);
+        return "";
+      })
+      .filter(Boolean);
+    if (parts.length > 0) {
+      const id = toolResult.toolUseId ? ` (${toolResult.toolUseId})` : "";
+      return `[Tool result${id}]: ${parts.join("\n")}`;
+    }
+  }
+  return "";
 }
 
 interface StrandsToolSpecLike {
@@ -253,7 +300,10 @@ export function createWebGpuLocalModel(options: {
 
   const getEngine = () => {
     if (!enginePromise) {
-      enginePromise = loadEngine(config.modelId, options.onProgress);
+      enginePromise = loadEngine(config.modelId, options.onProgress).catch((err) => {
+        enginePromise = null;
+        throw err;
+      });
     }
     return enginePromise;
   };
@@ -280,7 +330,7 @@ export function createWebGpuLocalModel(options: {
 
       for (const msg of messages) {
         const text = (msg.content ?? [])
-          .map((block) => (typeof block.text === "string" ? block.text : ""))
+          .map((block) => serializeStrandsContentBlock(block))
           .filter(Boolean)
           .join("\n");
         if (text) chatMessages.push({ role: msg.role, content: text });

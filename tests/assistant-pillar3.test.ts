@@ -177,6 +177,7 @@ describe("Pillar 3.1: Visual cartography and QA feedback loop (capture_map_view)
       controller: fakeController as never,
       layers: [opaquePolygon],
       basemapStyleUrl: "https://tiles.openfreemap.org/styles/positron",
+      includeImage: true,
     });
     assert.equal(captured.imageDataUrl, "data:image/png;base64,iVBORw0KGgo=");
     assert.equal(captured.width, 640);
@@ -277,26 +278,29 @@ describe("Pillar 3.2: Reproducible Plan-Execute-Verify workflows & Notebook gene
         {
           id: "step-1",
           toolId: "buffer",
-          label: "50km Buffer",
-          parameters: { distance: 50, units: "kilometers" },
+          parameters: { distance: 50, units: "kilometers", dissolve: true, optional: null },
         },
       ],
       createdAt: "2026-12-02T00:00:00Z",
       updatedAt: "2026-12-02T00:00:00Z",
     };
     const nb = generateWorkflowNotebook(model, {
-      inputLayerNames: { airports: "US Airports" },
+      inputLayerNames: { airports: "US Airports\n# injected" },
       generatedAt: "2026-12-02T00:00:00Z",
     });
     assert.equal(nb.nbformat, 4);
     assert.equal(nb.nbformat_minor, 5);
     assert.equal(nb.metadata.geolibre.modelId, "model-1");
     assert.ok(nb.cells.length >= 4);
+    assert.ok(nb.cells.every((c) => typeof c.id === "string" && c.id.length > 0));
     const codeText = nb.cells
       .filter((c) => c.cell_type === "code")
       .flatMap((c) => c.source)
       .join("");
     assert.ok(codeText.includes("buffer"));
+    assert.ok(codeText.includes("True"));
+    assert.ok(codeText.includes("None"));
+    assert.ok(!codeText.includes("\n# injected"));
     assert.ok(codeText.includes("US Airports"));
   });
 });
@@ -316,7 +320,19 @@ describe("Pillar 3.3: Zero-key in-browser WebGPU AI & browser-native SAM", () =>
     });
     assert.equal(capable.available, true);
     assert.equal(capable.shaderF16, true);
-    assert.equal(capable.recommendedModelId, WEBGPU_LOCAL_MODELS[0].id);
+    // 2 GiB adapter selects the highest-capability model that fits (Phi-3.5 Mini)
+    assert.equal(capable.recommendedModelId, "Phi-3.5-mini-instruct-q4f16_1-MLC");
+
+    const tinyAdapter = await detectWebGpuCapabilities({
+      gpu: {
+        requestAdapter: async () => ({
+          features: { has: () => false },
+          limits: { maxBufferSize: 256 * 1024 * 1024 },
+        }),
+      },
+    });
+    assert.equal(tinyAdapter.available, true);
+    assert.equal(tinyAdapter.recommendedModelId, null);
 
     const parsed = parseLocalToolCalls(
       'Checking the map.\n<tool_call>{"name":"capture_map_view","arguments":{"maxWidth":512}}</tool_call>',

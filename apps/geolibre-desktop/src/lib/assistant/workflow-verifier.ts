@@ -32,6 +32,7 @@ export interface LayerSanityReport {
   severity: "ok" | "warning" | "error";
   featureCount: number;
   nullGeometryCount: number;
+  emptyGeometryCount: number;
   invalidCoordCount: number;
   geometryTypes: string[];
   declaredCrs: string | null;
@@ -65,10 +66,17 @@ export interface WorkflowProvenance {
   notebookIncluded: boolean;
 }
 
-function collectCoordsBounds(
-  coords: unknown,
-  state: { minX: number; minY: number; maxX: number; maxY: number; invalid: number },
-): void {
+interface CoordTraversalState {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  valid: number;
+  invalid: number;
+  outOfWgs84: boolean;
+}
+
+function collectCoordsBounds(coords: unknown, state: CoordTraversalState): void {
   if (!Array.isArray(coords) || coords.length === 0) return;
   if (typeof coords[0] === "number") {
     const x = coords[0];
@@ -79,10 +87,14 @@ function collectCoordsBounds(
       Number.isFinite(x) &&
       Number.isFinite(y)
     ) {
+      state.valid += 1;
       if (x < state.minX) state.minX = x;
       if (y < state.minY) state.minY = y;
       if (x > state.maxX) state.maxX = x;
       if (y > state.maxY) state.maxY = y;
+      if (Math.abs(x) > 180.5 || Math.abs(y) > 90.5) {
+        state.outOfWgs84 = true;
+      }
     } else {
       state.invalid += 1;
     }
@@ -91,6 +103,29 @@ function collectCoordsBounds(
   for (let i = 0; i < coords.length; i++) {
     collectCoordsBounds(coords[i], state);
   }
+}
+
+function inspectGeometryRecursive(
+  geom: { type: string; coordinates?: unknown; geometries?: unknown[] },
+  geomTypes: Set<string>,
+  state: CoordTraversalState,
+): void {
+  geomTypes.add(geom.type);
+  if (geom.type === "GeometryCollection") {
+    if (Array.isArray(geom.geometries)) {
+      for (const child of geom.geometries) {
+        if (child && typeof child === "object" && "type" in child) {
+          inspectGeometryRecursive(
+            child as { type: string; coordinates?: unknown; geometries?: unknown[] },
+            geomTypes,
+            state,
+          );
+        }
+      }
+    }
+    return;
+  }
+  collectCoordsBounds(geom.coordinates, state);
 }
 
 /**
@@ -137,6 +172,7 @@ export function inspectLayerSanity(
       severity: "error",
       featureCount: 0,
       nullGeometryCount: 0,
+      emptyGeometryCount: 0,
       invalidCoordCount: 0,
       geometryTypes: [],
       declaredCrs: null,
@@ -152,16 +188,18 @@ export function inspectLayerSanity(
   const featureCount = features.length;
   const declaredCrs = projectedGeoJsonCrs(fc) ?? null;
   const nonGeo = detectNonGeographicCoordinates(fc);
-  const nonGeographicCrs = Boolean(nonGeo);
 
   let nullGeometryCount = 0;
+  let emptyGeometryCount = 0;
   const geomTypes = new Set<string>();
-  const coordState = {
+  const coordState: CoordTraversalState = {
     minX: Infinity,
     minY: Infinity,
     maxX: -Infinity,
     maxY: -Infinity,
+    valid: 0,
     invalid: 0,
+    outOfWgs84: false,
   };
   const fieldNames = new Set<string>();
   const nonNullCounts = new Map<string, number>();
@@ -171,9 +209,11 @@ export function inspectLayerSanity(
     if (!g) {
       nullGeometryCount += 1;
     } else {
-      geomTypes.add(g.type);
-      if (g.type !== "GeometryCollection") {
-        collectCoordsBounds(g.coordinates, coordState);
+      const prevValid = coordState.valid;
+      const prevInvalid = coordState.invalid;
+      inspectGeometryRecursive(g, geomTypes, coordState);
+      if (coordState.valid === prevValid && coordState.invalid === prevInvalid) {
+        emptyGeometryCount += 1;
       }
     }
     const props = feature?.properties;
@@ -186,6 +226,7 @@ export function inspectLayerSanity(
       }
     }
   }
+  const nonGeographicCrs = Boolean(nonGeo) || coordState.outOfWgs84;
 
   const highNullFields: LayerFieldNullRate[] = [];
   if (featureCount > 0) {
@@ -216,6 +257,11 @@ export function inspectLayerSanity(
   }
   if (nullGeometryCount > 0) {
     warnings.push(`Layer "${layerName}" has ${nullGeometryCount} feature(s) with null geometry.`);
+  }
+  if (emptyGeometryCount > 0) {
+    warnings.push(
+      `Layer "${layerName}" has ${emptyGeometryCount} feature(s) with empty coordinates.`,
+    );
   }
   if (coordState.invalid > 0) {
     errors.push(`Layer "${layerName}" has ${coordState.invalid} non-finite coordinate(s).`);
@@ -248,6 +294,7 @@ export function inspectLayerSanity(
     severity,
     featureCount,
     nullGeometryCount,
+    emptyGeometryCount,
     invalidCoordCount: coordState.invalid,
     geometryTypes: [...geomTypes].sort(),
     declaredCrs,
@@ -271,6 +318,7 @@ export function attachWorkflowProvenance(
 }
 
 export interface JupyterNotebookCell {
+  id: string;
   cell_type: "markdown" | "code";
   metadata: Record<string, unknown>;
   source: string[];
@@ -293,10 +341,40 @@ function toNotebookSource(lines: string[]): string[] {
   return lines.map((line, i) => (i < lines.length - 1 ? `${line}\n` : line));
 }
 
+function sanitizeCommentText(value: string): string {
+  return value.replace(/[\r\n\u2028\u2029]+/g, " ");
+}
+
+/** Serialize a JSON-compatible JS value as a valid Python literal expression. */
+export function toPythonLiteral(value: unknown, indent = 0): string {
+  if (value === null || value === undefined) return "None";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "None";
+    return String(value);
+  }
+  if (typeof value === "string") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    const items = value.map((v) => toPythonLiteral(v, indent + 2));
+    return `[${items.join(", ")}]`;
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) return "{}";
+    const pad = " ".repeat(indent + 2);
+    const closePad = " ".repeat(indent);
+    const lines = entries.map(
+      ([k, v]) => `${pad}${JSON.stringify(k)}: ${toPythonLiteral(v, indent + 2)}`,
+    );
+    return `{\n${lines.join(",\n")}\n${closePad}}`;
+  }
+  return "None";
+}
+
 /**
  * Emit a reproducible Jupyter Notebook (`.ipynb` v4.5) representing a validated
- * GeoLibre Model Builder DAG with intermediate sanity-check assertions and
- * provenance recording.
+ * GeoLibre Model Builder DAG with executable step invocations and sanity checks.
  */
 export function generateWorkflowNotebook(
   model: ProcessingModel,
@@ -307,16 +385,19 @@ export function generateWorkflowNotebook(
 ): JupyterNotebookDocument {
   const generatedAt = options?.generatedAt ?? new Date().toISOString();
   const cells: JupyterNotebookCell[] = [];
+  let cellIndex = 0;
+  const nextCellId = (prefix: string) => `${prefix}-${++cellIndex}`;
 
   const stepSummary = model.steps
-    .map((s, idx) => `${idx + 1}. \`${s.toolId}\` (${s.id})`)
+    .map((s, idx) => `${idx + 1}. \`${s.toolId}\` (${sanitizeCommentText(s.id)})`)
     .join("\n");
 
   cells.push({
+    id: nextCellId("md"),
     cell_type: "markdown",
     metadata: {},
     source: toNotebookSource([
-      `# ${model.name}`,
+      `# ${sanitizeCommentText(model.name)}`,
       "",
       `Reproducible geospatial workflow generated by GeoLibre AI Assistant on \`${generatedAt}\`.`,
       "",
@@ -326,30 +407,34 @@ export function generateWorkflowNotebook(
   });
 
   cells.push({
+    id: nextCellId("init"),
     cell_type: "code",
     metadata: {},
     execution_count: null,
     outputs: [],
     source: toNotebookSource([
-      "import json",
       "import geolibre",
       "",
       "m = geolibre.Map()",
-      `WORKFLOW_MODEL = ${JSON.stringify(
-        { id: model.id, name: model.name, stepCount: model.steps.length },
-        null,
-        2,
-      )}`,
+      `WORKFLOW_MODEL = ${toPythonLiteral({
+        id: model.id,
+        name: model.name,
+        stepCount: model.steps.length,
+      })}`,
       "print(f\"Initialized reproducible workflow: {WORKFLOW_MODEL['name']}\")",
     ]),
   });
 
   if (options?.inputLayerNames && Object.keys(options.inputLayerNames).length > 0) {
-    const lines = ["# Declared input layers"];
+    const lines = [
+      "# Declared input layers",
+      `INPUT_LAYERS = ${toPythonLiteral(options.inputLayerNames)}`,
+    ];
     for (const [id, name] of Object.entries(options.inputLayerNames)) {
-      lines.push(`# - ${name} (layer_id=${JSON.stringify(id)})`);
+      lines.push(`# - ${sanitizeCommentText(name)} (layer_id=${JSON.stringify(id)})`);
     }
     cells.push({
+      id: nextCellId("inputs"),
       cell_type: "code",
       metadata: {},
       execution_count: null,
@@ -362,29 +447,28 @@ export function generateWorkflowNotebook(
     const step = model.steps[i];
     const varName = `step_${i + 1}_result`;
     cells.push({
+      id: nextCellId(`step-${i + 1}`),
       cell_type: "code",
       metadata: {},
       execution_count: null,
       outputs: [],
       source: toNotebookSource([
-        `# Step ${i + 1}: ${step.id} (${step.toolId})`,
-        `step_${i + 1}_params = ${JSON.stringify(step.parameters ?? {}, null, 2)}`,
-        `${varName} = {`,
-        `    "tool_id": ${JSON.stringify(step.toolId)},`,
-        `    "params": step_${i + 1}_params,`,
-        `}`,
-        `assert ${varName}["tool_id"], "Missing tool id"`,
-        `print("Prepared step ${i + 1}:", ${varName}["tool_id"])`,
+        `# Step ${i + 1}: ${sanitizeCommentText(step.id)} (${sanitizeCommentText(step.toolId)})`,
+        `step_${i + 1}_params = ${toPythonLiteral(step.parameters ?? {})}`,
+        `${varName} = m.run_processing(${JSON.stringify(step.toolId)}, step_${i + 1}_params)`,
+        `assert ${varName} is not None, "Processing step returned no output"`,
+        `print("Completed step ${i + 1}:", ${JSON.stringify(step.toolId)})`,
       ]),
     });
   }
 
   cells.push({
+    id: nextCellId("summary"),
     cell_type: "markdown",
     metadata: {},
     source: toNotebookSource([
-      "## Verification & Provenance",
-      "Every output layer produced by this workflow carries `metadata.provenance` recording the model ID, input layers, step parameters, and intermediate sanity check results.",
+      "## Verification & Audit Trail",
+      "Run `verify_layer_sanity` on intermediate and final vector outputs in GeoLibre (or inspect feature counts and CRS in Python) to confirm pipeline integrity.",
     ]),
   });
 

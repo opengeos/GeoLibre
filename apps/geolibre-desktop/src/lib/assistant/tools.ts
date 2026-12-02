@@ -1262,7 +1262,9 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       includeImage: z
         .boolean()
         .optional()
-        .describe("Include base64 PNG data URL in addition to QA diagnostics (default true)."),
+        .describe(
+          "Include a base64 PNG data URL in addition to structured QA diagnostics (default false to keep context compact).",
+        ),
     }),
     callback: async (input) => {
       const state = useAppStore.getState();
@@ -1301,7 +1303,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
   const exportWorkflowNotebook = tool({
     name: "export_workflow_notebook",
     description:
-      "Generate a reproducible Jupyter Notebook (.ipynb v4.5) document from an existing Model Builder model with step parameters, sanity-check assertions, and provenance notes.",
+      "Generate a reproducible Jupyter Notebook (.ipynb v4.5) document from an existing Model Builder model with Python step invocations and verification guidance.",
     inputSchema: z.object({
       modelId: z.string().describe("Id of a saved Model Builder model."),
     }),
@@ -1309,8 +1311,26 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       const state = useAppStore.getState();
       const model = state.models.find((m) => m.id === input.modelId);
       if (!model) throw new Error(`Model "${input.modelId}" was not found.`);
+      // Collect only layers actually referenced by the selected model's steps.
+      const referencedIds = new Set<string>();
+      const collectRefs = (val: unknown) => {
+        if (typeof val === "string") {
+          referencedIds.add(val);
+        } else if (Array.isArray(val)) {
+          for (const item of val) collectRefs(item);
+        } else if (val && typeof val === "object") {
+          for (const v of Object.values(val as Record<string, unknown>)) collectRefs(v);
+        }
+      };
+      for (const step of model.steps) {
+        collectRefs(step.parameters);
+      }
       const inputLayerNames: Record<string, string> = {};
-      for (const layer of state.layers) inputLayerNames[layer.id] = layer.name;
+      for (const layer of state.layers) {
+        if (referencedIds.has(layer.id)) {
+          inputLayerNames[layer.id] = layer.name;
+        }
+      }
       const notebook = generateWorkflowNotebook(model, { inputLayerNames });
       return json({
         modelId: model.id,

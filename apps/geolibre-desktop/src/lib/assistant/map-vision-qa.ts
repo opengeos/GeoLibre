@@ -118,46 +118,79 @@ export function hexContrastRatio(a: string | undefined, b: string | undefined): 
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-/** Compute area overlap fraction of `layerBounds` inside `viewport`. */
+/** Compute overlap fraction of `layerBounds` inside `viewport`, handling antimeridian wrapping and 1D line extents. */
 function boundsOverlapRatio(
   layerBounds: [number, number, number, number],
   viewport: [number, number, number, number],
 ): number {
-  const [lw, ls, le, ln] = layerBounds;
+  const [rawLw, ls, rawLe, ln] = layerBounds;
   const [vw, vs, ve, vn] = viewport;
-  const ix0 = Math.max(lw, vw);
+
+  // Test the layer extent shifted by -360, 0, +360 degrees so layers visible across the antimeridian are not marked off-screen.
+  const lwSpan = Math.max(0, rawLe - rawLw);
+  const lhSpan = Math.max(0, ln - ls);
   const iy0 = Math.max(ls, vs);
-  const ix1 = Math.min(le, ve);
   const iy1 = Math.min(ln, vn);
-  if (ix1 < ix0 || iy1 < iy0) return 0;
-  const layerArea = Math.max(0, le - lw) * Math.max(0, ln - ls);
-  if (layerArea === 0) return 1; // Single point inside viewport
-  return ((ix1 - ix0) * (iy1 - iy0)) / layerArea;
+  if (iy1 < iy0) return 0;
+
+  let best = 0;
+  for (const shift of [-360, 0, 360]) {
+    const lw = rawLw + shift;
+    const le = rawLe + shift;
+    const ix0 = Math.max(lw, vw);
+    const ix1 = Math.min(le, ve);
+    if (ix1 < ix0) continue;
+
+    let ratio: number;
+    if (lwSpan === 0 && lhSpan === 0) {
+      ratio = 1; // Single point inside viewport
+    } else if (lwSpan === 0) {
+      ratio = (iy1 - iy0) / lhSpan; // Vertical line extent
+    } else if (lhSpan === 0) {
+      ratio = (ix1 - ix0) / lwSpan; // Horizontal line extent
+    } else {
+      ratio = ((ix1 - ix0) * (iy1 - iy0)) / (lwSpan * lhSpan);
+    }
+    if (ratio > best) best = ratio;
+  }
+  return Math.min(1, best);
 }
 
-function isPolygonDominant(layer: GeoLibreLayer): boolean {
+function dominantGeometryKind(layer: GeoLibreLayer): "polygon" | "point-or-line" | "other" {
   const metaType =
     typeof layer.metadata?.geometryType === "string"
       ? layer.metadata.geometryType.toLowerCase()
       : null;
-  if (metaType === "polygon" || metaType === "multipolygon") return true;
+  if (metaType === "polygon" || metaType === "multipolygon") return "polygon";
+  if (metaType === "point" || metaType === "line" || metaType === "linestring") {
+    return "point-or-line";
+  }
   const sample = layer.geojson?.features?.[0]?.geometry?.type;
-  return sample === "Polygon" || sample === "MultiPolygon";
-}
-
-function isPointOrLineDominant(layer: GeoLibreLayer): boolean {
-  const metaType =
-    typeof layer.metadata?.geometryType === "string"
-      ? layer.metadata.geometryType.toLowerCase()
-      : null;
-  if (metaType === "point" || metaType === "line") return true;
-  const sample = layer.geojson?.features?.[0]?.geometry?.type;
-  return (
+  if (sample === "Polygon" || sample === "MultiPolygon") return "polygon";
+  if (
     sample === "Point" ||
     sample === "MultiPoint" ||
     sample === "LineString" ||
     sample === "MultiLineString"
-  );
+  ) {
+    return "point-or-line";
+  }
+  const batch = resolveLayerGeoArrow(layer);
+  if (batch) {
+    if (batch.geometryType === "Polygon") return "polygon";
+    if (batch.geometryType === "Point" || batch.geometryType === "LineString") {
+      return "point-or-line";
+    }
+  }
+  return "other";
+}
+
+function isPolygonDominant(layer: GeoLibreLayer): boolean {
+  return dominantGeometryKind(layer) === "polygon";
+}
+
+function isPointOrLineDominant(layer: GeoLibreLayer): boolean {
+  return dominantGeometryKind(layer) === "point-or-line";
 }
 
 /**
@@ -228,7 +261,7 @@ export function runCartographyQaAudit(options: {
             layerId: layer.id,
             layerName: layer.name,
             message: `Visible layer "${layer.name}" lies completely outside the current map viewport.`,
-            suggestion: `Call zoom_to with layerId="${layer.id}" to frame it.`,
+            suggestion: `Call zoom_to with layer="${layer.id}" to frame it.`,
           });
         } else if (overlap < 0.35) {
           issues.push({
@@ -237,7 +270,7 @@ export function runCartographyQaAudit(options: {
             layerId: layer.id,
             layerName: layer.name,
             message: `Only ${Math.round(overlap * 100)}% of layer "${layer.name}" is visible in the current viewport.`,
-            suggestion: `Call zoom_to with layerId="${layer.id}" or zoom out to show the full extent.`,
+            suggestion: `Call zoom_to with layer="${layer.id}" or zoom out to show the full extent.`,
           });
         }
       }
@@ -309,7 +342,7 @@ export function captureMapViewWithDiagnostics(options: {
   includeImage?: boolean;
 }): CapturedMapView {
   const maxWidth = Math.max(128, Math.min(2048, options.maxWidth ?? 1024));
-  const includeImage = options.includeImage ?? true;
+  const includeImage = options.includeImage ?? false;
   const map = options.controller?.getMap() ?? null;
 
   let viewport: [number, number, number, number] | null = null;
@@ -329,14 +362,29 @@ export function captureMapViewWithDiagnostics(options: {
     } catch {
       // Non-MapLibre or unmounted engine fallback
     }
+  } else if (options.controller) {
+    try {
+      const view = options.controller.readView();
+      if (view && Number.isFinite(view.zoom)) {
+        zoom = view.zoom;
+      }
+      const extent = options.controller.getViewBounds();
+      if (extent) {
+        viewport = extent;
+      }
+    } catch {
+      // Fallback engine view unavailable
+    }
+  }
 
-    if (includeImage) {
-      try {
-        const canvas = map.getCanvas();
-        if (canvas && canvas.width > 0 && canvas.height > 0) {
-          width = canvas.width;
-          height = canvas.height;
-          if (width > maxWidth && typeof document !== "undefined") {
+  if (map && includeImage) {
+    try {
+      const canvas = map.getCanvas();
+      if (canvas && canvas.width > 0 && canvas.height > 0) {
+        width = canvas.width;
+        height = canvas.height;
+        if (width > maxWidth) {
+          if (typeof document !== "undefined") {
             const scale = maxWidth / width;
             const targetW = Math.round(width * scale);
             const targetH = Math.max(1, Math.round(height * scale));
@@ -351,14 +399,13 @@ export function captureMapViewWithDiagnostics(options: {
               height = targetH;
             }
           }
-          if (!imageDataUrl) {
-            imageDataUrl = canvas.toDataURL("image/png");
-          }
+        } else {
+          imageDataUrl = canvas.toDataURL("image/png");
         }
-      } catch {
-        // Cross-origin tainted canvas or headless test environment without WebGL
-        imageDataUrl = null;
       }
+    } catch {
+      // Cross-origin tainted canvas or headless test environment without WebGL
+      imageDataUrl = null;
     }
   }
 
