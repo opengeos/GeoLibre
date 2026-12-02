@@ -119,13 +119,13 @@ export function createLivePluginCommands(host: LivePluginHost): {
       if (
         !tool ||
         typeof token !== "string" ||
-        running.has(token) ||
         !input ||
         typeof input !== "object" ||
         Array.isArray(input)
       ) {
         throw new Error("Invalid plugin tool call");
       }
+      if (running.has(token)) throw new Error(`A plugin tool call with token ${token} is running`);
       if (cancelled.delete(token)) throw new Error("Plugin tool call cancelled");
       const controller = new AbortController();
       running.set(token, { controller, pluginId });

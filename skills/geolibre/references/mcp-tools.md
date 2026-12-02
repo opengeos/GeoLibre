@@ -526,12 +526,12 @@ or writes a `.png` inside the workspace.
 assistant tools of the active ones (name, description, input schema).
 `live_set_plugin_active` turns a plugin on or off, as the Plugins menu does;
 only plugins that declare assistant tools, and the change is saved with the
-project.
-`live_call_plugin_tool` runs one of an active plugin's tools with arguments that
-match its input schema and returns its result. Cancelling the call asks the app
-to stop the tool; this is best effort, since the request must reach the app
-within three seconds and the plugin must honour it. These three answer only while Settings → Startup → "Allow AI
-agents to drive the map" is on: the Jupyter Notebook relay does not carry them.
+project. `live_call_plugin_tool` runs one of an active plugin's tools with
+arguments that match its input schema and returns its result. Cancelling the
+call asks the app to stop the tool; this is best effort, since the request
+must reach the app within three seconds and the plugin must honour it. These
+three answer only while Settings → Startup → "Allow AI agents to drive the
+map" is on: the Jupyter Notebook relay does not carry them.
 
 `live_set_basemap` takes a catalog name (`liberty`, `bright`, `positron`,
 `dark`, `fiord`) or an `http(s)` style URL. `live_add_geojson` confines a
