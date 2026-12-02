@@ -13569,6 +13569,7 @@
       "modelNotFound": "Model \"{{model}}\" not found for reactive layer \"{{layer}}\".",
       "modelUnsupportedProvider": "Reactive model execution only supports vector tools (got {{provider}}).",
       "modelMissingOutput": "Model \"{{model}}\" did not emit output \"{{output}}\".",
+      "modelFailed": "{{message}}",
       "unsupportedDerivation": "Unsupported layer derivation kind.",
       "upstreamFailed": "Skipped because upstream layer \"{{upstream}}\" failed.",
       "circularDependency": "Circular reactive dependency detected.",

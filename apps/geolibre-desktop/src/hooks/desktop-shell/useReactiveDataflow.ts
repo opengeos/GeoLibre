@@ -59,9 +59,11 @@ function buildAffectedPlan(
   for (const id of downstream.cycleLayerIds) allAffected.add(id);
   for (const id of downstream.blockedByCycleLayerIds ?? []) allAffected.add(id);
 
-  // Pull in any failed upstream ancestors of affected layers so those ancestors
-  // are retried first (and continue blocking downstream dependents if they fail).
+  // Pull in any failed upstream ancestors of affected layers AND the full
+  // downstream path from each failed ancestor so intermediate layers (e.g. B in
+  // A -> B -> C) stay in topological order and stay blocked if A fails again.
   if (failedLayerIds.size > 0) {
+    const failedAncestors = new Set<string>();
     const ancestorQueue = [...allAffected];
     const visitedAncestors = new Set<string>(allAffected);
     for (let head = 0; head < ancestorQueue.length; head++) {
@@ -73,9 +75,16 @@ function buildAffectedPlan(
         visitedAncestors.add(upId);
         ancestorQueue.push(upId);
         if (failedLayerIds.has(upId)) {
+          failedAncestors.add(upId);
           allAffected.add(upId);
         }
       }
+    }
+    if (failedAncestors.size > 0) {
+      const fromFailed = planReactiveRecompute(graph, failedAncestors);
+      for (const id of fromFailed.orderedLayerIds) allAffected.add(id);
+      for (const id of fromFailed.cycleLayerIds) allAffected.add(id);
+      for (const id of fromFailed.blockedByCycleLayerIds ?? []) allAffected.add(id);
     }
   }
 
@@ -241,6 +250,7 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
     const prevFingerprints = lastFingerprintsRef.current;
     const newlyDirtyIds = new Set<string>();
 
+    const recoveredIds: string[] = [];
     for (const [id, fp] of nextFingerprints.entries()) {
       const prev = prevFingerprints.get(id);
       if (prev === undefined) {
@@ -250,6 +260,30 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
         const failedFp = failedAttemptFingerprintsRef.current.get(id);
         if (failedFp !== fp) {
           newlyDirtyIds.add(id);
+        }
+      } else if (failedLayerIdsRef.current.has(id)) {
+        // Inputs reverted to the last successful fingerprint: clear failure markers
+        // and stale error status because stored geometry matches live inputs again.
+        failedLayerIdsRef.current.delete(id);
+        failedAttemptFingerprintsRef.current.delete(id);
+        recoveredIds.push(id);
+        if (getReactiveLayerStatus(id)?.status === "error") {
+          setReactiveLayerStatus(id, { status: "idle", updatedAt: Date.now() });
+        }
+      }
+    }
+    if (recoveredIds.length > 0) {
+      const recoveredDownstream = planReactiveRecompute(graph, recoveredIds);
+      for (const downId of recoveredDownstream.orderedLayerIds) {
+        const hasOtherFailedAncestor = (
+          graph.dependenciesByLayer.get(downId)?.upstreamLayerIds ?? []
+        ).some((upId) => failedLayerIdsRef.current.has(upId));
+        if (
+          !hasOtherFailedAncestor &&
+          nextFingerprints.get(downId) === prevFingerprints.get(downId) &&
+          getReactiveLayerStatus(downId)?.status === "error"
+        ) {
+          setReactiveLayerStatus(downId, { status: "idle", updatedAt: Date.now() });
         }
       }
     }

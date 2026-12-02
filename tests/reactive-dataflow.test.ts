@@ -10,6 +10,7 @@ import {
   DEFAULT_LAYER_STYLE,
   extractDerivationDependencies,
   extractSqlParameterIds,
+  getEffectiveLayerDerivation,
   interpolateSqlParameters,
   isValidAppParameterId,
   normalizeAppParameters,
@@ -1244,5 +1245,76 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
     assert.deepEqual(pPlan.orderedLayerIds, []);
     assert.deepEqual(pPlan.cycleLayerIds, []);
     assert.deepEqual(pPlan.blockedByCycleLayerIds, ["downC"]);
+
+    // 7. Legacy metadata.sqlQuery layers only auto-update when using {{param}} placeholders
+    const legacyPlain = makeLayer("l_leg_plain", "Legacy Plain", emptyFc, {
+      metadata: {
+        sourceKind: "sql-query",
+        sqlQuery: { engine: "duckdb", sql: "SELECT * FROM airports" },
+      },
+    });
+    const legacyParam = makeLayer("l_leg_param", "Legacy Param", emptyFc, {
+      metadata: {
+        sourceKind: "sql-query",
+        sqlQuery: { engine: "duckdb", sql: "SELECT * FROM airports WHERE x > {{min_x}}" },
+      },
+    });
+    assert.equal(getEffectiveLayerDerivation(legacyPlain)?.autoUpdate, false);
+    assert.equal(getEffectiveLayerDerivation(legacyParam)?.autoUpdate, true);
+
+    // 8. Naive ISO timestamps order deterministically as UTC regardless of host timezone
+    const naiveVsUtc = normalizeAppParameters([
+      {
+        id: "naive_ts",
+        label: "Naive TS",
+        type: "date-range",
+        value: ["2025-01-01T01:00:00", "2025-01-01T00:00:00Z"],
+        defaultValue: ["2025-01-01T01:00:00", "2025-01-01T00:00:00Z"],
+      },
+    ]);
+    assert.ok(naiveVsUtc);
+    assert.deepEqual(naiveVsUtc[0].value, ["2025-01-01T00:00:00Z", "2025-01-01T01:00:00"]);
+
+    // 9. Dollar-quote opener inside identifier does not swallow subsequent placeholders
+    assert.equal(
+      interpolateSqlParameters("SELECT 1 AS reading$tag$, {{mode}} FROM airports", pMap),
+      "SELECT 1 AS reading$tag$, 'fast' FROM airports",
+    );
+
+    // 10. Uppercase fallback table name for non-ASCII layer matches lowercased SQL relation
+    const tokyoLayer = makeLayer("ABC-123", "東京", emptyFc);
+    const tokyoSql = makeLayer("l_tokyo_sql", "Tokyo Query", emptyFc, {
+      derivation: {
+        kind: "sql-query",
+        engine: "duckdb",
+        sql: "SELECT * FROM layer_abc_123",
+      },
+    });
+    assert.deepEqual(
+      extractDerivationDependencies(tokyoSql, [tokyoLayer, tokyoSql]).upstreamLayerIds,
+      ["ABC-123"],
+    );
+
+    // 11. FROM inside EXTRACT(...) does not create a false relation dependency
+    const obsLayer = makeLayer("l_obs", "Observed At", emptyFc);
+    const extractSql = makeLayer("l_extract", "Extract", emptyFc, {
+      derivation: {
+        kind: "sql-query",
+        engine: "duckdb",
+        sql: "SELECT geom, EXTRACT(YEAR FROM observed_at) AS yr FROM airports",
+      },
+    });
+    assert.deepEqual(
+      extractDerivationDependencies(extractSql, [airportsLayer, obsLayer, extractSql])
+        .upstreamLayerIds,
+      ["l_airports"],
+    );
+
+    // 12. Deleting the last AOI control restores the fixed overlay dependency
+    const clipGraphNoParams = buildReactiveDependencyGraph([src, mask, clipped], []);
+    assert.deepEqual(
+      clipGraphNoParams.dependenciesByLayer.get("clipped")?.upstreamLayerIds.slice().sort(),
+      ["mask", "source"],
+    );
   });
 });

@@ -412,15 +412,30 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     [layers, params, tool],
   );
 
+  const CLEARED_AOI_REPLAY_SENTINEL = "__geolibre_cleared_aoi__";
+
+  function isGeoJsonPolygon(value: unknown): value is import("geojson").Polygon {
+    return (
+      !!value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      (value as { type?: unknown }).type === "Polygon" &&
+      Array.isArray((value as { coordinates?: unknown }).coordinates)
+    );
+  }
+
+  /** Validate required parameters before doing any work. */
   const handleRun = useCallback(async () => {
     setLog([]);
     softErrorRef.current = null;
     // Validate required parameters before doing any work. Skip raw validation
-    // for parameters supplied by active linked app-control bindings.
+    // for parameters supplied by active linked app-control bindings or a
+    // Processing History cleared-AOI pass-through replay sentinel.
     for (const param of tool.parameters) {
       if (!param.required || !isParamVisible(param)) continue;
       if (keepLinked && engine === "client" && activeBindings?.[param.id]) continue;
       const value = params[param.id];
+      if (param.type === "layer" && value === CLEARED_AOI_REPLAY_SENTINEL) continue;
       if (
         value === undefined ||
         value === "" ||
@@ -447,18 +462,60 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             undefined,
             tool.parameters,
           )
-        : { parameters: params, syntheticLayers: [] };
+        : { parameters: { ...params }, syntheticLayers: [] };
+
+    // Support replaying Processing History entries that stored an AOI Polygon
+    // geometry directly under a layer-typed parameter key.
+    if (engine === "client") {
+      for (const param of tool.parameters) {
+        if (param.type !== "layer") continue;
+        const val = resolvedRun.parameters[param.id];
+        if (isGeoJsonPolygon(val)) {
+          const synId = `__geolibre_history_aoi_${param.id}`;
+          resolvedRun.syntheticLayers.push({
+            id: synId,
+            name: param.label,
+            geojson: {
+              type: "FeatureCollection",
+              features: [{ type: "Feature", properties: {}, geometry: val }],
+            },
+          });
+          resolvedRun.parameters[param.id] = synId;
+        }
+      }
+    }
 
     // Record the effective parameters in Processing History so replaying the
     // run reproduces the actual execution. Replace ephemeral synthetic AOI
-    // layer IDs with replayable GeoJSON geometry instead of transient IDs.
+    // layer IDs with replayable GeoJSON geometry or the cleared-AOI sentinel.
     const historyParameters: Record<string, unknown> = { ...resolvedRun.parameters };
     if (engine === "client" && keepLinked && activeBindings) {
       for (const [toolParamKey, appParamId] of Object.entries(activeBindings)) {
         const bound = paramsById.get(appParamId);
+        const paramDef = tool.parameters.find((p) => p.id === toolParamKey);
         if (bound?.type === "aoi") {
           if (bound.value) historyParameters[toolParamKey] = bound.value;
-          else delete historyParameters[toolParamKey];
+          else if (paramDef?.type === "layer" && toolParamKey !== "layer") {
+            historyParameters[toolParamKey] = CLEARED_AOI_REPLAY_SENTINEL;
+          } else {
+            delete historyParameters[toolParamKey];
+          }
+        }
+      }
+    }
+
+    // Snapshot input layer geojson references for linked client runs so a
+    // slow worker run cannot insert stale features if a source layer changed.
+    const capturedInputGeoJson = new Map<string, unknown>();
+    if (engine === "client" && keepLinked) {
+      for (const param of tool.parameters) {
+        if (param.type !== "layer" && param.type !== "layers") continue;
+        const val = resolvedRun.parameters[param.id];
+        const ids = typeof val === "string" ? [val] : Array.isArray(val) ? val : [];
+        for (const id of ids) {
+          if (typeof id !== "string") continue;
+          const found = layers.find((l) => l.id === id);
+          if (found) capturedInputGeoJson.set(id, found.geojson);
         }
       }
     }
@@ -475,7 +532,20 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
         if (!signal.aborted) appendLog(message);
       },
       addResultLayer: (name, fc) => {
-        if (!signal.aborted) addResultLayer(name, fc);
+        if (signal.aborted) return;
+        if (engine === "client" && keepLinked && capturedInputGeoJson.size > 0) {
+          const liveLayers = useAppStore.getState().layers;
+          for (const [id, geojsonAtStart] of capturedInputGeoJson.entries()) {
+            const live = liveLayers.find((l) => l.id === id);
+            if (!live || live.geojson !== geojsonAtStart) {
+              appendLog(
+                `Source layer changed while running "${tool.name}"; please re-run to create an up-to-date linked layer.`,
+              );
+              return;
+            }
+          }
+        }
+        addResultLayer(name, fc);
       },
     };
     const tracker = beginProcessingRun({
@@ -506,31 +576,40 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
           }
         }
         // Apply cleared-AOI pass-through consistently with reactive-executor
-        // when a secondary layer-typed overlay parameter is bound to a cleared AOI.
-        if (keepLinked && activeBindings) {
-          for (const [toolParamKey, appParamId] of Object.entries(activeBindings)) {
+        // when a secondary layer-typed overlay parameter is bound to a cleared
+        // AOI or replayed from a cleared-AOI Processing History entry.
+        const isClearedAoiReplay = tool.parameters.some(
+          (p) =>
+            p.type === "layer" &&
+            p.id !== "layer" &&
+            resolvedRun.parameters[p.id] === CLEARED_AOI_REPLAY_SENTINEL,
+        );
+        const hasClearedBoundAoi =
+          keepLinked &&
+          activeBindings &&
+          Object.entries(activeBindings).some(([toolParamKey, appParamId]) => {
             const boundParam = paramsById.get(appParamId);
             const paramDef = tool.parameters.find((p) => p.id === toolParamKey);
-            if (
+            return (
               boundParam?.type === "aoi" &&
               boundParam.value === null &&
               paramDef?.type === "layer" &&
               toolParamKey !== "layer"
-            ) {
-              const primaryLayerId = params.layer;
-              if (typeof primaryLayerId === "string") {
-                const primary = layers.find((l) => l.id === primaryLayerId);
-                if (primary?.geojson) {
-                  sink.appendLog(
-                    `AOI parameter "${boundParam.id}" is cleared; passing "${primary.name}" through "${tool.name}" unchanged.`,
-                  );
-                  sink.addResultLayer(tool.name, {
-                    type: "FeatureCollection",
-                    features: primary.geojson.features.slice(),
-                  });
-                  return null;
-                }
-              }
+            );
+          });
+        if (isClearedAoiReplay || hasClearedBoundAoi) {
+          const primaryLayerId = params.layer;
+          if (typeof primaryLayerId === "string") {
+            const primary = layers.find((l) => l.id === primaryLayerId);
+            if (primary?.geojson) {
+              sink.appendLog(
+                `AOI parameter is cleared; passing "${primary.name}" through "${tool.name}" unchanged.`,
+              );
+              sink.addResultLayer(tool.name, {
+                type: "FeatureCollection",
+                features: primary.geojson.features.slice(),
+              });
+              return null;
             }
           }
         }
@@ -748,10 +827,30 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
                         const compatibleParams = appParameters.filter((ap) => {
                           if (p.type === "layer") return ap.type === "aoi";
                           if (p.type === "number") {
-                            return ap.type === "number" || ap.type === "select";
+                            if (ap.type === "number") return true;
+                            if (ap.type === "select") {
+                              return ap.options.every((opt) => {
+                                const trimmed = opt.value.trim();
+                                return trimmed !== "" && Number.isFinite(Number(trimmed));
+                              });
+                            }
+                            return false;
                           }
                           if (p.type === "boolean") {
-                            return ap.type === "boolean" || ap.type === "select";
+                            if (ap.type === "boolean") return true;
+                            if (ap.type === "select") {
+                              return ap.options.every((opt) =>
+                                ["true", "false", "1", "0"].includes(
+                                  opt.value.trim().toLowerCase(),
+                                ),
+                              );
+                            }
+                            return false;
+                          }
+                          if (p.type === "select") {
+                            if (ap.type !== "select") return false;
+                            const allowed = new Set((p.options ?? []).map((o) => o.value));
+                            return ap.options.every((opt) => allowed.has(opt.value));
                           }
                           return (
                             ap.type === "select" || ap.type === "number" || ap.type === "boolean"

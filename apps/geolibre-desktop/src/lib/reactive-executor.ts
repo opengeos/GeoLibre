@@ -526,7 +526,13 @@ export async function executeDerivedLayer(
         capturedOutputsByName.get(derivation.outputNodeId));
     if (!target) {
       if (graphResult.error?.message) {
-        throw new Error(graphResult.error.message);
+        throw new ReactiveExecutionError(
+          "appControls.errors.modelFailed",
+          graphResult.error.message,
+          {
+            message: graphResult.error.message,
+          },
+        );
       }
       throw new ReactiveExecutionError(
         "appControls.errors.modelMissingOutput",

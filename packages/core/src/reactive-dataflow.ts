@@ -219,12 +219,20 @@ function normalizeStringList(raw: unknown): string[] | undefined {
 /**
  * Compare two date or ISO-8601 timestamp endpoints chronologically.
  * Parses timestamps via `Date.parse` so timezone offsets (e.g. `+02:00` vs `Z`)
- * compare by true instant; falls back to lexical order if either side is not
- * parseable as a date/timestamp.
+ * compare by true instant. Naive ISO timestamps without an explicit timezone
+ * offset (e.g. `2025-01-01T01:00:00`) are interpreted deterministically as UTC
+ * rather than host local time so saved projects order identically everywhere.
  */
 export function compareDateEndpoints(a: string, b: string): number {
-  const ta = Date.parse(a);
-  const tb = Date.parse(b);
+  const toUtcIfNaiveTimestamp = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed)) {
+      return `${trimmed.replace(" ", "T")}Z`;
+    }
+    return trimmed;
+  };
+  const ta = Date.parse(toUtcIfNaiveTimestamp(a));
+  const tb = Date.parse(toUtcIfNaiveTimestamp(b));
   if (Number.isFinite(ta) && Number.isFinite(tb)) {
     return ta - tb;
   }
@@ -579,8 +587,9 @@ function splitSqlSegments(sql: string): SqlSegment[] {
       continue;
     }
 
-    // DuckDB dollar-quoted string literal ($$ ... $$ or $tag$ ... $tag$)
-    if (ch === "$") {
+    // DuckDB dollar-quoted string literal ($$ ... $$ or $tag$ ... $tag$).
+    // Do not start a dollar-quote inside an identifier such as `reading$tag$`.
+    if (ch === "$" && (i === 0 || !/[a-zA-Z0-9_$]/.test(sql[i - 1]))) {
       const tagMatch = /^\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$/.exec(sql.slice(i));
       if (tagMatch) {
         const tag = tagMatch[0];
@@ -887,7 +896,7 @@ export function assignSqlTableNames<L extends Pick<GeoLibreLayer, "id" | "name" 
   return assigned;
 }
 
-/** Extract table-name -> layerId mapping matching SQL Workspace registration order. */
+/** Extract lowercased table-name -> layerId mapping matching SQL Workspace registration order. */
 function buildSqlTableNameMap(
   layers: readonly Pick<GeoLibreLayer, "id" | "name" | "geojson" | "datasetId">[],
   excludeLayerId?: string,
@@ -896,7 +905,7 @@ function buildSqlTableNameMap(
     excludeLayerId !== undefined ? layers.filter((layer) => layer.id !== excludeLayerId) : layers;
   const map = new Map<string, string>();
   for (const { layer, tableName } of assignSqlTableNames(eligible)) {
-    map.set(tableName, layer.id);
+    map.set(tableName.toLowerCase(), layer.id);
   }
   return map;
 }
@@ -967,28 +976,60 @@ function extractSqlRelationIdentifiers(sql: string): Set<string> {
     }
   }
 
+  const SQL_SUBQUERY_LEADERS = new Set([
+    "from",
+    "join",
+    "in",
+    "exists",
+    "any",
+    "all",
+    "some",
+    "union",
+    "except",
+    "intersect",
+    "as",
+    "on",
+    "where",
+    "and",
+    "or",
+    "not",
+    "select",
+    "case",
+    "when",
+    "then",
+    "else",
+    "having",
+    "values",
+    "lateral",
+  ]);
+
   const relations = new Set<string>();
-  const scopeStack: Array<{ inFromList: boolean; expectingRelation: boolean }> = [
-    { inFromList: false, expectingRelation: false },
-  ];
+  const scopeStack: Array<{
+    inFromList: boolean;
+    expectingRelation: boolean;
+    isFunctionArgs: boolean;
+  }> = [{ inFromList: false, expectingRelation: false, isFunctionArgs: false }];
   const topScope = () => scopeStack[scopeStack.length - 1];
 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.kind === "punct") {
       if (tok.value === "(") {
-        // Parentheses open a nested query/expression scope; the outer scope's
-        // expectingRelation is satisfied by the parenthesized item (e.g. a
-        // subquery in FROM), while its inFromList state is preserved for any
-        // comma-separated relations that follow the closing parenthesis.
+        // Parentheses open a nested query/expression scope; distinguish function
+        // argument lists (e.g. EXTRACT(YEAR FROM col), TRIM(... FROM col)) from
+        // subqueries so `FROM` inside function arguments does not create false
+        // relation dependencies.
+        const prevTok = i > 0 ? tokens[i - 1] : null;
+        const isFunctionArgs = prevTok?.kind === "word" && !SQL_SUBQUERY_LEADERS.has(prevTok.value);
         topScope().expectingRelation = false;
-        scopeStack.push({ inFromList: false, expectingRelation: false });
+        scopeStack.push({ inFromList: false, expectingRelation: false, isFunctionArgs });
       } else if (tok.value === ")") {
         if (scopeStack.length > 1) {
           scopeStack.pop();
         } else {
           topScope().inFromList = false;
           topScope().expectingRelation = false;
+          topScope().isFunctionArgs = false;
         }
       } else if (tok.value === ",") {
         if (topScope().inFromList) {
@@ -1005,7 +1046,13 @@ function extractSqlRelationIdentifiers(sql: string): Set<string> {
     const prevPunct = i > 0 && tokens[i - 1].kind === "punct" ? tokens[i - 1].value : null;
 
     if (tok.kind === "word" && prevPunct !== ".") {
+      if (tok.value === "select") {
+        scope.isFunctionArgs = false;
+      }
       if (tok.value === "from") {
+        if (scope.isFunctionArgs) {
+          continue;
+        }
         // Track relation identifiers immediately after FROM (and comma-separated
         // tables in the same FROM list) so column references in WHERE/SELECT are ignored.
         scope.expectingRelation = true;
@@ -1069,7 +1116,12 @@ function detectSqlUpstreamLayerIds(
   return matched;
 }
 
-/** Read a layer's active derivation, falling back to legacy `metadata.sqlQuery` layers. */
+/**
+ * Read a layer's active derivation, falling back to legacy `metadata.sqlQuery`
+ * layers. Legacy SQL layers without an explicit `derivation` record only enable
+ * `autoUpdate` when their SQL references `{{param}}` placeholders so existing
+ * manual/interval SQL layers preserve their historical behavior.
+ */
 export function getEffectiveLayerDerivation(
   layer: Pick<GeoLibreLayer, "derivation" | "metadata" | "type">,
 ): LayerDerivation | null {
@@ -1081,7 +1133,7 @@ export function getEffectiveLayerDerivation(
         kind: "sql-query",
         engine: "duckdb",
         sql: raw.sql,
-        autoUpdate: true,
+        autoUpdate: extractSqlParameterIds(raw.sql).length > 0,
       };
     }
   }
@@ -1144,15 +1196,13 @@ export function extractDerivationDependencies(
       options?.getToolLayerParamKeys?.(derivation.toolId) ?? DEFAULT_VECTOR_TOOL_LAYER_PARAM_KEYS;
     for (const [paramKey, value] of Object.entries(derivation.parameters)) {
       if (!layerParamKeys.has(paramKey)) continue;
-      // If this layer-valued input is bound to an active app parameter (for
-      // example an AOI control overriding `overlay`), the raw fixed layer ID is
-      // not consumed by the tool and must not create a stale upstream edge.
+      // If this layer-valued input is bound to an existing AOI control (whether
+      // populated or cleared), the tool uses the AOI binding instead of the
+      // raw fixed layer ID. If the bound AOI control was deleted, fall back to
+      // tracking the raw fixed layer dependency.
       const boundParamId = derivation.parameterBindings?.[paramKey];
-      if (boundParamId) {
-        const boundParam = paramsById?.get(boundParamId);
-        if (!paramsById || boundParam?.type === "aoi") {
-          continue;
-        }
+      if (boundParamId && paramsById?.get(boundParamId)?.type === "aoi") {
+        continue;
       }
       if (typeof value === "string" && validLayerIds.has(value)) {
         upstream.add(value);
@@ -1245,15 +1295,12 @@ export function buildReactiveDependencyGraph(
   const fullParams = appParameters.filter(
     (p): p is AppParameter => "type" in p && p.type !== undefined,
   );
-  const extractionOptions: DependencyExtractionOptions | undefined =
-    fullParams.length > 0 || options?.getToolLayerParamKeys
-      ? {
-          ...(fullParams.length > 0 ? { appParameters: fullParams } : {}),
-          ...(options?.getToolLayerParamKeys
-            ? { getToolLayerParamKeys: options.getToolLayerParamKeys }
-            : {}),
-        }
-      : undefined;
+  const extractionOptions: DependencyExtractionOptions = {
+    appParameters: fullParams,
+    ...(options?.getToolLayerParamKeys
+      ? { getToolLayerParamKeys: options.getToolLayerParamKeys }
+      : {}),
+  };
 
   for (const layer of layers) {
     const derivation = getEffectiveLayerDerivation(layer);

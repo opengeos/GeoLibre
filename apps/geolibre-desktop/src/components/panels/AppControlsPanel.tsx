@@ -21,7 +21,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useMemo, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { getReactiveStatusSnapshot, subscribeReactiveStatus } from "../../lib/reactive-executor";
 
@@ -56,6 +56,81 @@ function slugifyParameterId(label: string): string {
     .replace(/^_+|_+$/g, "");
   if (!slug) return "param_1";
   return (/^[0-9]/.test(slug) ? `p_${slug}` : slug).slice(0, 48);
+}
+
+function isValidTimestampEndpoint(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const normalized = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed)
+    ? `${trimmed.replace(" ", "T")}Z`
+    : trimmed;
+  return Number.isFinite(Date.parse(normalized));
+}
+
+function TimestampRangeInputs({
+  param,
+  startLabel,
+  endLabel,
+  onCommit,
+}: {
+  param: Extract<AppParameter, { type: "date-range" }>;
+  startLabel: string;
+  endLabel: string;
+  onCommit: (next: [string, string]) => void;
+}) {
+  const [draftStart, setDraftStart] = useState(param.value[0]);
+  const [draftEnd, setDraftEnd] = useState(param.value[1]);
+
+  useEffect(() => {
+    setDraftStart(param.value[0]);
+    setDraftEnd(param.value[1]);
+  }, [param.value]);
+
+  const commitDraft = () => {
+    const s = draftStart.trim();
+    const e = draftEnd.trim();
+    if (
+      isValidTimestampEndpoint(s) &&
+      isValidTimestampEndpoint(e) &&
+      compareDateEndpoints(s, e) <= 0
+    ) {
+      if (s !== param.value[0] || e !== param.value[1]) {
+        onCommit([s, e]);
+      }
+    } else {
+      // Revert invalid or reversed draft edits back to the last valid stored pair.
+      setDraftStart(param.value[0]);
+      setDraftEnd(param.value[1]);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-2 gap-1.5">
+      <input
+        id={`app-param-${param.id}`}
+        type="text"
+        value={draftStart}
+        aria-label={startLabel}
+        onChange={(event) => setDraftStart(event.target.value)}
+        onBlur={commitDraft}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") commitDraft();
+        }}
+        className="h-7 rounded border bg-background px-1.5 text-[11px] text-foreground"
+      />
+      <input
+        type="text"
+        value={draftEnd}
+        aria-label={endLabel}
+        onChange={(event) => setDraftEnd(event.target.value)}
+        onBlur={commitDraft}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") commitDraft();
+        }}
+        className="h-7 rounded border bg-background px-1.5 text-[11px] text-foreground"
+      />
+    </div>
+  );
 }
 
 /**
@@ -426,19 +501,31 @@ export function AppControlsPanel({
                 (() => {
                   // Full ISO timestamps (e.g. `2025-01-01T12:00:00Z`) cannot be
                   // rendered by `<input type="date">` without displaying blank or
-                  // dropping the time/offset, so use text inputs for timestamps
-                  // and native date pickers for date-only `YYYY-MM-DD` values.
+                  // dropping the time/offset, so use draft-buffered text inputs for
+                  // timestamps and native date pickers for date-only `YYYY-MM-DD` values.
                   const isDateOnly = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
                   const useDatePicker = isDateOnly(param.value[0]) && isDateOnly(param.value[1]);
+                  const startLabel = t("appControls.dateStartLabel", { label: param.label });
+                  const endLabel = t("appControls.dateEndLabel", { label: param.label });
+                  if (!useDatePicker) {
+                    return (
+                      <TimestampRangeInputs
+                        param={param}
+                        startLabel={startLabel}
+                        endLabel={endLabel}
+                        onCommit={(pair) => setAppParameterValue(param.id, pair)}
+                      />
+                    );
+                  }
                   return (
                     <div className="grid grid-cols-2 gap-1.5">
                       <input
                         id={`app-param-${param.id}`}
-                        type={useDatePicker ? "date" : "text"}
+                        type="date"
                         value={param.value[0]}
-                        min={useDatePicker ? param.minDate : undefined}
-                        max={useDatePicker ? param.value[1] : undefined}
-                        aria-label={t("appControls.dateStartLabel", { label: param.label })}
+                        min={param.minDate}
+                        max={param.value[1]}
+                        aria-label={startLabel}
                         onChange={(event) => {
                           if (event.target.value) {
                             setAppParameterValue(param.id, [event.target.value, param.value[1]]);
@@ -447,11 +534,11 @@ export function AppControlsPanel({
                         className="h-7 rounded border bg-background px-1.5 text-[11px] text-foreground"
                       />
                       <input
-                        type={useDatePicker ? "date" : "text"}
+                        type="date"
                         value={param.value[1]}
-                        min={useDatePicker ? param.value[0] : undefined}
-                        max={useDatePicker ? param.maxDate : undefined}
-                        aria-label={t("appControls.dateEndLabel", { label: param.label })}
+                        min={param.value[0]}
+                        max={param.maxDate}
+                        aria-label={endLabel}
                         onChange={(event) => {
                           if (event.target.value) {
                             setAppParameterValue(param.id, [param.value[0], event.target.value]);

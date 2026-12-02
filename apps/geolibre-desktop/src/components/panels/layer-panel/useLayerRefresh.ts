@@ -198,8 +198,13 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         },
       }));
 
-      let sqlTemplateAtStart: string | null = null;
       let sqlResolvedAtStart: string | null = null;
+      let sqlSourcesAtStart: Array<{
+        id: string;
+        name: string;
+        geojson: unknown;
+        datasetId: unknown;
+      }> | null = null;
       const clearLayerRefreshStatus = () => {
         setRefreshStatuses((current) => {
           if (!(layer.id in current)) return current;
@@ -208,16 +213,44 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           return next;
         });
       };
+      const snapshotSqlSources = (allLayers: readonly GeoLibreLayer[]) =>
+        allLayers
+          .filter((candidate) => candidate.id !== layer.id)
+          .map((candidate) => ({
+            id: candidate.id,
+            name: candidate.name,
+            geojson: candidate.geojson,
+            datasetId: candidate.datasetId,
+          }));
       const isSqlRefreshSuperseded = (): boolean => {
-        if (!sqlTemplateAtStart || sqlResolvedAtStart === null) return false;
-        const currentParams = new Map(
-          useAppStore.getState().appParameters.map((p) => [p.id, p] as const),
-        );
+        if (sqlResolvedAtStart === null) return false;
+        const liveState = useAppStore.getState();
+        const liveLayer = liveState.layers.find((candidate) => candidate.id === layer.id);
+        const liveDerivation = liveLayer ? getEffectiveLayerDerivation(liveLayer) : null;
+        if (!liveDerivation || liveDerivation.kind !== "sql-query") return true;
+        const currentParams = new Map(liveState.appParameters.map((p) => [p.id, p] as const));
         try {
-          return interpolateSqlParameters(sqlTemplateAtStart, currentParams) !== sqlResolvedAtStart;
+          if (interpolateSqlParameters(liveDerivation.sql, currentParams) !== sqlResolvedAtStart) {
+            return true;
+          }
         } catch {
           return true;
         }
+        if (sqlSourcesAtStart) {
+          const liveSources = snapshotSqlSources(liveState.layers);
+          if (liveSources.length !== sqlSourcesAtStart.length) return true;
+          for (let i = 0; i < liveSources.length; i++) {
+            if (
+              liveSources[i].id !== sqlSourcesAtStart[i].id ||
+              liveSources[i].name !== sqlSourcesAtStart[i].name ||
+              liveSources[i].geojson !== sqlSourcesAtStart[i].geojson ||
+              liveSources[i].datasetId !== sqlSourcesAtStart[i].datasetId
+            ) {
+              return true;
+            }
+          }
+        }
+        return false;
       };
 
       try {
@@ -284,11 +317,11 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           const state = useAppStore.getState();
           const derivation = getEffectiveLayerDerivation(layer);
           if (derivation?.kind === "sql-query") {
-            sqlTemplateAtStart = derivation.sql;
             sqlResolvedAtStart = interpolateSqlParameters(
               derivation.sql,
               new Map(state.appParameters.map((p) => [p.id, p] as const)),
             );
+            sqlSourcesAtStart = snapshotSqlSources(state.layers);
           }
           const { geojson, featureCount } = await refreshSqlQueryLayer(
             layer,

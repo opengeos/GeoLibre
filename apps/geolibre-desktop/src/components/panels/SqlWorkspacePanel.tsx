@@ -4,6 +4,7 @@ import {
   interpolateSqlParameters,
   useAppStore,
   useLayerSlices,
+  type GeoLibreLayer,
 } from "@geolibre/core";
 import { Button, Input, ScrollArea, Select, cn } from "@geolibre/ui";
 import {
@@ -66,6 +67,40 @@ const MAX_EDITOR_FRACTION = 0.8;
 type SqlEngine = "duckdb" | "postgis" | "sedona";
 
 const ENGINE_STORAGE_KEY = "geolibre.sqlWorkspace.engine";
+
+interface SqlSourceLayerRef {
+  id: string;
+  name: string;
+  geojson: unknown;
+  datasetId: unknown;
+}
+
+function snapshotSqlSourceRefs(layersList: readonly GeoLibreLayer[]): SqlSourceLayerRef[] {
+  return layersList.map((l) => ({
+    id: l.id,
+    name: l.name,
+    geojson: l.geojson,
+    datasetId: l.datasetId,
+  }));
+}
+
+function sqlSourceRefsDiffer(
+  a: readonly SqlSourceLayerRef[],
+  b: readonly SqlSourceLayerRef[],
+): boolean {
+  if (a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].name !== b[i].name ||
+      a[i].geojson !== b[i].geojson ||
+      a[i].datasetId !== b[i].datasetId
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Load the last-used engine from localStorage, defaulting to DuckDB. */
 function loadEngine(): SqlEngine {
@@ -338,7 +373,7 @@ export function SqlWorkspacePanel({
   const [lastRun, setLastRun] = useState<{
     sql: string;
     interpolatedSql: string;
-    sourceLayerRefs: Array<{ id: string; geojson: unknown; datasetId: unknown }>;
+    sourceLayerRefs: SqlSourceLayerRef[];
     engine: SqlEngine;
   } | null>(null);
   const [autoUpdateQueryLayer, setAutoUpdateQueryLayer] = useState(false);
@@ -421,9 +456,12 @@ export function SqlWorkspacePanel({
       if (inProgress && inProgress !== pending.trim() && inProgress !== SAMPLE_QUERY) {
         setHistory((current) => saveQueryToHistory(current, inProgress));
       }
+      previewTokenRef.current += 1;
+      autoUpdateTouchedRef.current = false;
       setEngine("duckdb");
       setSql(pending);
       setResult(null);
+      setLastRun(null);
       setError(null);
       setNotice(null);
       editorRef.current?.focus();
@@ -469,11 +507,7 @@ export function SqlWorkspacePanel({
       // The query reads every layer as it is now, not a render-time snapshot.
       const state = useAppStore.getState();
       const layers = state.layers;
-      const sourceLayerRefs = layers.map((l) => ({
-        id: l.id,
-        geojson: l.geojson,
-        datasetId: l.datasetId,
-      }));
+      const sourceLayerRefs = snapshotSqlSourceRefs(layers);
       const effectiveSql =
         engine === "duckdb" && state.appParameters.length > 0
           ? interpolateSqlParameters(
@@ -494,6 +528,7 @@ export function SqlWorkspacePanel({
         setAutoUpdateQueryLayer(extractSqlParameterIds(trimmed).length > 0);
       }
     } catch (err) {
+      if (previewTokenRef.current !== runToken) return;
       setResult(null);
       setError(describeQueryError(err));
       setFailedRun({ sql: trimmed, engine });
@@ -587,31 +622,6 @@ export function SqlWorkspacePanel({
     const parameterIds = extractSqlParameterIds(lastRun.sql);
     let layerGeoJson = result.geojson;
 
-    const snapshotSourceRefs = (
-      layersList: typeof useAppStore.getState extends () => infer S
-        ? S extends { layers: infer L }
-          ? L
-          : never
-        : never,
-    ) => layersList.map((l) => ({ id: l.id, geojson: l.geojson, datasetId: l.datasetId }));
-
-    const sourcesDiffer = (
-      a: Array<{ id: string; geojson: unknown; datasetId: unknown }>,
-      b: Array<{ id: string; geojson: unknown; datasetId: unknown }>,
-    ) => {
-      if (a.length !== b.length) return true;
-      for (let i = 0; i < a.length; i++) {
-        if (
-          a[i].id !== b[i].id ||
-          a[i].geojson !== b[i].geojson ||
-          a[i].datasetId !== b[i].datasetId
-        ) {
-          return true;
-        }
-      }
-      return false;
-    };
-
     // If parameters or source layers changed since the preview ran and
     // auto-update is enabled, re-execute against live inputs (re-verifying
     // after the async query completes) so the newly inserted layer never seeds
@@ -628,10 +638,10 @@ export function SqlWorkspacePanel({
                 new Map(state.appParameters.map((p) => [p.id, p] as const)),
               )
             : lastRun.sql;
-        const liveSources = snapshotSourceRefs(state.layers);
+        const liveSources = snapshotSqlSourceRefs(state.layers);
         if (
           liveInterpolated === previewInterpolated &&
-          !sourcesDiffer(liveSources, previewSources)
+          !sqlSourceRefsDiffer(liveSources, previewSources)
         ) {
           break;
         }
@@ -671,7 +681,7 @@ export function SqlWorkspacePanel({
           : lastRun.sql;
       if (
         finalInterpolated !== previewInterpolated ||
-        sourcesDiffer(snapshotSourceRefs(finalState.layers), previewSources)
+        sqlSourceRefsDiffer(snapshotSqlSourceRefs(finalState.layers), previewSources)
       ) {
         setError(t("appControls.errors.sqlInputsChanged"));
         return;
