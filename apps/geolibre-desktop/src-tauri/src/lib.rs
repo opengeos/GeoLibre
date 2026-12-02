@@ -51,6 +51,7 @@ mod live_relay {
 }
 mod local_files;
 mod local_media_protocol;
+mod local_vector_tiles;
 mod martin;
 mod mbtiles;
 mod native_document_copies;
@@ -277,6 +278,22 @@ pub fn run() {
                 responder,
                 &[".tif", ".tiff"],
                 "image/tiff",
+            );
+        })
+        .register_asynchronous_uri_scheme_protocol("local-lidar", |ctx, request, responder| {
+            local_media_protocol::handle_range_media_protocol(
+                ctx.app_handle().clone(),
+                request,
+                responder,
+                &[".copc.laz", ".laz", ".las", ".ply", ".ept.json", "ept.json"],
+                "application/octet-stream",
+            );
+        })
+        .register_asynchronous_uri_scheme_protocol("local-vector", |ctx, request, responder| {
+            local_vector_tiles::handle_local_vector_protocol(
+                ctx.app_handle().clone(),
+                request,
+                responder,
             );
         })
         .plugin(tauri_plugin_dialog::init())
