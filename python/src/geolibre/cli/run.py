@@ -81,12 +81,118 @@ def _feature_bbox(feature: dict[str, Any]) -> tuple[float, float, float, float] 
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+def _ring_area_centroid(
+    ring: list[Any],
+) -> tuple[float, float, float] | None:
+    """Compute signed area and centroid of a polygon ring via the shoelace formula."""
+    pts = [
+        (float(c[0]), float(c[1]))
+        for c in ring
+        if isinstance(c, list) and len(c) >= 2 and math.isfinite(c[0]) and math.isfinite(c[1])
+    ]
+    if len(pts) < 3:
+        return None
+    if pts[0] != pts[-1]:
+        pts.append(pts[0])
+    area2 = 0.0
+    cx = 0.0
+    cy = 0.0
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        cross = x0 * y1 - x1 * y0
+        area2 += cross
+        cx += (x0 + x1) * cross
+        cy += (y0 + y1) * cross
+    if abs(area2) < 1e-12:
+        unique = pts[:-1]
+        return (
+            0.0,
+            sum(p[0] for p in unique) / len(unique),
+            sum(p[1] for p in unique) / len(unique),
+        )
+    area = area2 * 0.5
+    return (abs(area), cx / (3.0 * area2), cy / (3.0 * area2))
+
+
+def _line_centroid(coords: list[Any]) -> tuple[float, float, float] | None:
+    """Compute length-weighted centroid of a LineString."""
+    pts = [
+        (float(c[0]), float(c[1]))
+        for c in coords
+        if isinstance(c, list) and len(c) >= 2 and math.isfinite(c[0]) and math.isfinite(c[1])
+    ]
+    if not pts:
+        return None
+    if len(pts) == 1:
+        return (0.0, pts[0][0], pts[0][1])
+    total_len = 0.0
+    sx = 0.0
+    sy = 0.0
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        seg_len = math.hypot(x1 - x0, y1 - y0)
+        total_len += seg_len
+        sx += ((x0 + x1) * 0.5) * seg_len
+        sy += ((y0 + y1) * 0.5) * seg_len
+    if total_len <= 0.0:
+        return (0.0, pts[0][0], pts[0][1])
+    return (total_len, sx / total_len, sy / total_len)
+
+
 def _feature_centroid(feature: dict[str, Any]) -> tuple[float, float] | None:
     geom = feature.get("geometry")
     if not isinstance(geom, dict):
         return None
+    try:
+        from shapely.geometry import shape  # type: ignore[import-untyped]
+
+        c = shape(geom).centroid
+        if not c.is_empty and math.isfinite(c.x) and math.isfinite(c.y):
+            return (float(c.x), float(c.y))
+    except ImportError:
+        pass
+    gtype = geom.get("type")
+    coords = geom.get("coordinates")
+    if gtype == "Point" and isinstance(coords, list) and len(coords) >= 2:
+        return (float(coords[0]), float(coords[1]))
+    if gtype == "Polygon" and isinstance(coords, list) and coords and isinstance(coords[0], list):
+        res = _ring_area_centroid(coords[0])
+        return (res[1], res[2]) if res else None
+    if gtype == "MultiPolygon" and isinstance(coords, list):
+        weighted = [
+            _ring_area_centroid(poly[0])
+            for poly in coords
+            if isinstance(poly, list) and poly and isinstance(poly[0], list)
+        ]
+        valid = [w for w in weighted if w is not None]
+        if not valid:
+            return None
+        total_w = sum(w[0] for w in valid)
+        if total_w > 0:
+            return (
+                sum(w[0] * w[1] for w in valid) / total_w,
+                sum(w[0] * w[2] for w in valid) / total_w,
+            )
+        return (sum(w[1] for w in valid) / len(valid), sum(w[2] for w in valid) / len(valid))
+    if gtype == "LineString" and isinstance(coords, list):
+        res = _line_centroid(coords)
+        return (res[1], res[2]) if res else None
+    if gtype == "MultiLineString" and isinstance(coords, list):
+        weighted = [_line_centroid(line) for line in coords if isinstance(line, list)]
+        valid = [w for w in weighted if w is not None]
+        if not valid:
+            return None
+        total_w = sum(w[0] for w in valid)
+        if total_w > 0:
+            return (
+                sum(w[0] * w[1] for w in valid) / total_w,
+                sum(w[0] * w[2] for w in valid) / total_w,
+            )
+        return (sum(w[1] for w in valid) / len(valid), sum(w[2] for w in valid) / len(valid))
     pts: list[tuple[float, float]] = []
-    _flatten_positions(geom.get("coordinates"), pts)
+    _flatten_positions(coords, pts)
     if not pts:
         return None
     return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
@@ -214,6 +320,8 @@ def _execute_step(
 
     if normalized == "buffer":
         distance = float(params.get("distance", 1.0))
+        if not math.isfinite(distance) or distance <= 0:
+            raise ValueError(f"buffer requires a positive finite distance, got {distance!r}.")
         units = str(params.get("units", "kilometers")).strip().lower()
         if units not in _BUFFER_UNIT_TO_KM:
             raise ValueError(
@@ -221,7 +329,7 @@ def _execute_step(
                 "(expected meters, kilometers, miles, or feet)."
             )
         km = distance * _BUFFER_UNIT_TO_KM[units]
-        radius_deg = max(1e-5, km / 111.32)
+        radius_deg = km / 111.32
         shapely_helpers = None
         try:
             from shapely import affinity  # type: ignore[import-untyped]
@@ -233,7 +341,9 @@ def _execute_step(
         out = []
         for feat in features:
             geom = feat.get("geometry")
-            if shapely_helpers is not None and isinstance(geom, dict):
+            if not isinstance(geom, dict):
+                continue
+            if shapely_helpers is not None:
                 shape_fn, mapping_fn, affinity_mod = shapely_helpers
                 shp = shape_fn(geom)
                 cy = shp.centroid.y
@@ -244,11 +354,16 @@ def _execute_step(
                     buffered_scaled, xfact=1.0 / cos_lat, yfact=1.0, origin=(shp.centroid.x, cy)
                 )
                 out_geom = mapping_fn(buffered)
-            else:
-                c = _feature_centroid(feat)
-                if c is None:
+            elif geom.get("type") == "Point":
+                coords = geom.get("coordinates")
+                if not isinstance(coords, list) or len(coords) < 2:
                     continue
-                out_geom = _buffer_point_polygon(c[0], c[1], radius_deg)
+                out_geom = _buffer_point_polygon(float(coords[0]), float(coords[1]), radius_deg)
+            else:
+                raise RuntimeError(
+                    f"Buffering '{geom.get('type')}' geometries requires shapely: "
+                    "pip install 'geolibre[vector]'"
+                )
             out.append(
                 {
                     "type": "Feature",
@@ -296,27 +411,35 @@ def _execute_step(
                     }
                 )
                 continue
-            xs: list[float] = []
-            ys: list[float] = []
-            for feat in group:
-                b = _feature_bbox(feat)
-                if b:
-                    xs.extend((b[0], b[2]))
-                    ys.extend((b[1], b[3]))
-            if not xs:
+            geoms = [feat["geometry"] for feat in group if isinstance(feat.get("geometry"), dict)]
+            if not geoms:
                 continue
-            minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
-            out.append(
-                {
-                    "type": "Feature",
-                    "geometry": {
-                        "type": "Polygon",
-                        "coordinates": [
-                            [[minx, miny], [maxx, miny], [maxx, maxy], [minx, maxy], [minx, miny]]
-                        ],
-                    },
-                    "properties": props,
-                }
+            if len(geoms) == 1:
+                out.append(
+                    {
+                        "type": "Feature",
+                        "geometry": copy.deepcopy(geoms[0]),
+                        "properties": props,
+                    }
+                )
+                continue
+            if all(g.get("type") == "Point" for g in geoms):
+                pts = [
+                    [float(g["coordinates"][0]), float(g["coordinates"][1])]
+                    for g in geoms
+                    if isinstance(g.get("coordinates"), list) and len(g["coordinates"]) >= 2
+                ]
+                if not pts:
+                    continue
+                out_geom = (
+                    {"type": "Point", "coordinates": pts[0]}
+                    if len(pts) == 1
+                    else {"type": "MultiPoint", "coordinates": pts}
+                )
+                out.append({"type": "Feature", "geometry": out_geom, "properties": props})
+                continue
+            raise RuntimeError(
+                "Dissolving non-point geometries requires shapely: pip install 'geolibre[vector]'"
             )
         return out
 
@@ -430,7 +553,11 @@ def run_workflow(
         # Allow step to pick a specific named input layer from the project
         if is_project and isinstance(step_params.get("layer"), str):
             target_layer = layers_by_id.get(step_params["layer"])
-            if target_layer and isinstance(target_layer.get("geojson"), dict):
+            if target_layer is None:
+                raise ValueError(
+                    f"Step '{step_id}' references unknown layer '{step_params['layer']}'."
+                )
+            if isinstance(target_layer.get("geojson"), dict):
                 feats = target_layer["geojson"].get("features")
                 if isinstance(feats, list):
                     current_features = copy.deepcopy(feats)

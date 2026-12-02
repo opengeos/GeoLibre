@@ -115,11 +115,13 @@ def _project(
 def _iter_primitives(
     geom: dict[str, Any],
 ) -> tuple[
-    list[tuple[float, float]], list[list[tuple[float, float]]], list[list[tuple[float, float]]]
+    list[tuple[float, float]],
+    list[list[tuple[float, float]]],
+    list[list[list[tuple[float, float]]]],
 ]:
     points: list[tuple[float, float]] = []
     lines: list[list[tuple[float, float]]] = []
-    polygons: list[list[tuple[float, float]]] = []
+    polygons: list[list[list[tuple[float, float]]]] = []
     gtype = geom.get("type")
     coords = geom.get("coordinates")
 
@@ -144,21 +146,29 @@ def _iter_primitives(
                     ]
                 )
     elif gtype == "Polygon" and isinstance(coords, list) and coords:
-        ring = coords[0]
-        if isinstance(ring, list):
-            polygons.append(
-                [(float(c[0]), float(c[1])) for c in ring if isinstance(c, list) and len(c) >= 2]
-            )
+        rings = [
+            [(float(c[0]), float(c[1])) for c in ring if isinstance(c, list) and len(c) >= 2]
+            for ring in coords
+            if isinstance(ring, list)
+        ]
+        rings = [r for r in rings if len(r) >= 3]
+        if rings:
+            polygons.append(rings)
     elif gtype == "MultiPolygon" and isinstance(coords, list):
         for poly in coords:
-            if isinstance(poly, list) and poly and isinstance(poly[0], list):
-                polygons.append(
+            if isinstance(poly, list) and poly:
+                rings = [
                     [
                         (float(c[0]), float(c[1]))
-                        for c in poly[0]
+                        for c in ring
                         if isinstance(c, list) and len(c) >= 2
                     ]
-                )
+                    for ring in poly
+                    if isinstance(ring, list)
+                ]
+                rings = [r for r in rings if len(r) >= 3]
+                if rings:
+                    polygons.append(rings)
     elif gtype == "GeometryCollection":
         for child in geom.get("geometries") or ():
             if isinstance(child, dict):
@@ -287,25 +297,27 @@ def _fill_polygon(
     buf: bytearray,
     width: int,
     height: int,
-    ring: list[tuple[float, float]],
+    rings: list[list[tuple[float, float]]],
     rgb: tuple[int, int, int],
     alpha: float,
 ) -> None:
-    if len(ring) < 3:
+    valid_rings = [r for r in rings if len(r) >= 3]
+    if not valid_rings:
         return
-    ys = [p[1] for p in ring]
+    ys = [p[1] for ring in valid_rings for p in ring]
     min_y = max(0, int(math.floor(min(ys))))
     max_y = min(height - 1, int(math.ceil(max(ys))))
-    n = len(ring)
     for y in range(min_y, max_y + 1):
         scan_y = y + 0.5
         intersections: list[float] = []
-        for i in range(n):
-            x1, y1 = ring[i]
-            x2, y2 = ring[(i + 1) % n]
-            if (y1 <= scan_y < y2) or (y2 <= scan_y < y1):
-                t = (scan_y - y1) / (y2 - y1)
-                intersections.append(x1 + t * (x2 - x1))
+        for ring in valid_rings:
+            n = len(ring)
+            for i in range(n):
+                x1, y1 = ring[i]
+                x2, y2 = ring[(i + 1) % n]
+                if (y1 <= scan_y < y2) or (y2 <= scan_y < y1):
+                    t = (scan_y - y1) / (y2 - y1)
+                    intersections.append(x1 + t * (x2 - x1))
         intersections.sort()
         for i in range(0, len(intersections) - 1, 2):
             start_x = max(0, int(math.floor(intersections[i])))
@@ -371,21 +383,25 @@ def _render_png_bytes(
                 continue
             feature_count += 1
             pts, lines, polys = _iter_primitives(feat["geometry"])
-            for ring in polys:
-                proj = [_project(lon, lat, bbox, width, height) for lon, lat in ring]
-                _fill_polygon(buf, width, height, proj, fill_rgb, opacity * 0.65)
-                for i in range(len(proj) - 1):
-                    _draw_line(
-                        buf,
-                        width,
-                        height,
-                        int(round(proj[i][0])),
-                        int(round(proj[i][1])),
-                        int(round(proj[i + 1][0])),
-                        int(round(proj[i + 1][1])),
-                        stroke_rgb,
-                        opacity,
-                    )
+            for poly_rings in polys:
+                proj_rings = [
+                    [_project(lon, lat, bbox, width, height) for lon, lat in ring]
+                    for ring in poly_rings
+                ]
+                _fill_polygon(buf, width, height, proj_rings, fill_rgb, opacity * 0.65)
+                for proj in proj_rings:
+                    for i in range(len(proj) - 1):
+                        _draw_line(
+                            buf,
+                            width,
+                            height,
+                            int(round(proj[i][0])),
+                            int(round(proj[i][1])),
+                            int(round(proj[i + 1][0])),
+                            int(round(proj[i + 1][1])),
+                            stroke_rgb,
+                            opacity,
+                        )
             for line in lines:
                 proj = [_project(lon, lat, bbox, width, height) for lon, lat in line]
                 for i in range(len(proj) - 1):
@@ -452,14 +468,24 @@ def _render_svg_text(
                 continue
             feature_count += 1
             pts, lines, polys = _iter_primitives(feat["geometry"])
-            for ring in polys:
-                pts_ring = [_project(lon, lat, bbox, width, height) for lon, lat in ring]
-                coords_str = " ".join(f"{px:.2f},{py:.2f}" for px, py in pts_ring)
-                parts.append(
-                    f'  <polygon points="{coords_str}" fill="{_escape_attr(fill)}" '
-                    f'fill-opacity="{opacity * 0.65:.2f}" stroke="{_escape_attr(stroke)}" '
-                    f'stroke-width="{stroke_w:.2f}" stroke-opacity="{opacity:.2f}" />'
-                )
+            for poly_rings in polys:
+                subpaths: list[str] = []
+                for ring in poly_rings:
+                    if len(ring) < 3:
+                        continue
+                    pts_ring = [_project(lon, lat, bbox, width, height) for lon, lat in ring]
+                    segs = [f"M {pts_ring[0][0]:.2f},{pts_ring[0][1]:.2f}"]
+                    segs.extend(f"L {px:.2f},{py:.2f}" for px, py in pts_ring[1:])
+                    segs.append("Z")
+                    subpaths.append(" ".join(segs))
+                if subpaths:
+                    d_attr = " ".join(subpaths)
+                    parts.append(
+                        f'  <path d="{d_attr}" fill="{_escape_attr(fill)}" '
+                        f'fill-rule="evenodd" fill-opacity="{opacity * 0.65:.2f}" '
+                        f'stroke="{_escape_attr(stroke)}" '
+                        f'stroke-width="{stroke_w:.2f}" stroke-opacity="{opacity:.2f}" />'
+                    )
             for line in lines:
                 pts_line = [_project(lon, lat, bbox, width, height) for lon, lat in line]
                 coords_str = " ".join(f"{px:.2f},{py:.2f}" for px, py in pts_line)
@@ -495,15 +521,26 @@ def _render_geopdf_bytes(
         f"16 16 {width - 32} {height - 32} re S",
     ]
     feature_count = 0
+    gstates: dict[tuple[float, float], str] = {}
     for layer in layers:
         if layer.get("visible") is False:
             continue
         fc = layer.get("geojson")
         if not isinstance(fc, dict):
             continue
+        opacity = max(0.0, min(1.0, float(layer.get("opacity", 1.0))))
+        if opacity <= 0.0:
+            continue
         style = layer.get("style") if isinstance(layer.get("style"), dict) else {}
         fr, fg, fb = _hex_to_rgb(style.get("fillColor"), (37, 99, 235))
         sr, sg, sb = _hex_to_rgb(style.get("strokeColor"), (15, 23, 42))
+        gs_key = (round(opacity * 0.65, 3), round(opacity, 3))
+        gs_name = gstates.get(gs_key)
+        if gs_name is None:
+            gs_name = f"GS{len(gstates) + 1}"
+            gstates[gs_key] = gs_name
+        stream_lines.append("q")
+        stream_lines.append(f"/{gs_name} gs")
         stream_lines.append(f"{fr / 255:.3f} {fg / 255:.3f} {fb / 255:.3f} rg")
         stream_lines.append(f"{sr / 255:.3f} {sg / 255:.3f} {sb / 255:.3f} RG 1.2 w")
         for feat in fc.get("features") or ():
@@ -511,15 +548,19 @@ def _render_geopdf_bytes(
                 continue
             feature_count += 1
             pts, lines, polys = _iter_primitives(feat["geometry"])
-            for ring in polys:
-                if len(ring) < 3:
-                    continue
-                proj = [_project(lon, lat, bbox, width, height, margin) for lon, lat in ring]
-                # PDF coordinate origin is bottom-left
-                cmds = [f"{proj[0][0]:.2f} {height - proj[0][1]:.2f} m"]
-                cmds.extend(f"{px:.2f} {height - py:.2f} l" for px, py in proj[1:])
-                cmds.append("h B")
-                stream_lines.append(" ".join(cmds))
+            for poly_rings in polys:
+                cmds: list[str] = []
+                for ring in poly_rings:
+                    if len(ring) < 3:
+                        continue
+                    proj = [_project(lon, lat, bbox, width, height, margin) for lon, lat in ring]
+                    # PDF coordinate origin is bottom-left
+                    cmds.append(f"{proj[0][0]:.2f} {height - proj[0][1]:.2f} m")
+                    cmds.extend(f"{px:.2f} {height - py:.2f} l" for px, py in proj[1:])
+                    cmds.append("h")
+                if cmds:
+                    cmds.append("B*")
+                    stream_lines.append(" ".join(cmds))
             for line in lines:
                 if len(line) < 2:
                     continue
@@ -533,6 +574,7 @@ def _render_geopdf_bytes(
                 pdf_y = height - py
                 r = 4.0
                 stream_lines.append(f"{px - r:.2f} {pdf_y - r:.2f} {2 * r:.2f} {2 * r:.2f} re B")
+        stream_lines.append("Q")
 
     content_bytes = ("\n".join(stream_lines) + "\n").encode("ascii")
     # Compute the exact letterboxed pixel/point rectangle where the bbox is drawn
@@ -545,12 +587,19 @@ def _render_geopdf_bytes(
         'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],'
         'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]'
     )
+    ext_gstate_entries = " ".join(
+        f"/{name} << /Type /ExtGState /ca {fill_a:.3f} /CA {stroke_a:.3f} >>"
+        for (fill_a, stroke_a), name in gstates.items()
+    )
+    resources_entry = (
+        f" /Resources << /ExtGState << {ext_gstate_entries} >> >>" if ext_gstate_entries else ""
+    )
     objects: list[bytes] = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         (
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] "
-            f"/Contents 4 0 R /VP [5 0 R] >>"
+            f"/Contents 4 0 R /VP [5 0 R]{resources_entry} >>"
         ).encode("ascii"),
         (
             f"<< /Length {len(content_bytes)} >>\nstream\n".encode("ascii")

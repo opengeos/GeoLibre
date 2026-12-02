@@ -263,6 +263,10 @@ def diff_projects(
         k for k in sorted((set(before) | set(after)) - {"layers"}) if before.get(k) != after.get(k)
     ]
 
+    if (image_before is None) != (image_after is None):
+        raise ValueError(
+            "Both --image-before and --image-after must be supplied together for visual diff."
+        )
     visual: VisualDiffResult | None = None
     if image_before is not None and image_after is not None:
         visual = compare_png_images(

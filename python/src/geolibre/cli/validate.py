@@ -59,7 +59,7 @@ class ValidationReport:
 def _walk_coordinates(coords: Any, stats: dict[str, Any]) -> None:
     if not isinstance(coords, list) or not coords:
         return
-    if isinstance(coords[0], (int, float)) and not isinstance(coords[0], bool):
+    if not isinstance(coords[0], list):
         if len(coords) < 2:
             stats["invalid_coords"] += 1
             return

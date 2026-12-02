@@ -269,14 +269,20 @@ class TestCliRun:
                     "parameters": {"field": "name", "operator": "contains", "value": "o"},
                 },
                 {"id": "b", "toolId": "bounding_box", "parameters": {}},
-                {"id": "c", "toolId": "dissolve", "parameters": {"field": "region"}},
+                {"id": "c", "toolId": "centroids", "parameters": {}},
+                {"id": "d", "toolId": "dissolve", "parameters": {"field": "region"}},
             ],
         }
         model_path = tmp_path / "model.json"
         model_path.write_text(json.dumps(model), encoding="utf-8")
         rep = run_workflow(model_path)
         assert rep.output_feature_count == 1
-        assert [s.tool_id for s in rep.steps_executed] == ["filter", "bounding_box", "dissolve"]
+        assert [s.tool_id for s in rep.steps_executed] == [
+            "filter",
+            "bounding_box",
+            "centroids",
+            "dissolve",
+        ]
 
         # Error handling for invalid param or unknown tool
         assert main(["run", str(model_path), "--param", "badparam"]) == 2
@@ -315,7 +321,12 @@ class TestCliRenderAndDiff:
         svg_rep = render_project(proj, svg_out, width=300, height=200)
         assert svg_rep.format == "svg"
         svg_text = svg_out.read_text(encoding="utf-8")
-        assert "<svg" in svg_text and "<polygon" in svg_text and "<circle" in svg_text
+        assert (
+            "<svg" in svg_text
+            and "<path" in svg_text
+            and 'fill-rule="evenodd"' in svg_text
+            and "<circle" in svg_text
+        )
 
         pdf_out = tmp_path / "out.pdf"
         pdf_rep = render_project(
@@ -326,6 +337,7 @@ class TestCliRenderAndDiff:
         assert pdf_bytes.startswith(b"%PDF-1.7")
         assert b"/Subtype /GEO" in pdf_bytes
         assert b"/EPSG 4326" in pdf_bytes
+        assert b"/ExtGState" in pdf_bytes
 
         atlas_dir = tmp_path / "atlas"
         assert (

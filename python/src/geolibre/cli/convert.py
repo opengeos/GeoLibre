@@ -215,6 +215,13 @@ def _read_tabular_geojson(
                         f"Unsupported or invalid WKT geometry at row {row_idx} "
                         f"in {path.name}: {row[wkt_col]!r}"
                     )
+            elif (
+                wkt_col
+                and not (row.get(wkt_col) or "").strip()
+                and (not lon_col or not (row.get(lon_col) or "").strip())
+                and (not lat_col or not (row.get(lat_col) or "").strip())
+            ):
+                geom = None
             elif lon_col and lat_col:
                 try:
                     lon_val = float(row[lon_col])
@@ -250,10 +257,20 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
             if k not in seen:
                 seen.add(k)
                 prop_keys.append(k)
+    seen_lower = {k.lower() for k in seen}
+    needs_wkt = any(
+        isinstance(feat.get("geometry"), dict) and feat["geometry"].get("type") != "Point"
+        for feat in features
+    )
+    if needs_wkt and "wkt" in seen_lower:
+        raise ValueError(
+            "Cannot write non-point geometries to tabular WKT: feature properties "
+            "already contain a 'wkt' column."
+        )
     headers = list(prop_keys)
-    if "lon" not in seen and "lat" not in seen:
+    if "lon" not in seen_lower and "lat" not in seen_lower:
         headers.extend(["lon", "lat"])
-    if "wkt" not in seen:
+    if "wkt" not in seen_lower:
         headers.append("wkt")
 
     with path.open("w", encoding="utf-8", newline="") as handle:
@@ -264,11 +281,11 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
             geom = feat.get("geometry")
             if isinstance(geom, dict) and geom.get("type") == "Point":
                 coords = geom.get("coordinates") or []
-                if len(coords) >= 2 and "lon" not in seen and "lat" not in seen:
+                if len(coords) >= 2 and "lon" not in seen_lower and "lat" not in seen_lower:
                     row["lon"] = coords[0]
                     row["lat"] = coords[1]
-            if "wkt" not in seen:
-                row["wkt"] = _geometry_to_wkt(geom)
+            if "wkt" not in seen_lower:
+                row["wkt"] = _geometry_to_wkt(geom) if geom is not None else ""
             writer.writerow(row)
 
 
