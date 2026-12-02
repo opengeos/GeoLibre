@@ -1,5 +1,6 @@
 import { fileOutputTargetExtension } from "@geolibre/processing/output-format";
-import { hasLayerVectorData, materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
+import type { GeoLibreLayer } from "@geolibre/core";
+import { hasLayerVectorData, materializeLayerGeoJson } from "@geolibre/core/vector-datasets";
 import {
   normalizeVectorOutputFormat,
   type VectorOutputFormat,

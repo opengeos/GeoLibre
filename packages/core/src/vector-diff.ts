@@ -94,11 +94,31 @@ function bboxesEqual(a: BBox | undefined, b: BBox | undefined): boolean {
 
 const COLLECTION_STANDARD_KEYS = new Set(["type", "features", "bbox"]);
 const FEATURE_STANDARD_KEYS = new Set(["type", "id", "geometry", "properties", "bbox"]);
+const GEOMETRY_STANDARD_KEYS = new Set(["type", "coordinates", "bbox"]);
+const GEOMETRY_COLLECTION_STANDARD_KEYS = new Set(["type", "geometries", "bbox"]);
+
+function geometryHasForeignMembers(geometry: unknown): boolean {
+  if (!geometry || typeof geometry !== "object") return false;
+  const record = geometry as Record<string, unknown>;
+  const standardKeys =
+    record.type === "GeometryCollection"
+      ? GEOMETRY_COLLECTION_STANDARD_KEYS
+      : GEOMETRY_STANDARD_KEYS;
+  for (const key of Object.keys(record)) {
+    if (!standardKeys.has(key)) return true;
+  }
+  if (record.type === "GeometryCollection" && Array.isArray(record.geometries)) {
+    for (const child of record.geometries) {
+      if (geometryHasForeignMembers(child)) return true;
+    }
+  }
+  return false;
+}
 
 /**
- * True when a GeoJSON FeatureCollection or any of its features carries
- * non-standard RFC 7946 foreign members (such as `title`) that a pure GeoArrow
- * columnar batch cannot retain without dropping them.
+ * True when a GeoJSON FeatureCollection, any of its features, or any geometry
+ * object carries non-standard RFC 7946 foreign members (such as `title`) that
+ * a pure GeoArrow columnar batch cannot retain without dropping them.
  */
 export function hasGeoJsonForeignMembers(geojson: FeatureCollection): boolean {
   for (const key of Object.keys(geojson)) {
@@ -109,6 +129,7 @@ export function hasGeoJsonForeignMembers(geojson: FeatureCollection): boolean {
     for (const key of Object.keys(feature)) {
       if (!FEATURE_STANDARD_KEYS.has(key)) return true;
     }
+    if (geometryHasForeignMembers(feature.geometry)) return true;
   }
   return false;
 }

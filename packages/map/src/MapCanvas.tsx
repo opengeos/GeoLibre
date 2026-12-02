@@ -8,6 +8,7 @@ import {
   createPointerElevationResolver,
   effectiveLayerRenderState,
   getActiveEllipsoid,
+  getGeoArrowFeatureProperties,
   IDENTIFY_ALL_LAYERS_ID,
   identifyAllIncludes,
   isDuckDBQueryLayer,
@@ -17,6 +18,7 @@ import {
   wantsHoverTooltip,
   NETCDF_IMAGE_SOURCE_KIND,
   resolveLayerCapabilities,
+  resolveLayerGeoArrow,
   resolvePopupMaxWidth,
   useAppStore,
   type GeoLibreLayer,
@@ -129,16 +131,28 @@ function createIdentifyMessagePopupElement(layerName: string, message: string): 
 
 function findFeatureId(layer: GeoLibreLayer, feature: maplibregl.MapGeoJSONFeature): string | null {
   if (feature.id != null) return String(feature.id);
-  if (!layer.geojson) return null;
-
   const properties = feature.properties ?? {};
   const propertyKeys = Object.keys(properties);
-  const index = layer.geojson.features.findIndex((candidate) => {
-    const candidateProperties = candidate.properties ?? {};
-    return propertyKeys.every((key) => candidateProperties[key] === properties[key]);
-  });
 
-  return index >= 0 ? String(layer.geojson.features[index].id ?? index) : null;
+  if (layer.geojson) {
+    const index = layer.geojson.features.findIndex((candidate) => {
+      const candidateProperties = candidate.properties ?? {};
+      return propertyKeys.every((key) => candidateProperties[key] === properties[key]);
+    });
+
+    return index >= 0 ? String(layer.geojson.features[index].id ?? index) : null;
+  }
+
+  const batch = resolveLayerGeoArrow(layer);
+  if (!batch) return null;
+  for (let index = 0; index < batch.featureCount; index++) {
+    const candidateProperties = getGeoArrowFeatureProperties(batch, index);
+    if (propertyKeys.every((key) => candidateProperties[key] === properties[key])) {
+      const rawId = batch.featureIds ? batch.featureIds[index] : undefined;
+      return String(rawId ?? index);
+    }
+  }
+  return null;
 }
 
 function recordFromUnknown(value: unknown): Record<string, unknown> | null {

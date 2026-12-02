@@ -393,25 +393,32 @@ function* serializeProjectWithLayerCacheSteps(
   cache: ProjectLayerSerializationCache,
 ): Generator<void, string, void> {
   if (layerSources.length !== project.layers.length) return serializeProject(project);
-  const layers = project.layers.map(portableLayer);
   // Presets are keyed by layer object, so a record listed twice would get one
   // index's text in both places. The store never does that; bypass if it does.
-  if (new Set(layers).size !== layers.length) return serializeProject(project);
+  if (new Set(project.layers).size !== project.layers.length) return serializeProject(project);
+  const layers: GeoLibreLayer[] = new Array(project.layers.length);
   const presets = new Map<object, string>();
-  for (let index = 0; index < layers.length; index += 1) {
-    const layer = layers[index];
+  for (let index = 0; index < project.layers.length; index += 1) {
+    const rawLayer = project.layers[index];
     const source = layerSources[index];
     const cached = cache.get(source);
     // The layer is serialized under its array index as the key (a `toJSON`
     // hook would see it), so text is reused only at the index it was built for.
+    // Check the cache BEFORE calling `portableLayer` so cache hits on
+    // out-of-store dataset-backed layers never materialize GeoJSON.
     let text = cached?.index === index ? cached.text : undefined;
-    if (text === undefined) {
+    if (text !== undefined) {
+      layers[index] = rawLayer;
+      presets.set(rawLayer, text);
+    } else {
+      const portable = portableLayer(rawLayer);
+      layers[index] = portable;
       // Depth 2: the root object is depth 0 and its `layers` array depth 1.
-      text = serializeProjectValue(layer, 2, String(index), new Set()) ?? "null";
+      text = serializeProjectValue(portable, 2, String(index), new Set()) ?? "null";
       cache.set(source, { index, text });
+      presets.set(portable, text);
       yield;
     }
-    presets.set(layer, text);
   }
   return serializeProjectValue({ ...project, layers }, 0, "", new Set(), presets) ?? "null";
 }

@@ -300,7 +300,7 @@ function reconcileCoalescedPastSnapshot(
       originalBefore = applyVectorFeaturePatch(beforeLayer.geojson, existingPatch, "inverse");
     } catch (error) {
       console.warn(
-        "[GeoLibre] Could not reconcile coalesced history patch; keeping pre-burst fallback.",
+        "[GeoLibre] Could not reconcile coalesced history patch; falling back to intermediate pre-step snapshot.",
         error,
       );
       changed = true;

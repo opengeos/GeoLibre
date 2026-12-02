@@ -9,6 +9,7 @@
 
 import {
   layerSavedViewRef,
+  materializeLayerGeoJson,
   resolveLayerCapabilities,
   useAppStore,
   type CollaborationState,
@@ -500,10 +501,17 @@ export async function writeLayerEditsToSource(
       // Offline-first save (#3530): queue the changed features, then sync with
       // per-feature conflict detection against the service's current version.
       const target = arcgisOutboxTarget(layer);
-      if (target && layer.geojson) {
+      const sourceGeojson = target ? materializeLayerGeoJson(layer) : undefined;
+      if (target && sourceGeojson) {
         // New features need a stable id to receive their assigned object ID.
-        const geojsonWithIds = withLocalFeatureIds(layer.geojson, target.objectIdField);
-        if (geojsonWithIds !== layer.geojson) updateLayer(layer.id, { geojson: geojsonWithIds });
+        const geojsonWithIds = withLocalFeatureIds(sourceGeojson, target.objectIdField);
+        if (geojsonWithIds !== layer.geojson) {
+          updateLayer(layer.id, {
+            geojson: geojsonWithIds,
+            datasetId: undefined,
+            geoarrow: undefined,
+          });
+        }
         const ops = buildArcGISChangeSet({ ...layer, geojson: geojsonWithIds }, target);
         if (ops) {
           const saveOutbox = deps?.saveOutbox ?? defaultSaveOutbox;
@@ -1138,7 +1146,10 @@ export function applyExternalCopyReferences(
     if (target && isPlainLocalReloadableLayer(layer)) {
       const copyPath = typeof target === "string" ? target : target.path;
       const capturedGeojson = typeof target === "string" ? undefined : target.capturedGeojson;
-      const revisionMatches = capturedGeojson === undefined || layer.geojson === capturedGeojson;
+      const revisionMatches =
+        capturedGeojson === undefined ||
+        layer.geojson === capturedGeojson ||
+        (!layer.geojson && Boolean(layer.datasetId));
       if (revisionMatches) {
         const { geometryEdited: _edited, sourceLayer: _table, ...restMetadata } = layer.metadata;
         return {

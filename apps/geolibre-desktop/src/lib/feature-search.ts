@@ -8,11 +8,10 @@
  * tested in isolation, mirroring `coordinates.ts` and `h3-search.ts`.
  */
 
-import type { Feature } from "geojson";
 import {
   effectiveLayerRenderState,
   featureSelectionId,
-  getGeoArrowFeature,
+  getGeoArrowFeatureProperties,
   getLayerFeatureCount,
   isInternalPopupField,
   PHOTO_PROPERTY,
@@ -225,13 +224,21 @@ function searchLayer(
     }
     scanned += 1;
 
-    const feature = inlineFeatures
-      ? inlineFeatures[index]
-      : (getGeoArrowFeature(geoArrowBatch!, index) as Feature | null);
-    if (!feature) continue;
-    const properties = feature.properties;
-    if (!properties) continue;
-    const featureId = featureSelectionId(feature, index);
+    let properties: Record<string, unknown> | null | undefined;
+    let featureId: string;
+    if (inlineFeatures) {
+      const feature = inlineFeatures[index];
+      if (!feature) continue;
+      properties = feature.properties;
+      if (!properties) continue;
+      featureId = featureSelectionId(feature, index);
+    } else if (geoArrowBatch) {
+      properties = getGeoArrowFeatureProperties(geoArrowBatch, index);
+      const rawId = geoArrowBatch.featureIds ? geoArrowBatch.featureIds[index] : undefined;
+      featureId = String(rawId ?? index);
+    } else {
+      continue;
+    }
 
     for (const [field, raw] of Object.entries(properties)) {
       // `isInternalPopupField` is the codebase's existing answer to "not a field

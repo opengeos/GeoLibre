@@ -1,5 +1,6 @@
 import type { FeatureCollection } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
+import { hasLayerVectorData } from "@geolibre/core/vector-datasets";
 import { parseGeoRssLayer } from "./georss";
 import { looksLikeGmlFeatureCollection } from "./gml";
 import { parseGmlWithReprojection } from "./gml-projection";
@@ -689,6 +690,8 @@ function shouldClearGeoJsonOnRefreshFailure(
   layer: {
     connection?: { onFailure?: string };
     geojson?: FeatureCollection | null;
+    datasetId?: string;
+    geoarrow?: GeoLibreLayer["geoarrow"];
   },
   mssqlRecoveryRefresh: boolean,
   hasPendingEdits: boolean,
@@ -696,7 +699,11 @@ function shouldClearGeoJsonOnRefreshFailure(
   return (
     !mssqlRecoveryRefresh &&
     layer.connection?.onFailure === "clear" &&
-    Boolean(layer.geojson) &&
+    hasLayerVectorData({
+      geojson: layer.geojson ?? undefined,
+      datasetId: layer.datasetId,
+      geoarrow: layer.geoarrow,
+    }) &&
     !hasPendingEdits
   );
 }

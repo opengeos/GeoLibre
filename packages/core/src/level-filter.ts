@@ -312,12 +312,18 @@ function cachedSelectLevel(
   }
   let next = byChoice.get(key);
   if (!next) {
-    const features: readonly LevelFeature[] = Array.isArray(featuresOrBatch)
-      ? featuresOrBatch
-      : Array.from({ length: (featuresOrBatch as GeoArrowBatch).featureCount }, (_, index) => ({
-          properties: getGeoArrowFeatureProperties(featuresOrBatch as GeoArrowBatch, index),
-        }));
-    next = selectLevel(link, features, choice.level, choice.mode);
+    // When showing all floors (or no floor is chosen), `selectLevel` never
+    // reads feature properties; skip columnar property extraction entirely.
+    if (choice.mode === "all" || choice.level === null) {
+      next = selectLevel(link, [], choice.level, choice.mode);
+    } else {
+      const features: readonly LevelFeature[] = Array.isArray(featuresOrBatch)
+        ? featuresOrBatch
+        : Array.from({ length: (featuresOrBatch as GeoArrowBatch).featureCount }, (_, index) => ({
+            properties: getGeoArrowFeatureProperties(featuresOrBatch as GeoArrowBatch, index),
+          }));
+      next = selectLevel(link, features, choice.level, choice.mode);
+    }
     byChoice.set(key, next);
   }
   return next;

@@ -15,6 +15,7 @@ import {
   isTileAddressError,
   lineWidthValue,
   mapZoomStepOutputs,
+  materializeLayerGeoJson,
   resolveConfiguredPopupTitle,
   resolveLayerTileAddress,
   resolvePopupBody,
@@ -632,15 +633,19 @@ function buildInlineLayer(
   layerSpec: Record<string, unknown>;
   labelSpec?: Record<string, unknown>;
 } | null {
-  if (layer.type === "geojson" && layer.geojson) {
-    const layerSpec = buildLayerSpec(layer, markerImage);
-    if (!layerSpec) return null;
-    const labelSpec = buildLabelSpec(layer);
-    return {
-      source: { type: "geojson", data: layer.geojson },
-      layerSpec,
-      ...(labelSpec ? { labelSpec } : {}),
-    };
+  if (layer.type === "geojson") {
+    const geojson = materializeLayerGeoJson(layer);
+    if (geojson) {
+      const layerWithGeojson = layer.geojson ? layer : { ...layer, geojson };
+      const layerSpec = buildLayerSpec(layerWithGeojson, markerImage);
+      if (!layerSpec) return null;
+      const labelSpec = buildLabelSpec(layerWithGeojson);
+      return {
+        source: { type: "geojson", data: geojson },
+        layerSpec,
+        ...(labelSpec ? { labelSpec } : {}),
+      };
+    }
   }
   const rasterSource = buildRasterTileSource(layer) ?? buildCogSource(layer);
   if (rasterSource) {
