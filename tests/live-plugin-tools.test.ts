@@ -305,3 +305,31 @@ test("withdrawing consent during an activation turns the plugin back off", async
   assert.equal(active.has("rndt"), false);
   assert.deepEqual(calls, ["activate:rndt", "deactivate:rndt"]);
 });
+
+test("withdrawing consent while the tools register turns the plugin back off", async () => {
+  const { host, calls, active } = fakeHost();
+  const commands = createLivePluginCommands(host);
+  host.waitForTools = async () => {
+    commands.abortAll(); // Consent turned off while the plugin registers its tools.
+  };
+  await assert.rejects(
+    async () => commands.handlers.setPluginActive({ pluginId: "rndt", active: true }),
+    /access was withdrawn/,
+  );
+  assert.equal(active.has("rndt"), false);
+  assert.deepEqual(calls, ["activate:rndt", "deactivate:rndt"]);
+});
+
+test("withdrawing consent leaves a plugin that was already on alone", async () => {
+  const { host, calls, active } = fakeHost(new Set(["rndt"]));
+  const commands = createLivePluginCommands(host);
+  host.waitForTools = async () => {
+    commands.abortAll();
+  };
+  await assert.rejects(
+    async () => commands.handlers.setPluginActive({ pluginId: "rndt", active: true }),
+    /access was withdrawn/,
+  );
+  assert.ok(active.has("rndt"));
+  assert.deepEqual(calls, []);
+});

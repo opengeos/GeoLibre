@@ -96,18 +96,22 @@ export function createLivePluginCommands(host: LivePluginHost): {
         }
         return host.deactivate(plugin.id);
       }
-      if (!host.isActive(plugin.id)) {
+      const epoch = consentEpoch;
+      // If consent is withdrawn before this request finishes, undo what it
+      // turned on, so the plugin is not left on (and saved on) after the
+      // agent lost access. A plugin that was already on stays on.
+      const undoIfWithdrawn = async (turnedOn: boolean) => {
+        if (epoch === consentEpoch) return;
+        if (turnedOn && host.isActive(plugin.id)) await host.deactivate(plugin.id);
+        throw new Error("Live MCP access was withdrawn during activation");
+      };
+      const turnedOn = !host.isActive(plugin.id);
+      if (turnedOn) {
         if (!host.listActivatable().some(({ id }) => id === plugin.id)) {
           throw new Error("Plugin unavailable for assistant activation");
         }
-        const epoch = consentEpoch;
         const activated = await host.activate(plugin.id);
-        if (epoch !== consentEpoch) {
-          // Consent was withdrawn while the plugin turned on: undo it, so it is
-          // not left on (and saved on) after the agent lost access.
-          if (host.isActive(plugin.id)) await host.deactivate(plugin.id);
-          throw new Error("Live MCP access was withdrawn during activation");
-        }
+        await undoIfWithdrawn(true);
         if (!activated) throw new Error("Activation failed");
       } else if (!plugin.assistant) {
         // Already on and declares no tools: there is nothing to wait for.
@@ -116,6 +120,7 @@ export function createLivePluginCommands(host: LivePluginHost): {
       // A plugin reads as active before an async activation has finished, so
       // wait for its tools even when it was already on.
       await host.waitForTools(plugin.id);
+      await undoIfWithdrawn(turnedOn);
       return host.isActive(plugin.id);
     },
     cancelPluginTool: ({ token }) => {
