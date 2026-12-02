@@ -6,6 +6,7 @@ import {
   canSaveLayerToLibrary,
   clearQuickFilterValues,
   copyableLayerStyleKind,
+  getLayerFeatureCount,
   hasActiveLayerFilter,
   hasActiveQuickFilter,
   isDuckDBQueryLayer,
@@ -280,7 +281,7 @@ export function LayerActionsMenuItems({
   // The interactive selection dialogs (#1314) resolve selection ids
   // against in-store features, like the highlight overlay does, and
   // inspecting which features match is a read of the layer's data.
-  const canSelectFeatures = layerCaps.query && (layer.geojson?.features?.length ?? 0) > 0;
+  const canSelectFeatures = layerCaps.query && getLayerFeatureCount(layer) > 0;
   // Selection actions act on the live selection, which always
   // belongs to the active layer.
   const holdsSelection =

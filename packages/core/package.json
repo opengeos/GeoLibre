@@ -28,7 +28,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./worker-safe": "./src/worker-safe.ts",
-    "./geodesic": "./src/geodesic.ts"
+    "./geodesic": "./src/geodesic.ts",
+    "./vector-datasets": "./src/vector-dataset-store.ts"
   },
   "publishConfig": {
     "main": "./dist/index.mjs",
@@ -45,12 +46,16 @@
       "./geodesic": {
         "types": "./dist/geodesic.d.mts",
         "import": "./dist/geodesic.mjs"
+      },
+      "./vector-datasets": {
+        "types": "./dist/vector-dataset-store.d.mts",
+        "import": "./dist/vector-dataset-store.mjs"
       }
     },
     "access": "public"
   },
   "scripts": {
-    "build": "tsdown src/index.ts src/worker-safe.ts src/geodesic.ts --format esm --dts"
+    "build": "tsdown src/index.ts src/worker-safe.ts src/geodesic.ts src/vector-dataset-store.ts --format esm --dts"
   },
   "dependencies": {
     "@maplibre/maplibre-gl-style-spec": "^26.11.0",

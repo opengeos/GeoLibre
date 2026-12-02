@@ -12,7 +12,13 @@ import type { Dispatch, SetStateAction, RefObject } from "react";
 import type { Geometry, GeoJsonProperties, Feature } from "geojson";
 import type { TFunction } from "i18next";
 import type { CalcOutputType } from "../../../lib/attribute-expression";
-import type { GeoLibreLayer } from "@geolibre/core";
+import {
+  geoArrowGeometryFamily,
+  getGeoArrowFeature,
+  getLayerFeatureCount,
+  resolveLayerGeoArrow,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import type { AttributeTableRow } from "./attribute-drafts";
 
 /** The field calculator's live preview of the expression against a sample row. */
@@ -96,6 +102,16 @@ export function useFieldCalculator({
   // either: the calculated value would be overwritten by the re-derivation in
   // the same store update.
   const calculatorTargetColumns = discoveredColumns.filter((col) => !readOnlyColumns.has(col));
+  const detectLayerGeometryFamilies = () => {
+    if (features.length > 0) return detectGeometryFamilies(features);
+    const batch = resolveLayerGeoArrow(layer);
+    const families = new Set<"point" | "line" | "polygon">();
+    if (batch && batch.featureCount > 0) {
+      const family = geoArrowGeometryFamily(batch.geometryType);
+      if (family) families.add(family);
+    }
+    return families;
+  };
   const openCalculator = () => {
     const hasColumns = calculatorTargetColumns.length > 0;
     setCalcMode(hasColumns ? "update" : "create");
@@ -107,7 +123,7 @@ export function useFieldCalculator({
     setCalcError(null);
     // Seed the geometry measurement to a metric that suits the layer; the
     // effective-metric fallback still corrects any mismatch on render.
-    const families = detectGeometryFamilies(features);
+    const families = detectLayerGeometryFamilies();
     const lineOnly = families.has("line") && !families.has("polygon");
     setCalcGeomMetric(lineOnly ? "length" : "area");
     setCalcGeomUnit(lineOnly ? "meters" : "square-meters");
@@ -138,15 +154,17 @@ export function useFieldCalculator({
   // Geometry family drives which measurements the calculator offers: a polygon
   // layer gets Area/Perimeter, a line layer gets Length, a mixed layer gets all
   // three, and point/geometry-less layers get none (the row is hidden).
+  const calcFeatureCount = features.length > 0 ? features.length : getLayerFeatureCount(layer);
+  const calcBatchGeometryType = resolveLayerGeoArrow(layer)?.geometryType;
   const calcGeometryFamilies = useMemo(
-    () => detectGeometryFamilies(features),
-    // Recompute when the layer or its feature count changes, and each time the
-    // dialog opens, so a geometry-type edit made while it was closed is picked
-    // up. The families are otherwise stable across renders (and the calc dialog
-    // is modal, so geometry cannot be edited while it is open). eslint can't see
-    // that the array identity of `features` alone is not a meaningful dep.
+    () => detectLayerGeometryFamilies(),
+    // Recompute when the layer, feature count, or GeoArrow geometry type
+    // changes, and each time the dialog opens, so a geometry-type edit made
+    // while it was closed is picked up. The families are otherwise stable
+    // across renders (and the calc dialog is modal, so geometry cannot be
+    // edited while it is open).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layer?.id, features.length, calcOpen],
+    [layer?.id, calcFeatureCount, calcBatchGeometryType, calcOpen],
   );
   const calcAvailableMetrics = useMemo<GeometryMetric[]>(() => {
     // Offer only metrics the layer's geometry actually supports, so a mixed
@@ -200,8 +218,14 @@ export function useFieldCalculator({
   // so key on the geometry too — a geometry change (not just a property change)
   // must recompute the preview. Only one feature is serialized, and only while
   // the dialog is open.
+  const calcSampleGeometry = useMemo(() => {
+    if (!calcOpen || !calcSampleRow) return undefined;
+    if (features[calcSampleIndex]) return features[calcSampleIndex].geometry;
+    const batch = resolveLayerGeoArrow(layer);
+    return batch ? (getGeoArrowFeature(batch, calcSampleIndex)?.geometry ?? undefined) : undefined;
+  }, [calcOpen, calcSampleRow, calcSampleIndex, features, layer]);
   const calcSampleGeomKey =
-    calcOpen && calcSampleRow ? JSON.stringify(features[calcSampleIndex]?.geometry ?? null) : "";
+    calcOpen && calcSampleRow ? JSON.stringify(calcSampleGeometry ?? null) : "";
   const calcPreview = useMemo<CalcPreview>(() => {
     if (!calcOpen || calcExpression.trim() === "") return { kind: "empty" };
     try {
@@ -214,7 +238,7 @@ export function useFieldCalculator({
         const raw = compiled.evaluate(
           calcSampleRow.properties,
           calcSampleIndex,
-          features[calcSampleIndex]?.geometry,
+          calcSampleGeometry,
         );
         return { kind: "ok", value: coerceComputedValue(raw, calcOutputType) };
       } catch (error) {
@@ -241,7 +265,7 @@ export function useFieldCalculator({
     calcSampleIndex,
   ]);
   const calcCanSubmit =
-    features.length > 0 &&
+    (features.length > 0 || getLayerFeatureCount(layer) > 0) &&
     calcHasTarget &&
     calcExpression.trim() !== "" &&
     calcPreview.kind !== "syntax";

@@ -11,8 +11,11 @@
 import {
   effectiveLayerRenderState,
   featureSelectionId,
+  getGeoArrowFeatureProperties,
+  getLayerFeatureCount,
   isInternalPopupField,
   PHOTO_PROPERTY,
+  resolveLayerGeoArrow,
   type GeoLibreLayer,
   type LayerGroup,
 } from "@geolibre/core";
@@ -147,7 +150,7 @@ export function isSearchableLayer(
   layer: GeoLibreLayer,
   groups: LayerGroup[] | ReadonlyMap<string, LayerGroup> = [],
 ): boolean {
-  if ((layer.geojson?.features?.length ?? 0) === 0) return false;
+  if (getLayerFeatureCount(layer) === 0) return false;
   return effectiveLayerRenderState(layer, groups).visible;
 }
 
@@ -193,7 +196,9 @@ function searchLayer(
   },
 ): FeatureSearchGroup | null {
   const { maxPerLayer, maxFeaturesPerLayer, layerBudgetMs, now } = options;
-  const features = layer.geojson?.features ?? [];
+  const inlineFeatures = layer.geojson?.features;
+  const geoArrowBatch = inlineFeatures ? undefined : resolveLayerGeoArrow(layer);
+  const featureCount = inlineFeatures ? inlineFeatures.length : (geoArrowBatch?.featureCount ?? 0);
   const skip = skippedFields(layer);
   const best = new Map<string, FeatureSearchMatch>();
   const started = now();
@@ -201,7 +206,7 @@ function searchLayer(
   let scanned = 0;
   let truncated = false;
 
-  for (let index = 0; index < features.length; index += 1) {
+  for (let index = 0; index < featureCount; index += 1) {
     if (scanned >= maxFeaturesPerLayer) {
       truncated = true;
       break;
@@ -219,10 +224,21 @@ function searchLayer(
     }
     scanned += 1;
 
-    const feature = features[index];
-    const properties = feature.properties;
-    if (!properties) continue;
-    const featureId = featureSelectionId(feature, index);
+    let properties: Record<string, unknown> | null | undefined;
+    let featureId: string;
+    if (inlineFeatures) {
+      const feature = inlineFeatures[index];
+      if (!feature) continue;
+      properties = feature.properties;
+      if (!properties) continue;
+      featureId = featureSelectionId(feature, index);
+    } else if (geoArrowBatch) {
+      properties = getGeoArrowFeatureProperties(geoArrowBatch, index);
+      const rawId = geoArrowBatch.featureIds ? geoArrowBatch.featureIds[index] : undefined;
+      featureId = String(rawId ?? index);
+    } else {
+      continue;
+    }
 
     for (const [field, raw] of Object.entries(properties)) {
       // `isInternalPopupField` is the codebase's existing answer to "not a field
@@ -250,7 +266,7 @@ function searchLayer(
     }
     // Enough exact matches to fill the group: no later feature can outrank them.
     if (exactCount >= maxPerLayer) {
-      truncated = index < features.length - 1;
+      truncated = index < featureCount - 1;
       break;
     }
   }

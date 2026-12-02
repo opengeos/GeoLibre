@@ -27,6 +27,8 @@ export interface ResolvedGeojsonExportItem {
   geojson: FeatureCollection;
   /** The layer's `geojson` reference captured before async resolution began. */
   sourceGeojson?: FeatureCollection;
+  /** The layer's out-of-store `datasetId` captured before async resolution began. */
+  sourceDatasetId?: string;
 }
 
 /** Outcome of collecting exportable GeoJSON layers from a project. */
@@ -181,6 +183,7 @@ export async function collectGeojsonLayersForExport(
     const current = readLatestLayer(layer.id);
     if (!current || !isExportableGeojsonLayer(current)) continue;
     const capturedSourceGeojson = current.geojson;
+    const capturedSourceDatasetId = current.datasetId;
 
     let geojson: FeatureCollection | null = null;
     try {
@@ -227,6 +230,7 @@ export async function collectGeojsonLayersForExport(
         fileNames.get(layer.id) ?? `${sanitizeExportFileName(liveAfterResolve.name)}.geojson`,
       geojson: egressGeojson,
       sourceGeojson: capturedSourceGeojson,
+      sourceDatasetId: capturedSourceDatasetId,
     });
   }
 
