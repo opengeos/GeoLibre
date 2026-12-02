@@ -126,6 +126,7 @@ export const PROVIDER_FIELDS = {
       required: false,
     },
   ],
+  webgpu: [],
   custom: [
     {
       envKey: "OPENAI_COMPATIBLE_BASE_URL",

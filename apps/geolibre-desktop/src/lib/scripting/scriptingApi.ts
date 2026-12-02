@@ -1,4 +1,4 @@
-import { normalizeModelGraph, useAppStore } from "@geolibre/core";
+import { materializeLayerGeoJson, normalizeModelGraph, useAppStore } from "@geolibre/core";
 import {
   ALGORITHMS,
   VECTOR_TOOLS,
@@ -191,7 +191,7 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
       const layerId = requireLayerId(params);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
       if (!layer) throw new Error(`No layer with id "${layerId}"`);
-      return layer.geojson?.features ?? [];
+      return materializeLayerGeoJson(layer)?.features ?? [];
     },
     getSelectedFeatures: () => {
       // Selection is a single layer+feature pair in the store; return it as a
@@ -201,7 +201,7 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
       const { selectedLayerId, selectedFeatureId } = state;
       if (!selectedLayerId || !selectedFeatureId) return [];
       const layer = state.layers.find((item) => item.id === selectedLayerId);
-      const features = layer?.geojson?.features ?? [];
+      const features = materializeLayerGeoJson(layer)?.features ?? [];
       // Mirror the controller's id convention (String(feature.id ?? index)) so a
       // selectedFeatureId derived from an index still resolves.
       const match = features.find(
@@ -582,10 +582,11 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
             );
           }
           if (kind === "vector_in") {
-            if (!layer.geojson) {
+            const materialized = materializeLayerGeoJson(layer);
+            if (!materialized) {
               throw new Error(`Layer "${layer.name}" has no in-memory GeoJSON for "${param.name}"`);
             }
-            inputs.push({ name: layer.name, kind, geojson: layer.geojson });
+            inputs.push({ name: layer.name, kind, geojson: materialized });
           } else {
             const bytes = await fetchLayerBytes(layer);
             if (!bytes) {

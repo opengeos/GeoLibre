@@ -1,5 +1,6 @@
 import { fileOutputTargetExtension } from "@geolibre/processing/output-format";
 import type { GeoLibreLayer } from "@geolibre/core";
+import { hasLayerVectorData, materializeLayerGeoJson } from "@geolibre/core/vector-datasets";
 import {
   normalizeVectorOutputFormat,
   type VectorOutputFormat,
@@ -633,7 +634,7 @@ export async function resolveRunInputs(options: ResolveRunInputsOptions): Promis
       }
       const kind = parameterKind(param);
       if (runLocal && kind === "vector_in") {
-        const missing = selectedLayers.find((layer) => !layer.geojson);
+        const missing = selectedLayers.find((layer) => !hasLayerVectorData(layer));
         if (missing) {
           return {
             ok: false,
@@ -646,7 +647,7 @@ export async function resolveRunInputs(options: ResolveRunInputsOptions): Promis
         layerInputs[param.name] = selectedLayers.map((layer) => ({
           name: layer.name,
           kind,
-          geojson: layer.geojson,
+          geojson: materializeLayerGeoJson(layer),
         }));
       } else if (runLocal) {
         const inputs: WhiteboxLayerInput[] = [];
@@ -664,11 +665,14 @@ export async function resolveRunInputs(options: ResolveRunInputsOptions): Promis
           inputs.push({ name: layer.name, kind, bytes });
         }
         layerInputs[param.name] = inputs;
-      } else if (kind === "vector_in" && selectedLayers.every((layer) => layer.geojson)) {
+      } else if (
+        kind === "vector_in" &&
+        selectedLayers.every((layer) => hasLayerVectorData(layer))
+      ) {
         layerInputs[param.name] = selectedLayers.map((layer) => ({
           name: layer.name,
           kind,
-          geojson: layer.geojson,
+          geojson: materializeLayerGeoJson(layer),
         }));
       } else {
         // Whitebox list arguments use comma-delimited paths. The browser
@@ -691,11 +695,11 @@ export async function resolveRunInputs(options: ResolveRunInputsOptions): Promis
       const layer = layers.find((item) => item.id === layerId);
       if (!layer) continue;
       const kind = parameterKind(param);
-      if (layer.geojson && kind === "vector_in") {
+      if (hasLayerVectorData(layer) && kind === "vector_in") {
         layerInputs[param.name] = {
           name: layer.name,
           kind,
-          geojson: layer.geojson,
+          geojson: materializeLayerGeoJson(layer),
         };
       } else if (runLocal && (kind === "raster_in" || kind === "lidar_in")) {
         // WASM runs in-browser: pass the layer's actual bytes, not a path. When

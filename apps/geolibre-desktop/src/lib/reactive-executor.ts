@@ -13,6 +13,7 @@ import {
   getEffectiveLayerDerivation,
   hasDisallowedAutomaticSqlAccess,
   interpolateSqlParameters,
+  materializeLayerGeoJson,
   resolveToolParametersWithBindings,
   type AppParameter,
   type GeoLibreLayer,
@@ -355,13 +356,14 @@ export async function executeDerivedLayer(
           const primaryLayerId = derivation.parameters.layer;
           if (typeof primaryLayerId === "string") {
             const primary = options.layers.find((l) => l.id === primaryLayerId);
-            if (primary?.geojson) {
+            const primaryGeojson = materializeLayerGeoJson(primary);
+            if (primary && primaryGeojson) {
               log(
                 `AOI parameter "${boundParam.id}" is cleared; passing "${primary.name}" through "${tool.name}" unchanged.`,
               );
               return {
                 type: "FeatureCollection",
-                features: primary.geojson.features.slice(),
+                features: primaryGeojson.features.slice(),
               };
             }
           }
@@ -452,7 +454,8 @@ export async function executeDerivedLayer(
       resolveDescriptor: resolveVectorModelDescriptor,
       resolveInput: async (layerId) => {
         const found = options.layers.find((l) => l.id === layerId);
-        return found?.geojson ? { kind: "vector", geojson: found.geojson } : null;
+        const geojson = materializeLayerGeoJson(found);
+        return geojson ? { kind: "vector", geojson } : null;
       },
       executeTool: async ({ node, descriptor, inputs, signal }) => {
         if (descriptor.provider !== "vector") {

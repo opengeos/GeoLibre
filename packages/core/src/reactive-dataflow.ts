@@ -13,6 +13,7 @@
 
 import type { FeatureCollection, MultiPolygon, Polygon, Position } from "geojson";
 import type { GeoLibreLayer, ProcessingModel } from "./types";
+import { hasLayerVectorData } from "./vector-dataset-store";
 
 // ---------------------------------------------------------------------------
 // Project-level reactive controls (AppParameter)
@@ -876,13 +877,13 @@ function sanitizeSqlTableIdentifier(layerName: string, layerId: string): string 
  * in-memory GeoJSON FeatureCollection. Shared by the SQL Workspace registration,
  * UI preview, and reactive SQL dependency graph so table names cannot drift.
  */
-export function assignSqlTableNames<L extends Pick<GeoLibreLayer, "id" | "name" | "geojson">>(
-  layers: readonly L[],
-): Array<{ layer: L; tableName: string }> {
+export function assignSqlTableNames<
+  L extends Pick<GeoLibreLayer, "id" | "name" | "geojson" | "datasetId" | "geoarrow">,
+>(layers: readonly L[]): Array<{ layer: L; tableName: string }> {
   const assigned: Array<{ layer: L; tableName: string }> = [];
   const usedNames = new Set<string>();
   for (const layer of layers) {
-    if (!layer.geojson) continue;
+    if (!hasLayerVectorData(layer)) continue;
     const baseName = sanitizeSqlTableIdentifier(layer.name, layer.id);
     let tableName = baseName;
     let suffix = 2;

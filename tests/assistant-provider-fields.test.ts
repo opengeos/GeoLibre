@@ -25,9 +25,11 @@ function envFrom(provider: AssistantProviderId, envKeys: readonly string[]): Run
   return env;
 }
 
-// A ChatGPT plan is signed in to, not configured with fields
-// (assistant-chatgpt.test.ts covers it).
-const KEYED_PROVIDER_IDS = ASSISTANT_PROVIDER_IDS.filter((provider) => provider !== "chatgpt");
+// ChatGPT (signed in) and WebGPU (zero-key opt-in local runtime) require no
+// credential fields.
+const KEYED_PROVIDER_IDS = ASSISTANT_PROVIDER_IDS.filter(
+  (provider) => provider !== "chatgpt" && provider !== "webgpu",
+);
 
 describe("PROVIDER_FIELDS", () => {
   it("defines at least one field for every keyed provider", () => {

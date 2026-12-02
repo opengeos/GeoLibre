@@ -10,7 +10,11 @@ import {
 } from "../../../lib/attribute-columns";
 import { markAttributeEdit } from "../../../lib/edited-geometry-save";
 import type { Dispatch, SetStateAction, RefObject } from "react";
-import type { LayerCapabilityFlags, GeoLibreLayer } from "@geolibre/core";
+import {
+  getLayerFeatureCount,
+  type LayerCapabilityFlags,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import type { Geometry, GeoJsonProperties, Feature } from "geojson";
 import type { ColumnWidths } from "./table-sizes";
 import type { SortSpec, ColumnFilterSpec } from "../../../lib/attribute-table-ops";
@@ -174,7 +178,7 @@ export function useColumnManagement({
   const newColumnReserved = isReservedFieldName(newColumnNameTrimmed);
   // A field is only discoverable through feature property keys, so a new column
   // cannot be added to a layer with no features (see addColumn).
-  const canAddColumn = features.length > 0;
+  const canAddColumn = features.length > 0 || getLayerFeatureCount(layer) > 0;
   const canSubmitNewColumn =
     newColumnNameTrimmed !== "" && !newColumnCollides && !newColumnReserved && canAddColumn;
   const openAddColumn = () => {

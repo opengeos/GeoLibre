@@ -1,4 +1,10 @@
 import type { LayerLevelFilter, LevelFilterMode } from "./types";
+import {
+  getGeoArrowColumnValue,
+  getGeoArrowFeatureProperties,
+  type GeoArrowBatch,
+} from "./geoarrow";
+import { resolveLayerGeoArrow } from "./vector-dataset-store";
 
 /**
  * Floor picker (issue #3341): the levels a multi-floor layer holds, and the
@@ -252,6 +258,8 @@ interface LevelLinkedLayer {
   id: string;
   levelFilter?: LayerLevelFilter;
   geojson?: { features: readonly LevelFeature[] } | null;
+  datasetId?: string;
+  geoarrow?: GeoArrowBatch;
 }
 
 /**
@@ -296,18 +304,41 @@ const resolvedLinks = new WeakMap<object, Map<string, LayerLevelFilter>>();
 /** {@link selectLevel}, memoized on the feature array (replaced whenever the data changes). */
 function cachedSelectLevel(
   link: LayerLevelFilter,
-  features: readonly LevelFeature[],
+  cacheKeyObj: object,
+  featuresOrBatch: readonly LevelFeature[] | GeoArrowBatch,
   choice: LevelChoice,
 ): LayerLevelFilter {
   const key = JSON.stringify([link.field, choice.level, choice.mode]);
-  let byChoice = resolvedLinks.get(features);
+  let byChoice = resolvedLinks.get(cacheKeyObj);
   if (!byChoice) {
     byChoice = new Map();
-    resolvedLinks.set(features, byChoice);
+    resolvedLinks.set(cacheKeyObj, byChoice);
   }
   let next = byChoice.get(key);
   if (!next) {
-    next = selectLevel(link, features, choice.level, choice.mode);
+    // When showing all floors (or no floor is chosen), `selectLevel` never
+    // reads feature properties; skip columnar property extraction entirely.
+    if (choice.mode === "all" || choice.level === null) {
+      next = selectLevel(link, [], choice.level, choice.mode);
+    } else {
+      const features: readonly LevelFeature[] = Array.isArray(featuresOrBatch)
+        ? featuresOrBatch
+        : (() => {
+            const batch = featuresOrBatch as GeoArrowBatch;
+            const colIdx = batch.columns?.names.indexOf(link.field) ?? -1;
+            if (batch.columns && colIdx >= 0) {
+              const col = batch.columns.columns[colIdx];
+              const field = link.field;
+              return Array.from({ length: batch.featureCount }, (_, index) => ({
+                properties: { [field]: getGeoArrowColumnValue(col, index) },
+              }));
+            }
+            return Array.from({ length: batch.featureCount }, (_, index) => ({
+              properties: getGeoArrowFeatureProperties(batch, index),
+            }));
+          })();
+      next = selectLevel(link, features, choice.level, choice.mode);
+    }
     byChoice.set(key, next);
   }
   return next;
@@ -334,8 +365,11 @@ export function resolveLevelLinks(
     // Data still loading (a project re-reading its source file): keep the saved
     // link, values included, until the features arrive.
     const features = layer.geojson?.features;
-    if (!features) continue;
-    const next = cachedSelectLevel(link, features, choice);
+    const batch = !features ? resolveLayerGeoArrow(layer) : undefined;
+    if (!features && !batch) continue;
+    const next = features
+      ? cachedSelectLevel(link, features, features, choice)
+      : cachedSelectLevel(link, batch!, batch!, choice);
     if (!sameLevelLink(link, next)) updates.push({ id: layer.id, levelFilter: next });
   }
   return updates;

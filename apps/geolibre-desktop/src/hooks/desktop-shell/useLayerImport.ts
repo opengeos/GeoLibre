@@ -180,13 +180,10 @@ export function useLayerImport({
                 `mislabelled — reproject it, or correct its .prj/crs, and load it again.`,
             );
           }
-          lastLayerId = addGeoJsonLayer(
-            layerName,
-            layer.data,
-            layer.path,
-            null,
-            layer.datasetId ? { datasetId: layer.datasetId } : undefined,
-          );
+          lastLayerId = addGeoJsonLayer(layerName, layer.data, layer.path, null, {
+            ...(layer.datasetId ? { datasetId: layer.datasetId } : {}),
+            deferGeojson: true,
+          });
           recordSourceLayer(layer.path, lastLayerId);
           // Loader-supplied presentation (an IMDF import's stacked floors and
           // floor picker links). `addGeoJsonLayer` picks the default style, so
