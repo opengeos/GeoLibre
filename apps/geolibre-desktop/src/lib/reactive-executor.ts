@@ -414,7 +414,7 @@ export async function executeDerivedLayer(
       options.runSql ??
       (async (sql, layers, signal) => {
         const { runSqlQuery } = await import("./sql-workspace");
-        return runSqlQuery(sql, layers, signal);
+        return runSqlQuery(sql, layers, signal, { allowExternalAccess: false });
       });
     const result = await runSql(interpolatedSql, sourceLayers, options.signal);
     if (!result.geojson) {

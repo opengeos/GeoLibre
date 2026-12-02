@@ -550,9 +550,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
           for (const [id, geojsonAtStart] of capturedInputGeoJson.entries()) {
             const live = liveLayers.find((l) => l.id === id);
             if (!live || live.geojson !== geojsonAtStart) {
-              appendLog(
-                `Source layer changed while running "${tool.name}"; please re-run to create an up-to-date linked layer.`,
-              );
+              appendLog(t("processing.vectorTools.linkedSourceChanged", { tool: tool.name }));
               return;
             }
           }
@@ -615,7 +613,10 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             const primary = layers.find((l) => l.id === primaryLayerId);
             if (primary?.geojson) {
               sink.appendLog(
-                `AOI parameter is cleared; passing "${primary.name}" through "${tool.name}" unchanged.`,
+                t("processing.vectorTools.aoiClearedPassthrough", {
+                  layer: primary.name,
+                  tool: tool.name,
+                }),
               );
               sink.addResultLayer(tool.name, {
                 type: "FeatureCollection",

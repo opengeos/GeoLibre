@@ -155,7 +155,12 @@ export async function refreshSqlQueryLayer(
   }
   // Deferred so this module stays importable without the DuckDB-WASM bundle.
   const { runSqlQuery } = await import("./sql-workspace");
-  const result = await runSqlQuery(sql, sourceLayersForQueryRefresh(layer, layers));
+  const result = await runSqlQuery(
+    sql,
+    sourceLayersForQueryRefresh(layer, layers),
+    undefined,
+    options?.automatic ? { allowExternalAccess: false } : undefined,
+  );
   if (!result.geojson) {
     throw new Error(
       "The query result no longer has a geometry column. Edit the query in the SQL Workspace.",

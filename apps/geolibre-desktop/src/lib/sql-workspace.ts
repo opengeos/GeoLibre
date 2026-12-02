@@ -545,10 +545,20 @@ export function rowsToFeatureCollection(
  * @returns Columns, rows, row count, geometry column name, and GeoJSON result.
  * @throws Whatever DuckDB throws for invalid SQL (surfaced to the caller).
  */
+export interface RunSqlQueryOptions {
+  /**
+   * When false (automatic reactive derivations and unattended scheduled SQL
+   * refreshes), skip cloud-URL resolution and bare file-path rewriting so
+   * queries cannot be rewritten into external file or network readers.
+   */
+  allowExternalAccess?: boolean;
+}
+
 export async function runSqlQuery(
   sql: string,
   layers: GeoLibreLayer[],
   signal?: AbortSignal,
+  options?: RunSqlQueryOptions,
 ): Promise<SqlQueryResult> {
   if (signal?.aborted) {
     throw new DOMException("Query aborted", "AbortError");
@@ -562,20 +572,25 @@ export async function runSqlQuery(
       "Only a single SQL statement is supported. Remove any intermediate semicolons.",
     );
   }
-  // Translate cloud object-store URLs (s3://, gs://, az://) to their public
-  // HTTPS equivalents so they flow through the HTTP range reader pipeline.
-  const withCloudUrls = await resolveCloudUrls(cleaned);
-  if (signal?.aborted) {
-    throw new DOMException("Query aborted", "AbortError");
-  }
-  // Wrap bare URLs/paths after FROM/JOIN in the matching reader so the
-  // convenient `SELECT * FROM https://…/x.parquet` form runs.
-  const rewritten = rewriteBareSources(withCloudUrls);
+  const allowExternalAccess = options?.allowExternalAccess ?? true;
+  let rewritten = cleaned;
+  let hasRemoteReader = false;
+  if (allowExternalAccess) {
+    // Translate cloud object-store URLs (s3://, gs://, az://) to their public
+    // HTTPS equivalents so they flow through the HTTP range reader pipeline.
+    const withCloudUrls = await resolveCloudUrls(cleaned);
+    if (signal?.aborted) {
+      throw new DOMException("Query aborted", "AbortError");
+    }
+    // Wrap bare URLs/paths after FROM/JOIN in the matching reader so the
+    // convenient `SELECT * FROM https://…/x.parquet` form runs.
+    rewritten = rewriteBareSources(withCloudUrls);
 
-  // Only a query that actually reads a remote source can hit the poisoned-
-  // instance path, so gate the recovery on a real remote reader call (not an
-  // http URL that merely appears in a string literal or WHERE clause).
-  const hasRemoteReader = statementHasRemoteReader(rewritten);
+    // Only a query that actually reads a remote source can hit the poisoned-
+    // instance path, so gate the recovery on a real remote reader call (not an
+    // http URL that merely appears in a string literal or WHERE clause).
+    hasRemoteReader = statementHasRemoteReader(rewritten);
+  }
 
   // Run one attempt, ref-counting the instance so a poison recovery can defer
   // terminating it until no query is still using it.

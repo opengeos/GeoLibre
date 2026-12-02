@@ -1544,12 +1544,13 @@ export function planReactiveRecompute(
  * URI token so automatic queries can read only registered in-memory project layers.
  */
 const DISALLOWED_AUTO_SQL_FUNCTIONS =
-  /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_scan|parquet_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret)"?\s*\(/i;
+  /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_(?:scan|query|execute)|parquet_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret)"?\s*\(/i;
 const DISALLOWED_AUTO_SQL_STATEMENTS =
   /\b(?:attach|call|copy|export|import|load|install|pragma)\b|\bcreate\s+(?:or\s+replace\s+)?(?:persistent\s+|temporary\s+)?secret\b/i;
 const DISALLOWED_AUTO_SQL_URI = /\b[a-z][a-z0-9+.-]*:\/\//i;
-const DISALLOWED_AUTO_SQL_FILE_FROM = /\b(?:from|join)\s*'/i;
+const DISALLOWED_AUTO_SQL_FILE_FROM = /\b(?:from|join)\s*(?:'|\/|\.\.?\/|~\/|[a-z]:[\\/])/i;
 const DISALLOWED_AUTO_SQL_QUOTED_FILE_FROM = /\b(?:from|join)\s*"[^"]*[./\\:*][^"]*"/i;
+const FROM_LIST_BARE_PATH_PREFIX = /^(?:\/|\.\.?\/|~\/|[a-z]:[\\/])/i;
 const FROM_LIST_TERMINATOR =
   /^(?:join|inner|left|right|full|cross|natural|positional|semi|anti|on|using|where|group|having|order|limit|offset|qualify|window|union|intersect|except|fetch|for)\b/i;
 
@@ -1610,8 +1611,9 @@ function hasFromListFileRelation(normalizedWithQuotedIds: string): boolean {
       }
       if (depth === 0) {
         if (ch === ";") break;
+        const rest = normalizedWithQuotedIds.slice(i);
+        if (FROM_LIST_BARE_PATH_PREFIX.test(rest)) return true;
         if (/[a-zA-Z_]/.test(ch)) {
-          const rest = normalizedWithQuotedIds.slice(i);
           if (FROM_LIST_TERMINATOR.test(rest)) break;
           const wordMatch = /^[a-zA-Z0-9_]+/.exec(rest);
           i += wordMatch ? wordMatch[0].length : 1;

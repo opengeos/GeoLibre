@@ -7332,7 +7332,9 @@
       "resolutionRange": "Resolution (0-{{max}})",
       "keepLinked": "Keep linked (auto-update when inputs or controls change)",
       "bindParameter": "Bind {{name}} to control",
-      "bindNone": "Fixed value"
+      "bindNone": "Fixed value",
+      "linkedSourceChanged": "Source layer changed while running \"{{tool}}\"; please re-run to create an up-to-date linked layer.",
+      "aoiClearedPassthrough": "AOI parameter is cleared; passing \"{{layer}}\" through \"{{tool}}\" unchanged."
     },
     "toolMeta": {
       "vector": {

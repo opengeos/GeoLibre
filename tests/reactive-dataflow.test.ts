@@ -1335,6 +1335,10 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
       'SELECT * FROM "data.parquet"',
       "SELECT * FROM airports, 'data.parquet'",
       'SELECT * FROM airports, "data.parquet"',
+      "SELECT * FROM /home/user/data/secrets.csv",
+      "SELECT * FROM ./local.parquet",
+      "SELECT * FROM airports, /etc/passwd",
+      "SELECT * FROM postgres_query('db', 'SELECT 1')",
     ];
     for (const sql of cases) {
       assert.equal(hasDisallowedAutomaticSqlAccess(sql), true, `Expected blocked: ${sql}`);
