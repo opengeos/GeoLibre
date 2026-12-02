@@ -14,6 +14,7 @@ import {
   clearHistory,
   clearVectorDatasets,
   computeVectorFeatureDiff,
+  estimateGeoArrowSerializedGeoJsonBytes,
   excludeHiddenFieldsFromProject,
   featureCollectionToGeoArrow,
   getGeoArrowFeature,
@@ -23,6 +24,7 @@ import {
   getLayerSampleFeatures,
   getVectorDataset,
   hasLayerVectorData,
+  hasMixedCoordinateDimensions,
   materializeLayerGeoJson,
   projectFromStore,
   redo,
@@ -46,7 +48,13 @@ import {
   renameColumn,
 } from "../apps/geolibre-desktop/src/lib/attribute-columns";
 import { canEditAttributeValues } from "../apps/geolibre-desktop/src/lib/attribute-table-source";
+import { markAttributeEdit } from "../apps/geolibre-desktop/src/lib/edited-geometry-save";
 import { layerSwatch } from "../apps/geolibre-desktop/src/lib/layer-swatch";
+import {
+  exportSelectionAsLayer,
+  invertLayerSelection,
+  pinSelectedFeature,
+} from "../apps/geolibre-desktop/src/lib/selection-actions";
 import { buildStyleSuggestions } from "../apps/geolibre-desktop/src/lib/style-suggestions";
 import {
   layerSupportsPolylineExport,
@@ -541,5 +549,116 @@ describe("out-of-store GeoArrow layers and lazy GeoJSON consumers", () => {
     assert.equal(layer.geojson, undefined);
     assert.ok(layer.datasetId);
     assert.equal(getLayerFeatureCount(layer), LARGE_VECTOR_FEATURE_THRESHOLD + 5);
+  });
+
+  it("handles large 160k-feature splices without overflowing V8 call stack", () => {
+    const baseFeatures = makePoints(160_000).features;
+    const appendedFeatures = makePoints(160_000).features;
+    const before: FeatureCollection = { type: "FeatureCollection", features: baseFeatures };
+    const after: FeatureCollection = {
+      type: "FeatureCollection",
+      features: baseFeatures.concat(appendedFeatures),
+    };
+    const patch = computeVectorFeatureDiff(before, after);
+    assert.ok(patch);
+    assert.equal(patch.changedFeatureCount, 160_000);
+
+    const undone = applyVectorFeaturePatch(after, patch, "inverse");
+    assert.equal(undone.features.length, 160_000);
+    assert.strictEqual(undone.features[0], before.features[0]);
+
+    const redone = applyVectorFeaturePatch(undone, patch, "forward");
+    assert.equal(redone.features.length, 320_000);
+    assert.strictEqual(redone.features[160_000], appendedFeatures[0]);
+  });
+
+  it("preserves foreign members, honors maxChangedRatio: 0, and guards NaN sample limits", () => {
+    const base = makePoints(4);
+    const withTitleBefore = { ...base, title: "Old" } as FeatureCollection;
+    const withTitleAfter = { ...base, title: "New" } as FeatureCollection;
+    assert.equal(computeVectorFeatureDiff(withTitleBefore, withTitleAfter), null);
+
+    // Feature-level foreign member change must emit replace, not properties
+    const featEdited: FeatureCollection = {
+      type: "FeatureCollection",
+      features: base.features.map((f, i) =>
+        i === 0
+          ? ({ ...f, title: "Custom", properties: { ...f.properties, value: 42 } } as Feature)
+          : f,
+      ),
+    };
+    const featPatch = computeVectorFeatureDiff(base, featEdited);
+    assert.ok(featPatch);
+    assert.equal(featPatch.ops[0].kind, "replace");
+    const reverted = applyVectorFeaturePatch(featEdited, featPatch, "inverse");
+    assert.equal("title" in reverted.features[0], false);
+
+    // maxChangedRatio: 0 rejects even a 1-feature edit
+    const single = makePoints(1);
+    const singleAfter: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        { ...single.features[0], properties: { ...single.features[0].properties, value: 99 } },
+      ],
+    };
+    assert.equal(computeVectorFeatureDiff(single, singleAfter, { maxChangedRatio: 0 }), null);
+
+    // NaN sample limits never throw RangeError
+    const batch = featureCollectionToGeoArrow(base, { columnar: true })!;
+    assert.equal(sampleGeoArrowFeatures(batch, Number.NaN).features.length, 0);
+    assert.equal(getLayerSampleFeatures({ geoarrow: batch }, Number.NaN).length, 0);
+  });
+
+  it("accounts for repeated dictionary strings, preserves mixed 2D/3D, marks first edit, and supports selection actions", () => {
+    const bigLabel = "x".repeat(512);
+    const repeatedFc: FeatureCollection<Point> = {
+      type: "FeatureCollection",
+      features: Array.from({ length: 1000 }, (_, i) => ({
+        type: "Feature",
+        id: `r-${i}`,
+        geometry: { type: "Point", coordinates: [0, 0] },
+        properties: { text: bigLabel },
+      })),
+    };
+    const repeatedBatch = featureCollectionToGeoArrow(repeatedFc, { columnar: true })!;
+    const estimated = estimateGeoArrowSerializedGeoJsonBytes(repeatedBatch);
+    assert.ok(estimated > 500_000, `expected >500KB serialized estimate, got ${estimated}`);
+
+    // Mixed 2D/3D detection
+    const mixed: FeatureCollection<Point> = {
+      type: "FeatureCollection",
+      features: [
+        { type: "Feature", geometry: { type: "Point", coordinates: [1, 2] }, properties: {} },
+        { type: "Feature", geometry: { type: "Point", coordinates: [3, 4, 5] }, properties: {} },
+      ],
+    };
+    assert.equal(hasMixedCoordinateDimensions(mixed), true);
+    assert.equal(hasMixedCoordinateDimensions(makePoints(2)), false);
+
+    // markAttributeEdit flags the first edit on a dataset-backed reloadable local file
+    const batch = featureCollectionToGeoArrow(makePoints(5), { columnar: true })!;
+    const datasetId = registerVectorDataset(batch);
+    const layerId = useAppStore
+      .getState()
+      .addGeoArrowLayer("LocalPts", datasetId, "/data/pts.geojson", null, {
+        metadata: { localFileReloadable: true },
+      });
+    const localLayer = useAppStore.getState().layers.find((l) => l.id === layerId)!;
+    const marked = markAttributeEdit(localLayer, { geojson: makePoints(5) });
+    assert.equal(marked.metadata?.geometryEdited, true);
+
+    // Selection actions work on dataset-backed layer
+    useAppStore.getState().selectLayer(layerId);
+    useAppStore.getState().selectFeatures(["pt-0"]);
+    assert.equal(pinSelectedFeature(), true);
+    assert.equal(useAppStore.getState().comparePin?.featureId, "pt-0");
+
+    invertLayerSelection();
+    assert.equal(useAppStore.getState().selectedFeatureIds.length, 4);
+
+    const exportedId = exportSelectionAsLayer("Selected Pts");
+    assert.ok(exportedId);
+    const exportedLayer = useAppStore.getState().layers.find((l) => l.id === exportedId)!;
+    assert.equal(exportedLayer.geojson?.features.length, 4);
   });
 });

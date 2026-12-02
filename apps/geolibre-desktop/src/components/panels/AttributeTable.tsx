@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import {
   editorTrackingFieldNames,
   ensureEditorTrackingFields,
+  getGeoArrowFeature,
   getGeoArrowFeatureProperties,
   hasLayerVectorData,
   isDuckDBQueryLayer,
@@ -474,18 +475,37 @@ export function AttributeTable({
   // DuckDB rows are keyed by rendered row index, so a re-query can put another
   // source row at a drafted index. Compare id-less snapshots of their
   // properties, which the positional check below treats like GeoJSON rows.
-  const currentFeatures: ReadonlyMap<string, AttributeTableDraftTarget> = useMemo(
-    () =>
-      isDuckDBLayer || !layer?.geojson
-        ? new Map(
-            attributeRows.map((row) => [
-              row.featureId,
-              { type: "Feature", geometry: null, properties: row.properties },
-            ]),
-          )
-        : new Map(features.map((feature, index) => [String(feature.id ?? index), feature])),
-    [attributeRows, features, isDuckDBLayer, layer?.geojson],
-  );
+  const currentFeatures: ReadonlyMap<string, AttributeTableDraftTarget> = useMemo(() => {
+    if (isDuckDBLayer) {
+      return new Map(
+        attributeRows.map((row) => [
+          row.featureId,
+          { type: "Feature", geometry: null, properties: row.properties },
+        ]),
+      );
+    }
+    if (layer?.geojson) {
+      return new Map(features.map((feature, index) => [String(feature.id ?? index), feature]));
+    }
+    if (geoArrowBatch && (isEditing || hasEdits)) {
+      // Preserve full geometry identity for positional draft reconciliation on
+      // id-less dataset-backed rows without materializing while browsing read-only.
+      const map = new Map<string, AttributeTableDraftTarget>();
+      for (let i = 0; i < geoArrowBatch.featureCount; i++) {
+        const feature = getGeoArrowFeature(geoArrowBatch, i);
+        if (feature) {
+          map.set(String(feature.id ?? i), feature as AttributeTableDraftTarget);
+        }
+      }
+      return map;
+    }
+    return new Map(
+      attributeRows.map((row) => [
+        row.featureId,
+        { type: "Feature", geometry: null, properties: row.properties },
+      ]),
+    );
+  }, [attributeRows, features, geoArrowBatch, hasEdits, isDuckDBLayer, isEditing, layer?.geojson]);
   const draftTargets = draftSession?.targets;
   const unsafeTargetIds = useMemo(
     () =>

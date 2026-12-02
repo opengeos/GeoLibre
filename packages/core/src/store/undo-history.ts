@@ -267,18 +267,20 @@ function compactLatestPastSnapshot(): void {
 /**
  * Reconcile a burst-coalesced edit (when `leadingDebounce` suppresses pushing a
  * new snapshot) with any delta-compressed layer on top of `pastStates`.
+ *
+ * @returns `true` if any delta stub expanded into a full snapshot or changed size.
  */
 function reconcileCoalescedPastSnapshot(
   pastState: Partial<HistoryState> | undefined,
   currentState: Partial<HistoryState> | undefined,
-): void {
+): boolean {
   const temporalStore = boundStore().temporal;
   const { pastStates } = temporalStore.getState();
-  if (pastStates.length === 0) return;
+  if (pastStates.length === 0) return false;
 
   const topIndex = pastStates.length - 1;
   const topSnap = pastStates[topIndex];
-  if (!topSnap?.layers?.length) return;
+  if (!topSnap?.layers?.length) return false;
 
   const beforeLayers = new Map((pastState?.layers ?? []).map((l) => [l.id, l]));
   const afterLayers = new Map((currentState?.layers ?? []).map((l) => [l.id, l]));
@@ -293,7 +295,17 @@ function reconcileCoalescedPastSnapshot(
     if (!beforeLayer?.geojson) return layer;
     // Reconstruct the true original pre-burst FeatureCollection from the state
     // right before this coalesced step.
-    const originalBefore = applyVectorFeaturePatch(beforeLayer.geojson, existingPatch, "inverse");
+    let originalBefore: FeatureCollection;
+    try {
+      originalBefore = applyVectorFeaturePatch(beforeLayer.geojson, existingPatch, "inverse");
+    } catch (error) {
+      console.warn(
+        "[GeoLibre] Could not reconcile coalesced history patch; keeping pre-burst fallback.",
+        error,
+      );
+      changed = true;
+      return { ...layer, geojson: beforeLayer.geojson };
+    }
     changed = true;
     if (afterLayer?.geojson) {
       const recomputed = computeVectorFeatureDiff(originalBefore, afterLayer.geojson, {
@@ -311,6 +323,7 @@ function reconcileCoalescedPastSnapshot(
     nextPast[topIndex] = { ...topSnap, layers: updatedLayers };
     temporalStore.setState({ pastStates: nextPast });
   }
+  return changed;
 }
 
 /**
@@ -341,10 +354,19 @@ function hydrateTopHistoryEntry(
     if (!patch) return layer;
     const liveLayer = liveById.get(layer.id);
     if (!liveLayer?.geojson) return layer;
-    const restoredGeojson = applyVectorFeaturePatch(liveLayer.geojson, patch, direction);
-    applied.set(layer.id, patch);
-    changed = true;
-    return { ...layer, geojson: restoredGeojson };
+    try {
+      const restoredGeojson = applyVectorFeaturePatch(liveLayer.geojson, patch, direction);
+      applied.set(layer.id, patch);
+      changed = true;
+      return { ...layer, geojson: restoredGeojson };
+    } catch (error) {
+      console.warn(
+        `[GeoLibre] Could not apply ${direction} history patch for layer "${layer.id}"; preserving live features.`,
+        error,
+      );
+      changed = true;
+      return { ...layer, geojson: liveLayer.geojson };
+    }
   });
 
   if (changed) {
@@ -390,11 +412,13 @@ function compactTopStackWithPatches(
 /**
  * Hydrate boundary delta stubs on `pastStates` / `futureStates` if an
  * untracked `withoutHistory` mutation replaced or removed a layer's `geojson`.
+ *
+ * @returns `true` if a `pastStates` boundary stub expanded into a full snapshot.
  */
 function rehydrateBoundaryDeltasIfNeeded(
   beforeGeojsonById: ReadonlyMap<string, FeatureCollection>,
-): void {
-  if (beforeGeojsonById.size === 0) return;
+): boolean {
+  if (beforeGeojsonById.size === 0) return false;
   const store = boundStore();
   const afterById = new Map(store.getState().layers.map((layer) => [layer.id, layer]));
   const changedIds = new Set<string>();
@@ -403,18 +427,18 @@ function rehydrateBoundaryDeltasIfNeeded(
       changedIds.add(id);
     }
   }
-  if (changedIds.size === 0) return;
+  if (changedIds.size === 0) return false;
 
   const temporalStore = store.temporal;
   const hydrateBoundary = (
     stack: "pastStates" | "futureStates",
     direction: "inverse" | "forward",
-  ) => {
+  ): boolean => {
     const entries = temporalStore.getState()[stack];
-    if (entries.length === 0) return;
+    if (entries.length === 0) return false;
     const topIndex = entries.length - 1;
     const topSnap = entries[topIndex];
-    if (!topSnap?.layers?.length) return;
+    if (!topSnap?.layers?.length) return false;
     let changed = false;
     const nextLayers = topSnap.layers.map((layer) => {
       if (!changedIds.has(layer.id)) return layer;
@@ -423,17 +447,27 @@ function rehydrateBoundaryDeltasIfNeeded(
       const base = beforeGeojsonById.get(layer.id);
       if (!base) return layer;
       changed = true;
-      return { ...layer, geojson: applyVectorFeaturePatch(base, patch, direction) };
+      try {
+        return { ...layer, geojson: applyVectorFeaturePatch(base, patch, direction) };
+      } catch (error) {
+        console.warn(
+          `[GeoLibre] Could not rehydrate ${stack} boundary patch for layer "${layer.id}"; preserving prior features.`,
+          error,
+        );
+        return { ...layer, geojson: base };
+      }
     });
     if (changed) {
       const nextEntries = entries.slice();
       nextEntries[topIndex] = { ...topSnap, layers: nextLayers };
       temporalStore.setState({ [stack]: nextEntries });
     }
+    return changed;
   };
 
-  hydrateBoundary("pastStates", "inverse");
+  const pastExpanded = hydrateBoundary("pastStates", "inverse");
   hydrateBoundary("futureStates", "forward");
+  return pastExpanded;
 }
 
 /** Collect all datasetIds still reachable from live layers or undo/redo history and prune the rest. */
@@ -547,10 +581,14 @@ export function createHistoryOptions(): ZundoOptions<AppState, HistoryState> {
           compactLatestPastSnapshot();
           pruneHistoryBySize();
         } else {
-          reconcileCoalescedPastSnapshot(
-            args[0] as Partial<HistoryState> | undefined,
-            partializeHistory(boundStore().getState()),
-          );
+          if (
+            reconcileCoalescedPastSnapshot(
+              args[0] as Partial<HistoryState> | undefined,
+              partializeHistory(boundStore().getState()),
+            )
+          ) {
+            pruneHistoryBySize();
+          }
         }
       };
     },
@@ -795,12 +833,17 @@ export function withoutHistory(change: () => void): void {
   try {
     change();
   } finally {
-    if (isOutermost && beforeGeojsonById) {
-      rehydrateBoundaryDeltasIfNeeded(beforeGeojsonById);
-    }
-    withoutHistoryDepth -= 1;
-    if (withoutHistoryDepth === 0) {
-      temporal.resume();
+    try {
+      if (isOutermost && beforeGeojsonById) {
+        if (rehydrateBoundaryDeltasIfNeeded(beforeGeojsonById)) {
+          pruneHistoryBySize();
+        }
+      }
+    } finally {
+      withoutHistoryDepth -= 1;
+      if (withoutHistoryDepth === 0) {
+        temporal.resume();
+      }
     }
   }
 }

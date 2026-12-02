@@ -46,7 +46,11 @@ import {
   type LayerDerivation,
   type LayerVirtualField,
 } from "../types";
-import { featureCollectionToGeoArrow, type GeoArrowBatch } from "../geoarrow";
+import {
+  featureCollectionToGeoArrow,
+  hasMixedCoordinateDimensions,
+  type GeoArrowBatch,
+} from "../geoarrow";
 import {
   geoArrowGeometryFamily,
   getVectorDataset,
@@ -668,7 +672,9 @@ export const createLayersSlice: SliceCreator<LayersSlice> = (set, get) => ({
         console.warn("[GeoLibre] GeoArrow batch conversion failed; falling back to GeoJSON", err);
       }
     }
-    const deferGeojson = Boolean(extra?.deferGeojson && datasetId && !geoarrow);
+    const deferGeojson = Boolean(
+      extra?.deferGeojson && datasetId && !geoarrow && !hasMixedCoordinateDimensions(geojson),
+    );
     const layer: GeoLibreLayer = {
       id,
       name,

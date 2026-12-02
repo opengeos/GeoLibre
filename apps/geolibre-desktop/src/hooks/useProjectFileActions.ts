@@ -1,7 +1,7 @@
 import {
   DEFAULT_PROJECT_NAME,
   detachProjectCopy,
-  estimateGeoArrowByteLength,
+  estimateGeoArrowSerializedGeoJsonBytes,
   hasLayerVectorData,
   isFetchedGeoJson,
   materializeLayerGeoJson,
@@ -1677,7 +1677,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
           bytes += featureCollectionByteLength(layer.geojson);
         } else {
           const batch = resolveLayerGeoArrow(layer);
-          if (batch) bytes += estimateGeoArrowByteLength(batch) * 2;
+          if (batch) bytes += estimateGeoArrowSerializedGeoJsonBytes(batch);
         }
       }
     }

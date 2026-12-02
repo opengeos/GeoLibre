@@ -945,7 +945,10 @@ export function sampleGeoArrowFeatures(
   batch: GeoArrowBatch,
   maxCount: number,
 ): FeatureCollection<Geometry | null> {
-  const count = Math.max(0, Math.min(batch.featureCount, Math.floor(maxCount)));
+  if (!Number.isFinite(maxCount) || maxCount <= 0) {
+    return { type: "FeatureCollection", features: [] };
+  }
+  const count = Math.min(batch.featureCount, Math.floor(maxCount));
   const features: Feature<Geometry | null>[] = new Array(count);
   for (let i = 0; i < count; i++) {
     features[i] = getGeoArrowFeature(batch, i)!;
@@ -954,6 +957,123 @@ export function sampleGeoArrowFeatures(
     type: "FeatureCollection",
     features,
   };
+}
+
+/**
+ * Estimate the serialized UTF-8 GeoJSON byte length of a {@link GeoArrowBatch}
+ * without materializing or stringifying the collection. Unlike
+ * {@link estimateGeoArrowByteLength} (which measures resident typed-array bytes
+ * and counts dictionary strings once), this accounts for repeated dictionary
+ * string occurrences and per-feature JSON framing so save-time embed warnings
+ * reflect actual serialized file size.
+ */
+export function estimateGeoArrowSerializedGeoJsonBytes(batch: GeoArrowBatch): number {
+  const { featureCount, coordinates, coordDimensions, columns, properties } = batch;
+  if (featureCount === 0) return 44; // {"type":"FeatureCollection","features":[]}
+
+  // Per-feature GeoJSON wrapper (~75 bytes) + ~12 UTF-8 bytes per ordinate.
+  let bytes = 44 + featureCount * 75 + coordinates.length * 12;
+  if (coordDimensions === 3) bytes += featureCount * 4;
+
+  if (columns) {
+    const sampleStep = Math.max(1, Math.floor(featureCount / 2000));
+    const sampledCount = Math.ceil(featureCount / sampleStep);
+    const scale = featureCount / sampledCount;
+
+    for (let c = 0; c < columns.names.length; c++) {
+      const keyOverhead = columns.names[c].length + 5; // "key":...,
+      const col = columns.columns[c];
+      let sampleValueBytes = 0;
+      switch (col.kind) {
+        case "int32":
+          sampleValueBytes = sampledCount * 7;
+          break;
+        case "float64":
+          sampleValueBytes = sampledCount * 12;
+          break;
+        case "bool":
+          sampleValueBytes = sampledCount * 5;
+          break;
+        case "dict-string": {
+          const dict = col.dictionary;
+          const codes = col.codes;
+          for (let i = 0; i < featureCount; i += sampleStep) {
+            const s = dict[codes[i]];
+            sampleValueBytes += s !== undefined ? s.length + 2 : 4;
+          }
+          break;
+        }
+        case "string": {
+          for (let i = 0; i < featureCount; i += sampleStep) {
+            const s = col.values[i];
+            sampleValueBytes += typeof s === "string" ? s.length + 2 : 4;
+          }
+          break;
+        }
+        case "json": {
+          for (let i = 0; i < featureCount; i += sampleStep) {
+            const v = col.values[i];
+            if (typeof v === "string") sampleValueBytes += v.length + 2;
+            else if (v == null) sampleValueBytes += 4;
+            else sampleValueBytes += 24;
+          }
+          break;
+        }
+      }
+      bytes += Math.round(featureCount * keyOverhead + sampleValueBytes * scale);
+    }
+  } else if (properties && properties.length > 0) {
+    const sampleStep = Math.max(1, Math.floor(properties.length / 500));
+    let sampled = 0;
+    let propBytes = 0;
+    for (let i = 0; i < properties.length; i += sampleStep) {
+      sampled++;
+      try {
+        propBytes += JSON.stringify(properties[i]).length;
+      } catch {
+        propBytes += 32;
+      }
+    }
+    if (sampled > 0) {
+      bytes += Math.round((propBytes / sampled) * featureCount);
+    }
+  }
+
+  return bytes;
+}
+
+/**
+ * True when a GeoJSON FeatureCollection mixes 2D (`[x, y]`) and 3D (`[x, y, z]`)
+ * positions across features/vertices. Because {@link GeoArrowBatch} uses a single
+ * `coordDimensions` per batch and zero-fills missing Z ordinates, deferring
+ * GeoJSON on mixed-dimension inputs would alter round-tripped coordinates.
+ */
+export function hasMixedCoordinateDimensions(fc: FeatureCollection): boolean {
+  let seen2d = false;
+  let seen3d = false;
+  const checkPosition = (pos: unknown): boolean => {
+    if (!Array.isArray(pos) || pos.length < 2) return false;
+    if (pos.length >= 3 && typeof pos[2] === "number" && Number.isFinite(pos[2])) {
+      seen3d = true;
+    } else {
+      seen2d = true;
+    }
+    return seen2d && seen3d;
+  };
+  const walkCoords = (coords: unknown): boolean => {
+    if (!Array.isArray(coords) || coords.length === 0) return false;
+    if (typeof coords[0] === "number") return checkPosition(coords);
+    for (let i = 0; i < coords.length; i++) {
+      if (walkCoords(coords[i])) return true;
+    }
+    return false;
+  };
+  for (const feature of fc.features) {
+    const g = feature?.geometry;
+    if (!g || g.type === "GeometryCollection") continue;
+    if (walkCoords(g.coordinates)) return true;
+  }
+  return false;
 }
 
 /**

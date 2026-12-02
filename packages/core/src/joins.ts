@@ -1,6 +1,8 @@
 import type { Feature, FeatureCollection, GeoJsonProperties } from "geojson";
 import type { GeoLibreLayer, LayerJoin, LayerVirtualField } from "./types";
-import { materializeLayerGeoJson } from "./vector-dataset-store";
+import { featureCollectionToGeoArrow } from "./geoarrow";
+import { shouldUseTiledRendering } from "./types";
+import { materializeLayerGeoJson, registerVectorDataset } from "./vector-dataset-store";
 import { applyLayerVirtualFields, stripVirtualFieldColumns } from "./virtual-fields";
 
 /**
@@ -289,10 +291,28 @@ export function applyJoinsToLayer(
     return materializeLayerGeoJson(allLayers.find((candidate) => candidate.id === joinLayerId));
   });
   const withVirtual = applyLayerVirtualFields(applied.features, virtualFields);
+  const nextGeojson = { ...geojson, features: withVirtual.features };
   const { geoarrow: _staleGeoarrow, datasetId: _staleDatasetId, ...rest } = layer;
+  // For large dataset-backed layers that kept GeoJSON out of Zustand, re-pack
+  // the derived result back into VectorDatasetRegistry so joins/virtual fields
+  // do not pull bulk payloads back into the store. Smaller layers materialize
+  // inline GeoJSON so editing and inspection remain immediate.
+  if (!layer.geojson && shouldUseTiledRendering(nextGeojson)) {
+    const repacked = featureCollectionToGeoArrow(nextGeojson, { columnar: true });
+    if (repacked) {
+      const nextDatasetId = registerVectorDataset(repacked);
+      return {
+        ...rest,
+        geojson: undefined,
+        datasetId: nextDatasetId,
+        joins: applied.joins.length > 0 ? applied.joins : undefined,
+        virtualFields: withVirtual.fields.length > 0 ? withVirtual.fields : undefined,
+      };
+    }
+  }
   return {
     ...rest,
-    geojson: { ...geojson, features: withVirtual.features },
+    geojson: nextGeojson,
     joins: applied.joins.length > 0 ? applied.joins : undefined,
     virtualFields: withVirtual.fields.length > 0 ? withVirtual.fields : undefined,
   };

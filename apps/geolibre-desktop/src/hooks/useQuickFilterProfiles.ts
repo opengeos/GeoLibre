@@ -1,4 +1,4 @@
-import { materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
+import { getLayerFeatureCount, getLayerSampleFeatures, type GeoLibreLayer } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { Feature } from "geojson";
 import {
@@ -120,11 +120,14 @@ export function useQuickFilterProfiles(
   mapReadyGeneration = 0,
   { listFields = false }: UseQuickFilterProfilesOptions = {},
 ): QuickFilterProfiles {
-  const features = useMemo(
-    () => (layer ? (materializeLayerGeoJson(layer)?.features ?? undefined) : undefined),
-    [layer],
-  );
-  const hasLocalFeatures = (features?.length ?? 0) > 0;
+  const localTotalCount = getLayerFeatureCount(layer ?? undefined);
+  const hasLocalFeatures = localTotalCount > 0;
+  const needsProfileScan = listFields || (layer?.quickFilters?.length ?? 0) > 0;
+  const features = useMemo(() => {
+    if (!layer || !needsProfileScan) return undefined;
+    if (layer.geojson) return layer.geojson.features;
+    return getLayerSampleFeatures(layer, QUICK_FILTER_PROFILE_LIMIT);
+  }, [layer, needsProfileScan]);
   const tileBacked = !hasLocalFeatures && !!layer && isVectorTileLayer(layer);
 
   const [tileRecords, setTileRecords] = useState<Record<string, unknown>[]>([]);
@@ -273,8 +276,8 @@ export function useQuickFilterProfiles(
       profileField,
       sampledFromViewport: tileBacked,
       partialSample:
-        hasLocalFeatures && source && source.length > QUICK_FILTER_PROFILE_LIMIT
-          ? { inspected: QUICK_FILTER_PROFILE_LIMIT, total: source.length }
+        hasLocalFeatures && localTotalCount > QUICK_FILTER_PROFILE_LIMIT
+          ? { inspected: QUICK_FILTER_PROFILE_LIMIT, total: localTotalCount }
           : undefined,
       empty: !source || (listFields && !!names && fields.length === 0),
     };
@@ -283,6 +286,7 @@ export function useQuickFilterProfiles(
     hasLocalFeatures,
     hiddenKey,
     listFields,
+    localTotalCount,
     profileField,
     source,
     tileBacked,

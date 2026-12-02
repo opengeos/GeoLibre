@@ -1,5 +1,6 @@
 import {
   geojsonHasZCoordinates,
+  materializeLayerGeoJson,
   resolveLayerGeoArrow,
   shouldUseTiledRendering,
   styleValue,
@@ -137,8 +138,15 @@ export function syncLayer(map: maplibregl.Map, layer: GeoLibreLayer, beforeId?: 
       // workers, lands features in the right place.
       if (shouldUseTiledRendering(geoarrow ?? layer.geojson) && !getActiveMapCrs(map)) {
         syncGeoJsonVtLayer(map, layer, beforeId);
-      } else if (layer.geojson) {
-        syncGeoJsonLayer(map, layer, beforeId);
+      } else {
+        const materialized = layer.geojson ?? materializeLayerGeoJson(layer);
+        if (materialized) {
+          syncGeoJsonLayer(
+            map,
+            layer.geojson ? layer : { ...layer, geojson: materialized },
+            beforeId,
+          );
+        }
       }
       return;
     }

@@ -92,13 +92,61 @@ function bboxesEqual(a: BBox | undefined, b: BBox | undefined): boolean {
   return true;
 }
 
+const COLLECTION_STANDARD_KEYS = new Set(["type", "features", "bbox"]);
+const FEATURE_STANDARD_KEYS = new Set(["type", "id", "geometry", "properties", "bbox"]);
+
+/**
+ * True when two GeoJSON objects carry identical foreign (non-standard) own keys
+ * and values (by Object.is). Ensures RFC 7946 foreign members such as `title`
+ * are never dropped by a property/geometry-only op or an empty collection patch.
+ */
+function foreignMembersEqual(a: object, b: object, standardKeys: ReadonlySet<string>): boolean {
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  let aForeignCount = 0;
+  for (const key of Object.keys(aRecord)) {
+    if (standardKeys.has(key)) continue;
+    aForeignCount++;
+    if (!Object.prototype.hasOwnProperty.call(bRecord, key)) return false;
+    if (!Object.is(aRecord[key], bRecord[key])) return false;
+  }
+  let bForeignCount = 0;
+  for (const key of Object.keys(bRecord)) {
+    if (standardKeys.has(key)) continue;
+    bForeignCount++;
+  }
+  return aForeignCount === bForeignCount;
+}
+
+/**
+ * Replace `[index, index + deleteCount)` in `source` with `replacement` without
+ * spreading `replacement` into a variadic `Array.prototype.splice` call (which
+ * overflows V8's argument stack around ~100k+ features).
+ */
+function spliceFeaturesNonVariadic(
+  source: readonly Feature[],
+  index: number,
+  deleteCount: number,
+  replacement: readonly Feature[],
+): Feature[] {
+  const suffixStart = index + deleteCount;
+  const suffixLen = source.length - suffixStart;
+  const result = new Array<Feature>(index + replacement.length + suffixLen);
+  let dst = 0;
+  for (let i = 0; i < index; i++) result[dst++] = source[i];
+  for (let i = 0; i < replacement.length; i++) result[dst++] = replacement[i];
+  for (let i = suffixStart; i < source.length; i++) result[dst++] = source[i];
+  return result;
+}
+
 /**
  * Compute a compact, reversible op-based diff between two FeatureCollections.
  *
  * Uses O(N) reference-identity checks (`before.features[i] === after.features[i]`)
  * so unchanged features in large collections are skipped in microseconds.
  * Returns `null` when the change touches more than `maxChangedRatio` of the
- * collection (in which case a full snapshot is already as compact as a diff).
+ * collection (in which case a full snapshot is already as compact as a diff) or
+ * when collection-level foreign members changed.
  */
 export function computeVectorFeatureDiff(
   before: FeatureCollection,
@@ -114,19 +162,26 @@ export function computeVectorFeatureDiff(
   const maxLen = Math.max(beforeCount, afterCount);
 
   if (maxLen < minFeatures) return null;
+  if (!foreignMembersEqual(before, after, COLLECTION_STANDARD_KEYS)) return null;
 
   const bboxChanged = !bboxesEqual(before.bbox, after.bbox);
+  const maxAllowed = Math.floor(maxLen * maxChangedRatio);
 
   // Fast path: identical lengths -> inspect index-by-index for minimal in-place ops.
   if (beforeCount === afterCount) {
     const ops: VectorEditOp[] = [];
-    const maxAllowed = Math.floor(maxLen * maxChangedRatio);
     for (let i = 0; i < beforeCount; i++) {
       const bf = beforeFeatures[i];
       const af = afterFeatures[i];
       if (bf === af) continue;
-      if (ops.length >= maxAllowed && maxLen > 1) return null;
-      if (bf.id === af.id && bf.geometry === af.geometry && bboxesEqual(bf.bbox, af.bbox)) {
+      if (ops.length >= maxAllowed) return null;
+      const sameForeign = foreignMembersEqual(bf, af, FEATURE_STANDARD_KEYS);
+      if (
+        sameForeign &&
+        bf.id === af.id &&
+        bf.geometry === af.geometry &&
+        bboxesEqual(bf.bbox, af.bbox)
+      ) {
         ops.push({
           kind: "properties",
           index: i,
@@ -134,6 +189,7 @@ export function computeVectorFeatureDiff(
           after: af.properties,
         });
       } else if (
+        sameForeign &&
         bf.id === af.id &&
         bf.properties === af.properties &&
         bboxesEqual(bf.bbox, af.bbox)
@@ -153,7 +209,7 @@ export function computeVectorFeatureDiff(
         });
       }
     }
-    if (ops.length > maxAllowed && maxLen > 1) return null;
+    if (ops.length > maxAllowed) return null;
     return {
       beforeCount,
       afterCount,
@@ -183,8 +239,8 @@ export function computeVectorFeatureDiff(
   const inserted = afterFeatures.slice(prefix, afterCount - suffix);
   const changedFeatureCount = removed.length + inserted.length;
 
-  // Reject bulk replacements where the splice would store nearly the whole layer.
-  if (maxLen > 1 && changedFeatureCount > Math.floor(maxLen * maxChangedRatio)) {
+  // Reject bulk replacements where the splice would store more than the ratio allows.
+  if (changedFeatureCount > maxAllowed) {
     return null;
   }
 
@@ -228,7 +284,7 @@ export function applyVectorFeaturePatch(
     return base;
   }
 
-  const features = base.features.slice();
+  let features = base.features.slice();
   const orderedOps = direction === "forward" ? patch.ops : [...patch.ops].reverse();
 
   for (const op of orderedOps) {
@@ -255,9 +311,9 @@ export function applyVectorFeaturePatch(
       }
       case "splice": {
         if (direction === "forward") {
-          features.splice(op.index, op.removed.length, ...op.inserted);
+          features = spliceFeaturesNonVariadic(features, op.index, op.removed.length, op.inserted);
         } else {
-          features.splice(op.index, op.inserted.length, ...op.removed);
+          features = spliceFeaturesNonVariadic(features, op.index, op.inserted.length, op.removed);
         }
         break;
       }

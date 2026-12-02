@@ -21,8 +21,9 @@ const datasets = new Map<string, GeoArrowBatch>();
 const pinnedCounts = new Map<string, number>();
 /**
  * WeakMap cache from immutable {@link GeoArrowBatch} to its lazily materialized
- * GeoJSON {@link FeatureCollection}. Entries are garbage-collected automatically
- * once the batch is evicted from {@link datasets} and no layer references it.
+ * GeoJSON {@link FeatureCollection}. Note: entries stay resident while the batch
+ * remains registered in {@link datasets} and are released when the batch is
+ * evicted/pruned or explicitly dropped via {@link clearMaterializedGeoJsonCache}.
  */
 const materializedGeoJsonCache = new WeakMap<GeoArrowBatch, FeatureCollection>();
 let nextDatasetSeq = 1;
@@ -130,6 +131,15 @@ export function getLayerFeatureCount(layer: VectorDataLayerLike | undefined): nu
 }
 
 /**
+ * Drop the cached materialized GeoJSON for a {@link GeoArrowBatch} so one-shot
+ * consumers (such as export or project save) do not pin a duplicate copy for
+ * the rest of the batch's lifetime.
+ */
+export function clearMaterializedGeoJsonCache(batch: GeoArrowBatch | undefined): void {
+  if (batch) materializedGeoJsonCache.delete(batch);
+}
+
+/**
  * Sample up to `maxCount` leading features from a vector layer without
  * materializing the full collection for out-of-store GeoArrow datasets.
  */
@@ -137,15 +147,16 @@ export function getLayerSampleFeatures(
   layer: VectorDataLayerLike | undefined,
   maxCount: number,
 ): Feature<Geometry | null>[] {
-  if (!layer || maxCount <= 0) return [];
+  if (!layer || !Number.isFinite(maxCount) || maxCount <= 0) return [];
+  const limit = Math.floor(maxCount);
   if (layer.geojson) {
-    return layer.geojson.features.length <= maxCount
+    return layer.geojson.features.length <= limit
       ? layer.geojson.features
-      : layer.geojson.features.slice(0, maxCount);
+      : layer.geojson.features.slice(0, limit);
   }
   const batch = resolveLayerGeoArrow(layer);
   if (!batch) return [];
-  return sampleGeoArrowFeatures(batch, maxCount).features;
+  return sampleGeoArrowFeatures(batch, limit).features;
 }
 
 /**
