@@ -143,7 +143,7 @@ export function encodeSamPrompts(options: {
   return { coords, labels, count };
 }
 
-function signedGeoRingArea(ring: readonly Position[]): number {
+function signedPixelRingArea(ring: readonly [number, number][]): number {
   let sum = 0;
   for (let i = 0; i < ring.length; i++) {
     const a = ring[i];
@@ -257,8 +257,10 @@ export function maskToGeoJsonPolygons(
             const cy = (curVertex - cx) / stride;
             rawRing.push([cx, cy]);
 
-            // At a pinch vertex with 2 outgoing edges, prefer turning right
-            // (clockwise in Y-down image space) to keep loops simple.
+            // At a pinch vertex with 2 outgoing edges (where an interior hole
+            // touches the exterior diagonally in a 4-connected foreground),
+            // prefer turning left in Y-down image space so exterior and hole
+            // boundaries stay separated instead of merging into a figure-8.
             let pickIdx = 0;
             if (!firstEdge && list.length > 1) {
               for (let j = 0; j < list.length; j++) {
@@ -266,8 +268,8 @@ export function maskToGeoJsonPolygons(
                 const ny = (list[j] - nx) / stride;
                 const dx = nx - cx;
                 const dy = ny - cy;
-                // Right turn in Y-down coords: cross(prev, next) > 0
-                if (prevDirX * dy - prevDirY * dx > 0) {
+                // Left turn in Y-down coords: cross(prev, next) < 0
+                if (prevDirX * dy - prevDirY * dx < 0) {
                   pickIdx = j;
                   break;
                 }
@@ -284,7 +286,7 @@ export function maskToGeoJsonPolygons(
           }
 
           if (rawRing.length < 4) continue;
-          const simplified: Position[] = [];
+          const simplifiedPx: [number, number][] = [];
           for (let i = 0; i < rawRing.length; i++) {
             const prev = rawRing[(i - 1 + rawRing.length) % rawRing.length];
             const curr = rawRing[i];
@@ -294,27 +296,31 @@ export function maskToGeoJsonPolygons(
             const dx2 = next[0] - curr[0];
             const dy2 = next[1] - curr[1];
             if (dx1 * dy2 !== dy1 * dx2) {
-              simplified.push(pxToLonLat(curr[0], curr[1]));
+              simplifiedPx.push(curr);
             }
           }
-          if (simplified.length < 3) continue;
-          const area = signedGeoRingArea(simplified);
-          if (Math.abs(area) < 1e-18) continue;
-          loops.push({ ring: simplified, area });
+          if (simplifiedPx.length < 3) continue;
+          const pixelArea = signedPixelRingArea(simplifiedPx);
+          if (Math.abs(pixelArea) < 0.25) continue;
+          const simplified: Position[] = simplifiedPx.map(([px, py]) => pxToLonLat(px, py));
+          loops.push({ ring: simplified, area: pixelArea });
         }
       }
 
       if (loops.length === 0) continue;
 
-      // Largest-magnitude loop is the exterior ring (CCW: positive area in lon/lat);
-      // remaining loops are interior holes (CW: negative area in lon/lat).
+      // Largest-magnitude loop is the exterior ring. Because Y increases
+      // downward in pixel space (inverted relative to latitude), a positive
+      // pixel shoelace area corresponds to CW in lon/lat and a negative pixel
+      // area corresponds to CCW in lon/lat. RFC 7946 requires CCW exteriors
+      // (pixelArea < 0) and CW interior holes (pixelArea > 0).
       loops.sort((a, b) => Math.abs(b.area) - Math.abs(a.area));
       const coords: Position[][] = [];
       for (let i = 0; i < loops.length; i++) {
         const ring = [...loops[i].ring];
         const isExterior = i === 0;
-        const area = loops[i].area;
-        if ((isExterior && area < 0) || (!isExterior && area > 0)) {
+        const pixelArea = loops[i].area;
+        if ((isExterior && pixelArea > 0) || (!isExterior && pixelArea < 0)) {
           ring.reverse();
         }
         ring.push(ring[0]);
@@ -423,7 +429,7 @@ export class WebGpuSamSession {
       let bestIou = -Infinity;
       const limit = Math.min(maskCount, iouData.length);
       for (let i = 0; i < limit; i++) {
-        if (iouData[i] > bestIou) {
+        if (Number.isFinite(iouData[i]) && iouData[i] > bestIou) {
           bestIou = iouData[i];
           bestMaskIdx = i;
         }

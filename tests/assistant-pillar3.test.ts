@@ -281,8 +281,6 @@ describe("Pillar 3.2: Reproducible Plan-Execute-Verify workflows & Notebook gene
           parameters: { distance: 50, units: "kilometers", dissolve: true, optional: null },
         },
       ],
-      createdAt: "2026-12-02T00:00:00Z",
-      updatedAt: "2026-12-02T00:00:00Z",
     };
     const nb = generateWorkflowNotebook(model, {
       inputLayerNames: { airports: "US Airports\n# injected" },
@@ -446,7 +444,7 @@ describe("Pillar 3.3: Zero-key in-browser WebGPU AI & browser-native SAM", () =>
       points: [{ x: 4, y: 4, label: 1 }],
     });
     assert.equal(seg.executionProvider, "webgpu");
-    assert.ok(Math.abs(seg.score - 0.94) < 1e-4);
+    assert.ok(seg.score !== undefined && Math.abs(seg.score - 0.94) < 1e-4);
     assert.equal(seg.geojson.features.length, 1);
   });
 });

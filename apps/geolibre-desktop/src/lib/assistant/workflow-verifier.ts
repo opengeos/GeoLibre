@@ -110,7 +110,6 @@ function inspectGeometryRecursive(
   geomTypes: Set<string>,
   state: CoordTraversalState,
 ): void {
-  geomTypes.add(geom.type);
   if (geom.type === "GeometryCollection") {
     if (Array.isArray(geom.geometries)) {
       for (const child of geom.geometries) {
@@ -125,6 +124,7 @@ function inspectGeometryRecursive(
     }
     return;
   }
+  geomTypes.add(geom.type);
   collectCoordsBounds(geom.coordinates, state);
 }
 
@@ -421,6 +421,8 @@ export function generateWorkflowNotebook(
         name: model.name,
         stepCount: model.steps.length,
       })}`,
+      "step_outputs = {}",
+      "current_layer_id = None",
       "print(f\"Initialized reproducible workflow: {WORKFLOW_MODEL['name']}\")",
     ]),
   });
@@ -429,6 +431,7 @@ export function generateWorkflowNotebook(
     const lines = [
       "# Declared input layers",
       `INPUT_LAYERS = ${toPythonLiteral(options.inputLayerNames)}`,
+      "current_layer_id = next(iter(INPUT_LAYERS.keys()), None)",
     ];
     for (const [id, name] of Object.entries(options.inputLayerNames)) {
       lines.push(`# - ${sanitizeCommentText(name)} (layer_id=${JSON.stringify(id)})`);
@@ -446,6 +449,7 @@ export function generateWorkflowNotebook(
   for (let i = 0; i < model.steps.length; i++) {
     const step = model.steps[i];
     const varName = `step_${i + 1}_result`;
+    const inputParam = step.inputParam ?? "layer";
     cells.push({
       id: nextCellId(`step-${i + 1}`),
       cell_type: "code",
@@ -455,9 +459,15 @@ export function generateWorkflowNotebook(
       source: toNotebookSource([
         `# Step ${i + 1}: ${sanitizeCommentText(step.id)} (${sanitizeCommentText(step.toolId)})`,
         `step_${i + 1}_params = ${toPythonLiteral(step.parameters ?? {})}`,
-        `${varName} = m.run_processing(${JSON.stringify(step.toolId)}, step_${i + 1}_params)`,
+        `if current_layer_id is not None and ${JSON.stringify(inputParam)} not in step_${i + 1}_params:`,
+        `    step_${i + 1}_params[${JSON.stringify(inputParam)}] = current_layer_id`,
+        `${varName} = m.run_algorithm(${JSON.stringify(step.toolId)}, step_${i + 1}_params)`,
         `assert ${varName} is not None, "Processing step returned no output"`,
-        `print("Completed step ${i + 1}:", ${JSON.stringify(step.toolId)})`,
+        `step_${i + 1}_layer_ids = ${varName}.get("resultLayerIds") or []`,
+        `if step_${i + 1}_layer_ids:`,
+        `    current_layer_id = step_${i + 1}_layer_ids[0]`,
+        `    step_outputs[${JSON.stringify(step.id)}] = current_layer_id`,
+        `print("Completed step ${i + 1}:", ${JSON.stringify(step.toolId)}, "->", current_layer_id)`,
       ]),
     });
   }

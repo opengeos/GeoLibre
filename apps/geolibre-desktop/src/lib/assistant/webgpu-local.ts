@@ -185,6 +185,7 @@ export type WebGpuEngineLoader = (
 ) => Promise<WebGpuChatEngine>;
 
 let customWebGpuEngineLoader: WebGpuEngineLoader | null = null;
+let nextWebGpuToolUseSeq = 0;
 
 /** Register a custom WebGPU engine loader (for tests or bundled WebLLM runtimes). */
 export function setWebGpuEngineLoader(loader: WebGpuEngineLoader | null): void {
@@ -356,7 +357,7 @@ export function createWebGpuLocalModel(options: {
 
       for (let i = 0; i < parsed.toolCalls.length; i++) {
         const call = parsed.toolCalls[i];
-        const toolUseId = `webgpu-tool-${i + 1}`;
+        const toolUseId = `webgpu-tool-${++nextWebGpuToolUseSeq}`;
         yield {
           type: "modelContentBlockStartEvent",
           start: { type: "toolUseStart", name: call.name, toolUseId },
