@@ -1260,7 +1260,14 @@ export function itemBbox(item: StacItem): [number, number, number, number] | und
 }
 
 /** A format {@link assetFormat} recognizes, and {@link visualizeAsset} knows how to add. */
-export type StacAssetFormat = "pmtiles" | "geojson" | "cog" | "parquet" | "iceberg" | "zarr" | "pointcloud";
+export type StacAssetFormat =
+  | "pmtiles"
+  | "geojson"
+  | "cog"
+  | "parquet"
+  | "iceberg"
+  | "zarr"
+  | "pointcloud";
 export type StacAssetDisplayFormat = StacAssetFormat;
 
 interface AssetFormatRule {

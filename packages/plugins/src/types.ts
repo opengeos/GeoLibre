@@ -1138,10 +1138,7 @@ export interface GeoLibreAppAPI {
    * Resolves with the new layer's id; rejects when the table cannot be read or has no
    * geometry column. Typed optional for forward-compatibility.
    */
-  addIcebergLayer?: (
-    url: string,
-    options?: GeoLibreIcebergLayerOptions,
-  ) => Promise<string>;
+  addIcebergLayer?: (url: string, options?: GeoLibreIcebergLayerOptions) => Promise<string>;
   /**
    * Ask the user for a folder to save several downloads into, for
    * {@link downloadRemoteFile}'s `"folder"` target. Resolves null when the user

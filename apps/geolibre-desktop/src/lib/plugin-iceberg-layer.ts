@@ -30,13 +30,11 @@ export interface PluginIcebergLayerOptions {
 export async function addPluginIcebergLayer(
   mapControllerRef: RefObject<MapEngine | null> | undefined,
   url: string,
-  options: PluginIcebergLayerOptions = {}
+  options: PluginIcebergLayerOptions = {},
 ): Promise<string> {
   const location = typeof url === "string" ? url.trim() : "";
   if (!/^https?:\/\//i.test(location)) {
-    throw new Error(
-      "addIcebergLayer: the table location must be an http(s) URL."
-    );
+    throw new Error("addIcebergLayer: the table location must be an http(s) URL.");
   }
   // Nothing to load for a caller that has already given up.
   if (options.signal?.aborted) throw abortReason(options.signal);
@@ -45,9 +43,7 @@ export async function addPluginIcebergLayer(
     mode: "table",
     location,
     table: { name: tableName },
-    rowLimit: clampIcebergRowLimit(
-      options.rowLimit ?? DEFAULT_ICEBERG_ROW_LIMIT
-    ),
+    rowLimit: clampIcebergRowLimit(options.rowLimit ?? DEFAULT_ICEBERG_ROW_LIMIT),
   };
   // DuckDB-WASM stays out of the initial chunk until a table is actually added.
   const { loadIcebergTable } = await import("./iceberg-loader");
@@ -66,7 +62,7 @@ export async function addPluginIcebergLayer(
         icebergTotalRows: result.totalRows,
         icebergTruncated: result.truncated,
       },
-      { geojson: result.geojson }
+      { geojson: result.geojson },
     ),
     geojson: result.geojson,
   };
