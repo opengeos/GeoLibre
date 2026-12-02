@@ -173,12 +173,14 @@ def mcp_tool_signatures() -> dict[str, list[tuple[str, str | None]]]:
     Returns:
         A mapping of tool function name to its parameters.
     """
-    source = (Path(mcp_package.__file__).parent / "server.py").read_text(encoding="utf-8")
-    return {
-        node.name: parameters(node)
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and registers_a_tool(node)
-    }
+    mcp_dir = Path(mcp_package.__file__).parent
+    signatures: dict[str, list[tuple[str, str | None]]] = {}
+    for module_path in sorted(mcp_dir.glob("*.py")):
+        source = module_path.read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and registers_a_tool(node):
+                signatures[node.name] = parameters(node)
+    return signatures
 
 
 def mcp_tool_names() -> set[str]:

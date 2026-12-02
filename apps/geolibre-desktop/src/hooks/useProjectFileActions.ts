@@ -2,7 +2,6 @@ import {
   DEFAULT_PROJECT_NAME,
   detachProjectCopy,
   estimateGeoArrowSerializedGeoJsonBytes,
-  hasLayerVectorData,
   isFetchedGeoJson,
   materializeLayerGeoJson,
   parseProject,
@@ -10,82 +9,50 @@ import {
   redactProjectCredentials,
   resolveLayerGeoArrow,
   excludeHiddenFieldsFromProject,
-  extractLayerStyleEntries,
-  serializeLayerStylesFile,
-  serializeLayersFile,
   serializeProject,
   splitProjectCredentials,
   useAppStore,
-  withoutHistory,
   type GeoLibreLayer,
   type GeoLibreProject,
 } from "@geolibre/core";
-import { addArcGISLayer } from "@geolibre/plugins/arcgis-layer";
-import { addRasterToMap } from "@geolibre/plugins/maplibre-raster";
-import { fetchPortalUser } from "@geolibre/plugins/arcgis-portal-api";
 import { getGeometryEditTargetLayerId } from "@geolibre/plugins/geo-editor-state";
-import { isRecoverableNonTiledRasterError } from "@geolibre/plugins/non-tiled-raster-error";
 import { materializeEmbeddableVectorLayers } from "@geolibre/plugins/maplibre-vector";
-import { type ArcGISLayerOptions } from "@geolibre/plugins";
 import type { FeatureCollection } from "geojson";
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { confirmDiscardAttributeDrafts } from "../lib/attribute-draft-guard";
 import {
   discardEditedWfsGeometry,
   embedEditedGeometry,
   hasEditedGeometry,
 } from "../lib/edited-geometry-save";
-import { useTranslation } from "react-i18next";
-import { createAppAPI, getPluginManager } from "./usePlugins";
+import { getPluginManager } from "./usePlugins";
 import { pluginManifestUrlsForIds } from "../lib/external-plugins";
 import {
   browserSaveFallsBackToDownload,
-  isAbsoluteLocalPath,
   isHttpUrl,
   isTauri,
-  loadDroppedRasterPaths,
-  openArcgisProjectFile,
   openProjectFile,
-  openQgisProjectFile,
   openRecentProjectFile,
   pickLocalDirectory,
   RecentProjectGoneError,
-  saveBinaryFileWithFallback,
   saveProjectFile,
   saveProjectFileToPath,
   saveStartupProjectSnapshot,
-  saveTextFileWithFallback,
   type OpenedProjectFile,
 } from "../lib/tauri-io";
 import { useDesktopSettingsStore } from "./useDesktopSettings";
-import { buildProjectHtml, viewerChromeParams } from "../lib/html-export";
-import { isLayersPanelCollapsed } from "../lib/layer-panel-collapse";
-import {
-  ensureHtmlFileName,
-  ensureJsonFileName,
-  ensureProjectFileName,
-  ensureZipFileName,
-  suggestedProjectName,
-} from "../lib/file-names";
+import { ensureProjectFileName, suggestedProjectName } from "../lib/file-names";
 import {
   applyExternalCopyReferences,
   listWritableLayerCandidates,
   saveGeojsonCopiesToDirectory,
   saveLayerEditsBatch,
-  type BatchLayerSaveItemResult,
 } from "../lib/batch-layer-save";
 import { fileBaseName } from "../lib/file-io/paths";
-import {
-  buildGeojsonZipArchive,
-  buildProjectGeojsonZipSlug,
-  collectGeojsonLayersForExport,
-  isExportDataAllowed,
-  isExportableGeojsonLayer,
-} from "../lib/geojson-zip-export";
-import { pickLayerStylesFile } from "../lib/layer-style-files";
+import { isExportDataAllowed, isExportableGeojsonLayer } from "../lib/geojson-zip-export";
 import { dismissNotification, notify } from "../lib/notify";
 import { notifyUnsavedLocalRasters } from "../lib/local-raster-notices";
-import { APP_LAYERS_FILE_HOST, buildLayersFileContent } from "../lib/startup-layers";
 import { mergeStringLists } from "../lib/string-lists";
 import { fetchProjectFromUrl } from "../lib/project-url";
 import { getShareFetch } from "../lib/share-fetch";
@@ -118,40 +85,7 @@ import {
   type ProjectSaveChoices,
 } from "../lib/project-save-choices";
 import { startupSettingsAfterForcedSaveAs } from "../lib/startup-project";
-import { resolveProjectXyzLayers, routeWmsLayerThroughNativeProtocol } from "../lib/xyz-url";
-import {
-  importQgisProject,
-  materializeQgisFormRelations,
-  materializeQgisRemoteLayers,
-  type QgisFormImportNote,
-  type QgisProjectImportWarning,
-  type QgisStyleImportNote,
-} from "../lib/qgis-project-import";
-import { readQgisSnapshotTable } from "../lib/qgis-form-tables";
-import { qgisRemoteFetch, readQgisRemoteVector } from "../lib/qgis-remote-vector";
-import {
-  startProjectImportSession,
-  type ProjectImportSession,
-} from "../lib/project-import-session";
-import {
-  dropArcgisImportLayers,
-  pruneArcgisImportGroups,
-  readArcgisProject,
-  type ArcgisFeatureServiceImport,
-  type ArcgisProjectMapChoice,
-} from "../lib/arcgis-project-import";
-import { arcgisLayerTokenProvider, useArcGISAuthStore } from "../lib/arcgis-oauth";
-import {
-  cachedOrgIdLookup,
-  serviceTokenProvider,
-  signInForImportedService,
-} from "../lib/arcgis-project-services";
-import { loadArcgisFileGeodatabaseLayers } from "../lib/arcgis-gdb-import";
-import { listFileGeodatabaseLayers, readFileGeodatabaseLayer } from "../lib/file-gdb";
-import { startGeoLibreSidecar } from "../lib/sidecar";
-import { loadArcgisFolderLayers } from "../lib/arcgis-workspace-repair";
-import { readLocalVectorFeatures } from "../lib/restore-local-layers";
-import { useArcgisImportReport } from "./useArcgisImportReport";
+import { resolveProjectXyzLayers } from "../lib/xyz-url";
 import type { MapControllerRef } from "../components/layout/toolbar/constants";
 import { IS_MAS_BUILD } from "../lib/build-flags";
 import { resolveDroppedProjectIfCurrent } from "../lib/dropped-project";
@@ -165,317 +99,35 @@ import {
   projectCredentialsInKeychain,
   rememberProjectCredentials,
 } from "../lib/project-credentials";
+import { isReloadableLocalFileLayer } from "./project-file-actions/import-helpers";
+import {
+  LARGE_EMBED_WARNING_BYTES,
+  type ArcgisMapPrompt,
+  type CredentialStripPrompt,
+  type DroppedProjectPrompt,
+  type EmbedVectorDataPrompt,
+  type EmbedVectorDataPromptChoice,
+  type LayerStyleImportResult,
+  type RemoteSharedProjectTarget,
+  type RemoteSignInPrompt,
+  type SaveCredentials,
+  type SaveNamePrompt,
+} from "./project-file-actions/types";
+import { useExternalProjectImports } from "./project-file-actions/useExternalProjectImports";
+import { useProjectExports } from "./project-file-actions/useProjectExports";
 
-/** Keychain changes a save made early, undone unless the project is written. */
-interface SaveCredentials {
-  rollback: Record<string, string> | null;
-  written: boolean;
-  /** Every credential reached the keychain and was left out of the file. */
-  stripped: boolean;
-  /** The user chose to keep the remaining credentials in the file. */
-  keptPlaintext: boolean;
-}
-
-/** A pending "strip credentials before saving?" prompt. */
-export interface CredentialStripPrompt {
-  count: number;
-  /** Project generation that opened the prompt. */
-  projectGeneration: number;
-  resolve: (choice: "strip" | "keep" | "cancel") => void;
-}
-
-export interface DroppedProjectPrompt {
-  project: GeoLibreProject;
-  path: string | null;
-  text: string;
-  /** Project generation that opened the prompt. */
-  projectGeneration: number;
-  /** Serialized workspace state covered by the open/discard decision. */
-  projectFingerprint: string | null;
-  /** Monotonic token ensuring the newest accepted drop wins. */
-  operationId: number;
-}
-
-/**
- * Embedded-data size above which the save prompt warns that the project will be
- * slow (or impossible) to reopen and points at PMTiles/FlatGeobuf instead.
- *
- * Embedded GeoJSON is parsed and held in memory in full when the project is
- * reopened, so a browser tab can run out of memory and drop the layers with no
- * error (GeoLibre#1829). 50 MB is well under that cliff while leaving ordinary
- * projects unbothered.
- */
-export const LARGE_EMBED_WARNING_BYTES = 50 * 1024 * 1024;
-
-export type EmbedVectorDataPromptChoice =
-  | "embed"
-  | "noembed"
-  | "overwrite-sources"
-  | "save-copies"
-  | "cancel";
-
-/**
- * A pending "embed local vector data?" prompt, shown on the web when saving a
- * project that has local-file Add Vector Layer layers whose data would
- * otherwise be lost on reopen (the browser exposes no path to re-read them).
- */
-export interface EmbedVectorDataPrompt {
-  /** Whether saving references would lose committed geometry edits. */
-  hasGeometryEdits: boolean;
-  /** Number of local-file vector layers that can be embedded. */
-  count: number;
-  /** Number of edited layers whose source files can be overwritten directly. */
-  writableEditedCount: number;
-  /** Number of edited layers that can be exported as external GeoJSON copies. */
-  exportableEditedCount: number;
-  /** Ids of edited exportable layers (for web "Export copies (ZIP)" without dismissing). */
-  editedExportableLayerIds: string[];
-  /** Total embedded size in bytes, for the size warning. */
-  bytes: number;
-  /**
-   * Non-sandboxed desktop hosts can save layers as file references (reloaded
-   * from disk on reopen) instead of embedding. Mac App Store builds are desktop
-   * hosts too, but must embed because their file access expires after relaunch.
-   */
-  desktop: boolean;
-  /** Whether the host can persist a path-only project that survives relaunch. */
-  allowFileReferences: boolean;
-  /** Whether the deployment and session role permit exporting layer data. */
-  allowExportData: boolean;
-  /** Project generation that opened the prompt. */
-  projectGeneration: number;
-  resolve: (choice: EmbedVectorDataPromptChoice) => void;
-}
-
-/**
- * A pending "name this file" prompt, shown when a save runs in a browser that
- * can only download under a fixed name. Used by Save As (or a first Save) and by
- * Export as Interactive HTML; the dialog copy is carried on the prompt so the
- * same component serves both.
- */
-export interface SaveNamePrompt {
-  /** Project generation that opened the prompt. */
-  projectGeneration: number;
-  resolve: (name: string | null) => void;
-  /** Dialog title. */
-  title: string;
-  /** Dialog description, explaining the browser-download behaviour. */
-  description: string;
-  /** Label for the file-name input. */
-  label: string;
-  /** Placeholder for the file-name input. */
-  placeholder: string;
-}
-
-/**
- * A pending "which map?" prompt, shown when an ArcGIS Pro project holds more
- * than one 2D map. Resolves with the chosen map's index, or null if cancelled.
- */
-export interface ArcgisMapPrompt {
-  /** Project generation that opened the prompt. */
-  projectGeneration: number;
-  /** The project file's name, for the dialog description. */
-  fileName: string;
-  maps: ArcgisProjectMapChoice[];
-  resolve: (index: number | null) => void;
-}
-
-export interface RemoteSignInPrompt {
-  projectGeneration: number;
-  shareHost: string;
-  oauthSupported: boolean;
-  resolve: (signedIn: boolean) => void;
-}
-
-export interface RemoteSharedProjectTarget {
-  id: string;
-  versionCount: number;
-  canEdit: boolean;
-  token: string;
-  baseUrl: string;
-  oauthSessionRevision?: number;
-}
-
-/**
- * Detects a plain GeoJSON layer that a desktop drag-drop or Add Data import
- * embedded from a local file whose absolute path was captured, so its data can
- * be re-read from disk on reopen rather than embedded in the project. Excludes
- * Add Vector Layer control layers (restored by their own path) and other
- * external-native/plugin layers, and any layer whose `sourcePath` is a URL.
- *
- * @param layer - A store layer.
- * @returns True when the layer's features should be saved as a path, not embedded.
- */
-function isReloadableLocalFileLayer(layer: GeoLibreLayer): boolean {
-  return (
-    layer.type === "geojson" &&
-    hasLayerVectorData(layer) &&
-    typeof layer.sourcePath === "string" &&
-    isAbsoluteLocalPath(layer.sourcePath) &&
-    layer.metadata.externalNativeLayer !== true &&
-    layer.metadata.sourceKind == null
-  );
-}
-
-/**
- * Let React commit a newly loaded project before a plugin attaches native map
- * sources. A project load can replace the MapLibre style (and always schedules
- * a layer sync); adding a raster in the same tick can therefore attach it to
- * the outgoing style. Its store entry survives, but the native raster source
- * is removed by the pending style/layer update.
- */
-function importedProjectMapReady(
-  mapControllerRef: MapControllerRef,
-  basemapWillChange: boolean,
-  signal?: AbortSignal,
-  timeoutMs = 15_000,
-): Promise<void> {
-  const map = mapControllerRef.current?.getMap();
-  const styleReady =
-    map && basemapWillChange
-      ? new Promise<void>((resolve) => {
-          if (signal?.aborted) {
-            resolve();
-            return;
-          }
-          let settled = false;
-          const finish = () => {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(timer);
-            map.off("style.load", finish);
-            map.off("error", onError);
-            signal?.removeEventListener("abort", finish);
-            resolve();
-          };
-          const onError = (event: unknown) => {
-            // Ignore per-tile or per-source errors so an unrelated failing
-            // layer does not resolve the wait before the new basemap style loads.
-            if (event && typeof event === "object" && ("tile" in event || "sourceId" in event)) {
-              return;
-            }
-            finish();
-          };
-          const timer = window.setTimeout(finish, timeoutMs);
-          map.on("style.load", finish);
-          map.on("error", onError);
-          signal?.addEventListener("abort", finish, { once: true });
-        })
-      : Promise.resolve();
-
-  return (async () => {
-    // Let the project store update commit and its MapCanvas effects run first.
-    // Register the style listener above (before loadProject) so a fast inline
-    // style cannot finish between the store update and this wait.
-    if (signal?.aborted) return;
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    if (signal?.aborted) return;
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    if (signal?.aborted) return;
-    await styleReady;
-  })();
-}
-
-/**
- * Adds one raster from an imported QGIS/ArcGIS Pro project and places it in its
- * imported group.
- *
- * The raster's id is chosen here, so every follow-up touches only the layer
- * this call added, never one the user or a concurrent add created.
- * `addRasterToMap` removes its own raster when the load fails, except for the
- * striped "not tiled" rejection: that raster stays on the map while the
- * registered non-tiled handler offers to convert it to a COG, so it still goes
- * into its group and is neither rolled back nor reported (GeoLibre#1637).
- *
- * Once `session` is superseded the raster is not added at all, and nothing is
- * touched afterwards: a raster that got in first left with the project that
- * was replaced, and the replacement must stay exactly as it was opened.
- *
- * @param app - The app API for the live map.
- * @param source - Raster source resolved from the project's layer path.
- * @param options - Passed through to {@link addRasterToMap}.
- * @param groupId - Imported layer group to move the raster into, if any.
- * @param session - The import this raster belongs to.
- * @returns The raster's store id, or undefined once the import is superseded.
- * @throws The load error, unless the import was superseded or the raster is
- *   only not tiled.
- */
-async function addImportedProjectRaster(
-  app: ReturnType<typeof createAppAPI>,
-  source: Parameters<typeof addRasterToMap>[1],
-  options: Parameters<typeof addRasterToMap>[2],
-  groupId: string | undefined,
-  session: ProjectImportSession,
-): Promise<string | undefined> {
-  const id = `raster-${crypto.randomUUID().slice(0, 8)}`;
-  try {
-    await addRasterToMap(app, source, { ...options, id, signal: session.signal });
-  } catch (error) {
-    if (session.superseded()) return undefined;
-    if (!isRecoverableNonTiledRasterError(error)) {
-      // Normally already gone; make sure a partial layer never outlives the
-      // warning that reports it as not loaded.
-      if (useAppStore.getState().layers.some((layer) => layer.id === id)) {
-        useAppStore.getState().removeLayer(id);
-      }
-      throw error;
-    }
-  }
-  if (session.superseded()) return undefined;
-  const { layers, moveLayerToGroup } = useAppStore.getState();
-  if (groupId && layers.some((layer) => layer.id === id)) moveLayerToGroup(id, groupId);
-  return id;
-}
-
-/**
- * How the ArcGIS plugin's feature loader should open one FeatureServer sublayer
- * from an imported ArcGIS Pro project.
- *
- * The layer uses an existing ArcGIS sign-in only where
- * {@link signInForImportedService} allows it, and loads anonymously otherwise.
- * Renewed tokens for its later requests (viewport queries, refresh, edits) pass
- * the same rule through {@link serviceTokenProvider}: if the portal's session
- * switches to an account in another organisation, that account's token is
- * withheld from an ArcGIS Online hosted service. Both stay in memory and are
- * never saved with the project.
- */
-async function importedFeatureServiceOptions(
-  service: ArcgisFeatureServiceImport,
-  translate: Parameters<typeof arcgisLayerTokenProvider>[1],
-  orgId: (portal: string, token: string) => Promise<string | undefined>,
-): Promise<ArcGISLayerOptions> {
-  const signIn = await signInForImportedService(service.url, {
-    portals: Object.keys(useArcGISAuthStore.getState().connections),
-    token: (portal) => arcgisLayerTokenProvider(portal, translate)(),
-    orgId,
-  });
-  return {
-    layerType: "feature",
-    sourceType: "url",
-    url: service.url,
-    ...(signIn
-      ? {
-          token: signIn.token,
-          tokenProvider: serviceTokenProvider(
-            service.url,
-            signIn.portal,
-            arcgisLayerTokenProvider(signIn.portal, translate),
-            orgId,
-          ),
-        }
-      : {}),
-  };
-}
-
-/** What Import Layer Styles did, shown in its summary dialog. */
-export interface LayerStyleImportResult {
-  /** The imported file's name. */
-  fileName: string;
-  /** Names of the layers that were restyled. */
-  restyled: string[];
-  /** Layer names in the file that no layer in the project took. */
-  unused: string[];
-}
+export {
+  LARGE_EMBED_WARNING_BYTES,
+  type ArcgisMapPrompt,
+  type CredentialStripPrompt,
+  type DroppedProjectPrompt,
+  type EmbedVectorDataPrompt,
+  type EmbedVectorDataPromptChoice,
+  type LayerStyleImportResult,
+  type RemoteSharedProjectTarget,
+  type RemoteSignInPrompt,
+  type SaveNamePrompt,
+};
 
 /**
  * Bundles every project file action (open from file/URL/recent, save, save as)
@@ -501,24 +153,12 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   const [droppedProjectSaving, setDroppedProjectSaving] = useState(false);
   const droppedProjectPromptRef = useRef<DroppedProjectPrompt | null>(null);
   const droppedProjectOperationRef = useRef(0);
-  const [qgisImportWarnings, setQgisImportWarnings] = useState<QgisProjectImportWarning[] | null>(
-    null,
-  );
-  const [qgisImportFormNotes, setQgisImportFormNotes] = useState<QgisFormImportNote[] | null>(null);
-  const [qgisImportStyleNotes, setQgisImportStyleNotes] = useState<QgisStyleImportNote[] | null>(
-    null,
-  );
-  const arcgisImportReport = useArcgisImportReport(setActionError);
-  const [arcgisMapPrompt, setArcgisMapPrompt] = useState<ArcgisMapPrompt | null>(null);
-  const [layerStyleImportResult, setLayerStyleImportResult] =
-    useState<LayerStyleImportResult | null>(null);
+
   const [projectUrlDialogOpen, setProjectUrlDialogOpen] = useState(false);
   const [projectUrl, setProjectUrl] = useState("");
   const [projectUrlError, setProjectUrlError] = useState<string | null>(null);
   const [projectUrlLoading, setProjectUrlLoading] = useState(false);
-  const [saveLayerEditsDialogOpen, setSaveLayerEditsDialogOpen] = useState(false);
-  const [exportingEditedCopiesZip, setExportingEditedCopiesZip] = useState(false);
-  const isExportingEditedCopiesZipRef = useRef(false);
+
   const [credentialStripPrompt, setCredentialStripPrompt] = useState<CredentialStripPrompt | null>(
     null,
   );
@@ -610,13 +250,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     setSaveNamePrompt(null);
     setSaveNameInput("");
   }, []);
-  const settleArcgisMapPrompt = useCallback(
-    (prompt: ArcgisMapPrompt | null, index: number | null) => {
-      prompt?.resolve(index);
-      setArcgisMapPrompt(null);
-    },
-    [],
-  );
+
   const settleRemoteSignInPrompt = useCallback(
     (prompt: RemoteSignInPrompt | null, signedIn: boolean) => {
       prompt?.resolve(signedIn);
@@ -650,37 +284,24 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     if (remoteSignInPrompt && remoteSignInPrompt.projectGeneration !== projectGeneration) {
       settleRemoteSignInPrompt(remoteSignInPrompt, false);
     }
-    // Another project opened while the map picker waited: importing over it
-    // would replace the project the user just opened.
-    if (arcgisMapPrompt && arcgisMapPrompt.projectGeneration !== projectGeneration) {
-      settleArcgisMapPrompt(arcgisMapPrompt, null);
-    }
+
     if (droppedProjectPrompt && droppedProjectPrompt.projectGeneration !== projectGeneration) {
       droppedProjectPromptRef.current = null;
       setDroppedProjectPrompt(null);
       setDroppedProjectSaving(false);
     }
   }, [
-    arcgisMapPrompt,
     credentialStripPrompt,
     droppedProjectPrompt,
     embedVectorDataPrompt,
     projectGeneration,
     remoteSignInPrompt,
     saveNamePrompt,
-    settleArcgisMapPrompt,
     settleCredentialStripPrompt,
     settleEmbedVectorDataPrompt,
     settleRemoteSignInPrompt,
     settleSaveNamePrompt,
   ]);
-
-  // Close the Save Layer Edits dialog only when the loaded project itself
-  // switches, not when unrelated prompts (e.g. a dropped-project confirmation)
-  // appear over the same workspace.
-  useLayoutEffect(() => {
-    setSaveLayerEditsDialogOpen(false);
-  }, [projectGeneration]);
 
   // On Android a project lives behind a `content://` URI whose read grant dies
   // with the process, so the startup restore has nothing to reopen on the next
@@ -856,388 +477,12 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     }
   };
 
-  const handleImportQgisProject = async () => {
-    // Started before the file is read: the reads below can outlast the user
-    // opening something else, and loading the import then would replace the
-    // project they just opened.
-    const session = startProjectImportSession();
-    try {
-      const result = await openQgisProjectFile();
-      if (!result || session.superseded()) return;
-      const imported = await materializeQgisRemoteLayers(
-        importQgisProject(result.data, result.path),
-        qgisRemoteFetch,
-        readQgisRemoteVector,
-      );
-      // WMS layers fetch through the desktop app's CORS-exempt client, as
-      // those added from Add Data do.
-      imported.project.layers = imported.project.layers.map(routeWmsLayerThroughNativeProtocol);
-      if (!isTauri()) {
-        const unavailableLayerIds = new Set<string>();
-        for (const layer of imported.project.layers) {
-          if (layer.sourcePath && !isHttpUrl(layer.sourcePath)) {
-            unavailableLayerIds.add(layer.id);
-            imported.warnings.push({
-              layerName: layer.name,
-              reason: "browser-local-file",
-            });
-          }
-        }
-        imported.project.layers = imported.project.layers.filter(
-          (layer) => !unavailableLayerIds.has(layer.id),
-        );
-        const usedGroupIds = new Set(
-          imported.project.layers.flatMap((layer) => (layer.groupId ? [layer.groupId] : [])),
-        );
-        imported.project.layerGroups = imported.project.layerGroups?.filter((group) =>
-          usedGroupIds.has(group.id),
-        );
-        for (const raster of imported.rasters) {
-          imported.warnings.push({
-            layerName: raster.name,
-            reason: "browser-local-raster",
-          });
-        }
-        // Those layers are gone, and so is any way to read a lookup table off
-        // disk; a note about a form nobody can open would only be noise.
-        const keptNames = new Set(imported.project.layers.map((layer) => layer.name));
-        imported.formNotes = imported.formNotes.filter((note) => keptNames.has(note.layerName));
-        imported.styleNotes = imported.styleNotes.filter((note) => keptNames.has(note.layerName));
-        imported.formRelations = imported.formRelations.filter((relation) =>
-          imported.project.layers.some((layer) => layer.id === relation.layerId),
-        );
-      }
-      // Dropdowns that list another table's rows are filled in before the
-      // project loads, so the form is complete the first time it opens.
-      // A remote layer that failed to load is gone from the project by now;
-      // notes about it would describe a layer the user cannot see.
-      const loadedNames = new Set(imported.project.layers.map((layer) => layer.name));
-      imported.formNotes = imported.formNotes.filter((note) => loadedNames.has(note.layerName));
-      imported.styleNotes = imported.styleNotes.filter((note) => loadedNames.has(note.layerName));
-      await materializeQgisFormRelations(imported, readQgisSnapshotTable);
-      if (session.superseded() || !confirmDiscardAttributeDrafts()) return;
-      const mapReady = importedProjectMapReady(
-        mapControllerRef,
-        useAppStore.getState().basemapStyleUrl !== imported.project.basemapStyleUrl,
-        session.signal,
-      );
-      if (!session.replaceProject(() => loadProject(imported.project, null))) return;
-      if (isTauri()) {
-        await mapReady;
-        if (session.superseded()) return;
-        const app = createAppAPI(mapControllerRef);
-        for (const raster of imported.rasters) {
-          if (session.superseded()) return;
-          try {
-            const [loaded] = await loadDroppedRasterPaths([raster.sourcePath], {
-              importProjectPath: result.path,
-            });
-            if (!loaded) throw new Error("Unsupported raster path");
-            await addImportedProjectRaster(
-              app,
-              loaded.source,
-              {
-                name: raster.name,
-                localPath: raster.sourcePath,
-                // The Tauri/WebKitGTK WASM backend can stall when its first
-                // source is created immediately after a project style load.
-                // GPU renders this local COG directly and preserves the imported
-                // QGIS ramp, so use the verified backend for project imports.
-                defaults: { engine: "maplibre-gl-raster" },
-                state: {
-                  ...raster.state,
-                  visible: raster.visible,
-                  opacity: raster.opacity,
-                },
-                beforeId: raster.beforeId,
-                zoomTo: false,
-              },
-              raster.groupId,
-              session,
-            );
-          } catch (error) {
-            if (session.superseded()) return;
-            console.error(`Failed to import QGIS raster "${raster.name}"`, error);
-            imported.warnings.push({
-              layerName: raster.name,
-              reason: "format",
-            });
-          }
-        }
-      }
-      // Neither marked changed nor reported once another project replaced it.
-      if (session.superseded()) return;
-      useAppStore.setState({ isDirty: true });
-      setQgisImportWarnings(imported.warnings.length > 0 ? imported.warnings : null);
-      setQgisImportFormNotes(imported.formNotes.length > 0 ? imported.formNotes : null);
-      setQgisImportStyleNotes(imported.styleNotes.length > 0 ? imported.styleNotes : null);
-    } catch (error) {
-      if (session.superseded()) return;
-      console.error("Failed to import QGIS project", error);
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotImportQgisProject"),
-      );
-    } finally {
-      session.dispose();
-    }
-  };
-
-  const handleImportArcgisProject = async () => {
-    // Started before the file is read, so a project opened while the read (or
-    // the map choice) is still pending supersedes the import too.
-    const session = startProjectImportSession();
-    try {
-      const result = await openArcgisProjectFile();
-      if (!result || session.superseded()) return;
-      // Only the desktop build can read a File Geodatabase, through the Python
-      // sidecar the Mac App Store build compiles out; elsewhere the importer
-      // keeps reporting those layers as unsupported.
-      const reader = readArcgisProject(result.data, result.path, {
-        readFileGeodatabase: isTauri() && !IS_MAS_BUILD,
-      });
-      // One GeoLibre project holds one map, so a project with several 2D maps
-      // asks which to bring across rather than silently taking the first.
-      let mapIndex = 0;
-      if (reader.maps.length > 1) {
-        const chosen = await new Promise<number | null>((resolve) =>
-          setArcgisMapPrompt({
-            projectGeneration: useAppStore.getState().projectGeneration,
-            fileName: fileBaseName(result.path),
-            maps: reader.maps,
-            resolve,
-          }),
-        );
-        if (chosen === null) return;
-        mapIndex = chosen;
-      }
-      // Only the chosen map's File Geodatabase layers are listed, so the
-      // sidecar reads below never touch another map's data.
-      const imported = reader.importMap(mapIndex);
-      if (!isTauri()) {
-        // The browser build can read neither local files nor rasters (which
-        // are always local). Services still load, so they stay.
-        const unavailable = [
-          ...imported.project.layers.filter(
-            (layer) => layer.sourcePath && !isHttpUrl(layer.sourcePath),
-          ),
-          ...imported.rasters,
-        ];
-        // Nor can it locate a moved folder: layers kept for that are left out
-        // (their network-path warnings stay), and so are groups only they used.
-        // Their symbology notes go with them: the layers will not be shown.
-        const unresolved = new Set(imported.repair.unresolvedLayers.map((layer) => layer.id));
-        imported.warnings = imported.warnings.filter(
-          (warning) =>
-            !warning.symbologyIssue || !warning.layerId || !unresolved.has(warning.layerId),
-        );
-        imported.repair.unresolvedLayers = [];
-        dropArcgisImportLayers(imported, new Set(unavailable.map((item) => item.id)));
-        pruneArcgisImportGroups(imported);
-        for (const item of unavailable) {
-          imported.warnings.push({ layerName: item.name, reason: "browser-local-file" });
-        }
-      }
-      // Read before the project loads, so a feature class that cannot be read
-      // is dropped (with its now-empty groups) rather than left as an empty
-      // layer, and the rest keep their table-of-contents order.
-      //
-      // The discard-drafts question comes before those reads, and before the
-      // folder-layer reads below (both can take minutes), rather than after
-      // them. `approvedDrafts` holds the drafts object the user agreed to
-      // discard; the store replaces it on every edit, so the check after the
-      // reads asks again only if the drafts changed meanwhile. With nothing to
-      // read it stays undefined, which never matches, and the question is
-      // asked once as before.
-      const folderLayerCount = isTauri()
-        ? imported.project.layers.filter(
-            (layer) => layer.sourcePath && imported.repair.folderSources.has(layer.id),
-          ).length
-        : 0;
-      let approvedDrafts: object | undefined;
-      if (
-        (imported.fileGeodatabaseLayers.length > 0 || folderLayerCount > 0) &&
-        !session.superseded()
-      ) {
-        if (!confirmDiscardAttributeDrafts()) return;
-        approvedDrafts = useAppStore.getState().ui.attributeTableDrafts;
-      }
-      if (imported.fileGeodatabaseLayers.length > 0 && !session.superseded()) {
-        // One sidecar job per layer, each a second or more, so say what the
-        // wait is for rather than leaving the menu apparently idle.
-        const progressId = notify.info(
-          t("toolbar.item.arcgisImportReadingGdb", {
-            count: imported.fileGeodatabaseLayers.length,
-          }),
-          // Its own key: an abandoned import showing the same text would
-          // otherwise share this notice, and dismiss it when it finishes.
-          { durationMs: null, dedupeKey: `arcgis-gdb-read:${crypto.randomUUID()}` },
-        );
-        try {
-          await loadArcgisFileGeodatabaseLayers(
-            imported,
-            {
-              start: startGeoLibreSidecar,
-              listLayers: listFileGeodatabaseLayers,
-              readLayer: (gdbPath, featureClass, signal) =>
-                readFileGeodatabaseLayer(gdbPath, featureClass, undefined, signal),
-            },
-            session.signal,
-          );
-        } finally {
-          dismissNotification(progressId);
-        }
-      }
-      // Folder-backed layers are read before the project loads too, so a file
-      // that is not where the project says is reported with a Locate folder
-      // instead of appearing and then being dropped by the reopen restore.
-      let pending: Awaited<ReturnType<typeof loadArcgisFolderLayers>> | null = null;
-      if (isTauri() && !session.superseded()) {
-        // A project with many shapefiles can take a while to read; say so,
-        // as the geodatabase reads above do.
-        const progressId =
-          folderLayerCount > 0
-            ? notify.info(t("toolbar.item.arcgisImportReadingFiles", { count: folderLayerCount }), {
-                durationMs: null,
-                dedupeKey: `arcgis-folder-read:${crypto.randomUUID()}`,
-              })
-            : null;
-        try {
-          pending = await loadArcgisFolderLayers(imported, result.path, readLocalVectorFeatures);
-        } finally {
-          if (progressId !== null) dismissNotification(progressId);
-        }
-      }
-      if (session.superseded()) return;
-      if (
-        useAppStore.getState().ui.attributeTableDrafts !== approvedDrafts &&
-        !confirmDiscardAttributeDrafts()
-      ) {
-        return;
-      }
-      const mapReady = importedProjectMapReady(
-        mapControllerRef,
-        useAppStore.getState().basemapStyleUrl !== imported.project.basemapStyleUrl,
-        session.signal,
-      );
-      if (!session.replaceProject(() => loadProject(imported.project, null))) return;
-      await mapReady;
-      if (session.superseded()) return;
-      const app = createAppAPI(mapControllerRef);
-      // Store id of every imported item that made it into the store, by import
-      // id: project layers keep theirs, rasters and services get new ones as
-      // they are added. Anything that failed stays out of the final order.
-      const storeIds = new Map(imported.project.layers.map((layer) => [layer.id, layer.id]));
-      if (isTauri()) {
-        for (const raster of imported.rasters) {
-          if (session.superseded()) return;
-          try {
-            const [loaded] = await loadDroppedRasterPaths([raster.sourcePath], {
-              importProjectPath: result.path,
-            });
-            if (!loaded) throw new Error("Unsupported raster path");
-            const rasterLayerId = await addImportedProjectRaster(
-              app,
-              loaded.source,
-              {
-                name: raster.name,
-                localPath: raster.sourcePath,
-                defaults: { engine: "maplibre-gl-raster" },
-                state: { visible: raster.visible, opacity: raster.opacity },
-                zoomTo: false,
-              },
-              raster.groupId,
-              session,
-            );
-            if (rasterLayerId) storeIds.set(raster.id, rasterLayerId);
-          } catch (error) {
-            if (session.superseded()) return;
-            console.error(`Failed to import ArcGIS raster "${raster.name}"`, error);
-            imported.warnings.push({
-              layerName: raster.name,
-              reason: "format",
-            });
-          }
-        }
-      }
-      // One organisation lookup per portal and token for the whole import.
-      const orgId = cachedOrgIdLookup((portal, token) =>
-        fetchPortalUser(portal, token).then((user) => user.orgId),
-      );
-      for (const service of imported.services) {
-        if (session.superseded()) return;
-        try {
-          const serviceLayerId = await addArcGISLayer(app, {
-            ...(service.kind === "feature"
-              ? await importedFeatureServiceOptions(service, (key) => t(key), orgId)
-              : { itemId: service.itemId, layerType: "vector-tile", sourceType: "portal-item" }),
-            name: service.name,
-            // The project's saved extent was applied by loadProject above, and
-            // this runs after it. Without the opt-out, each imported service
-            // would fit the map to its own bounds and throw that extent away.
-            zoomTo: false,
-            // Adds nothing once another project has replaced this one.
-            signal: session.signal,
-          });
-          // The add can land just before another project replaces this one;
-          // grouping or hiding it then would edit the replacement.
-          if (session.superseded()) return;
-          storeIds.set(service.id, serviceLayerId);
-          const store = useAppStore.getState();
-          if (service.groupId) store.moveLayerToGroup(serviceLayerId, service.groupId);
-          if (!service.visible) store.setLayerVisibility(serviceLayerId, false);
-          if (service.kind === "feature") {
-            store.setLayerOpacity(serviceLayerId, service.opacity);
-            const added = useAppStore
-              .getState()
-              .layers.find((layer) => layer.id === serviceLayerId);
-            if (added) {
-              store.updateLayer(serviceLayerId, {
-                metadata: {
-                  ...added.metadata,
-                  importedFrom: "arcgis-pro",
-                  ...(service.arcgisLayerUri ? { arcgisLayerUri: service.arcgisLayerUri } : {}),
-                },
-              });
-            }
-          }
-        } catch (error) {
-          if (session.superseded()) return;
-          console.error(`Failed to import ArcGIS service "${service.name}"`, error);
-          imported.warnings.push({
-            layerName: service.name,
-            reason: service.kind === "feature" ? "service-unavailable" : "service",
-          });
-        }
-      }
-      // Neither reordered, marked changed nor reported once another project
-      // replaced it.
-      if (session.superseded()) return;
-      // Rasters and services were each added on top of the stack; put the
-      // import back in ArcGIS Pro's drawing order. Part of the import, not an
-      // edit of the user's, so no undo step of its own.
-      const order = imported.layerOrder.flatMap((id) => storeIds.get(id) ?? []);
-      withoutHistory(() => useAppStore.getState().applyLayerOrder(order));
-      useAppStore.setState({ isDirty: true });
-      arcgisImportReport.show(
-        imported.warnings,
-        pending && {
-          projectPath: result.path,
-          order: imported.layerOrder,
-          storeIds,
-          pending,
-          projectLoadCount: useAppStore.getState().projectLoadCount,
-        },
-      );
-    } catch (error) {
-      if (session.superseded()) return;
-      console.error("Failed to import ArcGIS project", error);
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotImportArcgisProject"),
-      );
-    } finally {
-      session.dispose();
-    }
-  };
+  const externalProjectImports = useExternalProjectImports({
+    mapControllerRef,
+    loadProject,
+    setActionError,
+    projectGeneration,
+  });
 
   const handleOpenFromUrl = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -2563,484 +1808,16 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   // The desktop window's title-bar X asks before dropping unsaved work.
   const windowCloseGuard = useWindowCloseGuard(handleSave);
 
-  // Export the current project as a standalone interactive HTML page (#821).
-  // Shares saveProject's guard so a double-click can't open two save dialogs.
-  const handleExportHtml = async (): Promise<boolean> => {
-    if (isSavingRef.current) return false;
-    isSavingRef.current = true;
-    try {
-      const exportProjectGeneration = useAppStore.getState().projectGeneration;
-      // Derive the default file name from the project name in the store first,
-      // without materializing embedded data, so the prompt can appear right away
-      // and a cancel discards no work. This snapshot is passed to
-      // buildEmbeddedProject as the name override below, so the file-name slug
-      // and the HTML title stay consistent even if the project is renamed while
-      // the name prompt is open.
-      const projectName = useAppStore.getState().projectName.trim() || DEFAULT_PROJECT_NAME;
-      const slug =
-        projectName
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-+|-+$/g, "") || "geolibre-map";
-      // Browsers without the File System Access save picker (Firefox, Safari)
-      // would otherwise download immediately under the generated name, with no
-      // chance to rename the file (issue #991). Prompt for the name first;
-      // desktop and Chromium hosts get a native save dialog from
-      // saveTextFileWithFallback below instead.
-      let defaultName = `${slug}.html`;
-      if (browserSaveFallsBackToDownload()) {
-        const chosen = await askSaveName(
-          defaultName,
-          {
-            title: t("toolbar.item.exportHtmlAsTitle"),
-            description: t("toolbar.item.exportHtmlAsDesc"),
-            label: t("toolbar.item.exportHtmlFileName"),
-            placeholder: t("toolbar.item.exportHtmlFileNamePlaceholder"),
-          },
-          exportProjectGeneration,
-        );
-        if (chosen === null) return false;
-        defaultName = ensureHtmlFileName(chosen, slug);
-      }
-      // Only now embed local vector data (self-contained, like Share): this can
-      // be costly on a project with many local layers, so it runs after the user
-      // has committed to the export rather than before the prompt. Reuse the
-      // name snapshot so the title matches the slug computed above. Credentials
-      // serve no purpose in a static viewer and are removed inside
-      // buildProjectHtml, which runs the central redaction pass.
-      const { project, defaultProjectName } = await buildEmbeddedProject(projectName);
-      if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
-      const html = buildProjectHtml({
-        project,
-        title: defaultProjectName,
-        // Open the export with this app's chrome: its layout flags, theme,
-        // and a collapsed Layers panel (#2764).
-        viewerParams: viewerChromeParams(window.location.search, {
-          themeMode: document.documentElement.classList.contains("dark") ? "dark" : "light",
-          layersCollapsed: isLayersPanelCollapsed(),
-        }),
-      });
-      // Returns null when the user cancels the save dialog; report that as a
-      // no-op rather than a successful export.
-      const savedPath = await saveTextFileWithFallback(html, {
-        defaultName,
-        filters: [{ name: t("toolbar.item.htmlFile"), extensions: ["html"] }],
-        browserTypes: [
-          {
-            description: t("toolbar.item.htmlFile"),
-            accept: { "text/html": [".html"] },
-          },
-        ],
-        mimeType: "text/html",
-      });
-      if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
-      return savedPath !== null;
-    } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotExportHtml"),
-      );
-      return false;
-    } finally {
-      isSavingRef.current = false;
-    }
-  };
-
-  // Write every layer's style to one JSON file, keyed by layer name, for
-  // Import Layer Styles or the Startup setting to apply to another project.
-  const handleExportLayerStyles = async (): Promise<boolean> => {
-    if (isSavingRef.current) return false;
-    const entries = extractLayerStyleEntries(useAppStore.getState().layers);
-    if (entries.length === 0) {
-      setActionError(t("toolbar.error.noLayerStylesToExport"));
-      return false;
-    }
-    isSavingRef.current = true;
-    try {
-      const exportProjectGeneration = useAppStore.getState().projectGeneration;
-      const projectName = useAppStore.getState().projectName.trim() || DEFAULT_PROJECT_NAME;
-      const slug = `${
-        projectName
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-+|-+$/g, "") || "geolibre-map"
-      }-styles`;
-      let defaultName = `${slug}.json`;
-      // Same name prompt as Export HTML, for browsers that would otherwise
-      // download straight away under the generated name (issue #991).
-      if (browserSaveFallsBackToDownload()) {
-        const chosen = await askSaveName(
-          defaultName,
-          {
-            title: t("toolbar.item.exportLayerStylesAsTitle"),
-            description: t("toolbar.item.exportLayerStylesAsDesc"),
-            label: t("toolbar.item.exportLayerStylesFileName"),
-            placeholder: t("toolbar.item.exportLayerStylesFileNamePlaceholder"),
-          },
-          exportProjectGeneration,
-        );
-        if (chosen === null) return false;
-        defaultName = ensureJsonFileName(chosen, slug);
-      }
-      // Don't write a project that is no longer open. Checked before the write,
-      // not after it: the save picker writes as it closes, so a later check
-      // would report a failure for a file already on disk. A switch while the
-      // native picker itself is open still saves the styles as they were when
-      // the user chose Export, which is what they asked for.
-      if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
-      const savedPath = await saveTextFileWithFallback(serializeLayerStylesFile(entries), {
-        defaultName,
-        filters: [{ name: t("toolbar.item.layerStylesFile"), extensions: ["json"] }],
-        browserTypes: [
-          {
-            description: t("toolbar.item.layerStylesFile"),
-            accept: { "application/json": [".json"] },
-          },
-        ],
-        mimeType: "application/json",
-      });
-      return savedPath !== null;
-    } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotExportLayerStyles"),
-      );
-      return false;
-    } finally {
-      isSavingRef.current = false;
-    }
-  };
-
-  // Write the project's layers to a layers file: references to their data
-  // (URLs and local paths) with their styling, for the Startup setting that
-  // adds them to every new project. Layers whose data lives only in the app
-  // are left out, and the user is told which.
-  const handleExportLayers = async (): Promise<boolean> => {
-    if (isSavingRef.current) return false;
-    const build = buildLayersFileContent(APP_LAYERS_FILE_HOST);
-    if (build.content.layers.length === 0) {
-      setActionError(
-        build.skipped.length > 0
-          ? t("toolbar.error.noReferencedLayersToExport")
-          : t("toolbar.error.noLayersToExport"),
-      );
-      return false;
-    }
-    isSavingRef.current = true;
-    try {
-      const exportProjectGeneration = useAppStore.getState().projectGeneration;
-      const projectName = useAppStore.getState().projectName.trim() || DEFAULT_PROJECT_NAME;
-      const slug = `${
-        projectName
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-+|-+$/g, "") || "geolibre-map"
-      }-layers`;
-      let defaultName = `${slug}.json`;
-      if (browserSaveFallsBackToDownload()) {
-        const chosen = await askSaveName(
-          defaultName,
-          {
-            title: t("toolbar.item.exportLayersAsTitle"),
-            description: t("toolbar.item.exportLayersAsDesc"),
-            label: t("toolbar.item.exportLayersFileName"),
-            placeholder: t("toolbar.item.exportLayersFileNamePlaceholder"),
-          },
-          exportProjectGeneration,
-        );
-        if (chosen === null) return false;
-        defaultName = ensureJsonFileName(chosen, slug);
-      }
-      // Same rule as Export Layer Styles: never write a project no longer open.
-      if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
-      const savedPath = await saveTextFileWithFallback(serializeLayersFile(build.content), {
-        defaultName,
-        filters: [{ name: t("toolbar.item.layersFile"), extensions: ["json"] }],
-        browserTypes: [
-          {
-            description: t("toolbar.item.layersFile"),
-            accept: { "application/json": [".json"] },
-          },
-        ],
-        mimeType: "application/json",
-      });
-      if (savedPath === null) return false;
-      if (build.skipped.length > 0) {
-        notify.warning(
-          t("toolbar.item.layersExportSkipped", {
-            count: build.skipped.length,
-            names: build.skipped.join(", "),
-          }),
-          { dedupeKey: "export-layers-skipped" },
-        );
-      }
-      if (build.redactedCount > 0) {
-        notify.info(t("toolbar.item.layersExportRedacted", { count: build.redactedCount }), {
-          dedupeKey: "export-layers-redacted",
-        });
-      }
-      return true;
-    } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotExportLayers"),
-      );
-      return false;
-    } finally {
-      isSavingRef.current = false;
-    }
-  };
-
-  // Shared core for exporting GeoJSON layers into one `.zip` archive (issue #3528).
-  const runExportGeojsonZip = async (options?: {
-    layerIds?: ReadonlySet<string>;
-    skipNamePrompt?: boolean;
-  }): Promise<boolean> => {
-    if (!isExportDataAllowed()) return false;
-    const exportProjectGeneration = useAppStore.getState().projectGeneration;
-    const collected = await collectGeojsonLayersForExport(
-      useAppStore.getState().layers,
-      mapControllerRef.current?.getMap() ?? undefined,
-      { layerIds: options?.layerIds, projectGeneration: exportProjectGeneration },
-    );
-    if (collected.aborted || useAppStore.getState().projectGeneration !== exportProjectGeneration) {
-      return false;
-    }
-    if (collected.items.length === 0) {
-      setActionError(
-        collected.blockedDraftLayers.length > 0
-          ? t("toolbar.item.geojsonZipBlockedDrafts", {
-              count: collected.blockedDraftLayers.length,
-              names: collected.blockedDraftLayers.join(", "),
-            })
-          : t("toolbar.error.noGeojsonLayersToExport"),
-      );
-      return false;
-    }
-    const slug = buildProjectGeojsonZipSlug(useAppStore.getState().projectName);
-    let defaultName = `${slug}.zip`;
-    if (!options?.skipNamePrompt && browserSaveFallsBackToDownload()) {
-      const chosen = await askSaveName(
-        defaultName,
-        {
-          title: t("toolbar.item.exportGeojsonZipAsTitle"),
-          description: t("toolbar.item.exportGeojsonZipAsDesc"),
-          label: t("toolbar.item.exportGeojsonZipFileName"),
-          placeholder: t("toolbar.item.exportGeojsonZipFileNamePlaceholder"),
-        },
-        exportProjectGeneration,
-      );
-      if (chosen === null) return false;
-      defaultName = ensureZipFileName(chosen, slug);
-    }
-    if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
-    const archive = await buildGeojsonZipArchive(collected.items);
-    if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
-    const savedPath = await saveBinaryFileWithFallback(archive, {
-      defaultName,
-      filters: [{ name: t("toolbar.item.geojsonZipFile"), extensions: ["zip"] }],
-      browserTypes: [
-        {
-          description: t("toolbar.item.geojsonZipFile"),
-          accept: { "application/zip": [".zip"] },
-        },
-      ],
-      mimeType: "application/zip",
-    });
-    if (savedPath === null) return false;
-    notify.success(t("toolbar.item.geojsonZipExported", { count: collected.items.length }), {
-      dedupeKey: "export-geojson-zip",
-    });
-    if (collected.blockedDraftLayers.length > 0) {
-      notify.warning(
-        t("toolbar.item.geojsonZipBlockedDrafts", {
-          count: collected.blockedDraftLayers.length,
-          names: collected.blockedDraftLayers.join(", "),
-        }),
-        { dedupeKey: "export-geojson-zip-blocked" },
-      );
-    }
-    if (collected.skippedLayers.length > 0) {
-      notify.warning(
-        t("toolbar.item.geojsonZipSkipped", {
-          count: collected.skippedLayers.length,
-          names: collected.skippedLayers.join(", "),
-        }),
-        { dedupeKey: "export-geojson-zip-skipped" },
-      );
-    }
-    return true;
-  };
-
-  // Export all (or selected) GeoJSON vector layers in one `.zip` archive.
-  const handleExportGeojsonZip = async (layerIds?: ReadonlySet<string>): Promise<boolean> => {
-    if (!isExportDataAllowed() || isSavingRef.current) return false;
-    isSavingRef.current = true;
-    try {
-      return await runExportGeojsonZip({ layerIds });
-    } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotExportGeojsonZip"),
-      );
-      return false;
-    } finally {
-      isSavingRef.current = false;
-    }
-  };
-
-  // Triggered from inside the Save Project embed prompt on web hosts, where
-  // `isSavingRef` is already held by `saveProject`. Uses its own in-flight
-  // guard so repeated clicks cannot launch overlapping exports.
-  const handleExportEditedCopiesZip = async (layerIds: string[]): Promise<boolean> => {
-    if (!isExportDataAllowed() || isExportingEditedCopiesZipRef.current) return false;
-    isExportingEditedCopiesZipRef.current = true;
-    setExportingEditedCopiesZip(true);
-    try {
-      return await runExportGeojsonZip({
-        layerIds: new Set(layerIds),
-        skipNamePrompt: true,
-      });
-    } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotExportGeojsonZip"),
-      );
-      return false;
-    } finally {
-      isExportingEditedCopiesZipRef.current = false;
-      setExportingEditedCopiesZip(false);
-    }
-  };
-
-  // Batch write-back handler for SaveLayerEditsDialog (issue #3528).
-  const handleSaveSelectedLayerEdits = async (
-    layerIds: string[],
-    callbacks: {
-      onLayerStart: (layerId: string) => void;
-      onLayerDone: (result: BatchLayerSaveItemResult) => void;
-    },
-  ): Promise<{ hasIssues: boolean; aborted: boolean }> => {
-    if (isBatchSavingLayersRef.current) return { hasIssues: false, aborted: true };
-    isBatchSavingLayersRef.current = true;
-    try {
-      const startGeneration = useAppStore.getState().projectGeneration;
-      const summary = await runSerializedLayerWrite(async () => {
-        if (useAppStore.getState().projectGeneration !== startGeneration) {
-          return { succeeded: 0, failed: 0, warnings: 0, aborted: true, results: [] };
-        }
-        const idSet = new Set(layerIds);
-        const targets = useAppStore.getState().layers.filter((layer) => idSet.has(layer.id));
-        return saveLayerEditsBatch(targets, {
-          map: mapControllerRef.current?.getMap() ?? undefined,
-          t,
-          projectGeneration: startGeneration,
-          onLayerStart: callbacks.onLayerStart,
-          onLayerDone: callbacks.onLayerDone,
-        });
-      });
-      const hasIssues = summary.failed > 0 || summary.warnings > 0;
-      if (!summary.aborted && !hasIssues && summary.succeeded > 0) {
-        notify.success(t("toolbar.item.saveLayerEditsSuccess", { count: summary.succeeded }), {
-          dedupeKey: "save-layer-edits",
-        });
-      }
-      return { hasIssues, aborted: summary.aborted };
-    } finally {
-      isBatchSavingLayersRef.current = false;
-    }
-  };
-
-  // Desktop-only: save external GeoJSON copies of selected layers into a chosen folder.
-  const handleSaveLayerCopiesToFolder = async (
-    layerIds?: ReadonlySet<string>,
-  ): Promise<boolean> => {
-    if (!isExportDataAllowed() || isBatchSavingLayersRef.current) return false;
-    isBatchSavingLayersRef.current = true;
-    const startGeneration = useAppStore.getState().projectGeneration;
-    try {
-      const directory = await pickLocalDirectory();
-      if (!directory || useAppStore.getState().projectGeneration !== startGeneration) return false;
-      const result = await saveGeojsonCopiesToDirectory(useAppStore.getState().layers, directory, {
-        map: mapControllerRef.current?.getMap() ?? undefined,
-        layerIds,
-        projectGeneration: startGeneration,
-        fallbackErrorMessage: t("toolbar.error.couldNotSaveLayerCopies"),
-      });
-      if (result.aborted || useAppStore.getState().projectGeneration !== startGeneration) {
-        return false;
-      }
-      if (result.written.length > 0) {
-        notify.success(t("toolbar.item.saveCopiesWritten", { count: result.written.length }), {
-          dedupeKey: "save-layer-copies",
-        });
-      }
-      if (result.errors.length > 0) {
-        const details = result.errors
-          .map((err) => (err.message ? `${err.layerName}: ${err.message}` : err.layerName))
-          .join("; ");
-        setActionError(details || t("toolbar.error.couldNotSaveLayerCopies"));
-        return false;
-      }
-      if (result.blockedDraftLayers.length > 0) {
-        notify.warning(
-          t("toolbar.item.geojsonZipBlockedDrafts", {
-            count: result.blockedDraftLayers.length,
-            names: result.blockedDraftLayers.join(", "),
-          }),
-          { dedupeKey: "save-layer-copies-blocked" },
-        );
-      }
-      if (result.skippedLayers.length > 0) {
-        notify.warning(
-          t("toolbar.item.geojsonZipSkipped", {
-            count: result.skippedLayers.length,
-            names: result.skippedLayers.join(", "),
-          }),
-          { dedupeKey: "save-layer-copies-skipped" },
-        );
-      }
-      return result.written.length > 0;
-    } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotSaveLayerCopies"),
-      );
-      return false;
-    } finally {
-      isBatchSavingLayersRef.current = false;
-    }
-  };
-
-  // Restyle the current project's layers from a layer styles file, matching
-  // each entry to a layer by name, then report what matched.
-  const handleImportLayerStyles = async () => {
-    try {
-      const importProjectGeneration = useAppStore.getState().projectGeneration;
-      const picked = await pickLayerStylesFile();
-      if (!picked) return;
-      // The styles were picked for the project open when the import started.
-      if (useAppStore.getState().projectGeneration !== importProjectGeneration) return;
-      const applied = useAppStore.getState().applyLayerStyleEntries(picked.entries);
-      const appliedIds = new Set(applied.map((match) => match.layerId));
-      const usedEntries = new Set(applied.map((match) => match.entryIndex));
-      const layers = useAppStore.getState().layers;
-      const restyled = layers.filter((layer) => appliedIds.has(layer.id));
-      // Report the entries no layer took, including a same-named entry of the
-      // other style family and a duplicate shadowed by an earlier one.
-      const unused = [
-        ...new Set(
-          picked.entries
-            .filter((_, index) => !usedEntries.has(index))
-            .map((entry) => entry.layerName),
-        ),
-      ];
-      setLayerStyleImportResult({
-        fileName: picked.name,
-        restyled: restyled.map((layer) => layer.name),
-        unused,
-      });
-    } catch (error) {
-      console.error("Failed to import layer styles", error);
-      setActionError(
-        error instanceof Error ? error.message : t("toolbar.error.couldNotImportLayerStyles"),
-      );
-    }
-  };
+  const projectExports = useProjectExports({
+    mapControllerRef,
+    projectGeneration,
+    isSavingRef,
+    isBatchSavingLayersRef,
+    runSerializedLayerWrite,
+    askSaveName,
+    buildEmbeddedProject,
+    setActionError,
+  });
 
   // Open-change handler for the Open-from-URL dialog; aborts an in-flight fetch
   // and resets the form when the dialog closes.
@@ -3071,15 +1848,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     droppedProjectSaving,
     resolveDroppedProjectPrompt,
     ...windowCloseGuard,
-    qgisImportWarnings,
-    setQgisImportWarnings,
-    qgisImportFormNotes,
-    setQgisImportFormNotes,
-    qgisImportStyleNotes,
-    setQgisImportStyleNotes,
-    arcgisImportReport,
-    arcgisMapPrompt,
-    settleArcgisMapPrompt: (index: number | null) => settleArcgisMapPrompt(arcgisMapPrompt, index),
+    ...externalProjectImports,
     remoteSaveWarning,
     clearRemoteSaveWarning: () => setRemoteSaveWarning(null),
     projectUrlDialogOpen,
@@ -3108,8 +1877,6 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     handleOpenFromFile,
     handleDroppedProject,
     handleNativeProjectOpen,
-    handleImportQgisProject,
-    handleImportArcgisProject,
     handleOpenFromUrl,
     openProjectFromShareUrl,
     handleOpenRecent,
@@ -3117,19 +1884,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     buildEmbeddedProject,
     handleSave,
     handleSaveAs,
-    handleExportHtml,
-    handleExportLayerStyles,
-    handleExportLayers,
-    handleExportGeojsonZip,
-    handleExportEditedCopiesZip,
-    exportingEditedCopiesZip,
-    saveLayerEditsDialogOpen,
-    setSaveLayerEditsDialogOpen,
-    handleSaveSelectedLayerEdits,
-    handleSaveLayerCopiesToFolder,
-    handleImportLayerStyles,
-    layerStyleImportResult,
-    setLayerStyleImportResult,
+    ...projectExports,
   };
 }
 

@@ -31,6 +31,7 @@ from geolibre import Map, authoring, project
 
 REPO = Path(__file__).resolve().parents[2]
 TYPES_TS = REPO / "packages" / "core" / "src" / "types.ts"
+TYPES_DIR = REPO / "packages" / "core" / "src" / "types"
 PLUGINS_SRC = REPO / "packages" / "plugins" / "src"
 FIXTURE = REPO / "tests" / "fixtures" / "python-authoring.geolibre.json"
 
@@ -559,8 +560,16 @@ def _ts_literal_values(body: str) -> dict[str, object]:
     return values
 
 
+def _read_core_types_source() -> str:
+    """Read ``packages/core/src/types.ts`` and all split modules under ``types/``."""
+    parts = [TYPES_TS.read_text(encoding="utf-8")]
+    if TYPES_DIR.is_dir():
+        parts.extend(path.read_text(encoding="utf-8") for path in sorted(TYPES_DIR.glob("*.ts")))
+    return "\n".join(parts)
+
+
 def _ts_union(name: str) -> set[str]:
-    """Return the string members of an exported TS union type in types.ts.
+    """Return the string members of an exported TS union type in core types.
 
     Args:
         name: The type name.
@@ -568,9 +577,9 @@ def _ts_union(name: str) -> set[str]:
     Returns:
         The quoted members.
     """
-    source = TYPES_TS.read_text(encoding="utf-8")
+    source = _read_core_types_source()
     match = re.search(rf"export type {name} =(.*?);", source, re.S)
-    assert match, f"{name} not found in types.ts"
+    assert match, f"{name} not found in packages/core/src/types(.ts|/*.ts)"
     return set(re.findall(r'"([^"]+)"', match.group(1)))
 
 
