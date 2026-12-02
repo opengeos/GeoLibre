@@ -309,7 +309,31 @@ const bigQueryConnector: WarehouseConnectorAdapter = {
   supportsNativeA5: false,
   supportsNativeMvt: false,
   quoteIdentifier: quoteBacktickIdent,
-  quoteTableReference: (table) => quoteQualifiedTable(table, quoteBacktickIdent),
+  quoteTableReference: (table) => {
+    const parts = table
+      .trim()
+      .split(".")
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    if (parts.length === 0 || parts.length > 3) {
+      throw new Error(`Invalid BigQuery table reference: "${table}"`);
+    }
+    if (parts.length === 1) {
+      return quoteBacktickIdent(parts[0]!);
+    }
+    if (parts.length === 2) {
+      const [dataset, tbl] = parts;
+      if (!SAFE_BQ_DATASET_PART.test(dataset!)) {
+        throw new Error(`Unsafe BigQuery dataset identifier: "${dataset}"`);
+      }
+      return `\`${dataset}\`.${quoteBacktickIdent(tbl!)}`;
+    }
+    const [project, dataset, tbl] = parts;
+    if (!SAFE_BQ_PROJECT_PART.test(project!) || !SAFE_BQ_DATASET_PART.test(dataset!)) {
+      throw new Error(`Unsafe BigQuery table reference: "${table}"`);
+    }
+    return `\`${project}\`.\`${dataset}\`.${quoteBacktickIdent(tbl!)}`;
+  },
   buildFeaturesQuery(config, request) {
     const bbox = sanitizeBBox(request.bbox);
     const limit = clampLimit(request.limit);

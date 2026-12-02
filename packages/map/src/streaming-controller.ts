@@ -56,13 +56,19 @@ function resolveSensorThingsUrl(baseUrl: string, topic?: string): string {
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedTopic) || trimmedTopic.startsWith("//")) {
     throw new Error("SensorThings topic must be a relative path or query, not an absolute URL.");
   }
+  const DUMMY_ORIGIN = "http://geolibre.invalid";
+  let isRelative = false;
+  let parsed: URL;
   try {
-    const parsed = new URL(baseUrl);
-    if (trimmedTopic.startsWith("?")) {
-      const extra = new URLSearchParams(trimmedTopic.slice(1));
-      extra.forEach((v, k) => parsed.searchParams.set(k, v));
-      return parsed.toString();
-    }
+    parsed = new URL(baseUrl);
+  } catch {
+    isRelative = true;
+    parsed = new URL(baseUrl, DUMMY_ORIGIN);
+  }
+  if (trimmedTopic.startsWith("?")) {
+    const extra = new URLSearchParams(trimmedTopic.slice(1));
+    extra.forEach((v, k) => parsed.searchParams.set(k, v));
+  } else {
     const [pathPart, queryPart] = trimmedTopic.split("?", 2);
     const basePath = parsed.pathname.replace(/\/+$/, "");
     const relPath = pathPart.replace(/^\/+/, "");
@@ -71,16 +77,11 @@ function resolveSensorThingsUrl(baseUrl: string, topic?: string): string {
       const extra = new URLSearchParams(queryPart);
       extra.forEach((v, k) => parsed.searchParams.set(k, v));
     }
-    return parsed.toString();
-  } catch {
-    const [urlBase, urlQuery] = baseUrl.split("?", 2);
-    const normalizedBase = urlBase.replace(/\/+$/, "");
-    const normalizedPath = trimmedTopic.replace(/^\/+/, "");
-    const joined = trimmedTopic.startsWith("?")
-      ? `${normalizedBase}${trimmedTopic}`
-      : `${normalizedBase}/${normalizedPath}`;
-    return urlQuery ? `${joined}${joined.includes("?") ? "&" : "?"}${urlQuery}` : joined;
   }
+  if (isRelative) {
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  }
+  return parsed.toString();
 }
 
 export interface StreamingLayerControllerCallbacks {

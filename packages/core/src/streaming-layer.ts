@@ -276,7 +276,15 @@ export function normalizeStreamPayload(
         (locations?.[0]?.location as Feature | undefined) ??
         (obs.location as Feature | undefined);
 
+      const explicitId =
+        options.entityIdField &&
+        obs[options.entityIdField] !== undefined &&
+        obs[options.entityIdField] !== null &&
+        obs[options.entityIdField] !== ""
+          ? obs[options.entityIdField]
+          : undefined;
       const iotId =
+        explicitId ??
         (obs.Thing as Record<string, unknown> | undefined)?.["@iot.id"] ??
         foi?.["@iot.id"] ??
         obs[entityIdField] ??
