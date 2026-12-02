@@ -820,6 +820,31 @@ pub(crate) fn authorized_mbtiles_source(app: &AppHandle, path: &str) -> Result<P
     canonicalize_scoped_media_path(app, path, &[".mbtiles"])
 }
 
+fn is_ept_hierarchy_json(path: &str) -> bool {
+    let p = Path::new(path);
+    let Some(file_name) = p.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some(stem) = file_name.strip_suffix(".json") else {
+        return false;
+    };
+    let parts: Vec<&str> = stem.split('-').collect();
+    if parts.len() != 4
+        || !parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Some(parent) = p.parent() else {
+        return false;
+    };
+    parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|dir| dir.eq_ignore_ascii_case("ept-hierarchy"))
+}
+
 fn matches_allowed_media_path(path: &str, allowed_extensions: &[&str]) -> bool {
     let lower = path.to_ascii_lowercase();
     let basename = Path::new(&lower)
@@ -827,6 +852,9 @@ fn matches_allowed_media_path(path: &str, allowed_extensions: &[&str]) -> bool {
         .and_then(|name| name.to_str())
         .unwrap_or("");
     allowed_extensions.iter().any(|entry| {
+        if *entry == "ept.json" && is_ept_hierarchy_json(&lower) {
+            return true;
+        }
         if entry.starts_with('.') {
             lower.ends_with(entry)
         } else {

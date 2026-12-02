@@ -96,7 +96,16 @@ export async function fetchNativeLocalVectorMetadata(
   options?: NativeLocalVectorUrlOptions,
   fetchImpl: typeof fetch = fetch,
 ): Promise<NativeLocalVectorMetadata> {
-  const url = nativeLocalVectorMetadataUrl(path, options);
+  const capturedCrs = options?.crs?.trim() || undefined;
+  const capturedLayer = options?.layer && options.layer.trim() ? options.layer : undefined;
+  const capturedOptions: NativeLocalVectorUrlOptions | undefined = options
+    ? {
+        platform: options.platform,
+        ...(capturedLayer ? { layer: capturedLayer } : {}),
+        ...(capturedCrs ? { crs: capturedCrs } : {}),
+      }
+    : undefined;
+  const url = nativeLocalVectorMetadataUrl(path, capturedOptions);
   const response = await fetchImpl(url);
   if (!response.ok) {
     const detail = await response.text().catch(() => response.statusText);
@@ -122,7 +131,7 @@ export async function fetchNativeLocalVectorMetadata(
     minzoom: typeof raw.minzoom === "number" && Number.isFinite(raw.minzoom) ? raw.minzoom : 0,
     maxzoom: typeof raw.maxzoom === "number" && Number.isFinite(raw.maxzoom) ? raw.maxzoom : 16,
     backend: typeof raw.backend === "string" ? raw.backend : "rust-local-vector",
-    ...(options?.crs?.trim() ? { requestedCrs: options.crs.trim() } : {}),
+    ...(capturedCrs ? { requestedCrs: capturedCrs } : {}),
   };
 }
 

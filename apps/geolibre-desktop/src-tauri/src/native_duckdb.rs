@@ -276,6 +276,7 @@ fn has_duckdb_bracket_glob(path: &str) -> bool {
 
 struct PreparedVectorQuery {
     sql: String,
+    geometry_column: String,
     property_columns: Vec<String>,
     geometry_wgs84_sql: String,
     bbox_where_clause: String,
@@ -326,6 +327,7 @@ fn prepare_vector_query(
     };
     Ok(PreparedVectorQuery {
         sql,
+        geometry_column: detected.column,
         property_columns,
         geometry_wgs84_sql: geom_wgs84,
         bbox_where_clause,
@@ -522,10 +524,25 @@ fn load_native_vector_file_binary_blocking(
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified_ns: u128,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct TileQueryCacheKey {
     path: String,
     layer: Option<String>,
     override_source_crs: Option<String>,
+    stamps: Vec<(String, FileStamp)>,
+}
+
+#[derive(Clone, Debug)]
+struct GeoParquetCoveringPaths {
+    xmin: Vec<String>,
+    ymin: Vec<String>,
+    xmax: Vec<String>,
+    ymax: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -533,65 +550,127 @@ struct CachedTileQuery {
     sql: String,
     geometry_wgs84_sql: String,
     property_columns: Vec<String>,
-    stable_id_col_idx: Option<usize>,
-    stable_id_col_name: Option<String>,
-    parquet_bbox_col: Option<String>,
+    resolved_layer_name: String,
+    parquet_covering: Option<GeoParquetCoveringPaths>,
     source_is_wgs84: bool,
 }
 
-static TILE_DUCKDB_CONN: std::sync::OnceLock<std::sync::Mutex<Option<Connection>>> =
-    std::sync::OnceLock::new();
+thread_local! {
+    static THREAD_TILE_DUCKDB_CONN: std::cell::RefCell<Option<Connection>> = const { std::cell::RefCell::new(None) };
+}
 static TILE_QUERY_CACHE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<TileQueryCacheKey, CachedTileQuery>>,
 > = std::sync::OnceLock::new();
 
-fn with_cached_tile_duckdb<T, F>(f: F) -> Result<T, String>
+fn with_thread_tile_duckdb<T, F>(f: F) -> Result<T, String>
 where
     F: FnOnce(&Connection) -> Result<T, String>,
 {
-    let lock = TILE_DUCKDB_CONN.get_or_init(|| std::sync::Mutex::new(None));
-    let mut guard = lock
-        .lock()
-        .map_err(|_| "Native DuckDB tile connection lock poisoned".to_string())?;
-    if guard.is_none() {
-        *guard = Some(open_native_duckdb()?);
-    }
-    let conn = guard.as_ref().expect("initialized above");
-    f(conn)
+    THREAD_TILE_DUCKDB_CONN.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            *guard = Some(open_native_duckdb()?);
+        }
+        let conn = guard.as_ref().expect("initialized above");
+        f(conn)
+    })
 }
 
-fn find_stable_id_column(property_columns: &[String]) -> Option<(usize, String)> {
-    const CANDIDATES: &[&str] = &["fid", "ogc_fid", "objectid", "gid", "id"];
-    for candidate in CANDIDATES {
-        if let Some((idx, name)) = property_columns
+fn collect_source_file_stamps(path: &str) -> Vec<(String, FileStamp)> {
+    let mut stamps = Vec::new();
+    let base = Path::new(path);
+    let mut candidates = vec![base.to_path_buf()];
+    if base
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("shp"))
+    {
+        for ext in ["dbf", "shx", "prj", "cpg", "DBF", "SHX", "PRJ"] {
+            candidates.push(base.with_extension(ext));
+        }
+    }
+    for candidate in candidates {
+        if let Ok(meta) = std::fs::metadata(&candidate) {
+            let modified_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            stamps.push((
+                candidate.to_string_lossy().into_owned(),
+                FileStamp {
+                    len: meta.len(),
+                    modified_ns,
+                },
+            ));
+        }
+    }
+    stamps
+}
+
+fn extract_declared_geoparquet_covering(
+    conn: &Connection,
+    path: &str,
+    geometry_column: &str,
+) -> Option<GeoParquetCoveringPaths> {
+    let raw_json = read_geoparquet_metadata_json(conn, path)?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw_json).ok()?;
+    let columns = parsed.get("columns")?.as_object()?;
+    let col_meta = columns.get(geometry_column).or_else(|| {
+        columns
             .iter()
-            .enumerate()
-            .find(|(_, col)| col.eq_ignore_ascii_case(candidate))
-        {
-            return Some((idx, name.clone()));
+            .find(|(k, _)| k.eq_ignore_ascii_case(geometry_column))
+            .map(|(_, v)| v)
+    })?;
+    let bbox = col_meta.get("covering")?.get("bbox")?;
+    let parse_path = |key: &str| -> Option<Vec<String>> {
+        let arr = bbox.get(key)?.as_array()?;
+        if arr.is_empty() {
+            return None;
         }
-    }
-    None
+        arr.iter().map(|v| v.as_str().map(str::to_string)).collect()
+    };
+    Some(GeoParquetCoveringPaths {
+        xmin: parse_path("xmin")?,
+        ymin: parse_path("ymin")?,
+        xmax: parse_path("xmax")?,
+        ymax: parse_path("ymax")?,
+    })
 }
 
-fn detect_geoparquet_bbox_column(conn: &Connection, sql: &str) -> Option<String> {
-    let describe_sql = format!("DESCRIBE SELECT * FROM ({sql}) AS data");
-    let mut stmt = conn.prepare(&describe_sql).ok()?;
-    let mut rows = stmt.query([]).ok()?;
-    while let Ok(Some(row)) = rows.next() {
-        let name: String = row.get(0).unwrap_or_default();
-        let col_type: String = row.get(1).unwrap_or_default();
-        let upper = col_type.to_ascii_uppercase();
-        if upper.starts_with("STRUCT(")
-            && upper.contains("XMIN")
-            && upper.contains("XMAX")
-            && upper.contains("YMIN")
-            && upper.contains("YMAX")
-        {
-            return Some(name);
+fn quote_struct_path(path: &[String]) -> String {
+    path.iter()
+        .map(|part| quote_identifier(part))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn resolve_duckdb_selected_layer_name(
+    conn: &Connection,
+    path: &str,
+    extension: &str,
+    requested_layer: &Option<String>,
+) -> String {
+    if let Some(explicit) = requested_layer.as_deref().filter(|s| !s.trim().is_empty()) {
+        return explicit.to_string();
+    }
+    if !is_parquet_extension(extension) {
+        let sql = format!(
+            "SELECT layers[1].name FROM ST_Read_Meta({}) LIMIT 1",
+            quote_sql_string(path)
+        );
+        if let Ok(name) = conn.query_row(&sql, [], |row| row.get::<_, String>(0)) {
+            if !name.trim().is_empty() {
+                return name;
+            }
         }
     }
-    None
+    Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| "layer".to_string())
 }
 
 fn get_or_prepare_tile_query(
@@ -604,10 +683,14 @@ fn get_or_prepare_tile_query(
         path: path.to_string(),
         layer: layer.clone(),
         override_source_crs: override_source_crs.clone(),
+        stamps: collect_source_file_stamps(path),
     };
     let cache_lock =
         TILE_QUERY_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    if let Ok(cache) = cache_lock.lock() {
+    {
+        let cache = cache_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(hit) = cache.get(&key) {
             return Ok(hit.clone());
         }
@@ -620,25 +703,28 @@ fn get_or_prepare_tile_query(
         None,
     )?;
     let prepared = prepare_vector_query(conn, &options)?;
-    let stable_id = find_stable_id_column(&prepared.property_columns);
     let source_is_wgs84 = !prepared.geometry_wgs84_sql.contains("ST_Transform");
-    let parquet_bbox_col = if is_parquet_extension(&options.extension) && source_is_wgs84 {
-        detect_geoparquet_bbox_column(conn, &prepared.sql)
+    let parquet_covering = if is_parquet_extension(&options.extension) && source_is_wgs84 {
+        extract_declared_geoparquet_covering(conn, &options.path, &prepared.geometry_column)
     } else {
         None
     };
+    let resolved_layer_name =
+        resolve_duckdb_selected_layer_name(conn, &options.path, &options.extension, layer);
 
     let entry = CachedTileQuery {
         sql: prepared.sql,
         geometry_wgs84_sql: prepared.geometry_wgs84_sql,
         property_columns: prepared.property_columns,
-        stable_id_col_idx: stable_id.as_ref().map(|(i, _)| *i),
-        stable_id_col_name: stable_id.map(|(_, n)| n),
-        parquet_bbox_col,
+        resolved_layer_name,
+        parquet_covering,
         source_is_wgs84,
     };
 
-    if let Ok(mut cache) = cache_lock.lock() {
+    {
+        let mut cache = cache_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if cache.len() >= 64 {
             cache.clear();
         }
@@ -654,7 +740,7 @@ pub(crate) fn read_native_vector_tile_metadata(
     layer: Option<String>,
     override_source_crs: Option<String>,
 ) -> Result<crate::local_vector_tiles::NativeVectorTileMetadata, String> {
-    with_cached_tile_duckdb(|conn| {
+    with_thread_tile_duckdb(|conn| {
         let prepared = get_or_prepare_tile_query(conn, &path, &layer, &override_source_crs)?;
         let meta_sql = format!(
             "SELECT count(*), \
@@ -685,23 +771,15 @@ pub(crate) fn read_native_vector_tile_metadata(
             })
             .map_err(|error| format!("Could not read native DuckDB tile metadata: {error}"))?;
 
-        let layer_name = layer
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                Path::new(&path)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| "layer".to_string());
-
         Ok(crate::local_vector_tiles::NativeVectorTileMetadata {
-            layer_name,
+            layer_name: prepared.resolved_layer_name,
             bounds,
             feature_count,
             geometry_type,
             fields: prepared.property_columns,
-            minzoom: 0,
+            minzoom: crate::local_vector_tiles::recommended_minzoom_for_feature_count(
+                feature_count,
+            ),
             maxzoom: 16,
             backend: "rust-native-duckdb".to_string(),
         })
@@ -719,7 +797,7 @@ pub(crate) fn query_native_vector_tile_features(
 ) -> Result<(String, Vec<crate::local_vector_tiles::NativeTileFeature>), String> {
     use crate::local_vector_tiles::{NativeTileFeature, NativeTileValue};
 
-    with_cached_tile_duckdb(|conn| {
+    with_thread_tile_duckdb(|conn| {
         let prepared = get_or_prepare_tile_query(conn, &path, &layer, &override_source_crs)?;
         let wkb_col = "__geolibre_tile_wkb";
         let mut select_columns: Vec<String> = prepared
@@ -738,12 +816,15 @@ pub(crate) fn query_native_vector_tile_features(
             "ST_Intersects({}, ST_MakeEnvelope({}, {}, {}, {}))",
             prepared.geometry_wgs84_sql, west, south, east, north
         );
-        let where_clause = if let Some(ref bbox_col) = prepared.parquet_bbox_col {
+        let where_clause = if let Some(ref cov) = prepared.parquet_covering {
             if prepared.source_is_wgs84 {
-                let q = quote_identifier(bbox_col);
+                let xmin = quote_struct_path(&cov.xmin);
+                let ymin = quote_struct_path(&cov.ymin);
+                let xmax = quote_struct_path(&cov.xmax);
+                let ymax = quote_struct_path(&cov.ymax);
                 format!(
-                    " WHERE {q}.xmax >= {west} AND {q}.xmin <= {east} \
-                     AND {q}.ymax >= {south} AND {q}.ymin <= {north} \
+                    " WHERE {xmax} >= {west} AND {xmin} <= {east} \
+                     AND {ymax} >= {south} AND {ymin} <= {north} \
                      AND {spatial_pred}"
                 )
             } else {
@@ -753,11 +834,10 @@ pub(crate) fn query_native_vector_tile_features(
             format!(" WHERE {spatial_pred}")
         };
 
-        let order_clause = prepared
-            .stable_id_col_name
-            .as_ref()
-            .map(|col| format!(" ORDER BY {}", quote_identifier(col)))
-            .unwrap_or_default();
+        let order_clause = format!(
+            " ORDER BY ST_XMin({geom}), ST_YMin({geom})",
+            geom = prepared.geometry_wgs84_sql
+        );
 
         let query_sql = format!(
             "SELECT {} FROM ({}) AS data{}{} LIMIT {}",
@@ -785,38 +865,24 @@ pub(crate) fn query_native_vector_tile_features(
                 Ok(bytes) => bytes,
                 Err(_) => continue,
             };
-            let mut stable_feature_id: Option<u64> = None;
             let mut properties = Vec::with_capacity(prepared.property_columns.len());
             for (idx, col_name) in prepared.property_columns.iter().enumerate() {
                 if let Ok(val) = row.get_ref(idx) {
-                    let is_id_col = prepared.stable_id_col_idx == Some(idx);
                     match val {
                         ValueRef::Null => {}
                         ValueRef::Boolean(b) => {
                             properties.push((col_name.clone(), NativeTileValue::Bool(b)));
                         }
                         ValueRef::TinyInt(i) => {
-                            if is_id_col {
-                                stable_feature_id = u64::try_from(i).ok();
-                            }
                             properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
                         }
                         ValueRef::SmallInt(i) => {
-                            if is_id_col {
-                                stable_feature_id = u64::try_from(i).ok();
-                            }
                             properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
                         }
                         ValueRef::Int(i) => {
-                            if is_id_col {
-                                stable_feature_id = u64::try_from(i).ok();
-                            }
                             properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
                         }
                         ValueRef::BigInt(i) => {
-                            if is_id_col {
-                                stable_feature_id = u64::try_from(i).ok();
-                            }
                             properties.push((col_name.clone(), NativeTileValue::Int(i)));
                         }
                         ValueRef::Float(f) if f.is_finite() => {
@@ -838,9 +904,6 @@ pub(crate) fn query_native_vector_tile_features(
                                     NativeTileValue::String(s.to_string()),
                                 ));
                             } else if let Some(n) = json_val.as_i64() {
-                                if is_id_col {
-                                    stable_feature_id = u64::try_from(n).ok();
-                                }
                                 properties.push((col_name.clone(), NativeTileValue::Int(n)));
                             } else if let Some(f) = json_val.as_f64() {
                                 properties.push((col_name.clone(), NativeTileValue::Double(f)));
@@ -852,23 +915,13 @@ pub(crate) fn query_native_vector_tile_features(
                 }
             }
             features.push(NativeTileFeature {
-                id: stable_feature_id,
+                id: None,
                 wkb,
                 properties,
             });
         }
 
-        let layer_name = layer
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                Path::new(&path)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| "layer".to_string());
-
-        Ok((layer_name, features))
+        Ok((prepared.resolved_layer_name, features))
     })
 }
 

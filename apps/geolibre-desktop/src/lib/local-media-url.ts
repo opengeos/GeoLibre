@@ -120,7 +120,8 @@ export function classifyNativeLocalStreamKind(path: string): NativeLocalStreamKi
     lower.endsWith(".parquet") ||
     lower.endsWith(".geoparquet") ||
     lower.endsWith(".gpkg") ||
-    lower.endsWith(".fgb")
+    lower.endsWith(".fgb") ||
+    lower.endsWith(".shp")
   ) {
     return "vector";
   }

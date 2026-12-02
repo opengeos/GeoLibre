@@ -65,6 +65,14 @@ describe("Native Rust local data engine protocol URLs & layer builders", () => {
     assert.equal(classifyNativeLocalStreamKind("/data/usa.gpq"), null);
     assert.equal(classifyNativeLocalStreamKind("/data/usa.gpkg"), "vector");
     assert.equal(classifyNativeLocalStreamKind("/data/usa.fgb"), "vector");
+    assert.equal(classifyNativeLocalStreamKind("/data/usa.shp"), "vector");
+    assert.equal(resolveNativeLocalStream("/data/usa.shp", { platform: "linux" }), null);
+    assert.ok(
+      resolveNativeLocalStream("/data/usa.shp", {
+        platform: "linux",
+        nativeDuckDbAvailable: true,
+      }),
+    );
     assert.equal(classifyNativeLocalStreamKind("/data/dem.tif"), "cog");
     assert.equal(classifyNativeLocalStreamKind("/data/autzen.copc.laz"), "lidar");
     assert.equal(classifyNativeLocalStreamKind("/data/cloud.las"), "lidar");

@@ -31,16 +31,20 @@ pub(crate) const MVT_EXTENT: i32 = 4096;
 const MVT_BUFFER: i32 = 64;
 /// Maximum features encoded into a single tile to bound memory and frame latency.
 pub(crate) const MAX_FEATURES_PER_TILE: usize = 50_000;
+/// Recommended minimum zoom for a dataset so low-zoom overview tiles do not
+/// silently truncate dense layers exceeding [`MAX_FEATURES_PER_TILE`].
+pub(crate) fn recommended_minzoom_for_feature_count(feature_count: usize) -> u8 {
+    if feature_count <= MAX_FEATURES_PER_TILE {
+        return 0;
+    }
+    let ratio = (feature_count as f64) / (MAX_FEATURES_PER_TILE as f64);
+    let z = (ratio.log2() / 2.0).ceil();
+    (z as u32).min(10) as u8
+}
+
 /// Allowed local vector file extensions for the `local-vector://` custom protocol.
-pub(crate) const LOCAL_VECTOR_EXTENSIONS: &[&str] = &[
-    ".parquet",
-    ".geoparquet",
-    ".gpkg",
-    ".fgb",
-    ".shp",
-    ".geojson",
-    ".json",
-];
+pub(crate) const LOCAL_VECTOR_EXTENSIONS: &[&str] =
+    &[".parquet", ".geoparquet", ".gpkg", ".fgb", ".shp"];
 
 /// Typed attribute value read from DuckDB or GeoPackage for MVT v2 encoding.
 #[derive(Clone, Debug, PartialEq)]
@@ -557,7 +561,7 @@ fn decode_wkb_inner(
             }
             Ok(Some(DecodedGeometry::GeometryCollection(members)))
         }
-        _ => Ok(None),
+        _ => Err(format!("Unsupported WKB geometry type: {geom_type}")),
     }
 }
 
@@ -851,14 +855,65 @@ fn clip_ring_to_rect(ring: &[(i32, i32)], min_v: i32, max_v: i32) -> Vec<(i32, i
         }
     }
 
-    poly.into_iter()
+    let clipped: Vec<(i32, i32)> = poly
+        .into_iter()
         .map(|(x, y)| {
             (
                 x.round().clamp(min_f, max_f) as i32,
                 y.round().clamp(min_f, max_f) as i32,
             )
         })
-        .collect()
+        .collect();
+    // Collapse degenerate boundary spikes (e.g. A -> B -> A along a clip edge)
+    // so clipped rings remain clean simple loops.
+    let mut cleaned: Vec<(i32, i32)> = Vec::with_capacity(clipped.len());
+    for pt in clipped {
+        if cleaned.last() == Some(&pt) {
+            continue;
+        }
+        if cleaned.len() >= 2 && cleaned[cleaned.len() - 2] == pt {
+            cleaned.pop();
+            continue;
+        }
+        cleaned.push(pt);
+    }
+    if cleaned.len() >= 2 && cleaned.first() == cleaned.last() {
+        cleaned.pop();
+    }
+    cleaned
+}
+
+/// Split a clipped polygon ring that touches itself along the clip boundary
+/// (e.g. a U-shaped polygon whose connector sits outside the tile) into
+/// separate simple non-self-touching rings for MVT 2.1 compliance.
+fn split_self_touching_ring(ring: &[(i32, i32)]) -> Vec<Vec<(i32, i32)>> {
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+    let mut stack: Vec<(i32, i32)> = Vec::with_capacity(ring.len());
+    let mut seen: HashMap<(i32, i32), usize> = HashMap::with_capacity(ring.len());
+    let mut rings: Vec<Vec<(i32, i32)>> = Vec::new();
+
+    for &pt in ring {
+        if let Some(&prev_idx) = seen.get(&pt) {
+            let sub: Vec<(i32, i32)> = stack.drain(prev_idx..).collect();
+            for v in &sub {
+                seen.remove(v);
+            }
+            if sub.len() >= 3 && signed_ring_area(&sub) != 0 {
+                rings.push(sub);
+            }
+            stack.push(pt);
+            seen.insert(pt, stack.len() - 1);
+        } else {
+            seen.insert(pt, stack.len());
+            stack.push(pt);
+        }
+    }
+    if stack.len() >= 3 && signed_ring_area(&stack) != 0 {
+        rings.push(stack);
+    }
+    rings
 }
 
 fn encode_point_commands(points: &[(i32, i32)]) -> Vec<u32> {
@@ -1028,6 +1083,143 @@ fn coords_intersect_tile(coords: &[(i32, i32)], extent: i32, buffer: i32) -> boo
     max_x >= -buffer && min_x <= extent + buffer && max_y >= -buffer && min_y <= extent + buffer
 }
 
+fn clip_polygon_to_tile_polygons(
+    projected: &[Vec<(i32, i32)>],
+    clip_min: i32,
+    clip_max: i32,
+) -> Vec<Vec<Vec<(i32, i32)>>> {
+    let Some(outer) = projected.first() else {
+        return Vec::new();
+    };
+    let clipped_outer = clip_ring_to_rect(outer, clip_min, clip_max);
+    let simple_outers = split_self_touching_ring(&clipped_outer);
+    if simple_outers.is_empty() {
+        return Vec::new();
+    }
+    let clipped_holes: Vec<Vec<(i32, i32)>> = projected
+        .iter()
+        .skip(1)
+        .flat_map(|hole| split_self_touching_ring(&clip_ring_to_rect(hole, clip_min, clip_max)))
+        .collect();
+    if simple_outers.len() == 1 {
+        let mut rings = vec![simple_outers.into_iter().next().expect("len == 1")];
+        rings.extend(clipped_holes);
+        return vec![rings];
+    }
+    // When clipping splits a U-shaped polygon into multiple exterior rings,
+    // assign each hole to the exterior ring whose bbox contains it (or first).
+    let mut polys: Vec<Vec<Vec<(i32, i32)>>> =
+        simple_outers.into_iter().map(|ext| vec![ext]).collect();
+    for hole in clipped_holes {
+        let Some(&(hx, hy)) = hole.first() else {
+            continue;
+        };
+        let target_idx = polys
+            .iter()
+            .position(|poly| {
+                let ext = &poly[0];
+                let min_x = ext.iter().map(|p| p.0).min().unwrap_or(i32::MAX);
+                let max_x = ext.iter().map(|p| p.0).max().unwrap_or(i32::MIN);
+                let min_y = ext.iter().map(|p| p.1).min().unwrap_or(i32::MAX);
+                let max_y = ext.iter().map(|p| p.1).max().unwrap_or(i32::MIN);
+                (min_x..=max_x).contains(&hx) && (min_y..=max_y).contains(&hy)
+            })
+            .unwrap_or(0);
+        polys[target_idx].push(hole);
+    }
+    polys
+}
+
+fn feature_has_renderable_tile_geometry(wkb: &[u8], z: u32, x: u32, y: u32, extent: i32) -> bool {
+    let Ok(Some(decoded)) = decode_wkb_geometry(wkb) else {
+        return false;
+    };
+    let clip_min = -MVT_BUFFER;
+    let clip_max = extent + MVT_BUFFER;
+    let mut atomic = Vec::new();
+    flatten_geometry(decoded, &mut atomic);
+    for geom in atomic {
+        match geom {
+            DecodedGeometry::Point(lon, lat) => {
+                let pt = project_to_tile(lon, lat, z, x, y, extent);
+                if point_in_buffered_tile(pt.0, pt.1, extent, MVT_BUFFER) {
+                    return true;
+                }
+            }
+            DecodedGeometry::MultiPoint(pts) => {
+                if pts.into_iter().any(|(lon, lat)| {
+                    let pt = project_to_tile(lon, lat, z, x, y, extent);
+                    point_in_buffered_tile(pt.0, pt.1, extent, MVT_BUFFER)
+                }) {
+                    return true;
+                }
+            }
+            DecodedGeometry::LineString(coords) => {
+                let projected: Vec<(i32, i32)> = coords
+                    .into_iter()
+                    .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                    .collect();
+                if coords_intersect_tile(&projected, extent, MVT_BUFFER)
+                    && !clip_polyline_to_rect(&projected, clip_min, clip_max).is_empty()
+                {
+                    return true;
+                }
+            }
+            DecodedGeometry::MultiLineString(lines) => {
+                for line in lines {
+                    let projected: Vec<(i32, i32)> = line
+                        .into_iter()
+                        .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                        .collect();
+                    if coords_intersect_tile(&projected, extent, MVT_BUFFER)
+                        && !clip_polyline_to_rect(&projected, clip_min, clip_max).is_empty()
+                    {
+                        return true;
+                    }
+                }
+            }
+            DecodedGeometry::Polygon(rings) => {
+                let projected: Vec<Vec<(i32, i32)>> = rings
+                    .into_iter()
+                    .map(|ring| {
+                        ring.into_iter()
+                            .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                            .collect()
+                    })
+                    .collect();
+                if projected
+                    .first()
+                    .is_some_and(|outer| coords_intersect_tile(outer, extent, MVT_BUFFER))
+                    && !clip_polygon_to_tile_polygons(&projected, clip_min, clip_max).is_empty()
+                {
+                    return true;
+                }
+            }
+            DecodedGeometry::MultiPolygon(polys) => {
+                for rings in polys {
+                    let projected: Vec<Vec<(i32, i32)>> = rings
+                        .into_iter()
+                        .map(|ring| {
+                            ring.into_iter()
+                                .map(|(lon, lat)| project_to_tile(lon, lat, z, x, y, extent))
+                                .collect()
+                        })
+                        .collect();
+                    if projected
+                        .first()
+                        .is_some_and(|outer| coords_intersect_tile(outer, extent, MVT_BUFFER))
+                        && !clip_polygon_to_tile_polygons(&projected, clip_min, clip_max).is_empty()
+                    {
+                        return true;
+                    }
+                }
+            }
+            DecodedGeometry::GeometryCollection(_) => {}
+        }
+    }
+    false
+}
+
 fn flatten_geometry(geom: DecodedGeometry, out: &mut Vec<DecodedGeometry>) {
     match geom {
         DecodedGeometry::GeometryCollection(items) => {
@@ -1137,14 +1329,12 @@ pub(crate) fn encode_mvt_v2_tile(
                     {
                         continue;
                     }
-                    let clipped: Vec<Vec<(i32, i32)>> = projected
-                        .iter()
-                        .map(|ring| clip_ring_to_rect(ring, clip_min, clip_max))
-                        .collect();
-                    if clipped.first().map(|r| r.len() < 3).unwrap_or(true) {
+                    let clipped_polys =
+                        clip_polygon_to_tile_polygons(&projected, clip_min, clip_max);
+                    if clipped_polys.is_empty() {
                         continue;
                     }
-                    (3u32, encode_polygon_commands(&[clipped]))
+                    (3u32, encode_polygon_commands(&clipped_polys))
                 }
                 DecodedGeometry::MultiPolygon(polys) => {
                     let mut clipped_polys: Vec<Vec<Vec<(i32, i32)>>> = Vec::new();
@@ -1164,13 +1354,9 @@ pub(crate) fn encode_mvt_v2_tile(
                         {
                             continue;
                         }
-                        let clipped: Vec<Vec<(i32, i32)>> = projected
-                            .iter()
-                            .map(|ring| clip_ring_to_rect(ring, clip_min, clip_max))
-                            .collect();
-                        if clipped.first().map(|r| r.len() >= 3).unwrap_or(false) {
-                            clipped_polys.push(clipped);
-                        }
+                        clipped_polys.extend(clip_polygon_to_tile_polygons(
+                            &projected, clip_min, clip_max,
+                        ));
                     }
                     if clipped_polys.is_empty() {
                         continue;
@@ -1360,7 +1546,7 @@ fn list_gpkg_schema(
         let pk: i64 = row.get(5).unwrap_or(0);
         if pk > 0 {
             pk_count += 1;
-            if pk == 1 && col_type.to_ascii_uppercase().contains("INT") {
+            if pk == 1 && col_type.eq_ignore_ascii_case("INTEGER") {
                 int_pk_col = Some(name.clone());
             } else {
                 int_pk_col = None;
@@ -1438,7 +1624,7 @@ pub(crate) fn read_gpkg_metadata(
         feature_count,
         geometry_type: info.geometry_type,
         fields,
-        minzoom: 0,
+        minzoom: recommended_minzoom_for_feature_count(feature_count),
         maxzoom: 16,
         backend: "rust-gpkg-sqlite".to_string(),
     })
@@ -1449,6 +1635,7 @@ pub(crate) fn query_gpkg_tile_features(
     requested_layer: Option<&str>,
     override_crs: Option<&str>,
     bbox: [f64; 4],
+    tile_coords: Option<(u32, u32, u32)>,
     max_features: usize,
 ) -> Result<(String, Vec<NativeTileFeature>), String> {
     let conn = open_gpkg_readonly(path)?;
@@ -1529,6 +1716,11 @@ pub(crate) fn query_gpkg_tile_features(
             match feature_bbox {
                 Some(fb) if bboxes_intersect(fb, bbox) => {}
                 _ => continue,
+            }
+            if let Some((z, x, y)) = tile_coords {
+                if !feature_has_renderable_tile_geometry(&wkb, z, x, y, MVT_EXTENT) {
+                    continue;
+                }
             }
         }
         let mut properties = Vec::with_capacity(prop_cols.len());
@@ -1636,6 +1828,7 @@ fn read_tile_pbf_for_path(
                 layer,
                 override_crs,
                 bbox,
+                Some((z, x, y)),
                 MAX_FEATURES_PER_TILE,
             )?;
             return encode_mvt_v2_tile(&layer_name, z, x, y, MVT_EXTENT, &features);
@@ -1956,7 +2149,8 @@ mod tests {
         // Query a z=4 tile over California (x=2, y=6): should match ONLY SFO via R-tree!
         let ca_bbox = tile_bounds_wgs84(4, 2, 6, 64.0 / 4096.0);
         let (layer_name, feats) =
-            query_gpkg_tile_features(&tmp, None, None, ca_bbox, 1000).expect("tile query");
+            query_gpkg_tile_features(&tmp, None, None, ca_bbox, Some((4, 2, 6)), 1000)
+                .expect("tile query");
         assert_eq!(layer_name, "airports");
         assert_eq!(feats.len(), 1);
         assert_eq!(feats[0].id, Some(1));
@@ -2045,7 +2239,8 @@ mod tests {
         // Even with max_features = 2 (< 5), scanning unindexed rows must find fid=6 in California.
         let ca_bbox = tile_bounds_wgs84(4, 2, 6, 64.0 / 4096.0);
         let (_, feats) =
-            query_gpkg_tile_features(&tmp, Some("sites"), None, ca_bbox, 2).expect("unindexed");
+            query_gpkg_tile_features(&tmp, Some("sites"), None, ca_bbox, Some((4, 2, 6)), 2)
+                .expect("unindexed");
         assert_eq!(feats.len(), 1);
         assert_eq!(feats[0].id, Some(6));
         assert!(feats[0]
