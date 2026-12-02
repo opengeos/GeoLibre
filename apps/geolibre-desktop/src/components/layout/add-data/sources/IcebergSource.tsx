@@ -6,7 +6,6 @@ import {
   clampIcebergRowLimit,
   DEFAULT_ICEBERG_CRS,
   DEFAULT_ICEBERG_ROW_LIMIT,
-  icebergLayerMetadata,
   icebergCrsFromColumnType,
   icebergTableKey,
   icebergTableLabel,
@@ -20,7 +19,7 @@ import {
   type IcebergTableInfo,
   type IcebergTableRef,
 } from "../../../../lib/iceberg";
-import { createBaseLayer, errorMessage } from "../helpers";
+import { createIcebergGeoJsonLayer, errorMessage } from "../helpers";
 import { AddDataSourceForm, useAddDataSource } from "../shared";
 
 /**
@@ -351,21 +350,7 @@ export function IcebergSource({
     const { loadIcebergTable } = await loadRuntime();
     const result = await loadIcebergTable(config);
     const name = source.layerName.trim() || selectedTable?.name || t("addData.iceberg.defaultName");
-    const layer = {
-      ...createBaseLayer(
-        name,
-        "geojson",
-        { type: "geojson", service: "iceberg" },
-        {
-          ...icebergLayerMetadata(config),
-          featureCount: result.featureCount,
-          icebergTotalRows: result.totalRows,
-          icebergTruncated: result.truncated,
-        },
-        { geojson: result.geojson },
-      ),
-      geojson: result.geojson,
-    };
+    const layer = createIcebergGeoJsonLayer(name, config, result);
     source.addAndClose(layer, { fit: true });
   });
 

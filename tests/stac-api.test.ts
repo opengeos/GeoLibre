@@ -3020,3 +3020,35 @@ test("a record with only an extent is tested against the shape, not its bounding
   assert.deepEqual(await staticShapeSearch([extentOnly], triangle), []);
   assert.deepEqual(await staticShapeSearch([extentOnly], square(0.5, 0.5, 2, 2)), ["extent"]);
 });
+
+test("Iceberg table assets are recognized by media type or metadata file", () => {
+  const href = "https://example.com/wh/t/metadata/v4.metadata.json";
+  assert.equal(
+    assetDisplayFormat({ href, type: "application/vnd.apache.iceberg+json" }),
+    "iceberg",
+  );
+  assert.equal(assetFormat({ href, type: "application/vnd.apache.iceberg+json" }), "iceberg");
+  assert.equal(assetDisplayFormat({ href }), "iceberg");
+  assert.equal(assetDisplayFormat({ href: `${href}?sig=abc` }), "iceberg");
+  assert.equal(assetDisplayFormat({ href: `${href}#snapshot` }), "iceberg");
+});
+
+test("an Iceberg metadata path wins over another format named in its query", () => {
+  assert.equal(
+    assetDisplayFormat({ href: "https://example.com/t/v1.metadata.json?filename=data.parquet" }),
+    "iceberg",
+  );
+  // Other formats keep reading the whole href, as before.
+  assert.equal(
+    assetDisplayFormat({ href: "https://example.com/get?file=data.parquet" }),
+    "parquet",
+  );
+});
+
+test("the Iceberg extension fallback reads the path, not the query", () => {
+  assert.equal(
+    assetDisplayFormat({ href: "https://example.com/download?label=t.metadata.json" }),
+    null,
+  );
+  assert.equal(assetDisplayFormat({ href: "https://example.com/plain.json" }), null);
+});

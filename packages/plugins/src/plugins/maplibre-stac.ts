@@ -313,6 +313,7 @@ export interface StacLabels {
   add: string;
   download: string;
   addUnsupported: string;
+  addIcebergUnsupported: string;
   addFailed: string;
   addNoSourceLayers: string;
   cogUnsupported: string;
@@ -320,6 +321,7 @@ export interface StacLabels {
   formatGeoJson: string;
   formatPmtiles: string;
   formatParquet: string;
+  formatIceberg: string;
   formatZarr: string;
   formatPointCloud: string;
   formatUnknown: string;
@@ -455,7 +457,8 @@ let labels: StacLabels = {
   add: "Add",
   download: "Download",
   addUnsupported:
-    "Only GeoTIFF/COG, GeoJSON, GeoParquet, PMTiles, Zarr, and COPC/LAZ/EPT point cloud assets can be added to the map",
+    "Only GeoTIFF/COG, GeoJSON, GeoParquet, Iceberg, PMTiles, Zarr, and COPC/LAZ/EPT point cloud assets can be added to the map",
+  addIcebergUnsupported: "This GeoLibre host cannot add Iceberg tables",
   addFailed: "Could not add asset",
   addNoSourceLayers: "This archive lists no layers to draw",
   cogUnsupported: "This GeoLibre host cannot visualize remote GeoTIFF assets",
@@ -463,6 +466,7 @@ let labels: StacLabels = {
   formatGeoJson: "GeoJSON",
   formatPmtiles: "PMTiles",
   formatParquet: "Parquet",
+  formatIceberg: "Iceberg",
   formatZarr: "Zarr",
   formatPointCloud: "Point cloud",
   formatUnknown: "Unknown format",
@@ -1004,6 +1008,8 @@ function assetFormatLabel(asset: StacAsset): string {
       return labels.formatPmtiles;
     case "parquet":
       return labels.formatParquet;
+    case "iceberg":
+      return labels.formatIceberg;
     case "zarr":
       return labels.formatZarr;
     case "pointcloud":
@@ -1013,9 +1019,20 @@ function assetFormatLabel(asset: StacAsset): string {
   }
 }
 
+/**
+ * {@link canAddAsset}, narrowed to what this host can do: an Iceberg table is read by the host's
+ * own reader, so a host without `addIcebergLayer` is offered the asset as not addable rather than
+ * a button that always fails.
+ */
+function canAdd(item: StacItem, key: string, asset: StacAsset): boolean {
+  if (!canAddAsset(item, key, asset)) return false;
+  return assetFormat(asset) !== "iceberg" || Boolean(appRef?.addIcebergLayer);
+}
+
 /** The Add button's tooltip: what it would add, or why it will not. */
 function addReason(item: StacItem, key: string, asset: StacAsset): string {
-  if (canAddAsset(item, key, asset)) return asset.href;
+  if (canAdd(item, key, asset)) return asset.href;
+  if (assetFormat(asset) === "iceberg") return labels.addIcebergUnsupported;
   if (!isVisualizableAsset(asset)) return labels.addUnsupported;
   if (requiresTarget(asset) && !zarrStoreTakesKeys(zarrStorePath(asset.href).url)) {
     return labels.zarrProblem("unsupported-url");
@@ -1024,7 +1041,7 @@ function addReason(item: StacItem, key: string, asset: StacAsset): string {
 }
 
 function assetOptionLabel(item: StacItem, key: string, asset: StacAsset): string {
-  const addability = canAddAsset(item, key, asset) ? "" : ` (${labels.notAddable})`;
+  const addability = canAdd(item, key, asset) ? "" : ` (${labels.notAddable})`;
   return `${assetLabel(key, asset)} — ${assetFormatLabel(asset)}${addability}`;
 }
 
@@ -1138,6 +1155,13 @@ async function visualizeAsset(
         throw new Error(labels.addFailed);
       }
       for (const layerId of layerIds) rememberAssetAccess(layerId, access);
+      return;
+    }
+    case "iceberg": {
+      if (!appRef?.addIcebergLayer) throw new Error(labels.addIcebergUnsupported);
+      // Unsigned: DuckDB's iceberg extension resolves the table's data files itself, and a
+      // signature on the metadata URL would not carry over to them.
+      await appRef.addIcebergLayer(asset.href, { name, signal });
       return;
     }
     case "zarr": {
@@ -1811,7 +1835,7 @@ function buildPanel(container: HTMLElement): () => void {
         const addEntries = new Map<string, { key: string; asset: StacAsset; target?: string }>();
         const addSelect = menu(labels.addAsset, labels.addAssetHint);
         for (const [key, asset] of assets) {
-          const addable = canAddAsset(item, key, asset);
+          const addable = canAdd(item, key, asset);
           const targets = addable ? assetTargets(item, key, asset) : [];
           const choices =
             targets.length > 1
