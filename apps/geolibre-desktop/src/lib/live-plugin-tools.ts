@@ -1,5 +1,5 @@
 import type { AssistantToolEntry } from "@geolibre/plugins/assistant-tool-registry";
-import type { Tool } from "@strands-agents/sdk";
+import type { JSONValue, Tool, ToolContext } from "@strands-agents/sdk";
 import type { ActivatablePlugin } from "./assistant/plugin-activation";
 import type { ScriptingHandlers } from "./scripting/scriptingApi";
 
@@ -90,6 +90,9 @@ export function createLivePluginCommands(host: LivePluginHost): {
           throw new Error("Plugin unavailable for assistant activation");
         }
         if (!(await host.activate(pluginId))) throw new Error("Activation failed");
+      } else if (!host.list().find((plugin) => plugin.id === pluginId)?.assistant) {
+        // Already on and declares no tools: there is nothing to wait for.
+        return true;
       }
       // A plugin reads as active before an async activation has finished, so
       // wait for its tools even when it was already on.
@@ -130,12 +133,7 @@ export function createLivePluginCommands(host: LivePluginHost): {
       const controller = new AbortController();
       running.set(token, { controller, pluginId });
       try {
-        return await runPluginTool(
-          tool,
-          token,
-          input as Record<string, unknown>,
-          controller.signal,
-        );
+        return await runPluginTool(tool, token, input as JSONValue, controller.signal);
       } finally {
         running.delete(token);
       }
@@ -148,15 +146,16 @@ export function createLivePluginCommands(host: LivePluginHost): {
 async function runPluginTool(
   tool: Tool,
   toolUseId: string,
-  input: Record<string, unknown>,
+  input: JSONValue,
   cancelSignal: AbortSignal,
 ): Promise<unknown> {
-  // The SDK's ToolContext also carries the agent; plugin tools read only
-  // toolUse and cancelSignal (see registerAssistantToolSpec).
-  const stream = tool.stream({
+  // Plugin tools read only toolUse and cancelSignal (registerAssistantToolSpec);
+  // the agent and invocation state exist only inside an Assistant run.
+  const context: Pick<ToolContext, "toolUse" | "cancelSignal"> = {
     toolUse: { name: tool.name, toolUseId, input },
     cancelSignal,
-  } as Parameters<Tool["stream"]>[0]);
+  };
+  const stream = tool.stream(context as ToolContext);
   let next = await stream.next();
   while (!next.done) next = await stream.next();
   if (next.value.status === "error") {

@@ -478,7 +478,9 @@ menu. `live_call_plugin_tool` waits up to two minutes for a result. Cancelling
 the call, or a relay timeout, asks the app to stop the tool through its
 cancel signal. This is best effort: the request is abandoned if the relay
 does not deliver it within three seconds, and a plugin that ignores the
-signal keeps running until it finishes.
+signal keeps running until it finishes. The arguments reach the plugin as
+the agent sent them: like the in-app Assistant, the host does not check them
+against the tool's `inputSchema`, so a plugin validates its own input.
 
 ### Export
 

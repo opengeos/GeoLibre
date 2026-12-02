@@ -61,6 +61,26 @@ function registerSearch(
   return entry.tool.name;
 }
 
+/** Register an RNDT search that runs until its cancel signal aborts. */
+function blockingSearch(): {
+  name: string;
+  started: Promise<void>;
+  signal: () => AbortSignal | undefined;
+} {
+  let signal: AbortSignal | undefined;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => (markStarted = resolve));
+  const name = registerSearch(
+    (_input, context) =>
+      new Promise((resolve) => {
+        signal = context?.signal;
+        markStarted();
+        context?.signal.addEventListener("abort", () => resolve("stopped"));
+      }),
+  );
+  return { name, started, signal: () => signal };
+}
+
 test("listPlugins lists every plugin and only an active plugin's tools", async () => {
   const name = registerSearch(() => null);
   const { host } = fakeHost(new Set(["rndt"]));
@@ -147,28 +167,18 @@ test("callPluginTool refuses an inactive plugin or another plugin's tool", async
 });
 
 test("cancelPluginTool aborts the running tool's signal", async () => {
-  let signal: AbortSignal | undefined;
-  let started!: () => void;
-  const running = new Promise<void>((resolve) => (started = resolve));
-  const name = registerSearch(
-    (_input, context) =>
-      new Promise((resolve) => {
-        signal = context?.signal;
-        started();
-        context?.signal.addEventListener("abort", () => resolve("stopped"));
-      }),
-  );
+  const search = blockingSearch();
   const handlers = createLivePluginCommands(fakeHost(new Set(["rndt"])).host).handlers;
   const call = handlers.callPluginTool({
     pluginId: "rndt",
-    tool: name,
+    tool: search.name,
     arguments: {},
     token: "t2",
   });
-  await running;
+  await search.started;
   assert.equal(await handlers.cancelPluginTool({ token: "t2" }), true);
   await call;
-  assert.equal(signal?.aborted, true);
+  assert.equal(search.signal()?.aborted, true);
 });
 
 test("a cancel that arrives before its call stops the call from running", async () => {
@@ -190,28 +200,18 @@ test("a cancel that arrives before its call stops the call from running", async 
 });
 
 test("abortAll cancels a running call when consent is withdrawn", async () => {
-  let signal: AbortSignal | undefined;
-  let started!: () => void;
-  const running = new Promise<void>((resolve) => (started = resolve));
-  const name = registerSearch(
-    (_input, context) =>
-      new Promise((resolve) => {
-        signal = context?.signal;
-        started();
-        context?.signal.addEventListener("abort", () => resolve("stopped"));
-      }),
-  );
+  const search = blockingSearch();
   const { handlers, abortAll } = createLivePluginCommands(fakeHost(new Set(["rndt"])).host);
   const call = handlers.callPluginTool({
     pluginId: "rndt",
-    tool: name,
+    tool: search.name,
     arguments: {},
     token: "t3",
   });
-  await running;
+  await search.started;
   abortAll();
   await call;
-  assert.equal(signal?.aborted, true);
+  assert.equal(search.signal()?.aborted, true);
 });
 
 test("setPluginActive waits for the tools of a plugin that is already on", async () => {
@@ -232,28 +232,25 @@ test("setPluginActive reports the state after the wait, not the request", async 
 });
 
 test("turning a plugin off cancels its running calls", async () => {
-  let signal: AbortSignal | undefined;
-  let started!: () => void;
-  const running = new Promise<void>((resolve) => (started = resolve));
-  const name = registerSearch(
-    (_input, context) =>
-      new Promise((resolve) => {
-        signal = context?.signal;
-        started();
-        context?.signal.addEventListener("abort", () => resolve("stopped"));
-      }),
-  );
+  const search = blockingSearch();
   const { host, calls } = fakeHost(new Set(["rndt"]));
   const handlers = createLivePluginCommands(host).handlers;
   const call = handlers.callPluginTool({
     pluginId: "rndt",
-    tool: name,
+    tool: search.name,
     arguments: {},
     token: "t4",
   });
-  await running;
+  await search.started;
   assert.equal(await handlers.setPluginActive({ pluginId: "rndt", active: false }), false);
   await call;
-  assert.equal(signal?.aborted, true);
+  assert.equal(search.signal()?.aborted, true);
   assert.deepEqual(calls, ["deactivate:rndt"]);
+});
+
+test("setPluginActive does not wait for an active plugin that declares no tools", async () => {
+  const { host, calls } = fakeHost(new Set(["other"]));
+  const handlers = createLivePluginCommands(host).handlers;
+  assert.equal(await handlers.setPluginActive({ pluginId: "other", active: true }), true);
+  assert.deepEqual(calls, []);
 });

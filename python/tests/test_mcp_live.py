@@ -360,6 +360,25 @@ def test_live_call_plugin_tool_cancels_in_the_app_on_a_relay_error(
     assert cancel["params"] == {"token": call["params"]["token"]}
 
 
+def test_live_call_plugin_tool_does_not_cancel_a_failed_tool(relay_server, monkeypatch, tmp_path):
+    """An error the app reports means the call is over, so no cancel follows."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.response = {"delivered": 1, "ok": False, "error": "Inactive plugin"}
+    with pytest.raises(ToolError, match="Inactive plugin"):
+        asyncio.run(
+            server.call_tool(
+                "live_call_plugin_tool",
+                {"plugin_id": "rndt", "tool": "plugin_4_rndt_search"},
+            )
+        )
+    assert [body["method"] for body in relay_server.bodies] == ["callPluginTool"]
+
+
 def test_live_call_plugin_tool_forwards_cancellation(monkeypatch, tmp_path):
     """Cancelling the MCP call sends cancelPluginTool with the running call's token."""
     import asyncio

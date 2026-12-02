@@ -42,6 +42,7 @@ from urllib.parse import ParseResult, urlparse
 
 __all__ = [
     "DESKTOP_PORT",
+    "LiveCommandError",
     "LiveError",
     "Relay",
     "command_timeout_seconds",
@@ -109,6 +110,14 @@ class LiveError(ValueError):
 
     A ``ValueError`` so the MCP tool wrapper reports the message to the
     caller instead of an internal traceback.
+    """
+
+
+class LiveCommandError(LiveError):
+    """The app ran the command and reported that it failed.
+
+    Unlike a timeout or a lost connection, the command is over: nothing is
+    left running in the app.
     """
 
 
@@ -227,7 +236,7 @@ class Relay:
         if not isinstance(delivered, int) or delivered < 1:
             raise LiveError(NOT_CONNECTED)
         if payload.get("ok") is not True:
-            raise LiveError(str(payload.get("error") or "GeoLibre command failed."))
+            raise LiveCommandError(str(payload.get("error") or "GeoLibre command failed."))
         return payload.get("value")
 
     def _exchange(

@@ -3256,6 +3256,9 @@ def build_server(workspace: Workspace) -> MCPServer:
                 ),
                 abandon_on_cancel=True,
             )
+        except live.LiveCommandError:
+            # The app ran the tool and reported its failure: nothing to stop.
+            raise
         except (anyio.get_cancelled_exc_class(), live.LiveError):
             # A cancelled call, a relay timeout, or a lost connection can all
             # leave the tool running in the app: tell it to stop. An unknown
