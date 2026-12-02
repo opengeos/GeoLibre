@@ -117,13 +117,25 @@ export async function setAgentPluginActive(
       await host.waitForTools(pluginId);
     }
   } else if (plugin.active) {
+    // Let a mount in flight settle first, or it could finish after the
+    // teardown and leave the plugin on while the agent was told it is off.
+    await host.pendingActivation(pluginId)?.catch(() => false);
     try {
       host.deactivate(pluginId);
     } catch {
       throw new Error(`Plugin ${pluginId} failed while turning off.`);
     }
   }
-  return find() ?? { ...plugin, active, tools: [] };
+  return (
+    find() ?? {
+      id: plugin.id,
+      name: plugin.name,
+      active,
+      supported: plugin.supported,
+      ...(plugin.assistantDescription ? { assistantDescription: plugin.assistantDescription } : {}),
+      tools: [],
+    }
+  );
 }
 
 /**
@@ -168,7 +180,10 @@ export async function runPluginToolCommand(
   if (typeof name !== "string" || !name) throw new Error("tool must be a non-empty string");
   // The same boundary as listing and toggling: a plugin the UI profile hides
   // stays out of reach even if it was turned on before it was hidden.
-  if (host && !listAgentPlugins(host).some((plugin) => plugin.id === pluginId && plugin.active)) {
+  if (
+    host &&
+    !host.plugins().some((plugin) => plugin.id === pluginId && plugin.active && plugin.visible)
+  ) {
     throw new Error(`No active plugin with id ${pluginId}. Turn it on first.`);
   }
   const input =

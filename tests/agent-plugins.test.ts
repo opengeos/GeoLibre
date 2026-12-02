@@ -112,6 +112,20 @@ test("refuses hidden, unknown and unsupported plugins, and failed activation", a
   await assert.rejects(setAgentPluginActive(refused.host, "rndt", true), /could not be turned on/);
 });
 
+test("turning off a plugin that is still mounting waits for the mount first", async () => {
+  let settle!: (value: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => (settle = resolve));
+  const { host, calls } = fakeHost([{ ...rndt, active: true }], {
+    pendingActivation: () => pending,
+  });
+  const result = setAgentPluginActive(host, "rndt", false);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(calls, []);
+  settle(true);
+  assert.equal((await result).active, false);
+  assert.deepEqual(calls, ["deactivate:rndt"]);
+});
+
 test("turning a plugin off deactivates it once and reports a failed teardown", async () => {
   const { host, calls } = fakeHost([{ ...rndt, active: true }]);
   assert.equal((await setAgentPluginActive(host, "rndt", false)).active, false);
