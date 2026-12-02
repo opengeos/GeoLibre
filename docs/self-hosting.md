@@ -73,9 +73,10 @@ flowchart LR
   L -.reads.-> S
 ```
 
-One hostname, one login, three paths. GeoLibre at `/gis` reads the catalog at
-`/api`, the tiles at `/api/tiles/...`, and any saved projects at `/projects/...`,
-all with the visitor's own session.
+One hostname, one login, three paths. GeoLibre at `/gis` reads saved projects
+at `/projects/...` with the visitor's SSO session. It reads the catalog at `/api`
+and the tiles at `/api/tiles/...` anonymously for public datasets, and with the
+visitor's GeoLens API key for private ones.
 
 ## 1. Host the data with GeoLens
 
@@ -113,11 +114,10 @@ Then set at least these in its `.env` before exposing it (see the
 | `JWT_SECRET_KEY` | Signing secret for sessions. |
 
 Upload your datasets and keep them private: GeoLens uses role-based access
-control with per-dataset permissions. The GeoLibre plugin can then read them two
-ways, and which one applies depends on how your deployment authorizes API
-requests. On a same-origin deployment the plugin's calls carry the visitor's
-GeoLens session automatically. Otherwise, create a per-user API key and paste it
-into the plugin panel.
+control with per-dataset permissions. The GeoLibre plugin reads private datasets
+with a per-user GeoLens API key pasted into the plugin panel. Hosting both on one
+origin removes the need for CORS, but it does not sign the plugin in: GeoLens
+authorizes API requests with a bearer token or an API key, never with a cookie.
 
 ## 2. Host the GeoLibre web build next to it
 
@@ -290,13 +290,14 @@ anyone the SSO layer has not admitted.
 !!! important "Two layers of authentication, not one"
     The forward-auth layer decides who reaches the origin. It does not, by
     itself, tell GeoLens who the visitor is: GeoLens applies its own accounts and
-    per-dataset permissions, and the GeoLibre plugin sends only what the browser
-    attaches (a same-origin cookie) plus an `X-Api-Key` header if you gave it a
-    key. So the visitor needs a GeoLens identity too. Either configure GeoLens to
-    consume your provider (it supports OAuth 2.0 / OIDC, so point it at the same
-    identity provider and a visitor who signs in gets a GeoLens session cookie on
-    this origin), or have each user paste a per-user API key into the plugin
-    panel. If neither is true, the app loads and public datasets appear while
+    per-dataset permissions, and it authorizes API requests with a bearer token
+    or an API key, never with a cookie. The GeoLibre plugin identifies the
+    visitor to GeoLens only through the `X-Api-Key` header, so signing in to
+    GeoLens in the same browser does not sign the plugin in. Each user who needs
+    private datasets creates a per-user API key in GeoLens and pastes it into
+    the plugin panel. GeoLens supports OAuth 2.0 / OIDC, so you can point it at
+    the same identity provider and users sign in there with the account they
+    already have. Without a key, the app loads and public datasets appear while
     private ones stay invisible, which is a confusing failure worth ruling out
     first. `/projects` and other static files behind the proxy are unaffected:
     they are gated by the forward-auth layer alone.
@@ -387,9 +388,9 @@ In the panel:
    plugin appends `/api/...` itself. A trailing slash is trimmed for you, and a
    bare hostname is read as `https://`.
 2. Leave **API key** empty for public datasets, or paste a GeoLens API key to
-   see and read private ones. On a same-origin deployment the request also
-   carries the visitor's GeoLens session cookie, so if your deployment authorizes
-   API requests by session, private datasets are visible with no key at all.
+   see and read private ones. The key is the only way the plugin reads private
+   datasets, on a same-origin deployment too: GeoLens does not authorize API
+   requests by cookie.
 3. Search the catalog and add a dataset. Vector datasets can be added as **vector
    tiles** (fast, scale to large tables) or as **GeoJSON** through OGC API
    Features (full attributes, editable, subject to a feature limit you can set in
