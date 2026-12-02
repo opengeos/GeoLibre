@@ -336,3 +336,5 @@ export {
 export * from "./geoarrow";
 export * from "./vector-dataset-store";
 export * from "./reactive-dataflow";
+export * from "./warehouse-pushdown";
+export * from "./streaming-layer";

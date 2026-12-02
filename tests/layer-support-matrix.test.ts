@@ -236,6 +236,7 @@ const FIXTURES: Record<string, GeoLibreLayer> = {
     url: "https://m.example/a.png",
     coordinates: corners,
   }),
+  streaming: layer("streaming", { type: "geojson" }, { geojson: point }),
 };
 
 /**
@@ -288,6 +289,7 @@ const MATRIX: Record<string, Row> = {
   "deckgl-viz (screen-grid)":     { maplibre: "plugin", mapbox: true,  arcgis: true,  cesium: true },
   video:                          { maplibre: "sync",   mapbox: true,  arcgis: false, cesium: true  },
   image:                          { maplibre: "sync",   mapbox: true,  arcgis: true,  cesium: true },
+  streaming:                      { maplibre: "sync",   mapbox: true,  arcgis: true,  cesium: true },
 };
 
 /** Whether MapLibre's layer-sync adds a source and a render layer for the record. */
