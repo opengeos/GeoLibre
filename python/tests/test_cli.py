@@ -105,7 +105,11 @@ def _sample_project(
                         },
                     },
                     {"id": "s2", "toolId": "centroids", "parameters": {}},
-                    {"id": "s3", "toolId": "buffer", "parameters": {"distance": 500, "units": "meters"}},
+                    {
+                        "id": "s3",
+                        "toolId": "buffer",
+                        "parameters": {"distance": 500, "units": "meters"},
+                    },
                 ],
             }
         ],
@@ -259,7 +263,11 @@ class TestCliRun:
             "id": "m1",
             "input": "input.geojson",
             "steps": [
-                {"id": "a", "toolId": "filter", "parameters": {"field": "name", "operator": "contains", "value": "o"}},
+                {
+                    "id": "a",
+                    "toolId": "filter",
+                    "parameters": {"field": "name", "operator": "contains", "value": "o"},
+                },
                 {"id": "b", "toolId": "bounding_box", "parameters": {}},
                 {"id": "c", "toolId": "dissolve", "parameters": {"field": "region"}},
             ],
@@ -274,7 +282,12 @@ class TestCliRun:
         assert main(["run", str(model_path), "--param", "badparam"]) == 2
         bad_model = tmp_path / "bad_model.json"
         bad_model.write_text(
-            json.dumps({"geojson": {"type": "FeatureCollection", "features": []}, "steps": [{"toolId": "nope"}]}),
+            json.dumps(
+                {
+                    "geojson": {"type": "FeatureCollection", "features": []},
+                    "steps": [{"toolId": "nope"}],
+                }
+            ),
             encoding="utf-8",
         )
         assert main(["run", str(bad_model)]) == 2
@@ -288,7 +301,10 @@ class TestCliRenderAndDiff:
         proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
 
         png_out = tmp_path / "out.png"
-        assert main(["render", str(proj), "-o", str(png_out), "--width", "200", "--height", "150"]) == 0
+        assert (
+            main(["render", str(proj), "-o", str(png_out), "--width", "200", "--height", "150"])
+            == 0
+        )
         capsys.readouterr()
         assert png_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
         w, h, rgba = decode_png(png_out.read_bytes())
@@ -302,7 +318,9 @@ class TestCliRenderAndDiff:
         assert "<svg" in svg_text and "<polygon" in svg_text and "<circle" in svg_text
 
         pdf_out = tmp_path / "out.pdf"
-        pdf_rep = render_project(proj, pdf_out, width=400, height=300, bbox=(-122.5, 37.7, -122.35, 37.85))
+        pdf_rep = render_project(
+            proj, pdf_out, width=400, height=300, bbox=(-122.5, 37.7, -122.35, 37.85)
+        )
         assert pdf_rep.format == "geopdf"
         pdf_bytes = pdf_out.read_bytes()
         assert pdf_bytes.startswith(b"%PDF-1.7")
@@ -310,23 +328,26 @@ class TestCliRenderAndDiff:
         assert b"/EPSG 4326" in pdf_bytes
 
         atlas_dir = tmp_path / "atlas"
-        assert main(
-            [
-                "render",
-                str(proj),
-                "-o",
-                str(atlas_dir),
-                "--format",
-                "atlas",
-                "--atlas-field",
-                "name",
-                "--width",
-                "120",
-                "--height",
-                "90",
-                "--json",
-            ]
-        ) == 0
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(atlas_dir),
+                    "--format",
+                    "atlas",
+                    "--atlas-field",
+                    "name",
+                    "--width",
+                    "120",
+                    "--height",
+                    "90",
+                    "--json",
+                ]
+            )
+            == 0
+        )
         atlas_rep = json.loads(capsys.readouterr().out)
         assert atlas_rep["format"] == "atlas"
         manifest = json.loads((atlas_dir / "atlas-manifest.json").read_text(encoding="utf-8"))
@@ -353,7 +374,14 @@ class TestCliRenderAndDiff:
                 }
             ],
         )
-        proj_after["layers"].append({"id": "new-layer", "name": "Added", "type": "geojson", "geojson": {"type": "FeatureCollection", "features": []}})
+        proj_after["layers"].append(
+            {
+                "id": "new-layer",
+                "name": "Added",
+                "type": "geojson",
+                "geojson": {"type": "FeatureCollection", "features": []},
+            }
+        )
         p1.write_text(json.dumps(proj_before), encoding="utf-8")
         p2.write_text(json.dumps(proj_after), encoding="utf-8")
 
@@ -408,9 +436,19 @@ class TestCliRenderAndDiff:
             ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
 
             def _chunk(tag: bytes, payload: bytes) -> bytes:
-                return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+                return (
+                    struct.pack(">I", len(payload))
+                    + tag
+                    + payload
+                    + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+                )
 
-            return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(rows))) + _chunk(b"IEND", b"")
+            return (
+                b"\x89PNG\r\n\x1a\n"
+                + _chunk(b"IHDR", ihdr)
+                + _chunk(b"IDAT", zlib.compress(bytes(rows)))
+                + _chunk(b"IEND", b"")
+            )
 
         for ftype in (0, 1, 2, 3, 4):
             dw, dh, drgba = decode_png(_make_rgb_png(ftype))
@@ -453,7 +491,10 @@ class TestCliConvert:
         rep4 = convert_dataset(tsv_out, back_out)
         assert rep4.feature_count == 2
         fc = json.loads(back_out.read_text(encoding="utf-8"))
-        assert fc["features"][0]["geometry"] == {"type": "Point", "coordinates": [-122.4194, 37.7749]}
+        assert fc["features"][0]["geometry"] == {
+            "type": "Point",
+            "coordinates": [-122.4194, 37.7749],
+        }
 
         # WKT Polygon and LineString conversion
         wkt_csv = tmp_path / "shapes.csv"

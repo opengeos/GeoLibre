@@ -172,12 +172,16 @@ def validate_project(
 
     layers = data.get("layers")
     if not isinstance(layers, list):
-        errors.append(ValidationIssue("error", "missing_layers", "Project must contain a layers array."))
+        errors.append(
+            ValidationIssue("error", "missing_layers", "Project must contain a layers array.")
+        )
         return ValidationReport(str(project_path), False, 0, 0, errors, warnings)
 
     if "version" not in data:
         warnings.append(
-            ValidationIssue("warning", "missing_version", "Project is missing a top-level version field.")
+            ValidationIssue(
+                "warning", "missing_version", "Project is missing a top-level version field."
+            )
         )
 
     seen_ids: set[str] = set()
@@ -196,23 +200,31 @@ def validate_project(
         layer_type = layer.get("type")
         if not isinstance(layer_id, str) or not layer_id.strip():
             errors.append(
-                ValidationIssue("error", "missing_layer_id", f"Layer at index {idx} lacks a valid id.")
+                ValidationIssue(
+                    "error", "missing_layer_id", f"Layer at index {idx} lacks a valid id."
+                )
             )
             layer_id = f"layer-{idx}"
         elif layer_id in seen_ids:
             errors.append(
-                ValidationIssue("error", "duplicate_layer_id", f"Duplicate layer id: {layer_id}", layer_id)
+                ValidationIssue(
+                    "error", "duplicate_layer_id", f"Duplicate layer id: {layer_id}", layer_id
+                )
             )
         else:
             seen_ids.add(layer_id)
 
         if not isinstance(layer_name, str) or not layer_name.strip():
             warnings.append(
-                ValidationIssue("warning", "missing_layer_name", f"Layer '{layer_id}' lacks a name.", layer_id)
+                ValidationIssue(
+                    "warning", "missing_layer_name", f"Layer '{layer_id}' lacks a name.", layer_id
+                )
             )
         if not isinstance(layer_type, str) or not layer_type.strip():
             errors.append(
-                ValidationIssue("error", "missing_layer_type", f"Layer '{layer_id}' lacks a type.", layer_id)
+                ValidationIssue(
+                    "error", "missing_layer_type", f"Layer '{layer_id}' lacks a type.", layer_id
+                )
             )
 
         # Reactive dataflow lineage edges
@@ -231,7 +243,9 @@ def validate_project(
         # Local file check
         if check_files:
             source_path = layer.get("sourcePath") or (
-                layer.get("source", {}).get("path") if isinstance(layer.get("source"), dict) else None
+                layer.get("source", {}).get("path")
+                if isinstance(layer.get("source"), dict)
+                else None
             )
             if isinstance(source_path, str) and source_path.strip() and "://" not in source_path:
                 candidate = Path(source_path)

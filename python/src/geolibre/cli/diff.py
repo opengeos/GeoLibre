@@ -249,9 +249,7 @@ def diff_projects(
             )
 
     project_changes = [
-        k
-        for k in sorted((set(before) | set(after)) - {"layers"})
-        if before.get(k) != after.get(k)
+        k for k in sorted((set(before) | set(after)) - {"layers"}) if before.get(k) != after.get(k)
     ]
 
     visual: VisualDiffResult | None = None

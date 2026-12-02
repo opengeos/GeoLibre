@@ -114,7 +114,9 @@ def _project(
 
 def _iter_primitives(
     geom: dict[str, Any],
-) -> tuple[list[tuple[float, float]], list[list[tuple[float, float]]], list[list[tuple[float, float]]]]:
+) -> tuple[
+    list[tuple[float, float]], list[list[tuple[float, float]]], list[list[tuple[float, float]]]
+]:
     points: list[tuple[float, float]] = []
     lines: list[list[tuple[float, float]]] = []
     polygons: list[list[tuple[float, float]]] = []
@@ -128,20 +130,34 @@ def _iter_primitives(
             if isinstance(pt, list) and len(pt) >= 2:
                 points.append((float(pt[0]), float(pt[1])))
     elif gtype == "LineString" and isinstance(coords, list):
-        lines.append([(float(c[0]), float(c[1])) for c in coords if isinstance(c, list) and len(c) >= 2])
+        lines.append(
+            [(float(c[0]), float(c[1])) for c in coords if isinstance(c, list) and len(c) >= 2]
+        )
     elif gtype == "MultiLineString" and isinstance(coords, list):
         for line in coords:
             if isinstance(line, list):
-                lines.append([(float(c[0]), float(c[1])) for c in line if isinstance(c, list) and len(c) >= 2])
+                lines.append(
+                    [
+                        (float(c[0]), float(c[1]))
+                        for c in line
+                        if isinstance(c, list) and len(c) >= 2
+                    ]
+                )
     elif gtype == "Polygon" and isinstance(coords, list) and coords:
         ring = coords[0]
         if isinstance(ring, list):
-            polygons.append([(float(c[0]), float(c[1])) for c in ring if isinstance(c, list) and len(c) >= 2])
+            polygons.append(
+                [(float(c[0]), float(c[1])) for c in ring if isinstance(c, list) and len(c) >= 2]
+            )
     elif gtype == "MultiPolygon" and isinstance(coords, list):
         for poly in coords:
             if isinstance(poly, list) and poly and isinstance(poly[0], list):
                 polygons.append(
-                    [(float(c[0]), float(c[1])) for c in poly[0] if isinstance(c, list) and len(c) >= 2]
+                    [
+                        (float(c[0]), float(c[1]))
+                        for c in poly[0]
+                        if isinstance(c, list) and len(c) >= 2
+                    ]
                 )
     elif gtype == "GeometryCollection":
         for child in geom.get("geometries") or ():
@@ -571,8 +587,7 @@ def _render_geopdf_bytes(
         pdf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
     pdf.extend(
         (
-            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-            f"startxref\n{xref_pos}\n%%EOF\n"
+            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
         ).encode("ascii")
     )
     return bytes(pdf), feature_count
@@ -656,10 +671,14 @@ def render_project(
             page_file = output_path / f"{idx:03d}_{safe_label}.png"
             page_file.write_bytes(png_bytes)
             outputs.append(str(page_file))
-            pages_meta.append({"page": idx, "label": label, "file": page_file.name, "bbox": list(page_bbox)})
+            pages_meta.append(
+                {"page": idx, "label": label, "file": page_file.name, "bbox": list(page_bbox)}
+            )
         manifest = output_path / "atlas-manifest.json"
         manifest.write_text(
-            json.dumps({"project": title, "pageCount": len(pages_meta), "pages": pages_meta}, indent=2),
+            json.dumps(
+                {"project": title, "pageCount": len(pages_meta), "pages": pages_meta}, indent=2
+            ),
             encoding="utf-8",
         )
         outputs.append(str(manifest))
@@ -685,7 +704,9 @@ def render_project(
         output_path.write_bytes(pdf_bytes)
         resolved_fmt = "geopdf"
     else:
-        raise ValueError(f"Unsupported render format: '{resolved_fmt}' (expected png, svg, geopdf, atlas).")
+        raise ValueError(
+            f"Unsupported render format: '{resolved_fmt}' (expected png, svg, geopdf, atlas)."
+        )
 
     return RenderReport(
         project_path=str(project_path),
