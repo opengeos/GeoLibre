@@ -93,6 +93,17 @@ import {
 } from "./layer-sync-common";
 import { applyAttributeLabelLayer, lineGapPlacement } from "./layer-sync-labels";
 
+const materializedGeoArrowCache = new WeakMap<GeoArrowBatch, FeatureCollection>();
+
+function getMaterializedGeoArrowCollection(batch: GeoArrowBatch): FeatureCollection {
+  let cached = materializedGeoArrowCache.get(batch);
+  if (!cached) {
+    cached = geoArrowToFeatureCollection(batch) as FeatureCollection;
+    materializedGeoArrowCache.set(batch, cached);
+  }
+  return cached;
+}
+
 export function syncGeoJsonLayer(
   map: maplibregl.Map,
   layer: GeoLibreLayer,
@@ -195,7 +206,7 @@ export function syncGeoJsonVtLayer(
     if (layer.geojson) {
       sourceData = authoredClusterInput(layer, map.getZoom());
     } else if (compileLayerFilters(layer) && isGeoArrowBatch(data)) {
-      const materialized = geoArrowToFeatureCollection(data) as FeatureCollection;
+      const materialized = getMaterializedGeoArrowCollection(data);
       sourceData = authoredClusterInput({ ...layer, geojson: materialized }, map.getZoom());
     }
   }

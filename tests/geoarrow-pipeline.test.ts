@@ -7,7 +7,11 @@ import {
   decodeWkbRowsToFeatures,
 } from "../apps/geolibre-desktop/src/lib/geoarrow-pipeline";
 import { geometryWkbSql } from "../apps/geolibre-desktop/src/lib/duckdb-geometry";
-import { packPropertiesToColumns, getGeoArrowFeatureProperties } from "@geolibre/core";
+import {
+  packPropertiesToColumns,
+  packPropertiesToColumnsAsync,
+  getGeoArrowFeatureProperties,
+} from "@geolibre/core";
 import { buildTileIndexFromBinary, encodeTile } from "../packages/map/src/geojson-vt-index";
 
 function makeWkbPoint(x: number, y: number, hasZ = false, z = 0): Uint8Array {
@@ -378,37 +382,75 @@ describe("Arrow WKB streaming to columnar GeoArrowBatch", () => {
   });
 
   it("applies the slice budget to decoding and column packing passes", async () => {
-    const rows = Array.from({ length: 600 }, (_, i) => ({
-      id: i,
-      label: `poly-${i % 10}`,
-      __wkb: makeWkbPolygon([
-        [
-          [0, 0],
-          [1, 0],
-          [1, 1],
-          [0, 1],
-          [0, 0],
-        ],
-      ]),
-    }));
+    const polyWkb = makeWkbPolygon([
+      [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+        [0, 0],
+      ],
+    ]);
+    let headerScanDone = false;
+    const rows = Array.from({ length: 600 }, (_, i) => {
+      const row: Record<string, unknown> = { id: i, label: `poly-${i % 10}` };
+      if (i === 599) {
+        Object.defineProperty(row, "__wkb", {
+          enumerable: true,
+          get() {
+            headerScanDone = true;
+            return polyWkb;
+          },
+        });
+      } else {
+        row.__wkb = polyWkb;
+      }
+      return row;
+    });
 
+    // Keep the clock frozen during collection and header scan so only decoding
+    // and column packing can trigger yields in this test.
     let clock = 0;
-    let yields = 0;
+    let postHeaderYields = 0;
     const result = await wkbArrowBatchesToGeoArrowBatch([{ toArray: () => rows }], {
       wkbColumn: "__wkb",
       sliceBudgetMs: 1,
       now: () => {
-        clock += 2;
+        if (headerScanDone) clock += 2;
         return clock;
       },
       yieldFn: async () => {
-        yields++;
+        if (headerScanDone) postHeaderYields++;
       },
     });
 
     assert.ok(result);
     assert.equal(result.geometryType, "Polygon");
     assert.equal(result.featureCount, 600);
-    assert.ok(yields >= 4, `expected yields across collection, decode, and pack; got ${yields}`);
+    assert.ok(
+      postHeaderYields >= 4,
+      `expected yields specifically during WKB decode and column packing; got ${postHeaderYields}`,
+    );
+
+    // Independently verify async column packing yields on its own.
+    const props = Array.from({ length: 600 }, (_, i) => ({
+      a: i,
+      b: `v-${i % 5}`,
+      c: i % 2 === 0,
+    }));
+    let packClock = 0;
+    let packYields = 0;
+    const packed = await packPropertiesToColumnsAsync(props, props.length, {
+      sliceBudgetMs: 1,
+      now: () => {
+        packClock += 2;
+        return packClock;
+      },
+      yieldFn: async () => {
+        packYields++;
+      },
+    });
+    assert.deepEqual(packed.names, ["a", "b", "c"]);
+    assert.ok(packYields >= 3, `expected yields during column packing; got ${packYields}`);
   });
 });

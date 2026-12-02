@@ -36,11 +36,9 @@ export interface GeoJsonVtSourceOptions {
 }
 
 /** A built tile index: `GeoArrowTileIndex`, `GeoJSONVT`, or `Supercluster`. */
-export interface TileIndex {
-  getTile(z: number, x: number, y: number): GeoJSONVTTile | null;
-  /** Optional zero-copy direct MVT v2 protobuf encoder. */
-  encodeTile?(z: number, x: number, y: number): ArrayBuffer;
-}
+export type TileIndex =
+  | { getTile(z: number, x: number, y: number): GeoJSONVTTile | null; encodeTile?: undefined }
+  | { encodeTile(z: number, x: number, y: number): ArrayBuffer; getTile?: undefined };
 
 /**
  * Build the tile index for one layer's features.

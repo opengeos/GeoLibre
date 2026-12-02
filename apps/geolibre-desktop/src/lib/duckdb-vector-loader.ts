@@ -765,6 +765,7 @@ export async function loadDuckDbVectorFileWithDataset(
 
   const db = await getDatabase();
   const connection = await db.connect();
+  let registeredDatasetId: string | undefined;
 
   try {
     // Capture the `.prj` sidecar CRS before registering the file buffers, which
@@ -868,6 +869,7 @@ export async function loadDuckDbVectorFileWithDataset(
           // error never leaves an unowned entry in the dataset registry.
           const geojson = geoArrowToFeatureCollection(batch) as FeatureCollection;
           const datasetId = registerVectorDataset(batch);
+          registeredDatasetId = datasetId;
           return { geojson, datasetId };
         }
       }
@@ -917,7 +919,14 @@ export async function loadDuckDbVectorFileWithDataset(
       };
     }
   } finally {
-    await connection.close();
+    try {
+      await connection.close();
+    } catch (closeError) {
+      if (registeredDatasetId) {
+        deleteVectorDataset(registeredDatasetId);
+      }
+      throw closeError;
+    }
   }
 }
 

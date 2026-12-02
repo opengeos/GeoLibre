@@ -214,6 +214,8 @@ export interface ArrowWkbBatchOptions {
  * Stream DuckDB Arrow record batches carrying binary `ST_AsWKB` geometry into a
  * columnar {@link GeoArrowBatch} without `ST_AsGeoJSON` serialization or `JSON.parse`.
  *
+ * Rows are buffered across Arrow batches so geometry promotion and attribute
+ * column widths can be inferred in one pass before packing into typed arrays.
  * Yields to the event loop whenever row collection, header/property scanning,
  * WKB decoding, coordinate extraction, or columnar attribute packing exceeds
  * `sliceBudgetMs`, keeping the UI responsive on large imports. Returns `null` if

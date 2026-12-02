@@ -385,9 +385,12 @@ function packSinglePropertyColumn(
  * - `string` for high-cardinality strings
  * - `json` fallback for mixed-type or nested values
  *
- * JavaScript `bigint` values within the IEEE-754 safe integer range are stored as
- * exact numbers; values outside the safe range are stored as exact decimal strings
- * so they never lose precision or fail JSON serialization.
+ * Top-level JavaScript `bigint` column values within the IEEE-754 safe integer
+ * range are stored as exact numbers; top-level values outside the safe range are
+ * stored as exact decimal strings so they do not lose precision. Nested objects
+ * or arrays stored in `json` fallback columns are kept as-is, so callers that
+ * pass nested `bigint` values must normalize them before calling `JSON.stringify`
+ * directly.
  */
 export function packPropertiesToColumns(
   properties: ReadonlyArray<Record<string, unknown> | null | undefined>,

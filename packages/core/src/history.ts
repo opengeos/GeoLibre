@@ -1,3 +1,5 @@
+import { getVectorDataset } from "./vector-dataset-store";
+
 /**
  * Runtime-settable window (ms) used to coalesce rapid history-producing changes
  * (e.g. a continuous opacity/style slider drag) into a single undo entry. Tests
@@ -40,8 +42,6 @@ export function setMaxHistoryFeatureCount(count: number): void {
 export function getMaxHistoryFeatureCount(): number {
   return maxHistoryFeatureCount;
 }
-
-import { getVectorDataset } from "./vector-dataset-store";
 
 /** Structural shape of a partialized undo snapshot, for size accounting. */
 interface HistorySnapshot {

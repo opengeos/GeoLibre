@@ -13,7 +13,6 @@
 //      Geometry, Point, or property row allocations.
 
 import { isColumnValueValid, type GeoArrowBatch } from "@geolibre/core/worker-safe";
-import type { GeoJSONVTTile } from "@maplibre/geojson-vt";
 
 const DEFAULT_EXTENT = 4096;
 const DEFAULT_BUFFER = 64;
@@ -733,8 +732,7 @@ function stringifyMvtPropertyValue(value: unknown): string | undefined {
 /**
  * Direct binary spatial tile index over a {@link GeoArrowBatch}.
  *
- * Implements both `encodeTile(z, x, y)` (zero-copy direct MVT v2 PBF encoding)
- * and `getTile(z, x, y)` (for compatibility with `TileIndex` callers).
+ * Implements `encodeTile(z, x, y)` for zero-copy direct MVT v2 PBF encoding.
  */
 export class GeoArrowTileIndex {
   readonly batch: GeoArrowBatch;
@@ -1655,13 +1653,5 @@ export class GeoArrowTileIndex {
     }
 
     return 0;
-  }
-
-  /**
-   * Fallback `TileIndex.getTile` for callers expecting a `GeoJSONVTTile`.
-   * Prefer calling {@link encodeTile} directly for zero-allocation MVT output.
-   */
-  getTile(_z: number, _x: number, _y: number): GeoJSONVTTile | null {
-    return null;
   }
 }
