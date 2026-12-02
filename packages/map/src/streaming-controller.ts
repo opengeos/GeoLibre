@@ -3,8 +3,9 @@
  * and OGC SensorThings feeds (Pillar 4.2).
  *
  * Bridges live transport events into a {@link StreamingRingBuffer}, throttles
- * GeoJSON snapshot emissions onto the map layer store via `withoutHistory` so
- * live ticks never pollute undo history, and dispatches geofence alerts.
+ * GeoJSON snapshot emissions to the caller's `onSnapshot` handler (which can
+ * update the map layer store via `withoutHistory` so live ticks never pollute
+ * undo history), and dispatches geofence alerts.
  */
 
 import {
@@ -41,8 +42,25 @@ export interface StreamingTransportAdapters {
     topic: string,
     onMessage: (payload: unknown, topic: string) => void,
     onError: (error: unknown) => void,
+    onReady?: () => void,
   ) => StreamingSubscriptionHandle;
   fetchImpl?: typeof fetch;
+}
+
+const MAX_SEEN_SENSORTHINGS_KEYS = 10_000;
+
+function resolveSensorThingsUrl(baseUrl: string, topic?: string): string {
+  const trimmedTopic = topic?.trim();
+  if (!trimmedTopic) return baseUrl;
+  if (/^https?:\/\//i.test(trimmedTopic)) return trimmedTopic;
+  if (trimmedTopic.startsWith("?")) {
+    return baseUrl.includes("?")
+      ? `${baseUrl}&${trimmedTopic.slice(1)}`
+      : `${baseUrl}${trimmedTopic}`;
+  }
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const normalizedPath = trimmedTopic.replace(/^\/+/, "");
+  return `${normalizedBase}/${normalizedPath}`;
 }
 
 export interface StreamingLayerControllerCallbacks {
@@ -66,6 +84,9 @@ export class StreamingLayerController {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private dirty = false;
+  private sessionId = 0;
+  private lastIngestNowMs: number | null = null;
+  private seenSensorThingsKeys = new Set<string>();
 
   constructor(
     config: StreamingLayerConfig,
@@ -98,37 +119,61 @@ export class StreamingLayerController {
   }
 
   /** Directly ingest a raw protocol payload (useful for testing or external bridges). */
-  ingestRawPayload(payload: unknown, topic?: string, nowMs = Date.now()): number {
+  ingestRawPayload(
+    payload: unknown,
+    topic?: string,
+    nowMs = Date.now(),
+    options?: { deduplicateSensorThings?: boolean },
+  ): number {
     const observations = normalizeStreamPayload(this.config.protocol, payload, {
       entityIdField: this.config.entityIdField,
       timestampField: this.config.timestampField,
       topic: topic ?? this.config.topic,
       nowMs,
     });
+    let ingested = 0;
     for (const obs of observations) {
+      if (options?.deduplicateSensorThings) {
+        const iotId = obs.properties["@iot.id"];
+        const dedupKey =
+          iotId !== undefined
+            ? `iot:${String(iotId)}`
+            : `obs:${obs.entityId}:${obs.timestampMs}:${obs.lon}:${obs.lat}`;
+        if (this.seenSensorThingsKeys.has(dedupKey)) continue;
+        if (this.seenSensorThingsKeys.size >= MAX_SEEN_SENSORTHINGS_KEYS) {
+          const oldest = this.seenSensorThingsKeys.values().next().value;
+          if (oldest !== undefined) this.seenSensorThingsKeys.delete(oldest);
+        }
+        this.seenSensorThingsKeys.add(dedupKey);
+      }
       const alerts = this.buffer.ingest(obs);
+      ingested += 1;
       for (const alert of alerts) {
         this.callbacks.onGeofenceAlert?.(alert);
       }
     }
-    if (observations.length > 0) {
+    if (ingested > 0) {
       this.scheduleFlush(nowMs);
     }
-    return observations.length;
+    return ingested;
   }
 
   private scheduleFlush(nowMs = Date.now()): void {
+    this.lastIngestNowMs = nowMs;
     if (this.flushIntervalMs === 0) {
       this.callbacks.onSnapshot(this.buffer.toFeatureCollection(nowMs));
       return;
     }
     this.dirty = true;
     if (this.flushTimer !== null) return;
+    const runId = this.sessionId;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
-      if (!this.dirty) return;
+      if (runId !== this.sessionId || !this.dirty) return;
       this.dirty = false;
-      this.callbacks.onSnapshot(this.buffer.toFeatureCollection(Date.now()));
+      this.callbacks.onSnapshot(
+        this.buffer.toFeatureCollection(this.lastIngestNowMs ?? Date.now()),
+      );
     }, this.flushIntervalMs);
   }
 
@@ -147,116 +192,187 @@ export class StreamingLayerController {
   /** Start streaming from the configured protocol endpoint. */
   start(): void {
     this.stop();
+    const runId = ++this.sessionId;
+    this.seenSensorThingsKeys.clear();
     this.setStatus("connecting");
+    if (runId !== this.sessionId) return;
 
-    switch (this.config.protocol) {
-      case "websocket": {
-        const wsFactory =
-          this.adapters.createWebSocket ??
-          (typeof WebSocket !== "undefined" ? (url: string) => new WebSocket(url) : undefined);
-        if (!wsFactory) {
-          this.setStatus("error", "WebSocket is not available in this runtime.");
-          return;
-        }
-        const ws = wsFactory(this.config.url);
-        ws.onopen = () => this.setStatus("connected");
-        ws.onmessage = (ev: { data: unknown }) => {
-          this.ingestRawPayload(ev.data);
-        };
-        ws.onerror = () => this.setStatus("error", "WebSocket stream error.");
-        ws.onclose = () => {
-          if (this.status !== "closed") this.setStatus("closed");
-        };
-        this.handle = { close: () => ws.close() };
-        return;
-      }
-
-      case "sse": {
-        const esFactory =
-          this.adapters.createEventSource ??
-          (typeof EventSource !== "undefined" ? (url: string) => new EventSource(url) : undefined);
-        if (!esFactory) {
-          this.setStatus("error", "EventSource (SSE) is not available in this runtime.");
-          return;
-        }
-        const es = esFactory(this.config.url);
-        es.onopen = () => this.setStatus("connected");
-        es.onmessage = (ev: { data: unknown }) => {
-          this.ingestRawPayload(ev.data);
-        };
-        es.onerror = () => this.setStatus("error", "SSE stream error.");
-        this.handle = { close: () => es.close() };
-        return;
-      }
-
-      case "mqtt": {
-        if (!this.adapters.subscribeMqtt) {
-          this.setStatus("error", "No MQTT transport adapter configured.");
-          return;
-        }
-        const topic = this.config.topic ?? "#";
-        this.setStatus("connected");
-        this.handle = this.adapters.subscribeMqtt(
-          this.config.url,
-          topic,
-          (payload, msgTopic) => {
-            this.ingestRawPayload(payload, msgTopic);
-          },
-          (err) => {
-            this.setStatus("error", err instanceof Error ? err.message : String(err));
-          },
-        );
-        return;
-      }
-
-      case "sensorthings": {
-        const fetchImpl = this.adapters.fetchImpl ?? fetch;
-        const pollOnce = async () => {
-          try {
-            const resp = await fetchImpl(this.config.url, {
-              headers: { Accept: "application/json" },
-            });
-            if (!resp.ok) {
-              this.setStatus("error", `SensorThings HTTP ${resp.status}`);
-              return;
-            }
-            const json = await resp.json();
-            if (this.status === "connecting") this.setStatus("connected");
-            this.ingestRawPayload(json);
-          } catch (err) {
-            this.setStatus("error", err instanceof Error ? err.message : String(err));
+    try {
+      switch (this.config.protocol) {
+        case "websocket": {
+          const wsFactory =
+            this.adapters.createWebSocket ??
+            (typeof WebSocket !== "undefined" ? (url: string) => new WebSocket(url) : undefined);
+          if (!wsFactory) {
+            this.setStatus("error", "WebSocket is not available in this runtime.");
+            return;
           }
-        };
-        void pollOnce();
-        const intervalMs = Math.max(500, this.config.pollIntervalMs ?? 5000);
-        this.pollTimer = setInterval(() => {
-          void pollOnce();
-        }, intervalMs);
-        this.handle = {
-          close: () => {
-            if (this.pollTimer !== null) {
-              clearInterval(this.pollTimer);
-              this.pollTimer = null;
+          const ws = wsFactory(this.config.url);
+          ws.onopen = () => {
+            if (runId !== this.sessionId) return;
+            this.setStatus("connected");
+          };
+          ws.onmessage = (ev: { data: unknown }) => {
+            if (runId !== this.sessionId) return;
+            this.ingestRawPayload(ev.data);
+          };
+          ws.onerror = () => {
+            if (runId !== this.sessionId) return;
+            this.setStatus("error", "WebSocket stream error.");
+          };
+          ws.onclose = () => {
+            if (runId !== this.sessionId) return;
+            if (this.status !== "closed") this.setStatus("closed");
+          };
+          this.handle = {
+            close: () => {
+              ws.onopen = null;
+              ws.onmessage = null;
+              ws.onerror = null;
+              ws.onclose = null;
+              ws.close();
+            },
+          };
+          return;
+        }
+
+        case "sse": {
+          const esFactory =
+            this.adapters.createEventSource ??
+            (typeof EventSource !== "undefined"
+              ? (url: string) => new EventSource(url)
+              : undefined);
+          if (!esFactory) {
+            this.setStatus("error", "EventSource (SSE) is not available in this runtime.");
+            return;
+          }
+          const es = esFactory(this.config.url);
+          es.onopen = () => {
+            if (runId !== this.sessionId) return;
+            this.setStatus("connected");
+          };
+          es.onmessage = (ev: { data: unknown }) => {
+            if (runId !== this.sessionId) return;
+            this.ingestRawPayload(ev.data);
+          };
+          es.onerror = () => {
+            if (runId !== this.sessionId) return;
+            this.setStatus("error", "SSE stream error.");
+          };
+          this.handle = {
+            close: () => {
+              es.onopen = null;
+              es.onmessage = null;
+              es.onerror = null;
+              es.close();
+            },
+          };
+          return;
+        }
+
+        case "mqtt": {
+          if (!this.adapters.subscribeMqtt) {
+            this.setStatus("error", "No MQTT transport adapter configured.");
+            return;
+          }
+          const topic = this.config.topic ?? "#";
+          const supportsReadyCallback = this.adapters.subscribeMqtt.length >= 5;
+          const handle = this.adapters.subscribeMqtt(
+            this.config.url,
+            topic,
+            (payload, msgTopic) => {
+              if (runId !== this.sessionId) return;
+              if (this.status !== "connected") this.setStatus("connected");
+              this.ingestRawPayload(payload, msgTopic);
+            },
+            (err) => {
+              if (runId !== this.sessionId) return;
+              this.setStatus("error", err instanceof Error ? err.message : String(err));
+            },
+            () => {
+              if (runId !== this.sessionId) return;
+              this.setStatus("connected");
+            },
+          );
+          if (runId !== this.sessionId) {
+            handle.close();
+            return;
+          }
+          this.handle = handle;
+          if (!supportsReadyCallback && this.status === "connecting") {
+            this.setStatus("connected");
+          }
+          return;
+        }
+
+        case "sensorthings": {
+          const fetchImpl = this.adapters.fetchImpl ?? fetch;
+          const requestUrl = resolveSensorThingsUrl(this.config.url, this.config.topic);
+          let pollInFlight = false;
+          const pollOnce = async () => {
+            if (runId !== this.sessionId || pollInFlight) return;
+            pollInFlight = true;
+            try {
+              const resp = await fetchImpl(requestUrl, {
+                headers: { Accept: "application/json" },
+              });
+              if (runId !== this.sessionId) return;
+              if (!resp.ok) {
+                this.setStatus("error", `SensorThings HTTP ${resp.status}`);
+                return;
+              }
+              const json = await resp.json();
+              if (runId !== this.sessionId) return;
+              if (this.status !== "connected") this.setStatus("connected");
+              this.ingestRawPayload(json, undefined, Date.now(), {
+                deduplicateSensorThings: true,
+              });
+            } catch (err) {
+              if (runId !== this.sessionId) return;
+              this.setStatus("error", err instanceof Error ? err.message : String(err));
+            } finally {
+              pollInFlight = false;
             }
-          },
-        };
+          };
+          void pollOnce();
+          const intervalMs = Math.max(500, this.config.pollIntervalMs ?? 5000);
+          this.pollTimer = setInterval(() => {
+            if (runId !== this.sessionId) return;
+            void pollOnce();
+          }, intervalMs);
+          this.handle = {
+            close: () => {
+              if (this.pollTimer !== null) {
+                clearInterval(this.pollTimer);
+                this.pollTimer = null;
+              }
+            },
+          };
+        }
+      }
+    } catch (err) {
+      if (runId === this.sessionId) {
+        this.setStatus("error", err instanceof Error ? err.message : String(err));
       }
     }
   }
 
   /** Disconnect and release timers. */
   stop(): void {
+    this.sessionId += 1;
     if (this.flushTimer !== null) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
+    this.dirty = false;
     if (this.pollTimer !== null) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
     if (this.handle) {
-      this.handle.close();
+      const activeHandle = this.handle;
       this.handle = null;
+      activeHandle.close();
     }
     if (this.status !== "idle") {
       this.setStatus("closed");

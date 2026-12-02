@@ -77,6 +77,8 @@ interface TrailSample {
   readonly lat: number;
   readonly altitude?: number;
   readonly timestampMs: number;
+  readonly properties: Record<string, unknown>;
+  readonly seq: number;
 }
 
 interface EntityTrack {
@@ -85,8 +87,8 @@ interface EntityTrack {
   readonly samples: (TrailSample | undefined)[];
   head: number;
   size: number;
+  nextSeq: number;
   lastTimestampMs: number;
-  lastProperties: Record<string, unknown>;
   readonly activeGeofences: Set<string>;
 }
 
@@ -124,16 +126,47 @@ export function isInsideGeofence(lon: number, lat: number, fence: StreamingGeofe
   return pointInRing(lon, lat, fence.ring);
 }
 
+const MAX_JS_DATE_MS = 8.64e15;
+
+function isValidWgs84Coord(lon: number, lat: number): boolean {
+  return (
+    Number.isFinite(lon) &&
+    Number.isFinite(lat) &&
+    lon >= -180 &&
+    lon <= 180 &&
+    lat >= -90 &&
+    lat <= 90
+  );
+}
+
+function clampDateMs(ms: number, fallbackMs: number): number {
+  if (Number.isFinite(ms) && Math.abs(ms) <= MAX_JS_DATE_MS) return ms;
+  return Number.isFinite(fallbackMs) && Math.abs(fallbackMs) <= MAX_JS_DATE_MS ? fallbackMs : 0;
+}
+
 function parseTimestampMs(raw: unknown, fallbackMs: number): number {
+  const safeFallback = clampDateMs(fallbackMs, 0);
   if (typeof raw === "number" && Number.isFinite(raw)) {
-    // Handle Unix seconds vs milliseconds heuristically.
-    return raw < 1e12 ? Math.round(raw * 1000) : Math.round(raw);
+    // Handle Unix seconds vs milliseconds heuristically, rejecting out-of-range values.
+    const candidate = Math.abs(raw) < 1e12 ? Math.round(raw * 1000) : Math.round(raw);
+    return Math.abs(candidate) <= MAX_JS_DATE_MS ? candidate : safeFallback;
   }
   if (typeof raw === "string" && raw.trim()) {
-    const parsed = Date.parse(raw);
-    if (Number.isFinite(parsed)) return parsed;
+    const trimmed = raw.trim();
+    // SensorThings 1.1 permits ISO 8601 time intervals (`start/end`); prefer end instant.
+    if (trimmed.includes("/")) {
+      const parts = trimmed.split("/");
+      const endParsed = Date.parse(parts[parts.length - 1] ?? "");
+      if (Number.isFinite(endParsed) && Math.abs(endParsed) <= MAX_JS_DATE_MS) return endParsed;
+      const startParsed = Date.parse(parts[0] ?? "");
+      if (Number.isFinite(startParsed) && Math.abs(startParsed) <= MAX_JS_DATE_MS) {
+        return startParsed;
+      }
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && Math.abs(parsed) <= MAX_JS_DATE_MS) return parsed;
   }
-  return fallbackMs;
+  return safeFallback;
 }
 
 function extractLonLatAlt(obj: Record<string, unknown>): [number, number, number?] | null {
@@ -151,7 +184,7 @@ function extractLonLatAlt(obj: Record<string, unknown>): [number, number, number
       : typeof obj.latitude === "number"
         ? obj.latitude
         : undefined;
-  if (lon === undefined || lat === undefined || !Number.isFinite(lon) || !Number.isFinite(lat)) {
+  if (lon === undefined || lat === undefined || !isValidWgs84Coord(lon, lat)) {
     return null;
   }
   const alt =
@@ -164,17 +197,24 @@ function extractLonLatAlt(obj: Record<string, unknown>): [number, number, number
 }
 
 function observationFromFeature(
-  feature: Feature,
+  feature: Feature | null | undefined,
   entityIdField: string,
   timestampField: string,
   nowMs: number,
   fallbackId: string,
 ): StreamObservation | null {
-  if (!feature.geometry || feature.geometry.type !== "Point") return null;
+  if (
+    !feature ||
+    typeof feature !== "object" ||
+    !feature.geometry ||
+    feature.geometry.type !== "Point"
+  ) {
+    return null;
+  }
   const coords = feature.geometry.coordinates;
   if (!Array.isArray(coords) || coords.length < 2) return null;
   const [lon, lat, alt] = coords;
-  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
+  if (!isValidWgs84Coord(lon, lat)) return null;
   const props =
     feature.properties && typeof feature.properties === "object"
       ? ({ ...feature.properties } as Record<string, unknown>)
@@ -242,10 +282,11 @@ export function normalizeStreamPayload(
         obs[entityIdField] ??
         obs["@iot.id"] ??
         `st-${i}`;
-      const ts = parseTimestampMs(
-        obs.phenomenonTime ?? obs.resultTime ?? obs[timestampField],
-        nowMs,
-      );
+      const rawTime =
+        options.timestampField && obs[options.timestampField] !== undefined
+          ? obs[options.timestampField]
+          : (obs.phenomenonTime ?? obs.resultTime ?? obs[timestampField]);
+      const ts = parseTimestampMs(rawTime, nowMs);
 
       if (geomCandidate && typeof geomCandidate === "object") {
         const asRecord = geomCandidate as unknown as Record<string, unknown>;
@@ -262,7 +303,11 @@ export function normalizeStreamPayload(
           geom.coordinates.length >= 2
         ) {
           const [lon, lat, alt] = geom.coordinates;
-          if (Number.isFinite(lon) && Number.isFinite(lat)) {
+          if (isValidWgs84Coord(lon, lat)) {
+            const isoTime =
+              typeof obs.phenomenonTime === "string"
+                ? obs.phenomenonTime
+                : new Date(clampDateMs(ts, 0)).toISOString();
             results.push({
               entityId: String(iotId),
               lon,
@@ -271,7 +316,8 @@ export function normalizeStreamPayload(
               timestampMs: ts,
               properties: {
                 result: obs.result,
-                phenomenonTime: obs.phenomenonTime ?? new Date(ts).toISOString(),
+                phenomenonTime: isoTime,
+                ...(obs["@iot.id"] !== undefined ? { "@iot.id": obs["@iot.id"] } : {}),
                 ...(typeof obs.name === "string" ? { name: obs.name } : {}),
               },
             });
@@ -308,7 +354,7 @@ export function normalizeStreamPayload(
       entityIdField,
       timestampField,
       nowMs,
-      "entity-0",
+      options.topic ?? "entity-0",
     );
     if (obs && options.topic) obs.properties.__mqttTopic = options.topic;
     return obs ? [obs] : [];
@@ -355,10 +401,20 @@ export class StreamingRingBuffer {
       geofences?: readonly StreamingGeofence[];
     } = {},
   ) {
-    this.trailCapacity = Math.max(1, Math.min(2048, Math.floor(options.trailMaxPoints ?? 64)));
-    this.maxEntities = Math.max(1, Math.min(100_000, Math.floor(options.maxEntities ?? 5000)));
+    const rawTrail =
+      typeof options.trailMaxPoints === "number" && Number.isFinite(options.trailMaxPoints)
+        ? options.trailMaxPoints
+        : 64;
+    const rawMaxEntities =
+      typeof options.maxEntities === "number" && Number.isFinite(options.maxEntities)
+        ? options.maxEntities
+        : 5000;
+    this.trailCapacity = Math.max(1, Math.min(2048, Math.floor(rawTrail)));
+    this.maxEntities = Math.max(1, Math.min(100_000, Math.floor(rawMaxEntities)));
     this.temporalWindowMs =
-      typeof options.temporalWindowMs === "number" && options.temporalWindowMs > 0
+      typeof options.temporalWindowMs === "number" &&
+      Number.isFinite(options.temporalWindowMs) &&
+      options.temporalWindowMs > 0
         ? options.temporalWindowMs
         : null;
     this.geofences = options.geofences ?? [];
@@ -369,11 +425,20 @@ export class StreamingRingBuffer {
   }
 
   setTemporalWindowMs(windowMs: number | null): void {
-    this.temporalWindowMs = typeof windowMs === "number" && windowMs > 0 ? windowMs : null;
+    this.temporalWindowMs =
+      typeof windowMs === "number" && Number.isFinite(windowMs) && windowMs > 0 ? windowMs : null;
   }
 
   setGeofences(geofences: readonly StreamingGeofence[]): void {
     this.geofences = geofences;
+    const validIds = new Set(geofences.map((g) => g.id));
+    for (const track of this.tracks.values()) {
+      for (const id of track.activeGeofences) {
+        if (!validIds.has(id)) {
+          track.activeGeofences.delete(id);
+        }
+      }
+    }
   }
 
   clear(): void {
@@ -399,8 +464,8 @@ export class StreamingRingBuffer {
         samples: new Array<TrailSample | undefined>(this.trailCapacity),
         head: 0,
         size: 0,
+        nextSeq: 0,
         lastTimestampMs: observation.timestampMs,
-        lastProperties: {},
         activeGeofences: new Set(),
       };
       this.tracks.set(observation.entityId, track);
@@ -415,6 +480,8 @@ export class StreamingRingBuffer {
       lat: observation.lat,
       ...(observation.altitude !== undefined ? { altitude: observation.altitude } : {}),
       timestampMs: observation.timestampMs,
+      properties: { ...observation.properties },
+      seq: track.nextSeq++,
     };
     track.samples[track.head] = sample;
     track.head = (track.head + 1) % this.trailCapacity;
@@ -422,7 +489,6 @@ export class StreamingRingBuffer {
       track.size += 1;
     }
     track.lastTimestampMs = Math.max(track.lastTimestampMs, observation.timestampMs);
-    track.lastProperties = { ...observation.properties };
 
     const alerts: GeofenceAlertEvent[] = [];
     for (const fence of this.geofences) {
@@ -468,6 +534,7 @@ export class StreamingRingBuffer {
         result.push(sample);
       }
     }
+    result.sort((a, b) => a.timestampMs - b.timestampMs || a.seq - b.seq);
     return result;
   }
 
@@ -511,7 +578,7 @@ export class StreamingRingBuffer {
               : [latest.lon, latest.lat],
         },
         properties: {
-          ...track.lastProperties,
+          ...latest.properties,
           entityId: track.entityId,
           timestampMs: latest.timestampMs,
           __geolibre_stream_kind: "entity",

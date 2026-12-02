@@ -74,6 +74,7 @@ export interface WarehouseTileRequest {
   readonly z: number;
   readonly x: number;
   readonly y: number;
+  /** Target wire format for the caller's downstream tile encoder (`buildWarehouseTilePushdownQuery` returns SQL). */
   readonly format: WarehouseTileFormat;
   readonly columns?: readonly string[];
   readonly limit?: number;
@@ -185,6 +186,36 @@ function clampLimit(limit?: number): number {
   return Math.max(1, Math.min(250_000, Math.floor(limit)));
 }
 
+function sanitizeSrid(srid?: number): number {
+  if (srid === undefined) return 4326;
+  if (typeof srid !== "number" || !Number.isInteger(srid) || srid <= 0 || srid > 999_999) {
+    throw new Error(`Invalid SRID: ${String(srid)}`);
+  }
+  return srid;
+}
+
+function sanitizeResolution(
+  resolution: number | undefined,
+  zoom: number,
+  indexKind: SpatialBinIndexKind,
+): number {
+  if (resolution === undefined) {
+    return zoomToSpatialBinResolution(zoom, indexKind);
+  }
+  const maxRes = indexKind === "h3" ? 15 : 29;
+  if (
+    typeof resolution !== "number" ||
+    !Number.isInteger(resolution) ||
+    resolution < 0 ||
+    resolution > maxRes
+  ) {
+    throw new Error(
+      `Invalid ${indexKind.toUpperCase()} resolution: ${String(resolution)} (expected integer 0..${maxRes}).`,
+    );
+  }
+  return resolution;
+}
+
 /** Map a Web Mercator map zoom level to a sensible H3 or A5 spatial bin resolution. */
 export function zoomToSpatialBinResolution(zoom: number, indexKind: SpatialBinIndexKind): number {
   const z = Number.isFinite(zoom) ? Math.max(0, Math.min(22, zoom)) : 4;
@@ -258,24 +289,24 @@ const bigQueryConnector: WarehouseConnectorAdapter = {
       ...selectPropColumns(request.columns, quoteBacktickIdent),
       `ST_ASGEOJSON(${geom}) AS geometry`,
     ];
-    const wkt = bboxPolygonWkt(bbox);
-    const sql = `SELECT ${cols.join(", ")} FROM ${tbl} WHERE ST_INTERSECTS(${geom}, ST_GEOGFROMTEXT('${wkt}')) LIMIT ${limit}`;
+    const sql = `SELECT ${cols.join(", ")} FROM ${tbl} WHERE ST_INTERSECTSBOX(${geom}, ${bbox.west}, ${bbox.south}, ${bbox.east}, ${bbox.north}) LIMIT ${limit}`;
     return { dialect: "bigquery", sql, mode: "features", bbox, limit };
   },
   buildSpatialBinQuery(config, request, indexKind) {
+    if (indexKind === "a5") {
+      throw new Error(
+        'Dialect "bigquery" does not support native A5 DGGS pushdown; use "h3" or MotherDuck.',
+      );
+    }
     const bbox = sanitizeBBox(request.bbox);
     const limit = clampLimit(request.limit);
-    const res = request.resolution ?? zoomToSpatialBinResolution(request.zoom, indexKind);
+    const res = sanitizeResolution(request.resolution, request.zoom, indexKind);
     const tbl = this.quoteTableReference(config.table);
     const geom = this.quoteIdentifier(config.geometryColumn);
-    const wkt = bboxPolygonWkt(bbox);
     const metricCol = request.metricColumn ? this.quoteIdentifier(request.metricColumn) : null;
     const metricExpr = buildAggregationExpr(request.aggregation, metricCol);
-    const cellExpr =
-      indexKind === "h3"
-        ? `\`carto-os\`.carto.H3_FROMGEOGPOINT(ST_CENTROID(${geom}), ${res})`
-        : `CONCAT('a5_', CAST(${res} AS STRING), '_', CAST(FLOOR(ST_X(ST_CENTROID(${geom})) * ${2 ** Math.min(res, 12)}) AS STRING), '_', CAST(FLOOR(ST_Y(ST_CENTROID(${geom})) * ${2 ** Math.min(res, 12)}) AS STRING))`;
-    const sql = `SELECT ${cellExpr} AS cell_id, AVG(ST_X(ST_CENTROID(${geom}))) AS lon, AVG(ST_Y(ST_CENTROID(${geom}))) AS lat, COUNT(*) AS feature_count, ${metricExpr} FROM ${tbl} WHERE ST_INTERSECTS(${geom}, ST_GEOGFROMTEXT('${wkt}')) GROUP BY cell_id LIMIT ${limit}`;
+    const cellExpr = `\`carto-os\`.carto.H3_FROMGEOGPOINT(ST_CENTROID(${geom}), ${res})`;
+    const sql = `SELECT ${cellExpr} AS cell_id, AVG(ST_X(ST_CENTROID(${geom}))) AS lon, AVG(ST_Y(ST_CENTROID(${geom}))) AS lat, COUNT(*) AS feature_count, ${metricExpr} FROM ${tbl} WHERE ST_INTERSECTSBOX(${geom}, ${bbox.west}, ${bbox.south}, ${bbox.east}, ${bbox.north}) GROUP BY cell_id LIMIT ${limit}`;
     return { dialect: "bigquery", sql, mode: indexKind, resolution: res, bbox, limit };
   },
 };
@@ -302,19 +333,21 @@ const snowflakeConnector: WarehouseConnectorAdapter = {
     return { dialect: "snowflake", sql, mode: "features", bbox, limit };
   },
   buildSpatialBinQuery(config, request, indexKind) {
+    if (indexKind === "a5") {
+      throw new Error(
+        'Dialect "snowflake" does not support native A5 DGGS pushdown; use "h3" or MotherDuck.',
+      );
+    }
     const bbox = sanitizeBBox(request.bbox);
     const limit = clampLimit(request.limit);
-    const res = request.resolution ?? zoomToSpatialBinResolution(request.zoom, indexKind);
+    const res = sanitizeResolution(request.resolution, request.zoom, indexKind);
     const tbl = this.quoteTableReference(config.table);
     const geom = this.quoteIdentifier(config.geometryColumn);
     const wkt = bboxPolygonWkt(bbox);
     const metricCol = request.metricColumn ? this.quoteIdentifier(request.metricColumn) : null;
     const metricExpr = buildAggregationExpr(request.aggregation, metricCol);
-    const cellExpr =
-      indexKind === "h3"
-        ? `H3_POINT_TO_CELL_STRING(ST_CENTROID(${geom}), ${res})`
-        : `CONCAT('a5_', TO_VARCHAR(${res}), '_', TO_VARCHAR(FLOOR(ST_X(ST_CENTROID(${geom})) * ${2 ** Math.min(res, 12)})), '_', TO_VARCHAR(FLOOR(ST_Y(ST_CENTROID(${geom})) * ${2 ** Math.min(res, 12)})))`;
-    const sql = `SELECT ${cellExpr} AS "cell_id", AVG(ST_X(ST_CENTROID(${geom}))) AS "lon", AVG(ST_Y(ST_CENTROID(${geom}))) AS "lat", COUNT(*) AS "feature_count", ${metricExpr} FROM ${tbl} WHERE ST_INTERSECTS(${geom}, TO_GEOGRAPHY('${wkt}')) GROUP BY "cell_id" LIMIT ${limit}`;
+    const cellExpr = `H3_POINT_TO_CELL_STRING(ST_CENTROID(${geom}), ${res})`;
+    const sql = `SELECT ${cellExpr} AS "cell_id", AVG(ST_X(ST_CENTROID(${geom}))) AS "lon", AVG(ST_Y(ST_CENTROID(${geom}))) AS "lat", COUNT(*) AS "feature_count", ${metricExpr} FROM ${tbl} WHERE ST_INTERSECTS(${geom}, TO_GEOGRAPHY('${wkt}')) GROUP BY ${cellExpr} LIMIT ${limit}`;
     return { dialect: "snowflake", sql, mode: indexKind, resolution: res, bbox, limit };
   },
 };
@@ -330,6 +363,7 @@ const databricksConnector: WarehouseConnectorAdapter = {
   buildFeaturesQuery(config, request) {
     const bbox = sanitizeBBox(request.bbox);
     const limit = clampLimit(request.limit);
+    const srid = sanitizeSrid(config.srid);
     const tbl = this.quoteTableReference(config.table);
     const geom = this.quoteIdentifier(config.geometryColumn);
     const cols = [
@@ -337,23 +371,26 @@ const databricksConnector: WarehouseConnectorAdapter = {
       `ST_AsGeoJSON(${geom}) AS geometry`,
     ];
     const wkt = bboxPolygonWkt(bbox);
-    const sql = `SELECT ${cols.join(", ")} FROM ${tbl} WHERE ST_Intersects(${geom}, ST_GeomFromText('${wkt}')) LIMIT ${limit}`;
+    const sql = `SELECT ${cols.join(", ")} FROM ${tbl} WHERE ST_Intersects(${geom}, ST_GeomFromText('${wkt}', ${srid})) LIMIT ${limit}`;
     return { dialect: "databricks", sql, mode: "features", bbox, limit };
   },
   buildSpatialBinQuery(config, request, indexKind) {
+    if (indexKind === "a5") {
+      throw new Error(
+        'Dialect "databricks" does not support native A5 DGGS pushdown; use "h3" or MotherDuck.',
+      );
+    }
     const bbox = sanitizeBBox(request.bbox);
     const limit = clampLimit(request.limit);
-    const res = request.resolution ?? zoomToSpatialBinResolution(request.zoom, indexKind);
+    const srid = sanitizeSrid(config.srid);
+    const res = sanitizeResolution(request.resolution, request.zoom, indexKind);
     const tbl = this.quoteTableReference(config.table);
     const geom = this.quoteIdentifier(config.geometryColumn);
     const wkt = bboxPolygonWkt(bbox);
     const metricCol = request.metricColumn ? this.quoteIdentifier(request.metricColumn) : null;
     const metricExpr = buildAggregationExpr(request.aggregation, metricCol);
-    const cellExpr =
-      indexKind === "h3"
-        ? `h3_longlatash3string(ST_X(ST_Centroid(${geom})), ST_Y(ST_Centroid(${geom})), ${res})`
-        : `CONCAT('a5_', CAST(${res} AS STRING), '_', CAST(FLOOR(ST_X(ST_Centroid(${geom})) * ${2 ** Math.min(res, 12)}) AS STRING), '_', CAST(FLOOR(ST_Y(ST_Centroid(${geom})) * ${2 ** Math.min(res, 12)}) AS STRING))`;
-    const sql = `SELECT ${cellExpr} AS cell_id, AVG(ST_X(ST_Centroid(${geom}))) AS lon, AVG(ST_Y(ST_Centroid(${geom}))) AS lat, COUNT(*) AS feature_count, ${metricExpr} FROM ${tbl} WHERE ST_Intersects(${geom}, ST_GeomFromText('${wkt}')) GROUP BY cell_id LIMIT ${limit}`;
+    const cellExpr = `h3_longlatash3string(ST_X(ST_Centroid(${geom})), ST_Y(ST_Centroid(${geom})), ${res})`;
+    const sql = `SELECT ${cellExpr} AS cell_id, AVG(ST_X(ST_Centroid(${geom}))) AS lon, AVG(ST_Y(ST_Centroid(${geom}))) AS lat, COUNT(*) AS feature_count, ${metricExpr} FROM ${tbl} WHERE ST_Intersects(${geom}, ST_GeomFromText('${wkt}', ${srid})) GROUP BY cell_id LIMIT ${limit}`;
     return { dialect: "databricks", sql, mode: indexKind, resolution: res, bbox, limit };
   },
 };
@@ -381,7 +418,7 @@ const motherDuckConnector: WarehouseConnectorAdapter = {
   buildSpatialBinQuery(config, request, indexKind) {
     const bbox = sanitizeBBox(request.bbox);
     const limit = clampLimit(request.limit);
-    const res = request.resolution ?? zoomToSpatialBinResolution(request.zoom, indexKind);
+    const res = sanitizeResolution(request.resolution, request.zoom, indexKind);
     const tbl = this.quoteTableReference(config.table);
     const geom = this.quoteIdentifier(config.geometryColumn);
     const metricCol = request.metricColumn ? this.quoteIdentifier(request.metricColumn) : null;
@@ -395,6 +432,11 @@ const motherDuckConnector: WarehouseConnectorAdapter = {
   },
 };
 
+/**
+ * ClickHouse spatial pushdown connector.
+ * Targets ClickHouse 25.5+ where `geoToH3(lat, lon, resolution)` accepts
+ * latitude first by default.
+ */
 const clickHouseConnector: WarehouseConnectorAdapter = {
   dialect: "clickhouse",
   displayName: "ClickHouse",
@@ -424,21 +466,28 @@ const clickHouseConnector: WarehouseConnectorAdapter = {
     return { dialect: "clickhouse", sql, mode: "features", bbox, limit };
   },
   buildSpatialBinQuery(config, request, indexKind) {
+    if (indexKind === "a5") {
+      throw new Error(
+        'Dialect "clickhouse" does not support native A5 DGGS pushdown; use "h3" or MotherDuck.',
+      );
+    }
     const bbox = sanitizeBBox(request.bbox);
     const limit = clampLimit(request.limit);
-    const res = request.resolution ?? zoomToSpatialBinResolution(request.zoom, indexKind);
+    const res = sanitizeResolution(request.resolution, request.zoom, indexKind);
     const tbl = this.quoteTableReference(config.table);
     const lonCol = this.quoteIdentifier(config.geometryColumn);
     const latCol = config.latitudeColumn ? this.quoteIdentifier(config.latitudeColumn) : null;
     const lonExpr = latCol ? lonCol : `tupleElement(${lonCol}, 1)`;
     const latExpr = latCol ?? `tupleElement(${lonCol}, 2)`;
     const metricCol = request.metricColumn ? this.quoteIdentifier(request.metricColumn) : null;
-    const metricExpr = buildAggregationExpr(request.aggregation, metricCol);
-    const cellExpr =
-      indexKind === "h3"
-        ? `h3ToString(geoToH3(${lonExpr}, ${latExpr}, ${res}))`
-        : `concat('a5_', toString(${res}), '_', toString(toInt64(floor(${lonExpr} * ${2 ** Math.min(res, 12)}))), '_', toString(toInt64(floor(${latExpr} * ${2 ** Math.min(res, 12)}))))`;
-    const sql = `SELECT ${cellExpr} AS cell_id, avg(${lonExpr}) AS lon, avg(${latExpr}) AS lat, count() AS feature_count, ${metricExpr} FROM ${tbl} WHERE ${lonExpr} BETWEEN ${bbox.west} AND ${bbox.east} AND ${latExpr} BETWEEN ${bbox.south} AND ${bbox.north} GROUP BY cell_id LIMIT ${limit}`;
+    const metricExpr = buildAggregationExpr(request.aggregation, metricCol ? "__src_metric" : null);
+    const innerCols = [
+      `${lonExpr} AS __src_lon`,
+      `${latExpr} AS __src_lat`,
+      ...(metricCol ? [`${metricCol} AS __src_metric`] : []),
+    ];
+    const cellExpr = `h3ToString(geoToH3(__src_lat, __src_lon, ${res}))`;
+    const sql = `SELECT ${cellExpr} AS cell_id, avg(__src_lon) AS lon, avg(__src_lat) AS lat, count() AS feature_count, ${metricExpr} FROM (SELECT ${innerCols.join(", ")} FROM ${tbl} WHERE ${lonExpr} BETWEEN ${bbox.west} AND ${bbox.east} AND ${latExpr} BETWEEN ${bbox.south} AND ${bbox.north}) GROUP BY cell_id LIMIT ${limit}`;
     return { dialect: "clickhouse", sql, mode: indexKind, resolution: res, bbox, limit };
   },
 };
@@ -505,14 +554,51 @@ export function buildWarehouseTilePushdownQuery(
   });
 }
 
+function isFinitePosition(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length >= 2 &&
+    typeof value[0] === "number" &&
+    typeof value[1] === "number" &&
+    Number.isFinite(value[0]) &&
+    Number.isFinite(value[1])
+  );
+}
+
+function isValidCoordinateArray(value: unknown, depth: number): boolean {
+  if (depth === 0) return isFinitePosition(value);
+  return Array.isArray(value) && value.every((entry) => isValidCoordinateArray(entry, depth - 1));
+}
+
+function isValidGeoJsonGeometry(value: unknown): value is Geometry {
+  if (!value || typeof value !== "object") return false;
+  const geom = value as { type?: unknown; coordinates?: unknown; geometries?: unknown };
+  switch (geom.type) {
+    case "Point":
+      return isValidCoordinateArray(geom.coordinates, 0);
+    case "MultiPoint":
+    case "LineString":
+      return isValidCoordinateArray(geom.coordinates, 1);
+    case "MultiLineString":
+    case "Polygon":
+      return isValidCoordinateArray(geom.coordinates, 2);
+    case "MultiPolygon":
+      return isValidCoordinateArray(geom.coordinates, 3);
+    case "GeometryCollection":
+      return Array.isArray(geom.geometries) && geom.geometries.every(isValidGeoJsonGeometry);
+    default:
+      return false;
+  }
+}
+
 function parseRowGeometry(row: WarehousePushdownRow): Geometry | null {
-  if (row.geometry && typeof row.geometry === "object" && "type" in row.geometry) {
+  if (isValidGeoJsonGeometry(row.geometry)) {
     return row.geometry;
   }
   if (typeof row.geometry === "string" && row.geometry.trim().startsWith("{")) {
     try {
-      const parsed = JSON.parse(row.geometry) as Geometry;
-      if (parsed && typeof parsed === "object" && typeof parsed.type === "string") {
+      const parsed: unknown = JSON.parse(row.geometry);
+      if (isValidGeoJsonGeometry(parsed)) {
         return parsed;
       }
     } catch {
@@ -523,7 +609,9 @@ function parseRowGeometry(row: WarehousePushdownRow): Geometry | null {
     typeof row.lon === "number" &&
     typeof row.lat === "number" &&
     Number.isFinite(row.lon) &&
-    Number.isFinite(row.lat)
+    Number.isFinite(row.lat) &&
+    Math.abs(row.lon) <= 180 &&
+    Math.abs(row.lat) <= 90
   ) {
     return { type: "Point", coordinates: [row.lon, row.lat] };
   }

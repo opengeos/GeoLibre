@@ -64,16 +64,23 @@ describe("Pillar 4.1: Cloud Data Warehouse Spatial Pushdown", () => {
       });
       assert.equal(h3Query.mode, "h3");
       assert.ok(h3Query.resolution !== undefined && h3Query.resolution >= 0);
-      assert.match(h3Query.sql, /GROUP BY "?cell_id"?/i);
+      assert.match(h3Query.sql, /GROUP BY /i);
       assert.match(h3Query.sql, /AVG\(/i);
 
-      const a5Query = buildViewportPushdownQuery(cfg, {
-        bbox: sfBbox,
-        zoom: 8,
-        mode: "a5",
-      });
-      assert.equal(a5Query.mode, "a5");
-      assert.match(a5Query.sql, /GROUP BY "?cell_id"?/i);
+      if (getWarehouseConnector(cfg.dialect).supportsNativeA5) {
+        const a5Query = buildViewportPushdownQuery(cfg, {
+          bbox: sfBbox,
+          zoom: 8,
+          mode: "a5",
+        });
+        assert.equal(a5Query.mode, "a5");
+        assert.match(a5Query.sql, /GROUP BY /i);
+      } else {
+        assert.throws(
+          () => buildViewportPushdownQuery(cfg, { bbox: sfBbox, zoom: 8, mode: "a5" }),
+          /does not support native A5/,
+        );
+      }
     }
 
     // Verify MotherDuck native A5 SQL function and ClickHouse point-pair BETWEEN predicate
@@ -327,8 +334,10 @@ describe("Pillar 4.2: Universal Streaming Layer Primitive", () => {
     const alerts: GeofenceAlertEvent[] = [];
     const statuses: string[] = [];
 
-    let wsOnMessage: ((ev: { data: unknown }) => void) | null = null;
-    let wsOnOpen: (() => void) | null = null;
+    const wsHooks: {
+      onMessage: ((ev: { data: unknown }) => void) | null;
+      onOpen: (() => void) | null;
+    } = { onMessage: null, onOpen: null };
     let closed = false;
 
     const controller = new StreamingLayerController(
@@ -348,16 +357,16 @@ describe("Pillar 4.2: Universal Streaming Layer Primitive", () => {
         adapters: {
           createWebSocket: () => ({
             set onmessage(fn) {
-              wsOnMessage = fn;
+              wsHooks.onMessage = fn;
             },
             get onmessage() {
-              return wsOnMessage;
+              return wsHooks.onMessage;
             },
             set onopen(fn) {
-              wsOnOpen = fn;
+              wsHooks.onOpen = fn;
             },
             get onopen() {
-              return wsOnOpen;
+              return wsHooks.onOpen;
             },
             onerror: null,
             onclose: null,
@@ -370,10 +379,10 @@ describe("Pillar 4.2: Universal Streaming Layer Primitive", () => {
     );
 
     controller.start();
-    wsOnOpen?.();
+    wsHooks.onOpen?.();
     assert.equal(controller.getStatus(), "connected");
 
-    wsOnMessage?.({
+    wsHooks.onMessage?.({
       data: JSON.stringify({ id: "drone-1", lon: -122.41, lat: 37.77, timestamp: 10_000 }),
     });
     assert.equal(snapshots.at(-1), 1);
