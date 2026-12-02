@@ -81,14 +81,18 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
         payload = data[pos + 8 : pos + 8 + length]
         pos += 12 + length
         if ctype == b"IHDR":
-            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", payload)
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(
+                ">IIBBBBB", payload
+            )
         elif ctype == b"IDAT":
             idat_chunks.append(payload)
         elif ctype == b"IEND":
             break
 
     if bit_depth != 8 or color_type not in (2, 6):
-        raise ValueError(f"Unsupported PNG format (bit_depth={bit_depth}, color_type={color_type}).")
+        raise ValueError(
+            f"Unsupported PNG format (bit_depth={bit_depth}, color_type={color_type})."
+        )
     if interlace != 0:
         raise ValueError(f"Interlaced PNGs (interlace={interlace}) are not supported.")
 

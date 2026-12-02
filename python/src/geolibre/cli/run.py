@@ -106,7 +106,9 @@ def _buffer_point_polygon(
     return {"type": "Polygon", "coordinates": [ring]}
 
 
-_FILTER_OPERATORS = frozenset({"==", "eq", "=", "!=", "ne", ">", "gt", ">=", "gte", "<", "lt", "<=", "lte", "contains"})
+_FILTER_OPERATORS = frozenset(
+    {"==", "eq", "=", "!=", "ne", ">", "gt", ">=", "gte", "<", "lt", "<=", "lte", "contains"}
+)
 _ORDERED_OPERATORS = frozenset({">", "gt", ">=", "gte", "<", "lt", "<=", "lte"})
 _BUFFER_UNIT_TO_KM: dict[str, float] = {
     "m": 0.001,
@@ -137,8 +139,12 @@ def _execute_step(
         if op not in _FILTER_OPERATORS:
             raise ValueError(f"Unsupported filter operator: '{op}'")
         target = params.get("value")
-        if op in _ORDERED_OPERATORS and (isinstance(target, bool) or not isinstance(target, (int, float))):
-            raise ValueError(f"Filter operator '{op}' requires a numeric target value, got {target!r}.")
+        if op in _ORDERED_OPERATORS and (
+            isinstance(target, bool) or not isinstance(target, (int, float))
+        ):
+            raise ValueError(
+                f"Filter operator '{op}' requires a numeric target value, got {target!r}."
+            )
         out: list[dict[str, Any]] = []
         for feat in features:
             props = feat.get("properties") or {}
@@ -150,11 +156,15 @@ def _execute_step(
                 keep = val != target
             elif op in (">", "gt") and not isinstance(val, bool) and isinstance(val, (int, float)):
                 keep = val > target
-            elif op in (">=", "gte") and not isinstance(val, bool) and isinstance(val, (int, float)):
+            elif (
+                op in (">=", "gte") and not isinstance(val, bool) and isinstance(val, (int, float))
+            ):
                 keep = val >= target
             elif op in ("<", "lt") and not isinstance(val, bool) and isinstance(val, (int, float)):
                 keep = val < target
-            elif op in ("<=", "lte") and not isinstance(val, bool) and isinstance(val, (int, float)):
+            elif (
+                op in ("<=", "lte") and not isinstance(val, bool) and isinstance(val, (int, float))
+            ):
                 keep = val <= target
             elif op == "contains" and val is not None and target is not None:
                 keep = str(target) in str(val)
@@ -356,10 +366,14 @@ def run_workflow(
             if not in_path.exists():
                 raise ValueError(f"Model input file not found: {in_path}")
             loaded = json.loads(in_path.read_text(encoding="utf-8"))
-            if not isinstance(loaded, dict) or loaded.get("type") != "FeatureCollection" or not isinstance(
-                loaded.get("features"), list
+            if (
+                not isinstance(loaded, dict)
+                or loaded.get("type") != "FeatureCollection"
+                or not isinstance(loaded.get("features"), list)
             ):
-                raise ValueError(f"Model input file '{in_path}' must be a GeoJSON FeatureCollection.")
+                raise ValueError(
+                    f"Model input file '{in_path}' must be a GeoJSON FeatureCollection."
+                )
             current_features = loaded["features"]
         elif raw_input is not None:
             raise ValueError("Model 'input' must be a GeoJSON FeatureCollection or file path.")

@@ -160,7 +160,9 @@ def _geometry_to_wkt(geom: dict[str, Any] | None) -> str:
         return "POLYGON (" + ", ".join(rings) + ")"
     if gtype == "MultiPolygon" and isinstance(coords, list):
         polys = [
-            "(" + ", ".join("(" + ", ".join(_format_coord(c) for c in ring) + ")" for ring in poly) + ")"
+            "("
+            + ", ".join("(" + ", ".join(_format_coord(c) for c in ring) + ")" for ring in poly)
+            + ")"
             for poly in coords
         ]
         return "MULTIPOLYGON (" + ", ".join(polys) + ")"

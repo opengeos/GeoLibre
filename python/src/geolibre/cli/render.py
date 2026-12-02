@@ -259,7 +259,9 @@ def _draw_line(
     rgb: tuple[int, int, int],
     alpha: float,
 ) -> None:
-    clipped = _clip_line_to_rect(float(x0), float(y0), float(x1), float(y1), float(width - 1), float(height - 1))
+    clipped = _clip_line_to_rect(
+        float(x0), float(y0), float(x1), float(y1), float(width - 1), float(height - 1)
+    )
     if clipped is None:
         return
     x0, y0, x1, y1 = clipped
