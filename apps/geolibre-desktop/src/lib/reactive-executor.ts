@@ -397,6 +397,16 @@ export async function executeDerivedLayer(
       throw new DOMException("Query aborted", "AbortError");
     }
     const interpolatedSql = interpolateSqlParameters(derivation.sql, paramsById);
+    // Disallow remote network/cloud readers inside automatically executed
+    // reactive SQL derivations so a shared project cannot exfiltrate local
+    // layer data to external URLs on slider interaction.
+    if (/(?:https?|s3|gs|az|r2|hf):\/\//i.test(interpolatedSql)) {
+      throw new ReactiveExecutionError(
+        "appControls.errors.sqlRemoteDisallowed",
+        `Reactive SQL derivation for "${layer.name}" cannot access remote URLs automatically.`,
+        { layer: layer.name },
+      );
+    }
     const sourceLayers = options.layers.filter((candidate) => candidate.id !== layer.id);
     const runSql: ReactiveSqlRunner =
       options.runSql ??

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   createLayerSliceSelector,
+  extractDerivationDependencies,
   getEffectiveLayerDerivation,
   interpolateSqlParameters,
   useAppStore,
@@ -213,21 +214,35 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           return next;
         });
       };
-      const snapshotSqlSources = (allLayers: readonly GeoLibreLayer[]) =>
-        allLayers
-          .filter((candidate) => candidate.id !== layer.id)
+      const snapshotSqlSources = (
+        targetLayer: GeoLibreLayer,
+        allLayers: readonly GeoLibreLayer[],
+      ) => {
+        const derivation = getEffectiveLayerDerivation(targetLayer);
+        // Extract only the upstream layers referenced by this SQL query
+        // (even when `autoUpdate === false` on legacy SQL layers).
+        const probeLayer =
+          derivation?.kind === "sql-query"
+            ? { ...targetLayer, derivation: { ...derivation, autoUpdate: true } }
+            : targetLayer;
+        const referencedIds = new Set(
+          extractDerivationDependencies(probeLayer, allLayers).upstreamLayerIds,
+        );
+        return allLayers
+          .filter((candidate) => candidate.id !== targetLayer.id && referencedIds.has(candidate.id))
           .map((candidate) => ({
             id: candidate.id,
             name: candidate.name,
             geojson: candidate.geojson,
             datasetId: candidate.datasetId,
           }));
+      };
       const isSqlRefreshSuperseded = (): boolean => {
         if (sqlResolvedAtStart === null) return false;
         const liveState = useAppStore.getState();
         const liveLayer = liveState.layers.find((candidate) => candidate.id === layer.id);
         const liveDerivation = liveLayer ? getEffectiveLayerDerivation(liveLayer) : null;
-        if (!liveDerivation || liveDerivation.kind !== "sql-query") return true;
+        if (!liveLayer || !liveDerivation || liveDerivation.kind !== "sql-query") return true;
         const currentParams = new Map(liveState.appParameters.map((p) => [p.id, p] as const));
         try {
           if (interpolateSqlParameters(liveDerivation.sql, currentParams) !== sqlResolvedAtStart) {
@@ -237,7 +252,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           return true;
         }
         if (sqlSourcesAtStart) {
-          const liveSources = snapshotSqlSources(liveState.layers);
+          const liveSources = snapshotSqlSources(liveLayer, liveState.layers);
           if (liveSources.length !== sqlSourcesAtStart.length) return true;
           for (let i = 0; i < liveSources.length; i++) {
             if (
@@ -321,7 +336,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
               derivation.sql,
               new Map(state.appParameters.map((p) => [p.id, p] as const)),
             );
-            sqlSourcesAtStart = snapshotSqlSources(state.layers);
+            sqlSourcesAtStart = snapshotSqlSources(layer, state.layers);
           }
           const { geojson, featureCount } = await refreshSqlQueryLayer(
             layer,

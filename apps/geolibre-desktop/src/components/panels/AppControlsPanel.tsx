@@ -1,6 +1,6 @@
 import {
-  buildReactiveDependencyGraph,
   compareDateEndpoints,
+  getEffectiveLayerDerivation,
   isValidAppParameterId,
   useAppStore,
   type AppParameter,
@@ -150,7 +150,6 @@ export function AppControlsPanel({
   const { t } = useTranslation();
   const appParameters = useAppStore((s) => s.appParameters);
   const layers = useAppStore((s) => s.layers);
-  const models = useAppStore((s) => s.models);
   const setAppParameterValue = useAppStore((s) => s.setAppParameterValue);
   const addAppParameter = useAppStore((s) => s.addAppParameter);
   const removeAppParameter = useAppStore((s) => s.removeAppParameter);
@@ -162,22 +161,30 @@ export function AppControlsPanel({
     getReactiveStatusSnapshot,
   );
 
-  const reactiveGraph = useMemo(
-    () => buildReactiveDependencyGraph(layers, appParameters, models),
-    [layers, appParameters, models],
-  );
-  const derivedCount = reactiveGraph.derivedLayerIds.length;
+  // Only inspect each layer's derivation metadata rather than rebuilding the
+  // full SQL/model dependency graph on every style/opacity render.
+  const derivedLayerIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const layer of layers) {
+      const derivation = getEffectiveLayerDerivation(layer);
+      if (derivation && derivation.autoUpdate !== false) {
+        ids.push(layer.id);
+      }
+    }
+    return ids;
+  }, [layers]);
+  const derivedCount = derivedLayerIds.length;
 
   const isComputing = useMemo(() => {
-    for (const id of reactiveGraph.derivedLayerIds) {
+    for (const id of derivedLayerIds) {
       if (statuses.get(id)?.status === "computing") return true;
     }
     return false;
-  }, [reactiveGraph.derivedLayerIds, statuses]);
+  }, [derivedLayerIds, statuses]);
 
   const errorMessages = useMemo(() => {
     const errs: string[] = [];
-    for (const id of reactiveGraph.derivedLayerIds) {
+    for (const id of derivedLayerIds) {
       const st = statuses.get(id);
       if (st?.status === "error") {
         const localized = st.errorKey
@@ -187,7 +194,7 @@ export function AppControlsPanel({
       }
     }
     return errs;
-  }, [reactiveGraph.derivedLayerIds, statuses, t]);
+  }, [derivedLayerIds, statuses, t]);
 
   const [expanded, setExpanded] = useState(true);
   const [adding, setAdding] = useState(false);

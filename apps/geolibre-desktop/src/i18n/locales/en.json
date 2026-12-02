@@ -13565,6 +13565,7 @@
       "noDerivation": "Layer \"{{layer}}\" has no reactive derivation.",
       "unknownTool": "Unknown vector tool \"{{tool}}\".",
       "sqlNoGeometry": "SQL derivation for \"{{layer}}\" did not return a geometry column.",
+      "sqlRemoteDisallowed": "Reactive SQL derivation for \"{{layer}}\" cannot access remote URLs automatically.",
       "sqlInputsChanged": "Parameters or source layers changed while refreshing the query. Please click Add as query layer again.",
       "modelNotFound": "Model \"{{model}}\" not found for reactive layer \"{{layer}}\".",
       "modelUnsupportedProvider": "Reactive model execution only supports vector tools (got {{provider}}).",

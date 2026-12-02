@@ -80,6 +80,18 @@ function groupedTools(): { group: string; tools: ProcessingAlgorithm[] }[] {
   return groups;
 }
 
+const CLEARED_AOI_REPLAY_SENTINEL = "__geolibre_cleared_aoi__";
+
+function isGeoJsonAoiGeometry(
+  value: unknown,
+): value is import("geojson").Polygon | import("geojson").MultiPolygon {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const geom = value as { type?: unknown; coordinates?: unknown };
+  return (
+    (geom.type === "Polygon" || geom.type === "MultiPolygon") && Array.isArray(geom.coordinates)
+  );
+}
+
 export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps): ReactElement {
   const { t } = useTranslation();
   const openTool = useAppStore((s) => s.ui.vectorToolOpen);
@@ -326,11 +338,23 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
         return;
       }
       const layerName = uniqueLayerName(name, useAppStore.getState().layers);
+      // Sanitize derivation.parameters so a History replay sentinel or raw
+      // AOI geometry left in form state never persists as a layer ID.
+      const cleanDerivationParams: Record<string, unknown> = { ...params };
+      if (isLinkedClientRun) {
+        for (const p of tool.parameters) {
+          if (p.type !== "layer") continue;
+          const v = cleanDerivationParams[p.id];
+          if (v === CLEARED_AOI_REPLAY_SENTINEL || isGeoJsonAoiGeometry(v)) {
+            delete cleanDerivationParams[p.id];
+          }
+        }
+      }
       const derivation: LayerDerivation | undefined = isLinkedClientRun
         ? {
             kind: "vector-tool",
             toolId: tool.id,
-            parameters: { ...params },
+            parameters: cleanDerivationParams,
             ...(activeBindings ? { parameterBindings: activeBindings } : {}),
             autoUpdate: true,
           }
@@ -355,6 +379,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       keepLinked,
       engine,
       tool.id,
+      tool.parameters,
       params,
       activeBindings,
     ],
@@ -412,19 +437,6 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     [layers, params, tool],
   );
 
-  const CLEARED_AOI_REPLAY_SENTINEL = "__geolibre_cleared_aoi__";
-
-  function isGeoJsonPolygon(value: unknown): value is import("geojson").Polygon {
-    return (
-      !!value &&
-      typeof value === "object" &&
-      !Array.isArray(value) &&
-      (value as { type?: unknown }).type === "Polygon" &&
-      Array.isArray((value as { coordinates?: unknown }).coordinates)
-    );
-  }
-
-  /** Validate required parameters before doing any work. */
   const handleRun = useCallback(async () => {
     setLog([]);
     softErrorRef.current = null;
@@ -464,30 +476,9 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
           )
         : { parameters: { ...params }, syntheticLayers: [] };
 
-    // Support replaying Processing History entries that stored an AOI Polygon
-    // geometry directly under a layer-typed parameter key.
-    if (engine === "client") {
-      for (const param of tool.parameters) {
-        if (param.type !== "layer") continue;
-        const val = resolvedRun.parameters[param.id];
-        if (isGeoJsonPolygon(val)) {
-          const synId = `__geolibre_history_aoi_${param.id}`;
-          resolvedRun.syntheticLayers.push({
-            id: synId,
-            name: param.label,
-            geojson: {
-              type: "FeatureCollection",
-              features: [{ type: "Feature", properties: {}, geometry: val }],
-            },
-          });
-          resolvedRun.parameters[param.id] = synId;
-        }
-      }
-    }
-
-    // Record the effective parameters in Processing History so replaying the
-    // run reproduces the actual execution. Replace ephemeral synthetic AOI
-    // layer IDs with replayable GeoJSON geometry or the cleared-AOI sentinel.
+    // Record the effective parameters in Processing History BEFORE swapping any
+    // replay AOI geometry for a transient synthetic layer ID, so replaying the
+    // new History entry still preserves the replayable AOI geometry or sentinel.
     const historyParameters: Record<string, unknown> = { ...resolvedRun.parameters };
     if (engine === "client" && keepLinked && activeBindings) {
       for (const [toolParamKey, appParamId] of Object.entries(activeBindings)) {
@@ -500,6 +491,27 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
           } else {
             delete historyParameters[toolParamKey];
           }
+        }
+      }
+    }
+
+    // Support replaying Processing History entries that stored an AOI Polygon
+    // or MultiPolygon geometry directly under a layer-typed parameter key.
+    if (engine === "client") {
+      for (const param of tool.parameters) {
+        if (param.type !== "layer") continue;
+        const val = resolvedRun.parameters[param.id];
+        if (isGeoJsonAoiGeometry(val)) {
+          const synId = `__geolibre_history_aoi_${param.id}`;
+          resolvedRun.syntheticLayers.push({
+            id: synId,
+            name: param.label,
+            geojson: {
+              type: "FeatureCollection",
+              features: [{ type: "Feature", properties: {}, geometry: val }],
+            },
+          });
+          resolvedRun.parameters[param.id] = synId;
         }
       }
     }

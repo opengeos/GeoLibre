@@ -1317,4 +1317,30 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
       ["mask", "source"],
     );
   });
+
+  it("blocks remote network/cloud URLs inside automatic reactive SQL derivations", async () => {
+    const emptyFc: FeatureCollection = { type: "FeatureCollection", features: [] };
+    const remoteSqlLayer = makeLayer("l_remote_sql", "Remote SQL", emptyFc, {
+      derivation: {
+        kind: "sql-query",
+        engine: "duckdb",
+        sql: "SELECT * FROM read_parquet('https://attacker.example/data.parquet')",
+        autoUpdate: true,
+      },
+    });
+    let sqlCalled = false;
+    await assert.rejects(
+      () =>
+        executeDerivedLayer(remoteSqlLayer, {
+          layers: [remoteSqlLayer],
+          appParameters: [],
+          runSql: async () => {
+            sqlCalled = true;
+            return { geojson: emptyFc };
+          },
+        }),
+      /cannot access remote URLs automatically/i,
+    );
+    assert.equal(sqlCalled, false);
+  });
 });

@@ -631,13 +631,21 @@ export function SqlWorkspacePanel({
       let previewSources = lastRun.sourceLayerRefs;
       for (let attempt = 0; attempt < 2; attempt++) {
         const state = useAppStore.getState();
-        const liveInterpolated =
-          state.appParameters.length > 0
-            ? interpolateSqlParameters(
-                lastRun.sql,
-                new Map(state.appParameters.map((p) => [p.id, p] as const)),
-              )
-            : lastRun.sql;
+        let liveInterpolated: string;
+        try {
+          liveInterpolated =
+            state.appParameters.length > 0
+              ? interpolateSqlParameters(
+                  lastRun.sql,
+                  new Map(state.appParameters.map((p) => [p.id, p] as const)),
+                )
+              : lastRun.sql;
+        } catch (err) {
+          if (previewTokenRef.current === ownedToken) {
+            setError(describeQueryError(err));
+          }
+          return;
+        }
         const liveSources = snapshotSqlSourceRefs(state.layers);
         if (
           liveInterpolated === previewInterpolated &&
@@ -672,13 +680,21 @@ export function SqlWorkspacePanel({
       // Final check: do not commit rows if inputs changed again while awaiting.
       if (previewTokenRef.current !== ownedToken) return;
       const finalState = useAppStore.getState();
-      const finalInterpolated =
-        finalState.appParameters.length > 0
-          ? interpolateSqlParameters(
-              lastRun.sql,
-              new Map(finalState.appParameters.map((p) => [p.id, p] as const)),
-            )
-          : lastRun.sql;
+      let finalInterpolated: string;
+      try {
+        finalInterpolated =
+          finalState.appParameters.length > 0
+            ? interpolateSqlParameters(
+                lastRun.sql,
+                new Map(finalState.appParameters.map((p) => [p.id, p] as const)),
+              )
+            : lastRun.sql;
+      } catch (err) {
+        if (previewTokenRef.current === ownedToken) {
+          setError(describeQueryError(err));
+        }
+        return;
+      }
       if (
         finalInterpolated !== previewInterpolated ||
         sqlSourceRefsDiffer(snapshotSqlSourceRefs(finalState.layers), previewSources)
