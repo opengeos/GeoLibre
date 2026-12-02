@@ -48,7 +48,7 @@ export function excludeHiddenFieldsFromProject(project: GeoLibreProject): GeoLib
       const strippedGeojson = excludeHiddenFieldsFromGeojson(layer.geojson, layer.fieldVisibility);
       if (strippedGeojson !== layer.geojson) {
         changed = true;
-        const { geoarrow: _staleGeoarrow, ...rest } = updatedLayer;
+        const { geoarrow: _staleGeoarrow, datasetId: _staleDatasetId, ...rest } = updatedLayer;
         updatedLayer = { ...rest, geojson: strippedGeojson };
       }
     }

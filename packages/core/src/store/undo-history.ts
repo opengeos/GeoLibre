@@ -23,6 +23,7 @@ import {
 import { scrubPrintLayoutForLayers } from "../print-layout-config";
 import { getRegionalBasemapByStyleUrl } from "../regional-basemaps";
 import { DEFAULT_BASEMAP, type GeoLibreProject, type LayerGroup } from "../types";
+import { pruneVectorDatasets } from "../vector-dataset-store";
 import { scrubAttributeTableDrafts, scrubSecondaryPaneLayerVisibility } from "./layer-removal";
 import type { AppState } from "./types";
 
@@ -179,6 +180,23 @@ export function registerProjectRestoreHistory(
  * Operates on the live temporal store directly; this never touches the main
  * store, so it does not itself record a history entry.
  */
+/** Collect all datasetIds still reachable from live layers or undo/redo history and prune the rest. */
+function reclaimUnreferencedVectorDatasets(): void {
+  const store = boundStore();
+  const activeIds = new Set<string>();
+  const collect = (layers: readonly { datasetId?: string }[] | undefined) => {
+    if (!layers) return;
+    for (const layer of layers) {
+      if (layer.datasetId) activeIds.add(layer.datasetId);
+    }
+  };
+  collect(store.getState().layers);
+  const { pastStates, futureStates } = store.temporal.getState();
+  for (const snap of pastStates) collect(snap.layers);
+  for (const snap of futureStates) collect(snap.layers);
+  pruneVectorDatasets(activeIds);
+}
+
 function pruneHistoryBySize(): void {
   const temporalStore = boundStore().temporal;
   const { pastStates } = temporalStore.getState();
@@ -186,6 +204,7 @@ function pruneHistoryBySize(): void {
   if (trimmed.length !== pastStates.length) {
     temporalStore.setState({ pastStates: trimmed });
   }
+  reclaimUnreferencedVectorDatasets();
 }
 
 /**
@@ -516,4 +535,5 @@ export function clearHistory(): void {
     projectRestoreRedo = null;
     notifyProjectRestoreHistory();
   }
+  reclaimUnreferencedVectorDatasets();
 }

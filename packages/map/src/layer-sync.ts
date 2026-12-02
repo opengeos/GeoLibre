@@ -1,5 +1,6 @@
 import {
   geojsonHasZCoordinates,
+  resolveLayerGeoArrow,
   shouldUseTiledRendering,
   styleValue,
   type GeoLibreLayer,
@@ -112,8 +113,9 @@ export function syncLayer(map: maplibregl.Map, layer: GeoLibreLayer, beforeId?: 
   // layer-sync nothing to add. An unknown type is not drawn either.
   if (!hasLayerKindSupport(MAPLIBRE_SUPPORTED_LAYER_KINDS, kind, "native")) return;
   switch (kind) {
-    case "geojson":
-      if (!layer.geojson) return;
+    case "geojson": {
+      const geoarrow = resolveLayerGeoArrow(layer);
+      if (!layer.geojson && !geoarrow) return;
       // 3D Z-value rendering hands the layer to the shared deck.gl overlay
       // (deckgl-viz plugin), which honors coordinate Z values that MapLibre's
       // flat 2D layers ignore. Drop any MapLibre rendering so the layer is not
@@ -124,20 +126,21 @@ export function syncLayer(map: maplibregl.Map, layer: GeoLibreLayer, beforeId?: 
       // GeoJSON object.
       if (
         styleValue(layer.style, "elevation3dEnabled") === true &&
-        geojsonHasZCoordinates(layer.geojson)
+        (layer.geojson ? geojsonHasZCoordinates(layer.geojson) : geoarrow?.coordDimensions === 3)
       ) {
         removeLayerFromMap(map, layer.id, layer);
         return;
       }
-      // The tiled path cuts Web Mercator tiles on the main thread; in another
+      // The tiled path cuts Web Mercator tiles off the main thread; in another
       // map CRS only MapLibre's own GeoJSON source, which projects in the
       // workers, lands features in the right place.
-      if (shouldUseTiledRendering(layer.geoarrow ?? layer.geojson) && !getActiveMapCrs(map)) {
+      if (shouldUseTiledRendering(geoarrow ?? layer.geojson) && !getActiveMapCrs(map)) {
         syncGeoJsonVtLayer(map, layer, beforeId);
-      } else {
+      } else if (layer.geojson) {
         syncGeoJsonLayer(map, layer, beforeId);
       }
       return;
+    }
     case "raster-tiles":
       syncRasterTileLayer(map, layer, beforeId);
       return;

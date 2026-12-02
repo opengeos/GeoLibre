@@ -3,6 +3,7 @@
 import {
   DEFAULT_LAYER_STYLE,
   generatorCircleRadiusValue,
+  resolveLayerGeoArrow,
   styleValue,
   type GeoLibreLayer,
 } from "@geolibre/core";
@@ -178,7 +179,7 @@ export function syncGeoJsonVtLayer(
   beforeId?: string,
 ): void {
   const src = sourceId(layer.id);
-  const data = layer.geoarrow ?? layer.geojson!;
+  const data = resolveLayerGeoArrow(layer) ?? layer.geojson!;
   const profile = detectGeometryProfile(data);
   const { renderer, wantCluster, clusterRadius, clusterMaxZoom } = resolveVectorRenderMode(
     layer,

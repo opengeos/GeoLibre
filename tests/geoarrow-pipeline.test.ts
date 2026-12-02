@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   wkbRowsToGeoArrowBatch,
+  wkbArrowBatchesToGeoArrowBatch,
   createOptimizedVectorLayerData,
   decodeWkbRowsToFeatures,
 } from "../apps/geolibre-desktop/src/lib/geoarrow-pipeline";
+import { geometryWkbSql } from "../apps/geolibre-desktop/src/lib/duckdb-geometry";
 
 function makeWkbPoint(x: number, y: number, hasZ = false, z = 0): Uint8Array {
   const len = hasZ ? 29 : 21;
@@ -285,5 +287,44 @@ describe("Point WKB dimensional headers", () => {
     assert.ok(batch);
     assert.equal(batch.coordDimensions, 3);
     assert.deepEqual(Array.from(batch.coordinates), [10, 20, 0, 30, 40, 50]);
+  });
+});
+
+describe("Arrow WKB streaming to columnar GeoArrowBatch", () => {
+  it("streams Arrow record batches with ST_AsWKB directly into columnar GeoArrowBatch", async () => {
+    const batch1 = {
+      toArray: () => [
+        { id: 1, kind: "city", __wkb: makeWkbPoint(-73.98, 40.75), geom: "raw" },
+        { id: 2, kind: "town", __wkb: makeWkbPoint(-122.42, 37.77), geom: "raw" },
+      ],
+    };
+    const batch2 = {
+      toArray: () => [
+        { id: 3, kind: "city", __wkb: makeWkbPoint(-87.63, 41.88), geom: "raw" },
+      ],
+    };
+
+    const result = await wkbArrowBatchesToGeoArrowBatch([batch1, batch2], {
+      wkbColumn: "__wkb",
+      geometryColumn: "geom",
+    });
+
+    assert.ok(result);
+    assert.equal(result.geometryType, "Point");
+    assert.equal(result.featureCount, 3);
+    assert.equal(result.properties, undefined);
+    assert.ok(result.columns);
+    assert.deepEqual(result.columns.names, ["id", "kind"]);
+    assert.equal(result.columns.columns[0].kind, "int32");
+    assert.equal(result.columns.columns[1].kind, "dict-string");
+    assert.deepEqual(Array.from(result.coordinates), [-73.98, 40.75, -122.42, 37.77, -87.63, 41.88]);
+  });
+
+  it("generates ST_AsWKB SQL with optional CRS transform", () => {
+    assert.equal(geometryWkbSql('"geom"', null), 'ST_AsWKB("geom")');
+    assert.equal(
+      geometryWkbSql('"geom"', "EPSG:3857"),
+      "ST_AsWKB(ST_Transform(\"geom\", 'EPSG:3857', 'EPSG:4326', true))",
+    );
   });
 });

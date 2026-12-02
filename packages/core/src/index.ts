@@ -334,3 +334,4 @@ export {
 } from "./cog-jpeg-tables";
 
 export * from "./geoarrow";
+export * from "./vector-dataset-store";

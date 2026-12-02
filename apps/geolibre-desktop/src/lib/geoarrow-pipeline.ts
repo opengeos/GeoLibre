@@ -1,16 +1,20 @@
 // High-performance GeoArrow binary vector pipeline for GeoLibre.
 //
-// Experimental WKB conversion helpers, currently used by tests and benchmarks.
-// Hybrid results retain GeoJSON alongside typed arrays, increasing resident memory.
-// Worker tiling still reconstructs GeoJSON; only coordinate buffers avoid object cloning.
+// Decodes WKB binary geometries and DuckDB Arrow record batches straight into
+// contiguous GeoArrow typed-array buffers (`Float64Array` coordinates,
+// `Int32Array` offsets, and typed columnar attributes) without `ST_AsGeoJSON`
+// text serialization or `JSON.parse`.
 
 import {
   computeGeoArrowBBox,
   featureCollectionToGeoArrow,
   geoArrowToFeatureCollection,
+  packPropertiesToColumns,
   type GeoArrowBatch,
   type GeoArrowGeometryType,
 } from "@geolibre/core";
+import { rowsFromResult, type ArrowSchemaField } from "./arrow-decimal";
+import { FEATURE_SLICE_BUDGET_MS, yieldToEventLoop } from "./duckdb-feature-batches";
 import { normalizePropertyValue } from "./duckdb-geometry";
 import { decodeWkb } from "./geometry-wkb";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
@@ -30,6 +34,8 @@ function wkbCellToBytes(value: unknown): Uint8Array | null {
 interface DecodedWkbInfo {
   code: number;
   hasZ: boolean;
+  hasSrid: boolean;
+  little: boolean;
   dim: 2 | 3;
 }
 
@@ -40,30 +46,42 @@ function inspectWkbHeader(bytes: Uint8Array): DecodedWkbInfo | null {
   const rawType = view.getUint32(1, little);
 
   const hasEwkbZ = (rawType & 0x80000000) !== 0;
+  const hasSrid = (rawType & 0x20000000) !== 0;
   const baseType = rawType & 0xffff;
   const isoGroup = Math.floor((baseType % 4000) / 1000);
   const code = baseType % 1000;
   const hasZ = hasEwkbZ || isoGroup === 1 || isoGroup === 3;
 
-  return { code, hasZ, dim: hasZ ? 3 : 2 };
+  return { code, hasZ, hasSrid, little, dim: hasZ ? 3 : 2 };
+}
+
+export interface WkbGeoArrowOptions {
+  /**
+   * When true, pack attributes into typed columnar buffers (`batch.columns`)
+   * instead of retaining a row-oriented `batch.properties` JS object array.
+   */
+  columnar?: boolean;
 }
 
 /**
  * Decode rows containing raw WKB geometry buffers into a contiguous {@link GeoArrowBatch}.
  *
  * Scans WKB headers to determine geometry type, then decodes coordinates directly
- * into contiguous typed arrays (Float64Array + Int32Array offsets).
+ * into contiguous typed arrays (`Float64Array` + `Int32Array` offsets).
  *
- * @param rows Query result rows (e.g. from DuckDB ST_Read with keep_wkb=true, or ST_AsWKB).
+ * @param rows Query result rows (e.g. from DuckDB `ST_Read` with `keep_wkb=true`, or `ST_AsWKB`).
  * @param wkbColumn Name of the column carrying WKB bytes.
  * @param preferredType Optional hint if the geometry column type is already known.
- * @returns The optimized GeoArrowBatch.
+ * @param outFeatures Optional out-param receiving decoded features when non-Point fallback runs.
+ * @param options Optional columnar attribute packing options.
+ * @returns The optimized GeoArrowBatch, or `null` for unsupported mixed geometries.
  */
 export function wkbRowsToGeoArrowBatch(
   rows: ReadonlyArray<Record<string, unknown>>,
   wkbColumn: string,
   preferredType?: GeoArrowGeometryType,
   outFeatures?: { features?: Feature<Geometry | null>[] },
+  options?: WkbGeoArrowOptions,
 ): GeoArrowBatch | null {
   const featureCount = rows.length;
   if (featureCount === 0) {
@@ -72,13 +90,14 @@ export function wkbRowsToGeoArrowBatch(
       coordinates: new Float64Array(0),
       coordDimensions: 2,
       featureCount: 0,
-      properties: [],
+      ...(options?.columnar ? { columns: { names: [], columns: [] } } : { properties: [] }),
     };
   }
 
-  // First pass: extract properties and inspect WKB cells
+  // First pass: extract properties and inspect WKB headers once per row.
   const properties: Record<string, unknown>[] = new Array(featureCount);
   const wkbBytesList: (Uint8Array | null)[] = new Array(featureCount);
+  const wkbHeaders: (DecodedWkbInfo | null)[] = new Array(featureCount);
 
   let hasValidGeom = false;
   let isAllPoints = true;
@@ -98,6 +117,7 @@ export function wkbRowsToGeoArrowBatch(
 
     if (bytes) {
       const header = inspectWkbHeader(bytes);
+      wkbHeaders[i] = header;
       if (header) {
         hasValidGeom = true;
         if (header.code !== 1) {
@@ -105,34 +125,37 @@ export function wkbRowsToGeoArrowBatch(
         }
         if (header.hasZ) hasZ = true;
       }
+    } else {
+      wkbHeaders[i] = null;
     }
   }
 
   const dim: 2 | 3 = hasZ ? 3 : 2;
 
-  // Handle Point geometries only when all non-null geometry headers have code 1
+  // Handle Point geometries directly from WKB bytes without creating GeoJSON objects.
   if (hasValidGeom && isAllPoints) {
     const coordinates = new Float64Array(featureCount * dim);
     for (let i = 0; i < featureCount; i++) {
       const bytes = wkbBytesList[i];
+      const header = wkbHeaders[i];
       const o = i * dim;
-      if (bytes && bytes.length >= 21) {
+      if (bytes && header && bytes.length >= 21) {
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const little = view.getUint8(0) === 1;
-        // WKB Point coordinates start at byte 5 (or byte 9 if EWKB SRID is present)
-        const rawType = view.getUint32(1, little);
-        const hasSrid = (rawType & 0x20000000) !== 0;
-        const coordOffset = hasSrid ? 9 : 5;
+        const coordOffset = header.hasSrid ? 9 : 5;
 
         if (coordOffset + 16 <= bytes.length) {
-          coordinates[o] = view.getFloat64(coordOffset, little);
-          coordinates[o + 1] = view.getFloat64(coordOffset + 8, little);
-          if (dim === 3 && inspectWkbHeader(bytes)?.hasZ && coordOffset + 24 <= bytes.length) {
-            coordinates[o + 2] = view.getFloat64(coordOffset + 16, little);
+          coordinates[o] = view.getFloat64(coordOffset, header.little);
+          coordinates[o + 1] = view.getFloat64(coordOffset + 8, header.little);
+          if (dim === 3) {
+            coordinates[o + 2] =
+              header.hasZ && coordOffset + 24 <= bytes.length
+                ? view.getFloat64(coordOffset + 16, header.little)
+                : 0;
           }
         } else {
           coordinates[o] = NaN;
           coordinates[o + 1] = NaN;
+          if (dim === 3) coordinates[o + 2] = NaN;
         }
       } else {
         coordinates[o] = NaN;
@@ -146,21 +169,91 @@ export function wkbRowsToGeoArrowBatch(
       coordinates,
       coordDimensions: dim,
       featureCount,
-      properties,
+      ...(options?.columnar
+        ? { columns: packPropertiesToColumns(properties, featureCount) }
+        : { properties }),
     };
     const bbox = computeGeoArrowBBox(batch);
     return bbox ? { ...batch, bbox } : batch;
   }
 
-  // For LineString or Polygon, decode using decodeWkbRowsToFeatures and flatten into GeoArrowBatch
-  // This guarantees complete support for holes, MultiPolygons, mixed endianness, and surface types
+  // For LineString, MultiLineString, Polygon, MultiPolygon, or MultiPoint,
+  // decode WKB once and flatten into contiguous GeoArrow buffers.
   const features = decodeWkbRowsToFeatures(rows, wkbColumn);
   if (outFeatures) {
     outFeatures.features = features;
   }
 
   const fc = { type: "FeatureCollection" as const, features };
-  return featureCollectionToGeoArrow(fc as FeatureCollection<Geometry | null>);
+  return featureCollectionToGeoArrow(fc as FeatureCollection<Geometry | null>, {
+    columnar: options?.columnar,
+  });
+}
+
+/** One Apache Arrow record batch from DuckDB `connection.send()`. */
+export interface ArrowWkbBatch {
+  numRows?: number;
+  toArray: () => { toJSON?: () => Record<string, unknown>; [key: string]: unknown }[];
+  schema?: { fields?: ReadonlyArray<ArrowSchemaField> };
+  getChildAt?: (index: number) => { get: (rowIndex: number) => unknown } | null | undefined;
+}
+
+export interface ArrowWkbBatchOptions {
+  /** Column holding `ST_AsWKB(...)` bytes. */
+  wkbColumn: string;
+  /** Original geometry column name to omit from attributes. */
+  geometryColumn?: string;
+  /** Per-slice main-thread budget in ms before yielding. */
+  sliceBudgetMs?: number;
+  now?: () => number;
+  yieldFn?: () => Promise<void>;
+}
+
+/**
+ * Stream DuckDB Arrow record batches carrying binary `ST_AsWKB` geometry into a
+ * columnar {@link GeoArrowBatch} without `ST_AsGeoJSON` serialization or `JSON.parse`.
+ *
+ * Yields to the event loop when a batch slice exceeds `sliceBudgetMs` so large
+ * loads keep the UI responsive. Returns `null` if the dataset contains mixed
+ * incompatible geometry families (e.g. Points mixed with Polygons).
+ */
+export async function wkbArrowBatchesToGeoArrowBatch(
+  batches: AsyncIterable<ArrowWkbBatch> | Iterable<ArrowWkbBatch>,
+  options: ArrowWkbBatchOptions,
+): Promise<GeoArrowBatch | null> {
+  const { wkbColumn, geometryColumn } = options;
+  const budget = options.sliceBudgetMs ?? FEATURE_SLICE_BUDGET_MS;
+  const now = options.now ?? (() => performance.now());
+  const yieldFn = options.yieldFn ?? yieldToEventLoop;
+
+  const collectedRows: Record<string, unknown>[] = [];
+  let sliceStart = now();
+
+  for await (const batch of batches) {
+    sliceStart = now();
+    const rows = rowsFromResult(batch);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (geometryColumn && geometryColumn !== wkbColumn && geometryColumn in row) {
+        const cleaned: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(row)) {
+          if (k === geometryColumn) continue;
+          cleaned[k] = v;
+        }
+        collectedRows.push(cleaned);
+      } else {
+        collectedRows.push(row);
+      }
+      if ((collectedRows.length & 0xff) === 0 && now() - sliceStart > budget) {
+        await yieldFn();
+        sliceStart = now();
+      }
+    }
+  }
+
+  return wkbRowsToGeoArrowBatch(collectedRows, wkbColumn, undefined, undefined, {
+    columnar: true,
+  });
 }
 
 /**
@@ -199,18 +292,16 @@ export function decodeWkbRowsToFeatures(
 }
 
 /**
- * Build a hybrid layer result that holds both a fast binary {@link GeoArrowBatch}
+ * Build a hybrid layer result that holds both a compact binary {@link GeoArrowBatch}
  * and a standard GeoJSON {@link FeatureCollection}.
- *
- * Retains the decoded GeoJSON for attribute tables, selection and other renderers.
- * The binary representation is additional storage, not a replacement for GeoJSON.
  */
 export function createOptimizedVectorLayerData(
   rows: ReadonlyArray<Record<string, unknown>>,
   wkbColumn: string,
+  options?: WkbGeoArrowOptions,
 ): { geoarrow?: GeoArrowBatch; geojson: FeatureCollection<Geometry | null> } {
   const cached: { features?: Feature<Geometry | null>[] } = {};
-  const geoarrow = wkbRowsToGeoArrowBatch(rows, wkbColumn, undefined, cached);
+  const geoarrow = wkbRowsToGeoArrowBatch(rows, wkbColumn, undefined, cached, options);
   if (geoarrow) {
     const geojson: FeatureCollection<Geometry | null> = cached.features
       ? { type: "FeatureCollection", features: cached.features }

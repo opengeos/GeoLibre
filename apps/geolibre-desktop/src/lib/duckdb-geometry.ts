@@ -434,6 +434,20 @@ export function geometryGeoJsonSql(geometryExpression: string, sourceCrs: string
   )}, ${quoteSqlString(TARGET_CRS)}, true))`;
 }
 
+/**
+ * Wrap a geometry SQL expression in ST_AsWKB, transforming to WGS84 when a
+ * source CRS is known. Used by the binary GeoArrow ingestion fast path to avoid
+ * `ST_AsGeoJSON` text serialization and `JSON.parse` overhead.
+ */
+export function geometryWkbSql(geometryExpression: string, sourceCrs: string | null): string {
+  if (!sourceCrs) {
+    return `ST_AsWKB(${geometryExpression})`;
+  }
+  return `ST_AsWKB(ST_Transform(${geometryExpression}, ${quoteSqlString(
+    sourceCrs,
+  )}, ${quoteSqlString(TARGET_CRS)}, true))`;
+}
+
 // GDAL's GeoJSON driver (used by `ST_Read`) synthesises an `OGC_FID` column for
 // every feature. When a layer's GeoJSON already carries an `OGC_FID` property —
 // which happens whenever the layer was itself derived from a prior `ST_Read`

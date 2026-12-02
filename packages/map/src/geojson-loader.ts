@@ -4,6 +4,7 @@ import {
   type GeoLibreLayer,
   isGeoArrowBatch,
   computeGeoArrowBBox,
+  resolveLayerGeoArrow,
   type GeoArrowBatch,
 } from "@geolibre/core";
 
@@ -84,8 +85,9 @@ export function getLayerBounds(layer: GeoLibreLayer): [number, number, number, n
     const stored = storedLayerBounds(layer);
     if (stored) return stored;
   }
-  if (layer.geoarrow) {
-    const box = computeGeoArrowBBox(layer.geoarrow);
+  const geoarrow = resolveLayerGeoArrow(layer);
+  if (geoarrow) {
+    const box = computeGeoArrowBBox(geoarrow);
     if (box) return box;
   }
   if (layer.geojson?.features?.length) {

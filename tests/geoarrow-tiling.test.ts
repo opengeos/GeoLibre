@@ -263,4 +263,144 @@ describe("GeoArrow binary vector tiling integration", () => {
     const decoded = new VectorTile(new Pbf(response.data));
     assert.equal(decoded.layers.data.length, 10);
   });
+
+  it("posts columnar GeoArrowBatch in a single binary message without row-property chunking", async () => {
+    const messages: TileWorkerRequest[] = [];
+    let response: ArrayBuffer | undefined;
+    const session = createTileIndexSession(
+      (message) => {
+        response = message.data;
+      },
+      (run) => run(),
+    );
+    const worker = {
+      addEventListener() {},
+      postMessage(message: TileWorkerRequest) {
+        messages.push(message);
+        session(message);
+      },
+      terminate() {},
+    } as unknown as Worker;
+    const host = new TileWorkerHost(worker);
+    const fc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: Array.from({ length: 3000 }, (_, i) => ({
+        type: "Feature",
+        properties: { cat: i % 4 === 0 ? "A" : "B", score: i * 1.25, active: i % 2 === 0 },
+        geometry: { type: "Point", coordinates: [(i % 60) * 0.01, Math.floor(i / 60) * 0.01] },
+      })),
+    };
+    const batch = featureCollectionToGeoArrow(fc, { columnar: true });
+    assert.ok(batch?.columns);
+    assert.equal(batch.properties, undefined);
+
+    const options = { cluster: false, clusterRadius: 50, clusterMaxZoom: 14 };
+    await host.buildBinary("columnar-one-shot", 1, batch, options, () => true);
+
+    assert.deepEqual(
+      messages.map((m) => m.type),
+      ["binary"],
+      "columnar batch without featureIds should transfer in a single binary message",
+    );
+
+    session({ type: "tile", requestId: 7, layerId: "columnar-one-shot", z: 0, x: 0, y: 0 });
+    assert.ok(response && response.byteLength > 0);
+    const decoded = new VectorTile(new Pbf(response));
+    assert.equal(decoded.layers.data.length, 3000);
+    assert.equal(decoded.layers.data.feature(0).properties.cat, "A");
+    assert.equal(decoded.layers.data.feature(1).properties.cat, "B");
+    assert.equal(decoded.layers.data.feature(1).properties.score, 1.25);
+    assert.equal(decoded.layers.data.feature(0).properties.active, true);
+    assert.equal(decoded.layers.data.feature(1).properties.active, false);
+  });
+
+  it("encodes MultiLineString and MultiPolygon columnar batches directly to valid MVT v2 tiles", () => {
+    const multiPolyFc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { name: "IslandGroup", rank: 7 },
+          geometry: {
+            type: "MultiPolygon",
+            coordinates: [
+              [
+                [
+                  [0, 0],
+                  [10, 0],
+                  [10, 10],
+                  [0, 10],
+                  [0, 0],
+                ],
+                [
+                  [3, 3],
+                  [5, 3],
+                  [5, 5],
+                  [3, 5],
+                  [3, 3],
+                ],
+              ],
+              [
+                [
+                  [20, 20],
+                  [30, 20],
+                  [30, 30],
+                  [20, 30],
+                  [20, 20],
+                ],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+    const mpBatch = featureCollectionToGeoArrow(multiPolyFc, { columnar: true });
+    assert.ok(mpBatch);
+    const mpIndex = buildTileIndexFromBinary(mpBatch, {
+      cluster: false,
+      clusterRadius: 50,
+      clusterMaxZoom: 16,
+    });
+    const mpTile = encodeTile(mpIndex, 0, 0, 0);
+    assert.ok(mpTile.byteLength > 0);
+    const decodedPoly = new VectorTile(new Pbf(mpTile));
+    assert.equal(decodedPoly.layers.data.length, 1);
+    assert.equal(decodedPoly.layers.data.feature(0).properties.name, "IslandGroup");
+    assert.equal(decodedPoly.layers.data.feature(0).properties.rank, 7);
+
+    const multiLineFc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { highway: "motorway" },
+          geometry: {
+            type: "MultiLineString",
+            coordinates: [
+              [
+                [-10, 10],
+                [10, 10],
+              ],
+              [
+                [-10, 20],
+                [10, 20],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+    const mlBatch = featureCollectionToGeoArrow(multiLineFc, { columnar: true });
+    assert.ok(mlBatch);
+    const mlIndex = buildTileIndexFromBinary(mlBatch, {
+      cluster: false,
+      clusterRadius: 50,
+      clusterMaxZoom: 16,
+    });
+    const mlTile = encodeTile(mlIndex, 1, 1, 0);
+    assert.ok(mlTile.byteLength > 0);
+    const decodedLine = new VectorTile(new Pbf(mlTile));
+    assert.equal(decodedLine.layers.data.length, 1);
+    assert.equal(decodedLine.layers.data.feature(0).properties.highway, "motorway");
+  });
 });

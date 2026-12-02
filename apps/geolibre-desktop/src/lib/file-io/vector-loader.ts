@@ -65,7 +65,11 @@ import {
   parsePolylineFileLayers,
   readDelimitedTextSource,
 } from "./vector-text-formats";
-import { assertFeatureCollection, isVectorLoadCancelled, loadDuckDbVector } from "./vector-shared";
+import {
+  assertFeatureCollection,
+  isVectorLoadCancelled,
+  loadDuckDbVectorWithDataset,
+} from "./vector-shared";
 
 // Built at call time so the filter-group label shown in the native file dialog
 // is translated (a module-level constant would freeze the English string).
@@ -327,16 +331,18 @@ async function loadBrowserVectorFile(
     }
   }
 
+  const loaded = await loadDuckDbVectorWithDataset(
+    {
+      name: file.name,
+      extension,
+      data: new Uint8Array(await file.arrayBuffer()),
+      siblingFiles,
+    },
+    options,
+  );
   return {
-    data: await loadDuckDbVector(
-      {
-        name: file.name,
-        extension,
-        data: new Uint8Array(await file.arrayBuffer()),
-        siblingFiles,
-      },
-      options,
-    ),
+    data: loaded.geojson,
+    ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
     path: file.name,
   };
 }
@@ -611,16 +617,18 @@ async function loadTauriVectorFile(
 
   try {
     const siblingFiles = extension === "shp" ? await readShapefileSiblings(path) : [];
+    const loaded = await loadDuckDbVectorWithDataset(
+      {
+        name: browserSafeFileName(path),
+        extension,
+        data: await readLocalFileBytes(path),
+        siblingFiles,
+      },
+      wasmOptions,
+    );
     return {
-      data: await loadDuckDbVector(
-        {
-          name: browserSafeFileName(path),
-          extension,
-          data: await readLocalFileBytes(path),
-          siblingFiles,
-        },
-        wasmOptions,
-      ),
+      data: loaded.geojson,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
       path,
     };
   } catch (error) {

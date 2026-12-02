@@ -41,10 +41,13 @@ export function getMaxHistoryFeatureCount(): number {
   return maxHistoryFeatureCount;
 }
 
+import { getVectorDataset } from "./vector-dataset-store";
+
 /** Structural shape of a partialized undo snapshot, for size accounting. */
 interface HistorySnapshot {
   layers?: {
     geojson?: { features?: unknown[] } | null;
+    datasetId?: string;
     source?: { url?: unknown } | null;
   }[];
 }
@@ -76,6 +79,10 @@ function distinctFeatureCount(snapshot: HistorySnapshot, seen: Set<unknown>): nu
     if (geojson && !seen.has(geojson)) {
       seen.add(geojson);
       if (Array.isArray(geojson.features)) count += geojson.features.length;
+    } else if (!geojson && layer?.datasetId && !seen.has(layer.datasetId)) {
+      seen.add(layer.datasetId);
+      const batch = getVectorDataset(layer.datasetId);
+      if (batch) count += batch.featureCount;
     }
     const url = layer?.source?.url;
     // Strings have no stable identity to dedup by reference, so `seen` holds the

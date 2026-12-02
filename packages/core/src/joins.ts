@@ -288,7 +288,7 @@ export function applyJoinsToLayer(
     return allLayers.find((candidate) => candidate.id === joinLayerId)?.geojson;
   });
   const withVirtual = applyLayerVirtualFields(applied.features, virtualFields);
-  const { geoarrow: _staleGeoarrow, ...rest } = layer;
+  const { geoarrow: _staleGeoarrow, datasetId: _staleDatasetId, ...rest } = layer;
   return {
     ...rest,
     geojson: { ...geojson, features: withVirtual.features },

@@ -1,4 +1,10 @@
 import type * as duckdb from "@duckdb/duckdb-wasm";
+import {
+  geoArrowToFeatureCollection,
+  LARGE_VECTOR_FEATURE_THRESHOLD,
+  registerVectorDataset,
+  type GeoArrowBatch,
+} from "@geolibre/core";
 import type { FeatureCollection, Geometry, Position } from "geojson";
 import { rowsFromResult } from "./arrow-decimal";
 import { isGeographicCrs } from "./crs-utils";
@@ -6,6 +12,7 @@ import {
   detectGeometryColumn,
   geometryExpr,
   geometryGeoJsonSql,
+  geometryWkbSql,
   isGenericUnsupportedWkbError,
   isGeometryColumnType,
   isUnsupportedSurfaceWkbError,
@@ -14,6 +21,7 @@ import {
   stripAutoFidColumn,
   wkbRowsToFeatureCollection,
 } from "./duckdb-geometry";
+import { wkbArrowBatchesToGeoArrowBatch } from "./geoarrow-pipeline";
 import {
   GEOPARQUET_METADATA_COLUMN,
   geoParquetMetadataSql,
@@ -47,6 +55,7 @@ export {
 } from "./duckdb-vector-guard";
 
 const GEOMETRY_JSON_COLUMN = "__geolibre_geometry_geojson";
+const GEOMETRY_WKB_COLUMN = "__geolibre_geometry_wkb";
 const EXPORT_GEOJSON_EXTENSION = "geojson";
 const EXPORT_GEOPARQUET_EXTENSION = "parquet";
 
@@ -708,15 +717,45 @@ async function loadGeoPackageVector(
   return liftRowIds(await reprojectFeatureCollectionToWgs84(tagged));
 }
 
+async function queryGeoArrowBatch(
+  connection: duckdb.AsyncDuckDBConnection,
+  sql: string,
+  geometryColumn?: string,
+): Promise<GeoArrowBatch | null> {
+  try {
+    const reader = await connection.send(sql, true);
+    return await wkbArrowBatchesToGeoArrowBatch(reader, {
+      wkbColumn: GEOMETRY_WKB_COLUMN,
+      geometryColumn,
+    });
+  } catch (error) {
+    void connection.cancelSent().catch(() => undefined);
+    throw error;
+  }
+}
+
+export interface LoadedDuckDbVectorResult {
+  geojson: FeatureCollection;
+  datasetId?: string;
+}
+
 export async function loadDuckDbVectorFile(
   file: DuckDbVectorFile,
   options: DuckDbVectorLoadOptions = {},
 ): Promise<FeatureCollection> {
+  const result = await loadDuckDbVectorFileWithDataset(file, options);
+  return result.geojson;
+}
+
+export async function loadDuckDbVectorFileWithDataset(
+  file: DuckDbVectorFile,
+  options: DuckDbVectorLoadOptions = {},
+): Promise<LoadedDuckDbVectorResult> {
   // GeoPackages are read without GDAL to avoid the single-threaded-WASM thread
   // crash in DuckDB's ST_Read (issue #393). A file mislabelled `.gpkg` that is
   // not actually SQLite falls through to the generic ST_Read path below.
   if (file.extension === "gpkg" && isLikelyGeoPackage(file.data)) {
-    return loadGeoPackageVector(file, options);
+    return { geojson: await loadGeoPackageVector(file, options) };
   }
 
   const db = await getDatabase();
@@ -778,14 +817,40 @@ export async function loadDuckDbVectorFile(
     // surface-WKB fallback does not prompt a second time (or skip it entirely
     // when the error fired on the count guard before it ran).
     let guardConfirmed = false;
+    let knownFeatureCount: number | null = null;
     try {
-      // Guard against very large files before the expensive GeoJSON
-      // materialization. Only counted when a callback is attached, so the
-      // common (non-interactive) path stays single-pass.
-      if (options.onLargeDataset) {
-        const featureCount = await countFeatures(connection, sql);
-        await confirmLargeDataset({ name: file.name, featureCount }, options.onLargeDataset);
-        guardConfirmed = true;
+      // Guard against very large files before the expensive materialization.
+      // For Parquet files DuckDB answers count(*) from metadata with no scan.
+      if (options.onLargeDataset || isParquet) {
+        knownFeatureCount = await countFeatures(connection, sql);
+        if (options.onLargeDataset) {
+          await confirmLargeDataset(
+            { name: file.name, featureCount: knownFeatureCount },
+            options.onLargeDataset,
+          );
+          guardConfirmed = true;
+        }
+      }
+
+      // Binary GeoArrow fast path for large datasets: stream ST_AsWKB bytes
+      // directly into columnar GeoArrow buffers without ST_AsGeoJSON text
+      // serialization or JSON.parse, and register the batch out-of-store.
+      if (
+        !dxfCodepage &&
+        knownFeatureCount !== null &&
+        knownFeatureCount > LARGE_VECTOR_FEATURE_THRESHOLD
+      ) {
+        const wkbSql = geometryWkbSql(geometryExpr(detected), sourceCrs);
+        const batch = await queryGeoArrowBatch(
+          connection,
+          `SELECT *, ${wkbSql} AS ${quoteIdentifier(GEOMETRY_WKB_COLUMN)} FROM (${sql}) AS data`,
+          detected.column,
+        );
+        if (batch) {
+          const datasetId = registerVectorDataset(batch);
+          const geojson = geoArrowToFeatureCollection(batch) as FeatureCollection;
+          return { geojson, datasetId };
+        }
       }
 
       const geometryJsonSql = geometryGeoJsonSql(geometryExpr(detected), sourceCrs);
@@ -798,7 +863,7 @@ export async function loadDuckDbVectorFile(
       );
       // Features may carry a null geometry; the app's layer model treats them
       // as a regular FeatureCollection and the map ignores null geometries.
-      return recodeCadFeatureCollection(collection as FeatureCollection, dxfCodepage);
+      return { geojson: recodeCadFeatureCollection(collection as FeatureCollection, dxfCodepage) };
     } catch (error) {
       // DuckDB Spatial's WKB reader rejects surface geometries (TIN /
       // PolyhedralSurface), which its bundled GDAL emits for ESRI MultiPatch
@@ -820,15 +885,17 @@ export async function loadDuckDbVectorFile(
       if (isParquetExtension(file.extension) || !isSurfaceError) {
         throw error;
       }
-      return loadViaKeepWkbFallback(
-        db,
-        file,
-        options,
-        sourceCrs,
-        error,
-        guardConfirmed,
-        dxfCodepage,
-      );
+      return {
+        geojson: await loadViaKeepWkbFallback(
+          db,
+          file,
+          options,
+          sourceCrs,
+          error,
+          guardConfirmed,
+          dxfCodepage,
+        ),
+      };
     }
   } finally {
     await connection.close();

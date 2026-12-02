@@ -2,17 +2,29 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   applyJoinsToLayer,
+  clearHistory,
+  clearVectorDatasets,
   DEFAULT_LAYER_STYLE,
   computeGeoArrowBBox,
   createEmptyProject,
+  estimateGeoArrowByteLength,
   featureCollectionToGeoArrow,
   excludeHiddenFieldsFromProject,
   geoArrowToFeatureCollection,
+  getGeoArrowFeatureProperties,
+  getGeoArrowFieldNames,
+  getVectorDataset,
   isGeoArrowBatch,
+  LARGE_VECTOR_FEATURE_THRESHOLD,
+  packGeoArrowBatchColumns,
+  packPropertiesToColumns,
   parseProject,
+  registerVectorDataset,
+  resolveLayerGeoArrow,
   serializeProject,
   shouldUseTiledRendering,
   useAppStore,
+  vectorDatasetCount,
   type GeoArrowBatch,
 } from "@geolibre/core";
 import type { FeatureCollection, Geometry, Polygon } from "geojson";
@@ -114,38 +126,229 @@ describe("GeoArrow core data structures and conversions", () => {
     assert.ok(Number.isNaN(batch.coordinates[7]));
   });
 
-  it("falls back immediately for unsupported multi geometries", () => {
-    for (const geometry of [
-      {
-        type: "MultiLineString",
-        coordinates: [
-          [
-            [0, 0],
-            [1, 1],
-          ],
-        ],
-      },
-      {
-        type: "MultiPolygon",
-        coordinates: [
-          [
-            [
+  it("converts MultiLineString and MultiPolygon geometries with promotion and rejects GeometryCollection", () => {
+    const multiLines: FeatureCollection<Geometry | null> = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { kind: "single" },
+          geometry: {
+            type: "LineString",
+            coordinates: [
               [0, 0],
-              [1, 0],
-              [0, 0],
+              [1, 1],
             ],
-          ],
+          },
+        },
+        {
+          type: "Feature",
+          properties: { kind: "multi" },
+          geometry: {
+            type: "MultiLineString",
+            coordinates: [
+              [
+                [2, 2],
+                [3, 3],
+              ],
+              [
+                [4, 4],
+                [5, 5],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+    const mlBatch = featureCollectionToGeoArrow(multiLines, { columnar: true });
+    assert.ok(mlBatch);
+    assert.equal(mlBatch.geometryType, "MultiLineString");
+    assert.equal(mlBatch.properties, undefined);
+    assert.ok(mlBatch.columns);
+    assert.equal(isGeoArrowBatch(mlBatch), true);
+    const mlRoundTrip = geoArrowToFeatureCollection(mlBatch);
+    assert.equal(mlRoundTrip.features.length, 2);
+    assert.deepEqual(mlRoundTrip.features[0].geometry, {
+      type: "MultiLineString",
+      coordinates: [
+        [
+          [0, 0],
+          [1, 1],
         ],
-      },
-    ]) {
-      assert.equal(
-        featureCollectionToGeoArrow({
-          type: "FeatureCollection",
-          features: [{ type: "Feature", properties: {}, geometry: geometry as Geometry }],
-        }),
-        null,
-      );
+      ],
+    });
+    assert.deepEqual(mlRoundTrip.features[1].geometry, multiLines.features[1].geometry);
+    assert.equal(mlRoundTrip.features[1].properties?.kind, "multi");
+
+    const multiPolys: FeatureCollection<Geometry | null> = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { zone: "A" },
+          geometry: {
+            type: "Polygon",
+            coordinates: [
+              [
+                [0, 0],
+                [2, 0],
+                [2, 2],
+                [0, 2],
+                [0, 0],
+              ],
+            ],
+          },
+        },
+        {
+          type: "Feature",
+          properties: { zone: "B" },
+          geometry: {
+            type: "MultiPolygon",
+            coordinates: [
+              [
+                [
+                  [10, 10],
+                  [20, 10],
+                  [20, 20],
+                  [10, 20],
+                  [10, 10],
+                ],
+                [
+                  [12, 12],
+                  [14, 12],
+                  [14, 14],
+                  [12, 14],
+                  [12, 12],
+                ],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+    const mpBatch = featureCollectionToGeoArrow(multiPolys, { columnar: true });
+    assert.ok(mpBatch);
+    assert.equal(mpBatch.geometryType, "MultiPolygon");
+    assert.equal(isGeoArrowBatch(mpBatch), true);
+    const mpRoundTrip = geoArrowToFeatureCollection(mpBatch);
+    assert.equal(mpRoundTrip.features.length, 2);
+    assert.equal(mpRoundTrip.features[0].geometry?.type, "MultiPolygon");
+    assert.deepEqual(mpRoundTrip.features[1].geometry, multiPolys.features[1].geometry);
+    assert.equal(mpRoundTrip.features[0].properties?.zone, "A");
+    assert.equal(mpRoundTrip.features[1].properties?.zone, "B");
+
+    // GeometryCollection still falls back cleanly to null
+    assert.equal(
+      featureCollectionToGeoArrow({
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: {},
+            geometry: {
+              type: "GeometryCollection",
+              geometries: [{ type: "Point", coordinates: [0, 0] }],
+            },
+          },
+        ],
+      }),
+      null,
+    );
+  });
+
+  it("packs columnar attributes across int32, float64, bool, dict-string, string, and json with lossless round-trip", () => {
+    const rows = [
+      { i: 1, f: 1.5, big: Number.MAX_SAFE_INTEGER, b: true, cat: "urban", nil: null, obj: { a: 1 } },
+      { i: -42, f: null, big: 0, b: false, cat: "rural", nil: null },
+      { i: 0, f: -3.25, big: 99, b: null, cat: "urban", nil: null, obj: { a: 2 } },
+      { i: null, f: 4.5, big: 100, b: true, cat: null, nil: null },
+    ];
+    const cols = packPropertiesToColumns(rows);
+    assert.deepEqual(cols.names, ["i", "f", "big", "b", "cat", "nil", "obj"]);
+    assert.equal(cols.columns[0].kind, "int32");
+    assert.equal(cols.columns[1].kind, "float64");
+    assert.equal(cols.columns[2].kind, "float64");
+    assert.equal(cols.columns[3].kind, "bool");
+    assert.equal(cols.columns[4].kind, "dict-string");
+    assert.equal(cols.columns[6].kind, "json");
+
+    const batch: GeoArrowBatch = {
+      geometryType: "Point",
+      coordinates: new Float64Array([0, 0, 1, 1, 2, 2, 3, 3]),
+      coordDimensions: 2,
+      featureCount: 4,
+      columns: cols,
+    };
+    assert.equal(isGeoArrowBatch(batch), true);
+    assert.deepEqual(getGeoArrowFieldNames(batch), cols.names);
+    assert.deepEqual(getGeoArrowFeatureProperties(batch, 0), rows[0]);
+    assert.deepEqual(getGeoArrowFeatureProperties(batch, 1), rows[1]);
+    assert.deepEqual(getGeoArrowFeatureProperties(batch, 2), rows[2]);
+    assert.deepEqual(getGeoArrowFeatureProperties(batch, 3), rows[3]);
+    assert.ok(estimateGeoArrowByteLength(batch) > 0);
+
+    const packedFromRows = packGeoArrowBatchColumns({
+      geometryType: "Point",
+      coordinates: new Float64Array([0, 0, 1, 1]),
+      coordDimensions: 2,
+      featureCount: 2,
+      properties: [
+        { k: "a", n: 1 },
+        { k: "a", n: 2 },
+      ],
+    });
+    assert.equal(packedFromRows.properties, undefined);
+    assert.ok(packedFromRows.columns);
+    assert.equal(packedFromRows.columns.columns[0].kind, "dict-string");
+    assert.equal(packedFromRows.columns.columns[1].kind, "int32");
+  });
+
+  it("stores large layers out-of-store via datasetId and reclaims memory when removed and history clears", () => {
+    clearVectorDatasets();
+    const store = useAppStore.getState();
+    const count = LARGE_VECTOR_FEATURE_THRESHOLD + 5;
+    const features: GeoJSON.Feature[] = new Array(count);
+    for (let i = 0; i < count; i++) {
+      features[i] = {
+        type: "Feature",
+        properties: { idx: i, group: i % 2 === 0 ? "even" : "odd" },
+        geometry: { type: "Point", coordinates: [(i % 100) * 0.01, Math.floor(i / 100) * 0.01] },
+      };
     }
+    const layerId = store.addGeoJsonLayer("large-out-of-store", {
+      type: "FeatureCollection",
+      features,
+    });
+    const added = useAppStore.getState().layers.find((l) => l.id === layerId);
+    assert.ok(added);
+    assert.equal(added.geoarrow, undefined, "bulk batch should not live inline in Zustand");
+    assert.ok(added.datasetId, "large layer should hold a lightweight out-of-store datasetId");
+
+    const resolved = resolveLayerGeoArrow(added);
+    assert.ok(resolved);
+    assert.equal(resolved.featureCount, count);
+    assert.equal(resolved.properties, undefined, "out-of-store batch should use columnar attributes");
+    assert.ok(resolved.columns);
+    assert.equal(getVectorDataset(added.datasetId), resolved);
+
+    // Project serialization must omit runtime datasetId too
+    const project = createEmptyProject();
+    project.layers = [added];
+    const json = serializeProject(project);
+    const parsed = JSON.parse(json);
+    assert.equal(parsed.layers[0].datasetId, undefined);
+
+    // Removing layer and clearing history reclaims the dataset
+    const datasetId = added.datasetId;
+    store.removeLayer(layerId);
+    clearHistory();
+    assert.equal(getVectorDataset(datasetId), undefined);
+    assert.equal(vectorDatasetCount(), 0);
+
+    // Manual dataset registration round-trip
+    const manualId = registerVectorDataset(resolved);
+    assert.equal(getVectorDataset(manualId), resolved);
+    clearVectorDatasets();
   });
 
   it("computes accurate 2D bounding boxes in a single pass", () => {
