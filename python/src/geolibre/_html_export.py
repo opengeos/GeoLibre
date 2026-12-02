@@ -119,8 +119,9 @@ def _layers_emptied_by_export(project: dict[str, Any]) -> list[str]:
         layer_type = str(layer.get("type") or "")
         source = layer.get("source")
         tiles = source.get("tiles") if isinstance(source, dict) else None
-        has_source_url = isinstance(source, dict) and any(
-            _is_http_url(source.get(key)) for key in ("url", "data")
+        has_source_url = isinstance(source, dict) and (
+            isinstance(source.get("data"), dict)
+            or any(_is_http_url(source.get(key)) for key in ("url", "data"))
         )
         has_tile_url = (
             layer_type in _TILE_SOURCE_LAYER_TYPES

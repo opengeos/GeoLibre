@@ -155,11 +155,11 @@ def test_render_project_html_normalizes_app_origin():
     assert '"http://[::1]:5173"' in html_ipv6
 
 
-def _no_export_layer(name, source=None):
+def _no_export_layer(name, source=None, *, layer_type="geojson"):
     return {
         "id": name,
         "name": name,
-        "type": "geojson",
+        "type": layer_type,
         "source": source or {"type": "geojson"},
         "capabilities": {"export": False},
         "geojson": {
@@ -211,12 +211,16 @@ def test_render_project_html_does_not_warn_for_url_backed_or_exportable_layers()
         "Upper", {"type": "geojson", "url": "  HTTPS://example.com/b.geojson  "}
     )
     tiles_backed = _no_export_layer(
-        "Tiles", {"type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"]}
+        "Tiles",
+        {"type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"]},
+        layer_type="vector-tiles",
     )
-    tiles_backed["type"] = "vector-tiles"
-    original_url_backed = _no_export_layer("OriginalUrl")
-    original_url_backed["type"] = "xyz"
+    original_url_backed = _no_export_layer("OriginalUrl", layer_type="xyz")
     original_url_backed["metadata"] = {"originalUrl": "https://example.com/{z}/{x}/{y}.png"}
+    inline_source_data = _no_export_layer(
+        "SourceDataObj",
+        {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}},
+    )
     exportable = _no_export_layer("Open")
     exportable["capabilities"] = {"export": True}
     with warnings.catch_warnings():
@@ -228,6 +232,7 @@ def test_render_project_html_does_not_warn_for_url_backed_or_exportable_layers()
                     padded_upper_url,
                     tiles_backed,
                     original_url_backed,
+                    inline_source_data,
                     exportable,
                 ]
             }
