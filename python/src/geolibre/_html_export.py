@@ -80,6 +80,11 @@ _HTML_EXPORT_TEMPLATE = """<!doctype html>
 DEFAULT_HTML_APP_URL = "https://web.geolibre.app/"
 
 
+def _is_http_url(value: Any) -> bool:
+    """Return True when *value* is a trimmed, case-insensitive HTTP(S) URL."""
+    return isinstance(value, str) and value.strip().lower().startswith(("http://", "https://"))
+
+
 def _layers_emptied_by_export(project: dict[str, Any]) -> list[str]:
     """Name the layers an HTML export leaves with nothing to draw.
 
@@ -107,9 +112,10 @@ def _layers_emptied_by_export(project: dict[str, Any]) -> list[str]:
             isinstance(metadata, dict) and bool(metadata.get("embeddedGeoJSON"))
         )
         source = layer.get("source")
-        has_url = isinstance(source, dict) and any(
-            isinstance(source.get(key), str) and source[key].startswith(("http://", "https://"))
-            for key in ("url", "data")
+        tiles = source.get("tiles") if isinstance(source, dict) else None
+        has_url = isinstance(source, dict) and (
+            any(_is_http_url(source.get(key)) for key in ("url", "data"))
+            or (isinstance(tiles, list) and any(_is_http_url(tile) for tile in tiles))
         )
         if inline and not has_url:
             names.append(str(layer.get("name") or layer.get("id") or "?"))

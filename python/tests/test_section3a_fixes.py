@@ -187,11 +187,17 @@ def test_render_project_html_does_not_warn_for_url_backed_or_exportable_layers()
     url_backed = _no_export_layer(
         "Remote", {"type": "geojson", "data": "https://example.com/a.geojson"}
     )
+    padded_upper_url = _no_export_layer(
+        "Upper", {"type": "geojson", "url": "  HTTPS://example.com/b.geojson  "}
+    )
+    tiles_backed = _no_export_layer(
+        "Tiles", {"type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"]}
+    )
     exportable = _no_export_layer("Open")
     exportable["capabilities"] = {"export": True}
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        render_project_html({"layers": [url_backed, exportable]})
+        render_project_html({"layers": [url_backed, padded_upper_url, tiles_backed, exportable]})
 
 
 def test_tabular_records_raises_for_missing_file_path():
