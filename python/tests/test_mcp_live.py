@@ -541,6 +541,81 @@ def test_live_whitebox_tools_and_model_builder(relay_server, monkeypatch, tmp_pa
         asyncio.run(server.call_tool("live_run_model_builder", {"graph": {}}))
 
 
+def test_live_plugin_tools_relay_list_activate_and_call(relay_server, monkeypatch, tmp_path):
+    """live_list_plugins, live_set_plugin_active, and live_call_plugin_tool (#3797)."""
+    import asyncio
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    server = _live_server(tmp_path)
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    plugin = {
+        "id": "openrndt-geolibre",
+        "name": "RNDT",
+        "active": False,
+        "supported": True,
+        "assistantDescription": "Search the RNDT catalogue.",
+        "tools": [],
+    }
+    relay_server.response = {"delivered": 1, "ok": True, "value": [plugin]}
+    listed = asyncio.run(server.call_tool("live_list_plugins", {}))
+    assert listed.structured_content["result"] == [plugin]
+    assert relay_server.body["method"] == "listPlugins"
+
+    search = {"name": "search", "description": "Search", "inputSchema": {"type": "object"}}
+    relay_server.response = {
+        "delivered": 1,
+        "ok": True,
+        "value": {**plugin, "active": True, "tools": [search]},
+    }
+    activated = asyncio.run(
+        server.call_tool("live_set_plugin_active", {"plugin_id": "openrndt-geolibre"})
+    )
+    assert activated.structured_content["tools"] == [search]
+    assert relay_server.body["method"] == "setPluginActive"
+    assert relay_server.body["params"] == {"pluginId": "openrndt-geolibre", "active": True}
+    assert relay_server.body["timeoutSeconds"] == 60.0
+
+    relay_server.response = {"delivered": 1, "ok": True, "value": {"results": [{"id": "r1"}]}}
+    called = asyncio.run(
+        server.call_tool(
+            "live_call_plugin_tool",
+            {
+                "plugin_id": "openrndt-geolibre",
+                "tool": "search",
+                "arguments": {"query": "alberi monumentali"},
+            },
+        )
+    )
+    assert called.structured_content == {
+        "pluginId": "openrndt-geolibre",
+        "tool": "search",
+        "result": {"results": [{"id": "r1"}]},
+    }
+    assert relay_server.body["method"] == "callPluginTool"
+    assert relay_server.body["params"] == {
+        "pluginId": "openrndt-geolibre",
+        "tool": "search",
+        "arguments": {"query": "alberi monumentali"},
+        "timeoutSeconds": 300.0,
+    }
+    assert relay_server.body["timeoutSeconds"] == 300.0
+
+    asyncio.run(
+        server.call_tool(
+            "live_call_plugin_tool",
+            {"plugin_id": "openrndt-geolibre", "tool": "search", "timeout_seconds": 30},
+        )
+    )
+    assert relay_server.body["params"]["timeoutSeconds"] == 30.0
+    assert relay_server.body["params"]["arguments"] == {}
+    assert relay_server.body["timeoutSeconds"] == 30.0
+
+    relay_server.response = {"delivered": 1, "ok": False, "error": "Plugin x has no tools"}
+    with pytest.raises(ToolError, match="has no tools"):
+        asyncio.run(server.call_tool("live_call_plugin_tool", {"plugin_id": "x", "tool": "search"}))
+
+
 def test_live_to_image_returns_data_url_or_writes_workspace_png(
     relay_server, monkeypatch, tmp_path
 ):

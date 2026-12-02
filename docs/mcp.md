@@ -455,6 +455,9 @@ is dropped or rewritten.
 | `live_list_whitebox_tools` / `live_run_whitebox_tool` | List or run bundled Whitebox/WASM tools on the open map. |
 | `live_run_model_builder` | Execute a serialized Model Builder graph on the open map. |
 | `live_to_image` | Capture the current viewport as a PNG data URL or save a `.png` in the workspace. |
+| `live_list_plugins` | List installed plugins with their active state, the `assistantDescription` of those that declare assistant tools, and the tools (name, description, input schema) of the active ones. |
+| `live_set_plugin_active` | Turn a plugin on or off, as the Plugins menu does. Turning one on returns the tools it registered. |
+| `live_call_plugin_tool` | Run one of an active plugin's assistant tools, as the in-app AI Assistant would, and return its result. |
 
 Processing is live-only. The algorithm catalog and the engines that run it
 (Turf.js, DuckDB-WASM) live in the app, so there is nothing a file tool could
@@ -465,6 +468,16 @@ three run tools take `timeout_seconds` (0.5 seconds to 4 hours) to change that.
 A run that outlasts the wait keeps going in the app, and the tool reports that
 it did not finish in time instead of its result layer ids, so check
 `live_list_layers` before running it again.
+
+Installed plugins reach Live MCP through the same assistant tools they give the
+in-app AI Assistant (`registerAssistantToolSpec`). A plugin's tools exist only
+while it is on, so call `live_list_plugins`, turn the plugin on with
+`live_set_plugin_active`, then call one of the tools it returns with
+`live_call_plugin_tool(plugin_id, tool, arguments)`. A plugin tool call waits
+up to five minutes by default (`timeout_seconds` changes that); when the wait
+runs out the app aborts the call's signal, so a tool that honors it stops too.
+Like every `live_*` tool, these work only while "Allow AI agents to drive the
+map" is on (or the Notebook relay is running).
 
 ### Export
 

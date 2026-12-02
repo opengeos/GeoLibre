@@ -500,6 +500,9 @@ live_list_whitebox_tools(query=None)
 live_run_whitebox_tool(tool_id, parameters=None, timeout_seconds=None)
 live_run_model_builder(graph, timeout_seconds=None)
 live_to_image(out_path=None, overwrite=False)
+live_list_plugins()
+live_set_plugin_active(plugin_id, active=True)
+live_call_plugin_tool(plugin_id, tool, arguments=None, timeout_seconds=None)
 ```
 
 Processing runs in the app, so it is live-only: there is no file tool for it.
@@ -518,6 +521,13 @@ the app and the call reports that it did not finish, so check
 user sketches in the Geo Editor); `live_identify` queries rendered features at
 `(lng, lat)`. `live_to_image` captures the current viewport as a PNG data URL
 or writes a `.png` inside the workspace.
+
+Installed plugins expose the assistant tools they register for the in-app AI
+Assistant. They exist only while the plugin is on: `live_list_plugins()` shows
+each plugin's `active` state and `assistantDescription`,
+`live_set_plugin_active(plugin_id)` turns it on and returns its `tools` (name,
+description, `inputSchema`), and `live_call_plugin_tool(plugin_id, tool,
+arguments)` runs one and returns `{pluginId, tool, result}`.
 
 `live_set_basemap` takes a catalog name (`liberty`, `bright`, `positron`,
 `dark`, `fiord`) or an `http(s)` style URL. `live_add_geojson` confines a

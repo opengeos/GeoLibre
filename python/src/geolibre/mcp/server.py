@@ -80,7 +80,9 @@ the file tools when the deliverable is a saved `.geolibre.json`, and `live_*`
 when the user is looking at the app and wants it to move now. A live edit
 stays in the open session until the user saves the project in the app.
 Processing (buffer, clip, dissolve, ...) runs in the app, so it is live-only:
-`live_list_algorithms`, then `live_run_algorithm`.
+`live_list_algorithms`, then `live_run_algorithm`. Installed plugins work the
+same way: `live_list_plugins`, `live_set_plugin_active` to turn one on, then
+`live_call_plugin_tool` with one of the tools it lists.
 
 Beyond layers: `set_labels` and `set_layer_filter` label and filter a layer's
 features, `set_plugin_state` stores a plugin's saved state, and
@@ -4049,6 +4051,88 @@ def build_server(workspace: Workspace) -> MCPServer:
         if not isinstance(value, dict):
             raise ValueError(f"GeoLibre returned an unexpected Model Builder result: {value!r}")
         return value
+
+    @tool()
+    def live_list_plugins() -> list[dict[str, Any]]:
+        """List the plugins installed in the open GeoLibre Desktop.
+
+        A plugin that declares assistant tools has an ``assistantDescription``
+        saying what they do. The tools themselves exist only while the plugin
+        is on, so turn it on with ``live_set_plugin_active`` to see them.
+
+        Returns:
+            One dict per plugin with ``id``, ``name``, ``active``,
+            ``supported`` (whether the current renderer can run it),
+            ``assistantDescription`` when it declares assistant tools, and
+            ``tools``: for an active plugin, each tool's ``name``,
+            ``description``, and ``inputSchema``.
+        """
+        value = live.require().call("listPlugins")
+        if not isinstance(value, list):
+            raise ValueError(f"GeoLibre returned an unexpected plugin list: {value!r}")
+        return value
+
+    @tool()
+    def live_set_plugin_active(plugin_id: str, active: bool = True) -> dict[str, Any]:
+        """Turn an installed plugin on or off in the open GeoLibre Desktop.
+
+        This is the Plugins menu toggle: turning a plugin on may open its
+        panel, and the project records the change. Turning one on waits for
+        the assistant tools it registers.
+
+        Args:
+            plugin_id: A plugin id from ``live_list_plugins``.
+            active: ``True`` to turn the plugin on, ``False`` to turn it off.
+
+        Returns:
+            The plugin as ``live_list_plugins`` describes it afterwards,
+            including the tools an active plugin registered.
+        """
+        if not isinstance(active, bool):
+            raise ValueError("active must be true or false.")
+        value = live.require().call(
+            "setPluginActive", {"pluginId": str(plugin_id), "active": active}
+        )
+        if not isinstance(value, dict):
+            raise ValueError(f"GeoLibre returned an unexpected plugin: {value!r}")
+        return value
+
+    @tool()
+    def live_call_plugin_tool(
+        plugin_id: str,
+        tool: str,
+        arguments: dict[str, Any] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        """Call an assistant tool of an active plugin in the open GeoLibre Desktop.
+
+        The tool runs in the app exactly as the in-app AI Assistant would run
+        it, so layers it adds appear on the open map. If the wait runs out the
+        app is told to cancel the call.
+
+        Args:
+            plugin_id: An active plugin's id from ``live_list_plugins``.
+            tool: A tool ``name`` that plugin lists.
+            arguments: The tool's input, matching its ``inputSchema``.
+            timeout_seconds: How long to wait for the result (0.5 s to 4 h).
+                Omit for the 5 minute default.
+
+        Returns:
+            ``pluginId``, ``tool``, and ``result``: whatever the tool returned.
+        """
+        method = "callPluginTool"
+        wait = live.command_timeout_seconds(method, timeout_seconds)
+        value = live.require().call(
+            method,
+            {
+                "pluginId": str(plugin_id),
+                "tool": str(tool),
+                "arguments": dict(arguments or {}),
+                "timeoutSeconds": wait,
+            },
+            timeout=wait,
+        )
+        return {"pluginId": str(plugin_id), "tool": str(tool), "result": value}
 
     @tool()
     def live_to_image(out_path: str | None = None, overwrite: bool = False) -> dict[str, Any]:

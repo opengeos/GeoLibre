@@ -100,6 +100,8 @@ _METHOD_RESULT_TIMEOUT_SECONDS: dict[str, float] = {
     "addGeoJsonLayer": 60.0,
     "getLayerFeatures": 60.0,
     "toImage": 60.0,
+    "setPluginActive": 60.0,
+    "callPluginTool": 5 * 60.0,
 }
 
 _NOT_CONNECTED_HINT = (

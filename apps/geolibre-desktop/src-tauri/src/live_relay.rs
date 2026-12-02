@@ -68,6 +68,8 @@ pub(crate) const METHOD_RESULT_TIMEOUT_SECONDS: &[(&str, f64)] = &[
     ("addGeoJsonLayer", 60.0),
     ("getLayerFeatures", 60.0),
     ("toImage", 60.0),
+    ("setPluginActive", 60.0),
+    ("callPluginTool", 5.0 * 60.0),
 ];
 
 /// Serialized command cap, as the sidecar relay and `live.py` enforce.

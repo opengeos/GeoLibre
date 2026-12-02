@@ -11,6 +11,8 @@ import {
   unregisterAssistantToolsByOwner,
   getAssistantToolsVersion,
   MAX_ASSISTANT_GUIDANCE_LENGTH,
+  listPluginAssistantTools,
+  callPluginAssistantTool,
 } from "../packages/plugins/src/assistant-tool-registry";
 import { PluginManager } from "../packages/plugins/src/plugin-manager";
 import type {
@@ -323,4 +325,69 @@ test("failed activation removes guidance along with tools", async () => {
     assert.deepEqual(listAssistantGuidance(), [], outcome);
     assert.equal(listAssistantTools().length, 0, outcome);
   }
+});
+
+test("Live MCP lists a plugin's tools by their own names and calls them directly", async () => {
+  let received: { input: unknown; signal?: AbortSignal } | undefined;
+  registerAssistantToolSpec(
+    spec((input, context) => {
+      received = { input, signal: context?.signal };
+      return [{ id: "r1" }];
+    }),
+    "test",
+  );
+  registerAssistantTool(
+    tool({
+      name: "typed",
+      description: "Typed input",
+      inputSchema: z.object({ value: z.string() }),
+      callback: (input) => ({ echoed: input.value }),
+    }),
+    "test",
+  );
+  registerAssistantToolSpec({ ...spec(), name: "foreign" }, "other");
+
+  const listed = listPluginAssistantTools("test");
+  assert.deepEqual(
+    listed.map((info) => info.name),
+    ["echo", "typed"],
+  );
+  assert.equal(listed[0].description, "Echo input");
+  assert.deepEqual(listed[0].inputSchema, spec().inputSchema);
+  assert.equal((listed[1].inputSchema as { type?: string }).type, "object");
+
+  // A spec callback's result comes back unchanged (an SDK result would wrap the
+  // array in { $value }), and it gets the caller's signal.
+  const controller = new AbortController();
+  assert.deepEqual(
+    await callPluginAssistantTool("test", "echo", { value: "x" }, controller.signal),
+    [{ id: "r1" }],
+  );
+  assert.deepEqual(received?.input, { value: "x" });
+  assert.equal(received?.signal, controller.signal);
+
+  // An SDK tool keeps its own validation and its JSON result is unwrapped.
+  const signal = new AbortController().signal;
+  assert.deepEqual(await callPluginAssistantTool("test", "typed", { value: "ok" }, signal), {
+    echoed: "ok",
+  });
+  await assert.rejects(callPluginAssistantTool("test", "typed", { value: 4 }, signal));
+
+  // Tools are looked up within the named plugin only.
+  await assert.rejects(
+    callPluginAssistantTool("test", "foreign", {}, signal),
+    /no tool named foreign\. Its tools: echo, typed/,
+  );
+  await assert.rejects(callPluginAssistantTool("a", "echo", {}, signal), /Turn it on first/);
+});
+
+test("Live MCP calls return null for a tool that returns nothing", async () => {
+  registerAssistantToolSpec(
+    spec(() => undefined),
+    "test",
+  );
+  assert.equal(
+    await callPluginAssistantTool("test", "echo", {}, new AbortController().signal),
+    null,
+  );
 });

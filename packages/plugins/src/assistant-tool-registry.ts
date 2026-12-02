@@ -4,6 +4,10 @@ import type { AssistantToolSpec } from "./types";
 interface Entry {
   tool: Tool;
   ownerPluginId?: string;
+  /** The name the plugin registered, before owner scoping. */
+  localName: string;
+  /** The plain spec, when registered through {@link registerAssistantToolSpec}. */
+  spec?: AssistantToolSpec;
 }
 const registry = new Map<string, Entry>();
 /** One registered guidance block: its text and the plugin that owns it. */
@@ -36,6 +40,14 @@ export function getAssistantToolOwnerScope(owner: string): { readonly active: bo
  * Re-registration replaces the same name. Stale disposers are harmless.
  */
 export function registerAssistantTool(original: Tool, ownerPluginId?: string): () => void {
+  return registerEntry(original, ownerPluginId);
+}
+
+function registerEntry(
+  original: Tool,
+  ownerPluginId: string | undefined,
+  spec?: AssistantToolSpec,
+): () => void {
   const owner = ownerPluginId ?? "";
   if (!OWNER_PATTERN.test(original.name) || (owner && !OWNER_PATTERN.test(owner))) {
     throw new Error(
@@ -69,7 +81,12 @@ export function registerAssistantTool(original: Tool, ownerPluginId?: string): (
       });
     }
   }
-  const entry: Entry = { tool: new ScopedTool(), ownerPluginId };
+  const entry: Entry = {
+    tool: new ScopedTool(),
+    ownerPluginId,
+    localName: original.name,
+    ...(spec ? { spec } : {}),
+  };
   registry.set(name, entry);
   version++;
   return () => {
@@ -86,7 +103,7 @@ export function registerAssistantToolSpec(
   spec: AssistantToolSpec,
   ownerPluginId?: string,
 ): () => void {
-  return registerAssistantTool(
+  return registerEntry(
     tool({
       name: spec.name,
       description: spec.description,
@@ -104,6 +121,7 @@ export function registerAssistantToolSpec(
       },
     }),
     ownerPluginId,
+    spec,
   );
 }
 
@@ -123,6 +141,104 @@ export function listAssistantToolEntries(): AssistantToolEntry[] {
     tool,
     ...(ownerPluginId ? { ownerPluginId } : {}),
   }));
+}
+
+/** One tool a plugin registered, described for a caller outside the agent loop. */
+export interface PluginAssistantToolInfo {
+  /** The name the plugin registered (not the owner-scoped agent name). */
+  name: string;
+  description: string;
+  /** JSON Schema of the input, as the agent sees it. */
+  inputSchema: JSONValue;
+}
+
+/**
+ * The tools one plugin has registered, in registration order, for callers that
+ * reach them outside the agent (Live MCP).
+ *
+ * @param pluginId The owning plugin.
+ * @returns Each tool's plugin-local name, description and input schema.
+ */
+export function listPluginAssistantTools(pluginId: string): PluginAssistantToolInfo[] {
+  return [...registry.values()]
+    .filter((entry) => entry.ownerPluginId === pluginId)
+    .map(({ tool: registered, localName }) => ({
+      name: localName,
+      description: registered.description ?? "",
+      inputSchema: (registered.toolSpec.inputSchema ?? {
+        type: "object",
+        properties: {},
+      }) as JSONValue,
+    }));
+}
+
+/**
+ * Turn a tool result block back into the value the tool returned: the SDK wraps
+ * objects in a JSON block, arrays in `{ $value }`, and primitives in text.
+ *
+ * @param content The result block's content.
+ * @returns The unwrapped value.
+ */
+function unwrapToolResultContent(content: readonly unknown[]): unknown {
+  const values = content.map((block) => {
+    const item = block as { json?: unknown; text?: unknown; toJSON?: () => unknown };
+    if (item.json !== undefined) {
+      const json = item.json as { $value?: unknown } | null;
+      return json && typeof json === "object" && !Array.isArray(json) && "$value" in json
+        ? json.$value
+        : json;
+    }
+    if (typeof item.text === "string") return item.text === "null" ? null : item.text;
+    return typeof item.toJSON === "function" ? item.toJSON() : block;
+  });
+  return values.length === 1 ? values[0] : values;
+}
+
+/**
+ * Run one of a plugin's registered tools outside the agent loop, as Live MCP
+ * does. A spec tool's callback is called directly, so its JSON result comes
+ * back unchanged; an SDK tool runs through its own streaming protocol, with the
+ * same input validation the agent applies.
+ *
+ * @param pluginId The owning plugin.
+ * @param name The name the plugin registered the tool under.
+ * @param input The tool input.
+ * @param signal Aborts the call, as Stop does for the assistant.
+ * @returns The tool's result, `null` when it returned nothing.
+ * @throws When the plugin has no such tool, or the tool fails.
+ */
+export async function callPluginAssistantTool(
+  pluginId: string,
+  name: string,
+  input: unknown,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const entry = [...registry.values()].find(
+    (candidate) => candidate.ownerPluginId === pluginId && candidate.localName === name,
+  );
+  if (!entry) {
+    const available = listPluginAssistantTools(pluginId).map((info) => info.name);
+    throw new Error(
+      available.length
+        ? `Plugin ${pluginId} has no tool named ${name}. Its tools: ${available.join(", ")}.`
+        : `Plugin ${pluginId} has no tools registered. Turn it on first.`,
+    );
+  }
+  if (entry.spec) {
+    const result = await entry.spec.callback(input, { signal });
+    return result === undefined ? null : result;
+  }
+  const stream = entry.tool.stream({
+    toolUse: { name: entry.tool.name, toolUseId: `live-${Date.now()}`, input },
+    cancelSignal: signal,
+  } as unknown as ToolContext);
+  let next = await stream.next();
+  while (!next.done) next = await stream.next();
+  const result = next.value;
+  if (result.status === "error") {
+    throw result.error ?? new Error(`Plugin tool ${name} failed.`);
+  }
+  return unwrapToolResultContent(result.content);
 }
 
 /** Append guidance to the assistant's system prompt for as long as it stays registered.

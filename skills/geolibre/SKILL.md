@@ -133,6 +133,8 @@ export_html(path=..., out_path="counties.html", title="Population by county")
   JupyterLite have no relay.
   Processing (`live_list_algorithms()`, `live_run_algorithm()`) runs in the
   app, so it is live-only.
+  So do installed plugins' assistant tools: `live_list_plugins()`, then
+  `live_set_plugin_active()` and `live_call_plugin_tool()`.
 
 ## Verify before you claim it works
 
