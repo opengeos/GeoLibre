@@ -522,3 +522,133 @@ class TestCliConvert:
 
         # Unsupported extension errors cleanly
         assert main(["convert", str(csv_in), str(tmp_path / "out.xyz")]) == 2
+
+
+class TestCliSecurityAndEdgeCases:
+    def test_validate_clean_preferences_and_third_party_plugin_settings(
+        self, tmp_path: Path
+    ) -> None:
+        data = _sample_project()
+        data["layers"] = [data["layers"][0]]
+        data["preferences"] = {"theme": "dark"}
+        data["plugins"] = {"settings": {"third-party-plugin": {"mode": "compact"}}}
+        proj = tmp_path / "clean.geolibre.json"
+        proj.write_text(json.dumps(data), encoding="utf-8")
+
+        report = validate_project(proj, strict=True)
+        assert report.passed is True, report.errors
+
+    def test_run_redacts_credentials_and_confines_model_input(self, tmp_path: Path) -> None:
+        data = _sample_project()
+        data["preferences"] = {
+            "environmentVariables": [{"name": "API_SECRET", "value": "topsecret", "secret": True}],
+            "geocoding": {"apiKeys": {"mapbox": "pk.secret123"}},
+        }
+        proj = tmp_path / "creds.geolibre.json"
+        proj.write_text(json.dumps(data), encoding="utf-8")
+        out_proj = tmp_path / "out.geolibre.json"
+        run_workflow(proj, output_path=out_proj)
+        written = json.loads(out_proj.read_text(encoding="utf-8"))
+        assert written["preferences"]["environmentVariables"] == []
+        assert written["preferences"]["geocoding"]["apiKeys"] == {}
+
+        # Model input path traversal and absolute paths are rejected
+        for bad_input in ("/etc/passwd", "../outside.geojson"):
+            model_path = tmp_path / "bad-model.json"
+            model_path.write_text(json.dumps({"input": bad_input, "steps": []}), encoding="utf-8")
+            with pytest.raises(ValueError):
+                run_workflow(model_path)
+
+    def test_run_multi_model_layer_selection_and_small_polygon_centroid(
+        self, tmp_path: Path
+    ) -> None:
+        from geolibre.cli.run import _polygon_area_centroid
+
+        # Tiny positive net area (< 1e-12) still preserves net centroid
+        tiny_ring = [[0.0, 0.0], [1e-7, 0.0], [1e-7, 1e-7], [0.0, 1e-7], [0.0, 0.0]]
+        res = _polygon_area_centroid([tiny_ring])
+        assert res is not None and res[0] > 0.0
+        assert abs(res[1] - 5e-8) < 1e-12 and abs(res[2] - 5e-8) < 1e-12
+
+        # Multi-model project selects each model's own named layer
+        proj_data = {
+            "version": 1,
+            "layers": [
+                {
+                    "id": "layer-a",
+                    "name": "A",
+                    "type": "geojson",
+                    "geojson": {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [0, 0]},
+                                "properties": {"tag": "a"},
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": "layer-b",
+                    "name": "B",
+                    "type": "geojson",
+                    "geojson": {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [1, 1]},
+                                "properties": {"tag": "b"},
+                            },
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [2, 2]},
+                                "properties": {"tag": "b"},
+                            },
+                        ],
+                    },
+                },
+            ],
+            "processingModels": [
+                {
+                    "id": "m1",
+                    "steps": [
+                        {"id": "s1", "toolId": "centroids", "parameters": {"layer": "layer-a"}}
+                    ],
+                },
+                {
+                    "id": "m2",
+                    "steps": [
+                        {"id": "s2", "toolId": "centroids", "parameters": {"layer": "layer-b"}}
+                    ],
+                },
+            ],
+        }
+        proj = tmp_path / "multi.geolibre.json"
+        proj.write_text(json.dumps(proj_data), encoding="utf-8")
+        rep = run_workflow(proj)
+        assert [s.input_count for s in rep.steps_executed] == [1, 2]
+        assert rep.output_feature_count == 2
+
+    def test_decode_png_rejects_oversized_decompressed_stream(self) -> None:
+        ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)
+        # Declare 2x2 RGBA (expected = 2 * (1 + 8) = 18 bytes), supply 1024 zero bytes
+        oversized = zlib.compress(b"\x00" * 1024)
+
+        def _chunk(tag: bytes, payload: bytes) -> bytes:
+            return (
+                struct.pack(">I", len(payload))
+                + tag
+                + payload
+                + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+            )
+
+        bad_png = (
+            b"\x89PNG\r\n\x1a\n"
+            + _chunk(b"IHDR", ihdr)
+            + _chunk(b"IDAT", oversized)
+            + _chunk(b"IEND", b"")
+        )
+        with pytest.raises(ValueError, match="exceeds declared image dimensions"):
+            decode_png(bad_png)

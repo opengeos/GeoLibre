@@ -102,7 +102,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_diff = sub.add_parser(
         "diff",
-        help="Diff two GeoLibre projects structurally and optionally compare rendered PNGs.",
+        help=(
+            "Diff two GeoLibre projects structurally and optionally compare rendered PNGs "
+            "(when images are supplied, exit status gates on the visual tolerance while "
+            "structural changes remain reported)."
+        ),
     )
     p_diff.add_argument("before", type=Path, help="Baseline .geolibre.json project.")
     p_diff.add_argument("after", type=Path, help="Updated .geolibre.json project.")

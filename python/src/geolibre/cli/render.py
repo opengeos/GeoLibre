@@ -355,8 +355,7 @@ def _render_png_bytes(
 ) -> tuple[bytes, int]:
     buf = bytearray(width * height * 4)
     # Light cartographic canvas background (#f8fafc)
-    for i in range(0, len(buf), 4):
-        buf[i : i + 4] = b"\xf8\xfa\xfc\xff"
+    buf[:] = b"\xf8\xfa\xfc\xff" * (width * height)
 
     # Subtle map frame
     frame_rgb = (203, 213, 225)

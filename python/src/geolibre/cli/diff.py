@@ -99,9 +99,15 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
         raise ValueError(f"Invalid or oversized PNG dimensions: {width}x{height}.")
 
     bpp = 4 if color_type == 6 else 3
-    raw = zlib.decompress(b"".join(idat_chunks))
     stride = width * bpp
     expected_bytes = height * (1 + stride)
+    decompressor = zlib.decompressobj()
+    raw = decompressor.decompress(b"".join(idat_chunks), expected_bytes + 1)
+    if len(raw) > expected_bytes or decompressor.unconsumed_tail:
+        raise ValueError("Decompressed PNG data exceeds declared image dimensions.")
+    raw += decompressor.flush(1)
+    if len(raw) > expected_bytes:
+        raise ValueError("Decompressed PNG data exceeds declared image dimensions.")
     if len(raw) < expected_bytes:
         raise ValueError("Truncated PNG image data.")
     rgba = bytearray(width * height * 4)
@@ -223,7 +229,13 @@ def diff_projects(
     diff_image: Path | None = None,
     tolerance: float = 0.01,
 ) -> DiffReport:
-    """Compare two GeoLibre projects structurally and optionally compare rendered PNGs."""
+    """Compare two GeoLibre projects structurally and optionally compare rendered PNGs.
+
+    When both ``image_before`` and ``image_after`` are provided, ``passed`` gates on
+    whether the visual pixel-change ratio stays within ``tolerance`` while structural
+    changes are still reported in the returned :class:`DiffReport`. When no images
+    are supplied, ``passed`` requires zero structural changes.
+    """
     before = json.loads(before_path.read_text(encoding="utf-8"))
     after = json.loads(after_path.read_text(encoding="utf-8"))
 

@@ -94,25 +94,26 @@ def _ring_area_centroid(
         return None
     if pts[0] != pts[-1]:
         pts.append(pts[0])
+    ox, oy = pts[0]
     area2 = 0.0
     cx = 0.0
     cy = 0.0
     for i in range(len(pts) - 1):
-        x0, y0 = pts[i]
-        x1, y1 = pts[i + 1]
+        x0, y0 = pts[i][0] - ox, pts[i][1] - oy
+        x1, y1 = pts[i + 1][0] - ox, pts[i + 1][1] - oy
         cross = x0 * y1 - x1 * y0
         area2 += cross
         cx += (x0 + x1) * cross
         cy += (y0 + y1) * cross
-    if abs(area2) < 1e-12:
+    if area2 == 0.0:
         unique = pts[:-1]
         return (
             0.0,
             sum(p[0] for p in unique) / len(unique),
             sum(p[1] for p in unique) / len(unique),
         )
-    area = area2 * 0.5
-    return (abs(area), cx / (3.0 * area2), cy / (3.0 * area2))
+    area = abs(area2) * 0.5
+    return (area, ox + cx / (3.0 * area2), oy + cy / (3.0 * area2))
 
 
 def _line_centroid(coords: list[Any]) -> tuple[float, float, float] | None:
@@ -159,9 +160,9 @@ def _polygon_area_centroid(rings: list[Any]) -> tuple[float, float, float] | Non
             net_area -= h[0]
             mx -= h[0] * h[1]
             my -= h[0] * h[2]
-    if net_area > 1e-12:
+    if net_area > 0.0:
         return (net_area, mx / net_area, my / net_area)
-    return ext
+    return (0.0, cx, cy)
 
 
 def _feature_centroid(feature: dict[str, Any]) -> tuple[float, float] | None:
@@ -516,7 +517,9 @@ def run_workflow(
     # Determine whether this is a project (with layers + processingModels) or standalone model
     is_project = "layers" in payload and isinstance(payload["layers"], list)
     steps: list[dict[str, Any]] = []
+    model_start_indexes: set[int] = set()
     current_features: list[dict[str, Any]] = []
+    initial_features: list[dict[str, Any]] = []
 
     if is_project:
         layers_by_id: dict[str, dict[str, Any]] = {}
@@ -527,10 +530,14 @@ def run_workflow(
                     feats = layer["geojson"].get("features")
                     if isinstance(feats, list):
                         current_features = copy.deepcopy(feats)
+        initial_features = copy.deepcopy(current_features)
         models = payload.get("processingModels") or payload.get("models") or []
         for model in models:
             if isinstance(model, dict) and isinstance(model.get("steps"), list):
-                steps.extend(s for s in model["steps"] if isinstance(s, dict))
+                model_steps = [s for s in model["steps"] if isinstance(s, dict)]
+                if model_steps:
+                    model_start_indexes.add(len(steps))
+                    steps.extend(model_steps)
         # Update appParameters values in project snapshot
         for param_def in payload.get("appParameters") or ():
             if isinstance(param_def, dict) and param_def.get("id") in effective_params:
@@ -545,18 +552,24 @@ def run_workflow(
             current_features = copy.deepcopy(raw_input["features"])
         elif isinstance(raw_input, str):
             in_path = Path(raw_input)
-            if not in_path.is_absolute():
-                in_path = target_path.parent / in_path
-            if not in_path.exists():
-                raise ValueError(f"Model input file not found: {in_path}")
-            loaded = json.loads(in_path.read_text(encoding="utf-8"))
+            if in_path.is_absolute():
+                raise ValueError(
+                    f"Model input path '{raw_input}' must be relative to the model directory."
+                )
+            base_dir = target_path.parent.resolve()
+            resolved_input = (base_dir / in_path).resolve()
+            if not resolved_input.is_relative_to(base_dir):
+                raise ValueError(f"Model input path '{raw_input}' resolves outside '{base_dir}'.")
+            if not resolved_input.exists():
+                raise ValueError(f"Model input file not found: {resolved_input}")
+            loaded = json.loads(resolved_input.read_text(encoding="utf-8"))
             if (
                 not isinstance(loaded, dict)
                 or loaded.get("type") != "FeatureCollection"
                 or not isinstance(loaded.get("features"), list)
             ):
                 raise ValueError(
-                    f"Model input file '{in_path}' must be a GeoJSON FeatureCollection."
+                    f"Model input file '{resolved_input}' must be a GeoJSON FeatureCollection."
                 )
             current_features = loaded["features"]
         elif raw_input is not None:
@@ -574,17 +587,22 @@ def run_workflow(
             step.get("parameters") if isinstance(step.get("parameters"), dict) else {},
             effective_params,
         )
-        # Only the first step selects a named input layer; subsequent steps chain prior output.
-        if is_project and idx == 0 and isinstance(step_params.get("layer"), str):
-            target_layer = layers_by_id.get(step_params["layer"])
-            if target_layer is None:
-                raise ValueError(
-                    f"Step '{step_id}' references unknown layer '{step_params['layer']}'."
-                )
-            if isinstance(target_layer.get("geojson"), dict):
-                feats = target_layer["geojson"].get("features")
-                if isinstance(feats, list):
-                    current_features = copy.deepcopy(feats)
+        # Each model's first step selects its own named input layer (or falls back
+        # to the project's default features); subsequent steps within a model chain output.
+        if is_project and idx in model_start_indexes:
+            if isinstance(step_params.get("layer"), str):
+                target_layer = layers_by_id.get(step_params["layer"])
+                if target_layer is None:
+                    raise ValueError(
+                        f"Step '{step_id}' references unknown layer '{step_params['layer']}'."
+                    )
+                if isinstance(target_layer.get("geojson"), dict):
+                    feats = target_layer["geojson"].get("features")
+                    current_features = copy.deepcopy(feats) if isinstance(feats, list) else []
+                else:
+                    current_features = []
+            elif idx > 0:
+                current_features = copy.deepcopy(initial_features)
         in_count = len(current_features)
         current_features = _execute_step(tool_id, current_features, step_params)
         summaries.append(
@@ -600,7 +618,9 @@ def run_workflow(
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         if output_path.name.endswith(".geolibre.json") and is_project:
-            out_project = copy.deepcopy(payload)
+            from ..project.credentials import redact_credentials
+
+            out_project = redact_credentials(payload)
             if summaries:
                 existing_ids = {
                     layer.get("id") for layer in out_project["layers"] if isinstance(layer, dict)

@@ -143,6 +143,66 @@ def _scan_secrets(value: Any, findings: list[str], path: str = "") -> None:
             _scan_secrets(item, findings, f"{path}[{idx}]")
 
 
+def _scan_credential_fields(data: dict[str, Any], findings: list[str]) -> None:
+    """Inspect only credential-bearing project fields without flagging benign settings."""
+    from ..project.credentials import _LAYER_CREDENTIAL_FIELDS, _redact_config, _redact_url
+
+    basemap = data.get("basemapStyleUrl")
+    if isinstance(basemap, str) and _redact_url(basemap) != basemap:
+        findings.append("Credential parameter detected in basemapStyleUrl.")
+
+    prefs = data.get("preferences")
+    if isinstance(prefs, dict):
+        env_vars = prefs.get("environmentVariables")
+        if isinstance(env_vars, list) and any(
+            not isinstance(v, dict) or v.get("secret") is not False for v in env_vars
+        ):
+            findings.append("Secret environment variable detected in preferences.")
+        geocoding = prefs.get("geocoding")
+        if isinstance(geocoding, dict):
+            api_keys = geocoding.get("apiKeys")
+            if isinstance(api_keys, dict) and any(api_keys.values()):
+                findings.append("Geocoding API key detected in preferences.geocoding.apiKeys.")
+            for field in ("forwardEndpoint", "reverseEndpoint"):
+                endpoint = geocoding.get(field)
+                if isinstance(endpoint, str) and _redact_url(endpoint) != endpoint:
+                    findings.append(
+                        f"Credential parameter detected in preferences.geocoding.{field}."
+                    )
+        map_prefs = prefs.get("map")
+        if isinstance(map_prefs, dict):
+            for field in ("mapboxStyleUrl", "terrainSource"):
+                val = map_prefs.get(field)
+                if isinstance(val, str) and _redact_url(val) != val:
+                    findings.append(f"Credential parameter detected in preferences.map.{field}.")
+
+    layers = data.get("layers")
+    if isinstance(layers, list):
+        for idx, layer in enumerate(layers):
+            if not isinstance(layer, dict):
+                continue
+            lid = layer.get("id") or f"index {idx}"
+            for field in _LAYER_CREDENTIAL_FIELDS:
+                if field in layer and _redact_config(layer[field]) != layer[field]:
+                    findings.append(f"Credential detected in layer '{lid}' field '{field}'.")
+
+    plugins = data.get("plugins")
+    if isinstance(plugins, dict):
+        manifest_urls = plugins.get("manifestUrls")
+        if isinstance(manifest_urls, list) and any(
+            isinstance(u, str) and _redact_url(u) != u for u in manifest_urls
+        ):
+            findings.append("Credential parameter detected in plugins.manifestUrls.")
+        settings = plugins.get("settings")
+        if isinstance(settings, dict):
+            for plugin_id, cfg in settings.items():
+                if _redact_config(cfg) != cfg:
+                    findings.append(f"Credential detected in plugins.settings['{plugin_id}'].")
+
+    if "metadata" in data and _redact_config(data["metadata"]) != data["metadata"]:
+        findings.append("Credential detected in top-level project metadata.")
+
+
 def validate_project(
     project_path: Path,
     *,
@@ -360,17 +420,10 @@ def validate_project(
             )
         )
 
-    # Scan for credential leaks (token regexes + project egress redaction rules)
+    # Scan for credential leaks (token regexes + targeted credential field checks)
     secret_hits: list[str] = []
     _scan_secrets(data, secret_hits)
-    from ..project.credentials import redact_credentials
-
-    redacted = redact_credentials(data, strip_non_exportable=False)
-    if redacted != data and not secret_hits:
-        secret_hits.append(
-            "Project contains credential fields or secret URL parameters "
-            "flagged by redact_credentials()."
-        )
+    _scan_credential_fields(data, secret_hits)
     for hit in secret_hits:
         errors.append(ValidationIssue("error", "credential_leak", hit))
 
