@@ -448,16 +448,12 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     });
     const legacyHashPlainManifest = await computePluginBundleHash({
       entrySource: "export default {};",
-      manifest: { id: "p", name: "P", version: "1.0.0", entry: "index.js" },
+      manifest: {},
     });
     assert.equal(legacyHashNoManifest, legacyHashPlainManifest);
     const sandboxHashA = await computePluginBundleHash({
       entrySource: "export default {};",
       manifest: {
-        id: "p",
-        name: "P",
-        version: "1.0.0",
-        entry: "index.js",
         runtime: "iframe",
         permissions: { capabilities: ["mapRead"] },
       },
@@ -465,10 +461,6 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     const sandboxHashB = await computePluginBundleHash({
       entrySource: "export default {};",
       manifest: {
-        id: "p",
-        name: "P",
-        version: "1.0.0",
-        entry: "index.js",
         runtime: "iframe",
         permissions: { capabilities: ["mapRead", "network"] },
       },
