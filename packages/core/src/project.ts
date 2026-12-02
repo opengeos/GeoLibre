@@ -5,6 +5,7 @@ import { normalizeCesiumBasemap } from "./cesium-imagery";
 import { parseCesiumIonAssetId } from "./cesium-ion";
 import { redactUrlCredentials } from "./credentials";
 import { isFetchedGeoJson } from "./remote-geojson";
+import { normalizeAppParameters, normalizeLayerDerivation } from "./reactive-dataflow";
 import { normalizeStoryChapterDurationSeconds } from "./storymap-duration";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -20,6 +21,7 @@ import {
   MAX_MAP_GRID_DIM,
   MIN_DASHBOARD_COLUMNS,
   PROJECT_VERSION,
+  type AppParameter,
   type DashboardWidget,
   type ProjectBookmark,
   type ProjectBookmarkGroup,
@@ -493,6 +495,7 @@ export function parseProject(json: string): GeoLibreProject {
     processingHistory: normalizeProcessingHistory(data.processingHistory) ?? undefined,
     obia: normalizeObiaWorkbench(data.obia) ?? undefined,
     widgets: normalizeWidgets(data.widgets) ?? undefined,
+    appParameters: normalizeAppParameters(data.appParameters) ?? undefined,
     ...bookmarkFields(data.bookmarks, data.bookmarkGroups),
     ...(data.dashboardColumns === undefined
       ? {}
@@ -2071,6 +2074,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     savedView: rawSavedView,
     filterExpression: rawFilterExpression,
     descriptiveMetadata: rawDescriptiveMetadata,
+    derivation: rawDerivation,
     geoarrow: _rawGeoarrow,
     datasetId: _rawDatasetId,
     ...rest
@@ -2082,6 +2086,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
   // Same split for the user-authored catalog metadata: a block that cleans to
   // nothing (every field blank) is dropped rather than round-tripped.
   const descriptiveMetadata = normalizeLayerDescriptiveMetadata(rawDescriptiveMetadata);
+  const derivation = normalizeLayerDerivation(rawDerivation);
   const filterExpression =
     Array.isArray(rawFilterExpression) &&
     rawFilterExpression.length > 0 &&
@@ -2115,6 +2120,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     ...(savedView ? { savedView } : {}),
     ...(filterExpression ? { filterExpression } : {}),
     ...(descriptiveMetadata ? { descriptiveMetadata } : {}),
+    ...(derivation ? { derivation } : {}),
   };
 }
 
@@ -2231,6 +2237,7 @@ export function projectFromStore(state: {
   processingHistory?: ProcessingRun[] | null;
   obia?: Record<string, unknown> | null;
   widgets?: DashboardWidget[] | null;
+  appParameters?: AppParameter[] | null;
   bookmarks?: ProjectBookmark[] | null;
   bookmarkGroups?: ProjectBookmarkGroup[] | null;
   dashboardColumns?: number;
@@ -2260,6 +2267,7 @@ export function projectFromStore(state: {
   const processingHistory = normalizeProcessingHistory(state.processingHistory);
   const obia = normalizeObiaWorkbench(state.obia);
   const widgets = normalizeWidgets(state.widgets);
+  const appParameters = normalizeAppParameters(state.appParameters);
   const comments = normalizeProjectComments(state.comments);
   const interaction = normalizeProjectInteraction(state.interaction);
   // Persist a non-default column count only; a default-layout dashboard (or a
@@ -2310,6 +2318,7 @@ export function projectFromStore(state: {
     ...(processingHistory ? { processingHistory } : {}),
     ...(obia ? { obia } : {}),
     ...(widgets ? { widgets } : {}),
+    ...(appParameters ? { appParameters } : {}),
     ...bookmarkFields(state.bookmarks, state.bookmarkGroups),
     ...(dashboardColumns !== DEFAULT_DASHBOARD_COLUMNS ? { dashboardColumns } : {}),
     ...(persistGrid
@@ -2658,6 +2667,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
   processingHistory: ProcessingRun[];
   obiaWorkbench: Record<string, unknown> | null;
   widgets: DashboardWidget[];
+  appParameters: AppParameter[];
   bookmarks: ProjectBookmark[];
   bookmarkGroups: ProjectBookmarkGroup[];
   dashboardColumns: number;
@@ -2776,6 +2786,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
     processingHistory: normalizeProcessingHistory(project.processingHistory) ?? [],
     obiaWorkbench: normalizeObiaWorkbench(project.obia),
     widgets: scrubbedWidgets,
+    appParameters: normalizeAppParameters(project.appParameters) ?? [],
     bookmarkGroups,
     bookmarks: normalizeBookmarks(project.bookmarks, bookmarkGroups),
     dashboardColumns: normalizeDashboardColumns(project.dashboardColumns),

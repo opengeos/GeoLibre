@@ -1507,6 +1507,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       processingHistory: state.processingHistory,
       obia: state.obiaWorkbench ?? undefined,
       widgets: state.widgets,
+      appParameters: state.appParameters,
       bookmarks: state.bookmarks,
       bookmarkGroups: state.bookmarkGroups,
       dashboardColumns: state.dashboardColumns,

@@ -1,0 +1,137 @@
+import { render, useAppStore } from "./helpers/dom";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it } from "node:test";
+import { createElement } from "react";
+import { cleanup, fireEvent } from "@testing-library/react";
+import type { MapEngine } from "@geolibre/map";
+
+const { AppControlsPanel } =
+  await import("../apps/geolibre-desktop/src/components/panels/AppControlsPanel");
+
+const fakeMapControllerRef = {
+  current: {
+    getViewBounds: () => [-74.2, 40.5, -73.7, 40.9] as [number, number, number, number],
+  } as unknown as MapEngine,
+};
+
+describe("AppControlsPanel component", () => {
+  beforeEach(() => {
+    cleanup();
+    useAppStore.getState().newProject({ name: "App Controls Test" });
+  });
+
+  it("renders nothing in viewer mode when no appParameters exist", () => {
+    const { container } = render(
+      createElement(AppControlsPanel, {
+        mapControllerRef: fakeMapControllerRef,
+        editable: false,
+      }),
+    );
+    assert.equal(container.innerHTML, "");
+  });
+
+  it("renders interactive controls in viewer mode and updates store values + AOI + reset", () => {
+    const store = useAppStore.getState();
+    store.setAppParameters([
+      {
+        id: "radius_km",
+        label: "Buffer Radius",
+        type: "number",
+        min: 1,
+        max: 100,
+        step: 1,
+        unit: "km",
+        value: 10,
+        defaultValue: 10,
+      },
+      {
+        id: "mode",
+        label: "Mode",
+        type: "select",
+        options: [
+          { value: "fast", label: "Fast" },
+          { value: "exact", label: "Exact" },
+        ],
+        value: "fast",
+        defaultValue: "fast",
+      },
+      {
+        id: "dissolve",
+        label: "Dissolve",
+        type: "boolean",
+        value: false,
+        defaultValue: false,
+      },
+      {
+        id: "dates",
+        label: "Dates",
+        type: "date-range",
+        value: ["2025-01-01", "2025-12-31"],
+        defaultValue: ["2025-01-01", "2025-12-31"],
+      },
+      {
+        id: "study_area",
+        label: "Study Area",
+        type: "aoi",
+        value: null,
+        defaultValue: null,
+      },
+    ]);
+
+    const { container, getByLabelText } = render(
+      createElement(AppControlsPanel, {
+        mapControllerRef: fakeMapControllerRef,
+        editable: false,
+      }),
+    );
+
+    const slider = container.querySelector("#app-param-radius_km") as HTMLInputElement;
+    assert.ok(slider);
+    fireEvent.change(slider, { target: { value: "42" } });
+    assert.equal(useAppStore.getState().appParameters[0].value, 42);
+
+    const select = container.querySelector("#app-param-mode") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "exact" } });
+    assert.equal(useAppStore.getState().appParameters[1].value, "exact");
+
+    const checkbox = container.querySelector("#app-param-dissolve") as HTMLInputElement;
+    fireEvent.click(checkbox);
+    assert.equal(useAppStore.getState().appParameters[2].value, true);
+
+    const aoiBtn = container.querySelector("#app-param-study_area") as HTMLButtonElement;
+    fireEvent.click(aoiBtn);
+    const aoiVal = useAppStore.getState().appParameters[4].value;
+    assert.ok(
+      aoiVal && typeof aoiVal === "object" && "type" in aoiVal && aoiVal.type === "Polygon",
+    );
+
+    const resetBtn = getByLabelText("Reset controls to defaults");
+    fireEvent.click(resetBtn);
+    assert.equal(useAppStore.getState().appParameters[0].value, 10);
+    assert.equal(useAppStore.getState().appParameters[1].value, "fast");
+    assert.equal(useAppStore.getState().appParameters[2].value, false);
+    assert.equal(useAppStore.getState().appParameters[4].value, null);
+  });
+
+  it("allows creating and removing parameters in editable authoring mode", () => {
+    const { getByLabelText, getByPlaceholderText, getByText } = render(
+      createElement(AppControlsPanel, {
+        mapControllerRef: fakeMapControllerRef,
+        editable: true,
+      }),
+    );
+
+    fireEvent.click(getByLabelText("Add parameter control"));
+    fireEvent.change(getByPlaceholderText("Label (e.g. Buffer Radius)"), {
+      target: { value: "Search Distance" },
+    });
+    fireEvent.click(getByText("Create"));
+
+    assert.equal(useAppStore.getState().appParameters.length, 1);
+    assert.equal(useAppStore.getState().appParameters[0].id, "search_distance");
+    assert.equal(useAppStore.getState().appParameters[0].label, "Search Distance");
+
+    fireEvent.click(getByLabelText("Remove parameter"));
+    assert.equal(useAppStore.getState().appParameters.length, 0);
+  });
+});

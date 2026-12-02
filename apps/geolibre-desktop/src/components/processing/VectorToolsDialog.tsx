@@ -1,5 +1,12 @@
 import { isProcessingParameterVisible } from "../../lib/processing-parameter-visibility";
-import { shouldZoomToNewLayers, useAppStore, useLayersWhen } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  resolveToolParametersWithBindings,
+  shouldZoomToNewLayers,
+  useAppStore,
+  useLayersWhen,
+  type LayerDerivation,
+} from "@geolibre/core";
 import { detectGeometryProfile, type MapEngine } from "@geolibre/map";
 import {
   VECTOR_TOOLS,
@@ -81,12 +88,15 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
   // keep its form, log and in-flight run) without re-rendering on layer edits.
   const layers = useLayersWhen(openTool !== null);
   const addGeoJsonLayer = useAppStore((s) => s.addGeoJsonLayer);
+  const appParameters = useAppStore((s) => s.appParameters);
   const rerun = useAppStore((s) => s.ui.processingRerun);
   const setProcessingRerun = useAppStore((s) => s.setProcessingRerun);
 
   const open = openTool !== null;
   const [selectedId, setSelectedId] = useState<string>(openTool ?? VECTOR_TOOLS[0].id);
   const [params, setParams] = useState<Record<string, unknown>>({});
+  const [keepLinked, setKeepLinked] = useState(false);
+  const [paramBindings, setParamBindings] = useState<Record<string, string>>({});
   const [engine, setEngine] = useState<Engine>("client");
   const [log, setLog] = useState<string[]>([]);
   const [running, setRunning] = useState(false);
@@ -117,6 +127,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       if (param.default !== undefined) defaults[param.id] = param.default;
     }
     setParams(defaults);
+    setParamBindings({});
     setLog([]);
     // Pick the engine that can actually run this tool: sidecar-only tools (e.g.
     // Reproject, whose client run just defers) default to "sidecar" so Run
@@ -295,6 +306,14 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     (param: AlgorithmParameter) => isProcessingParameterVisible(param, params),
     [params],
   );
+  const activeBindings = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(paramBindings)) {
+      if (v) out[k] = v;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }, [paramBindings]);
+
   const addResultLayer = useCallback(
     (name: string, fc: FeatureCollection) => {
       if (!fc.features.length) {
@@ -302,12 +321,37 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
         return;
       }
       const layerName = uniqueLayerName(name, useAppStore.getState().layers);
-      const layerId = addGeoJsonLayer(layerName, fc);
+      const derivation: LayerDerivation | undefined =
+        keepLinked && engine === "client"
+          ? {
+              kind: "vector-tool",
+              toolId: tool.id,
+              parameters: { ...params },
+              ...(activeBindings ? { parameterBindings: activeBindings } : {}),
+              autoUpdate: true,
+            }
+          : undefined;
+      const layerId = addGeoJsonLayer(
+        layerName,
+        fc,
+        undefined,
+        null,
+        derivation ? { derivation } : undefined,
+      );
       runTrackerRef.current?.addOutputLayer(layerName);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
       if (layer && shouldZoomToNewLayers()) mapControllerRef.current?.fitLayer(layer);
     },
-    [addGeoJsonLayer, appendLog, mapControllerRef],
+    [
+      addGeoJsonLayer,
+      appendLog,
+      mapControllerRef,
+      keepLinked,
+      engine,
+      tool.id,
+      params,
+      activeBindings,
+    ],
   );
 
   // Shared tail for the two Python engines (sidecar and Pyodide): both take the
@@ -423,9 +467,40 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             unsubscribe();
           }
         }
+        const resolvedRun =
+          keepLinked && activeBindings
+            ? resolveToolParametersWithBindings(
+                {
+                  kind: "vector-tool",
+                  toolId: tool.id,
+                  parameters: params,
+                  parameterBindings: activeBindings,
+                },
+                new Map(appParameters.map((p) => [p.id, p] as const)),
+                undefined,
+                tool.parameters,
+              )
+            : { parameters: params, syntheticLayers: [] };
+        const runLayers =
+          resolvedRun.syntheticLayers.length > 0
+            ? [
+                ...layers,
+                ...resolvedRun.syntheticLayers.map((s) => ({
+                  id: s.id,
+                  name: s.name,
+                  type: "geojson" as const,
+                  source: { type: "geojson" as const },
+                  visible: false,
+                  opacity: 1,
+                  style: { ...DEFAULT_LAYER_STYLE },
+                  metadata: {},
+                  geojson: s.geojson,
+                })),
+              ]
+            : layers;
         const ctx: ProcessingContext = {
-          layers,
-          parameters: params,
+          layers: runLayers,
+          parameters: resolvedRun.parameters,
           log: sink.appendLog,
           fitBounds: (bounds) => {
             if (!signal.aborted) mapControllerRef.current?.fitBounds(bounds);
@@ -473,6 +548,9 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     mapControllerRef,
     isParamVisible,
     duckdb,
+    keepLinked,
+    activeBindings,
+    appParameters,
     t,
   ]);
 
@@ -588,6 +666,62 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
                 );
               })}
             </div>
+
+            {engine === "client" && (
+              <div className="space-y-2 rounded-md border bg-muted/30 p-2">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={keepLinked}
+                    onChange={(e) => setKeepLinked(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-primary"
+                  />
+                  <span>{t("processing.vectorTools.keepLinked")}</span>
+                </label>
+                {keepLinked && appParameters.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    {tool.parameters
+                      .filter(
+                        (p) =>
+                          isParamVisible(p) &&
+                          (p.type === "number" ||
+                            p.type === "select" ||
+                            p.type === "boolean" ||
+                            p.type === "string" ||
+                            (p.type === "layer" && p.id !== "layer")),
+                      )
+                      .map((p) => (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <span className="truncate text-muted-foreground">
+                            {t("processing.vectorTools.bindParameter", { name: p.label })}
+                          </span>
+                          <select
+                            value={paramBindings[p.id] ?? ""}
+                            onChange={(e) =>
+                              setParamBindings((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.value,
+                              }))
+                            }
+                            aria-label={`Bind ${p.label}`}
+                            className="h-6 max-w-[11rem] rounded border bg-background px-1.5 text-[11px]"
+                          >
+                            <option value="">{t("processing.vectorTools.bindNone")}</option>
+                            {appParameters.map((ap) => (
+                              <option key={ap.id} value={ap.id}>
+                                {ap.label} ({ap.id})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {tool.supportsSidecar || tool.requiresSidecar ? (
               <div className="flex flex-col gap-1">

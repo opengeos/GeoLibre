@@ -252,9 +252,11 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           // SQL query layers refresh by re-executing their stored DuckDB
           // statement against the current layers (the query layer itself is
           // excluded so it cannot shadow a source table name).
+          const state = useAppStore.getState();
           const { geojson, featureCount } = await refreshSqlQueryLayer(
             layer,
-            useAppStore.getState().layers,
+            state.layers,
+            state.appParameters,
           );
           const latest = getCurrentRequestLayer();
           if (!latest) return;

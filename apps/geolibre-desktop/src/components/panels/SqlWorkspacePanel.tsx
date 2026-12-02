@@ -1,4 +1,10 @@
-import { createLayerSliceSelector, useAppStore, useLayerSlices } from "@geolibre/core";
+import {
+  createLayerSliceSelector,
+  extractSqlParameterIds,
+  interpolateSqlParameters,
+  useAppStore,
+  useLayerSlices,
+} from "@geolibre/core";
 import { Button, Input, ScrollArea, Select, cn } from "@geolibre/ui";
 import {
   AlertCircle,
@@ -455,13 +461,21 @@ export function SqlWorkspacePanel({
     setResult(null);
     try {
       // The query reads every layer as it is now, not a render-time snapshot.
-      const layers = useAppStore.getState().layers;
+      const state = useAppStore.getState();
+      const layers = state.layers;
+      const effectiveSql =
+        engine === "duckdb" && state.appParameters.length > 0
+          ? interpolateSqlParameters(
+              trimmed,
+              new Map(state.appParameters.map((p) => [p.id, p] as const)),
+            )
+          : trimmed;
       const queryResult =
         engine === "postgis"
           ? await services.runPostgisQuery(trimmed, layers)
           : engine === "sedona"
             ? await services.runSedonaQuery(trimmed, layers)
-            : await services.runSqlQuery(trimmed, layers);
+            : await services.runSqlQuery(effectiveSql, layers);
       setResult(queryResult);
       setLastRun({ sql: trimmed, engine });
     } catch (err) {
@@ -550,8 +564,16 @@ export function SqlWorkspacePanel({
     setError(null);
     const featureCount = result.geojson.features.length;
     const name = layerName.trim() || `SQL query ${new Date().toLocaleTimeString()}`;
+    const parameterIds = extractSqlParameterIds(lastRun.sql);
     addGeoJsonLayer(name, result.geojson, undefined, null, {
       metadata: sqlQueryLayerMetadata(lastRun.sql),
+      derivation: {
+        kind: "sql-query",
+        engine: "duckdb",
+        sql: lastRun.sql,
+        ...(parameterIds.length > 0 ? { parameterIds } : {}),
+        autoUpdate: true,
+      },
     });
 
     setNotice(

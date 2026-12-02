@@ -14,6 +14,7 @@ import { useQuickFilterProfiles } from "../../hooks/useQuickFilterProfiles";
 import { layerFilteredHintKey } from "../../lib/layer-filter-hint";
 import { LayerHoverControls } from "./layer-panel/LayerHoverControls";
 import { QuickFilterControl } from "./QuickFilterControl";
+import { AppControlsPanel } from "./AppControlsPanel";
 
 /** Indent per group nesting level, in rem, mirroring the Layers panel's tree. */
 const GROUP_INDENT_REM = 0.75;
@@ -133,6 +134,11 @@ export function ViewerLayerPanel({ mapControllerRef, mapReadyGeneration }: Viewe
 
   return (
     <aside className="w-72 shrink-0 overflow-y-auto border-e bg-card p-3">
+      <AppControlsPanel
+        mapControllerRef={mapControllerRef}
+        editable={false}
+        className="mb-3 rounded-md border"
+      />
       <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">
         <Layers className="h-4 w-4" />
         {t("sharedRail.layers")}

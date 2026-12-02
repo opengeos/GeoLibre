@@ -2,6 +2,8 @@ import type { GeoEditorSettings } from "./geo-editor-settings";
 import type { FeatureCollection } from "geojson";
 import type { GeoArrowBatch } from "./geoarrow";
 export type { GeoArrowBatch };
+import type { AppParameter, LayerDerivation } from "./reactive-dataflow";
+export type { AppParameter, LayerDerivation };
 import type { PrintLayoutConfig } from "./print-layout-config";
 import projectConstants from "./project-constants.json";
 
@@ -1416,6 +1418,13 @@ export interface GeoLibreLayer {
    * Zustand and undo/redo snapshots. Runtime-only; omitted from project files.
    */
   datasetId?: string;
+  /**
+   * Declarative reactive derivation specification (vector tool, parameterized
+   * DuckDB SQL query, or Model Builder graph). When present with `autoUpdate`
+   * enabled, changes to upstream layers or bound project `appParameters`
+   * automatically recompute this layer's features in topological order.
+   */
+  derivation?: LayerDerivation;
   /** A SQL Server write needs a successful table reread before it may be submitted again. */
   mssqlWritebackPending?: boolean;
   /**
@@ -2728,6 +2737,8 @@ export interface GeoLibreProject {
   obia?: Record<string, unknown>;
   /** Saved Dashboard panel chart widgets (issue #401). */
   widgets?: DashboardWidget[];
+  /** Project-level reactive controls (sliders, dropdowns, toggles, date ranges, AOI) for parameterized apps. */
+  appParameters?: AppParameter[];
   /**
    * Saved map views (the Bookmarks panel), in panel order. Omitted when there
    * are none. Before #2869 these lived only in the browser's localStorage.

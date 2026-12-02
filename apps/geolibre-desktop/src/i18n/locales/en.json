@@ -7328,7 +7328,10 @@
       "cancel": "Cancel",
       "cancelled": "Cancelled. Nothing was added to the map.",
       "outputPlaceholder": "Output will appear here.",
-      "resolutionRange": "Resolution (0-{{max}})"
+      "resolutionRange": "Resolution (0-{{max}})",
+      "keepLinked": "Keep linked (auto-update when inputs or controls change)",
+      "bindParameter": "Bind {{name}} to control",
+      "bindNone": "Fixed value"
     },
     "toolMeta": {
       "vector": {
@@ -13512,5 +13515,40 @@
       "invalidMaxFeatures": "Enter a positive whole number for max features, or leave it blank.",
       "exportFailed": "Could not export feature images."
     }
+  },
+  "appControls": {
+    "title": "App Controls",
+    "updating": "Updating linked layers…",
+    "liveBadge_one": "{{count}} live",
+    "liveBadge_other": "{{count}} live",
+    "liveLayersHint_one": "{{count}} reactive layer updates automatically when inputs or controls change.",
+    "liveLayersHint_other": "{{count}} reactive layers update automatically when inputs or controls change.",
+    "resetDefaults": "Reset controls to defaults",
+    "addParameter": "Add parameter control",
+    "removeParameter": "Remove parameter",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "captureAoiView": "Use current map view",
+    "updateAoiView": "Update from map view",
+    "clearAoi": "Clear",
+    "labelPlaceholder": "Label (e.g. Buffer Radius)",
+    "idPlaceholder": "ID (optional, e.g. buffer_km)",
+    "typeLabel": "Control type",
+    "optionsPlaceholder": "Comma-separated options (e.g. km, miles)",
+    "create": "Create",
+    "emptyHint": "Add sliders, dropdowns, toggles, date ranges, or AOI controls to build a reactive map app.",
+    "types": {
+      "number": "Number slider",
+      "select": "Dropdown",
+      "boolean": "Toggle",
+      "dateRange": "Date range",
+      "aoi": "Area of interest"
+    },
+    "errorLabelRequired": "Enter a label for the parameter.",
+    "errorInvalidId": "ID must start with a letter or underscore and use letters, digits, underscores, or hyphens.",
+    "errorDuplicateId": "Parameter \"{{id}}\" already exists.",
+    "errorInvalidRange": "Max must be greater than or equal to Min.",
+    "errorOptionsRequired": "Enter at least one option.",
+    "errorDatesRequired": "Enter both start and end dates."
   }
 }

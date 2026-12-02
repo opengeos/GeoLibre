@@ -1,5 +1,10 @@
 import type { FeatureCollection } from "geojson";
-import { SQL_QUERY_SOURCE_KIND, type GeoLibreLayer } from "@geolibre/core";
+import {
+  interpolateSqlParameters,
+  SQL_QUERY_SOURCE_KIND,
+  type AppParameter,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 
 /**
  * Live SQL query layers (issue #1295): GeoJSON-backed layers whose features are
@@ -113,14 +118,19 @@ export function sourceLayersForQueryRefresh(
 export async function refreshSqlQueryLayer(
   layer: GeoLibreLayer,
   layers: GeoLibreLayer[],
+  appParameters: readonly AppParameter[] = [],
 ): Promise<{ geojson: FeatureCollection; featureCount: number }> {
   const config = getSqlQueryLayerConfig(layer);
   if (!config) {
     throw new Error("This layer does not carry a SQL query definition.");
   }
+  const sql =
+    appParameters.length > 0
+      ? interpolateSqlParameters(config.sql, new Map(appParameters.map((p) => [p.id, p] as const)))
+      : config.sql;
   // Deferred so this module stays importable without the DuckDB-WASM bundle.
   const { runSqlQuery } = await import("./sql-workspace");
-  const result = await runSqlQuery(config.sql, sourceLayersForQueryRefresh(layer, layers));
+  const result = await runSqlQuery(sql, sourceLayersForQueryRefresh(layer, layers));
   if (!result.geojson) {
     throw new Error(
       "The query result no longer has a geometry column. Edit the query in the SQL Workspace.",
