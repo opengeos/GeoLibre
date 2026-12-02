@@ -437,6 +437,25 @@ again when they are restored. Share and the standalone HTML export, which must w
 their own, embed the downloaded features. When a layer has both an inline
 `geojson` and a URL, the inline copy is drawn and the URL is not fetched.
 
+A layer can carry an optional `beforeId`: the id of a style layer to draw it
+below, intended for basemap style layers such as `"highway_minor"` to keep
+roads and labels above your data. When placing a GeoLibre layer, GeoLibre first
+looks for the lowest style layer in the map belonging to any GeoLibre layer
+above it in project order; if one exists, the layer is anchored directly
+beneath it and its own `beforeId` is ignored. Only when no layer above it has a
+style layer in the map (for example, the topmost layer, or a lower layer when
+every layer above it is an empty GeoJSON layer or deck.gl-only layer) does
+GeoLibre consult that layer's `beforeId`. In that case, if `beforeId` names an
+existing style layer in the current map style (other than the layer's own style
+layers), the layer is inserted beneath it; otherwise it is placed without an
+anchor at the top of the style (above the basemap). To slide the whole GeoLibre
+stack under a basemap layer reliably, set `beforeId` to a basemap layer id on
+the topmost layer that creates a style layer (or set the same basemap id on
+every layer; pointing `beforeId` at another GeoLibre layer's style layer is
+accepted by the low-level lookup in hand-authored projects, though the UI uses
+layer reordering for that and referencing a lower GeoLibre layer breaks project
+order).
+
 A layer can define an optional `capabilities` set (`query`, `create`, `update`,
 `delete`, `export`) to explicitly declare allowed user and session actions. Each
 flag gates only the actions it names: `query` the identify/attribute-table and
