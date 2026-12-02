@@ -11,6 +11,7 @@ import {
   coerceBoundParameterValue,
   extractDerivationDependencies,
   getEffectiveLayerDerivation,
+  hasDisallowedAutomaticSqlAccess,
   interpolateSqlParameters,
   resolveToolParametersWithBindings,
   type AppParameter,
@@ -397,13 +398,14 @@ export async function executeDerivedLayer(
       throw new DOMException("Query aborted", "AbortError");
     }
     const interpolatedSql = interpolateSqlParameters(derivation.sql, paramsById);
-    // Disallow remote network/cloud readers inside automatically executed
-    // reactive SQL derivations so a shared project cannot exfiltrate local
-    // layer data to external URLs on slider interaction.
-    if (/(?:https?|s3|gs|az|r2|hf):\/\//i.test(interpolatedSql)) {
+    // Enforce local-layers-only access for automatic reactive SQL derivations:
+    // reject remote URIs, external file/network reader functions (including
+    // concatenated URLs), and external commands so shared projects cannot
+    // exfiltrate local layer data on slider interaction.
+    if (hasDisallowedAutomaticSqlAccess(interpolatedSql)) {
       throw new ReactiveExecutionError(
         "appControls.errors.sqlRemoteDisallowed",
-        `Reactive SQL derivation for "${layer.name}" cannot access remote URLs automatically.`,
+        `Reactive SQL derivation for "${layer.name}" cannot access external files or remote URLs automatically.`,
         { layer: layer.name },
       );
     }

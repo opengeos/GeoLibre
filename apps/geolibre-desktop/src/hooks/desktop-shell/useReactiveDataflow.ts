@@ -2,8 +2,8 @@ import { useEffect, useRef, type RefObject } from "react";
 import {
   buildReactiveDependencyGraph,
   computeDerivationFingerprint,
-  findGraphCycleSets,
   getEffectiveLayerDerivation,
+  orderAffectedSubgraph,
   planReactiveRecompute,
   useAppStore,
   withoutHistory,
@@ -88,53 +88,7 @@ function buildAffectedPlan(
     }
   }
 
-  // Classify cycles across the full graph so an affected layer with a cyclic
-  // ancestor outside `allAffected` is still blocked instead of running on stale output.
-  const { cycleIds, blockedByCycleIds } = findGraphCycleSets(graph);
-  const cycleLayerIds: string[] = [];
-  const blockedByCycleLayerIds: string[] = [];
-  const schedulable = new Set<string>();
-  for (const id of allAffected) {
-    if (cycleIds.has(id)) cycleLayerIds.push(id);
-    else if (blockedByCycleIds.has(id)) blockedByCycleLayerIds.push(id);
-    else schedulable.add(id);
-  }
-
-  if (schedulable.size === 0) {
-    return { orderedLayerIds: [], cycleLayerIds, blockedByCycleLayerIds };
-  }
-
-  // Kahn topological sort restricted to the acyclic affected subgraph.
-  const indegree = new Map<string, number>();
-  for (const id of schedulable) {
-    const deps = graph.dependenciesByLayer.get(id);
-    let deg = 0;
-    if (deps) {
-      for (const upId of deps.upstreamLayerIds) {
-        if (schedulable.has(upId)) deg++;
-      }
-    }
-    indegree.set(id, deg);
-  }
-
-  const ready: string[] = [];
-  for (const [id, deg] of indegree.entries()) {
-    if (deg === 0) ready.push(id);
-  }
-
-  const orderedLayerIds: string[] = [];
-  for (let head = 0; head < ready.length; head++) {
-    const id = ready[head];
-    orderedLayerIds.push(id);
-    for (const next of graph.dependentsByLayer.get(id) ?? []) {
-      if (!schedulable.has(next)) continue;
-      const nextDeg = (indegree.get(next) ?? 1) - 1;
-      indegree.set(next, nextDeg);
-      if (nextDeg === 0) ready.push(next);
-    }
-  }
-
-  return { orderedLayerIds, cycleLayerIds, blockedByCycleLayerIds };
+  return orderAffectedSubgraph(graph, allAffected);
 }
 
 function snapshotFingerprintsForGraph(
@@ -181,6 +135,8 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
   const projectLoadCount = useAppStore((s) => s.projectLoadCount);
 
   const lastFingerprintsRef = useRef<Map<string, string>>(new Map());
+  /** Fingerprints remembered for layers whose autoUpdate was turned off, so re-enabling them after input edits recomputes instead of seeding stale output. */
+  const retiredFingerprintsRef = useRef<Map<string, string>>(new Map());
   /** Fingerprints of layers whose most recent attempt errored (prevents spin on unrelated renders while keeping them failed). */
   const failedAttemptFingerprintsRef = useRef<Map<string, string>>(new Map());
   const failedLayerIdsRef = useRef<Set<string>>(new Set());
@@ -209,6 +165,7 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
       lastProjectLoadCountRef.current = projectLoadCount;
       cancelOutstandingWork();
       pendingDirtyRef.current.clear();
+      retiredFingerprintsRef.current.clear();
       failedLayerIdsRef.current.clear();
       failedAttemptFingerprintsRef.current.clear();
       clearReactiveStatuses();
@@ -226,6 +183,13 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
       return;
     }
 
+    const existingLayerIds = new Set(layers.map((l) => l.id));
+    for (const id of [...retiredFingerprintsRef.current.keys()]) {
+      if (!existingLayerIds.has(id)) {
+        retiredFingerprintsRef.current.delete(id);
+      }
+    }
+
     // Fast path when no layer in the project has an active reactive derivation.
     if (!hasAnyActiveDerivation(layers)) {
       if (
@@ -235,6 +199,11 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
         timerRef.current !== null ||
         abortRef.current !== null
       ) {
+        for (const [id, fp] of lastFingerprintsRef.current.entries()) {
+          if (existingLayerIds.has(id)) {
+            retiredFingerprintsRef.current.set(id, fp);
+          }
+        }
         cancelOutstandingWork();
         lastFingerprintsRef.current.clear();
         pendingDirtyRef.current.clear();
@@ -254,8 +223,17 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
     for (const [id, fp] of nextFingerprints.entries()) {
       const prev = prevFingerprints.get(id);
       if (prev === undefined) {
-        // Brand-new derived layer added with its initial output: seed without rerunning.
-        prevFingerprints.set(id, fp);
+        const retiredFp = retiredFingerprintsRef.current.get(id);
+        retiredFingerprintsRef.current.delete(id);
+        if (retiredFp !== undefined && retiredFp !== fp) {
+          // Re-enabled layer whose inputs changed while autoUpdate was off:
+          // preserve the retired fingerprint and mark dirty so it recomputes.
+          prevFingerprints.set(id, retiredFp);
+          newlyDirtyIds.add(id);
+        } else {
+          // Brand-new derived layer added with its initial output: seed without rerunning.
+          prevFingerprints.set(id, fp);
+        }
       } else if (prev !== fp) {
         const failedFp = failedAttemptFingerprintsRef.current.get(id);
         if (failedFp !== fp) {
@@ -292,6 +270,10 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
     // layers that left the reactive graph (deleted or autoUpdate disabled).
     for (const id of [...prevFingerprints.keys()]) {
       if (!nextFingerprints.has(id)) {
+        const oldFp = prevFingerprints.get(id);
+        if (oldFp !== undefined && existingLayerIds.has(id)) {
+          retiredFingerprintsRef.current.set(id, oldFp);
+        }
         prevFingerprints.delete(id);
         pendingDirtyRef.current.delete(id);
         failedLayerIdsRef.current.delete(id);
@@ -503,6 +485,18 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
           }
           for (const blockedItem of result.blocked) {
             pendingDirtyRef.current.delete(blockedItem.layerId);
+          }
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted || runSeqRef.current !== seq) return;
+          const message = err instanceof Error ? err.message : String(err);
+          for (const id of plannedIds) {
+            pendingDirtyRef.current.delete(id);
+            setReactiveLayerStatus(id, {
+              status: "error",
+              error: message,
+              updatedAt: Date.now(),
+            });
           }
         })
         .finally(() => {

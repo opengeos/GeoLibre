@@ -1429,46 +1429,14 @@ export function findGraphCycleSets(graph: ReactiveDependencyGraph): {
 }
 
 /**
- * Compute the minimal topological execution plan for all derived layers affected
- * by `changedLayerIds` and/or `changedParameterIds`.
- *
- * Uses BFS reachability to find the affected subgraph, excludes any layers that
- * belong to or depend on a cycle anywhere in the graph, and runs Kahn's
- * algorithm on the remaining acyclic affected subgraph.
+ * Order a set of affected derived layer IDs into a valid topological execution
+ * plan, classifying any layers that participate in or depend on a cycle
+ * anywhere in `graph` as `cycleLayerIds` / `blockedByCycleLayerIds`.
  */
-export function planReactiveRecompute(
+export function orderAffectedSubgraph(
   graph: ReactiveDependencyGraph,
-  changedLayerIds: ReadonlySet<string> | readonly string[],
-  changedParameterIds: ReadonlySet<string> | readonly string[] = [],
+  affected: ReadonlySet<string>,
 ): ReactiveRecomputePlan {
-  const affected = new Set<string>();
-  const bfsQueue: string[] = [];
-
-  const enqueue = (layerId: string) => {
-    if (!affected.has(layerId)) {
-      affected.add(layerId);
-      bfsQueue.push(layerId);
-    }
-  };
-
-  for (const layerId of changedLayerIds) {
-    for (const downstream of graph.dependentsByLayer.get(layerId) ?? []) {
-      enqueue(downstream);
-    }
-  }
-  for (const paramId of changedParameterIds) {
-    for (const downstream of graph.dependentsByParameter.get(paramId) ?? []) {
-      enqueue(downstream);
-    }
-  }
-
-  for (let head = 0; head < bfsQueue.length; head++) {
-    const current = bfsQueue[head];
-    for (const next of graph.dependentsByLayer.get(current) ?? []) {
-      enqueue(next);
-    }
-  }
-
   if (affected.size === 0) {
     return { orderedLayerIds: [], cycleLayerIds: [], blockedByCycleLayerIds: [] };
   }
@@ -1520,6 +1488,98 @@ export function planReactiveRecompute(
   }
 
   return { orderedLayerIds, cycleLayerIds, blockedByCycleLayerIds };
+}
+
+/**
+ * Compute the minimal topological execution plan for all derived layers affected
+ * by `changedLayerIds` and/or `changedParameterIds`.
+ *
+ * Uses BFS reachability to find the affected subgraph, then delegates cycle
+ * classification and Kahn topological ordering to {@link orderAffectedSubgraph}.
+ */
+export function planReactiveRecompute(
+  graph: ReactiveDependencyGraph,
+  changedLayerIds: ReadonlySet<string> | readonly string[],
+  changedParameterIds: ReadonlySet<string> | readonly string[] = [],
+): ReactiveRecomputePlan {
+  const affected = new Set<string>();
+  const bfsQueue: string[] = [];
+
+  const enqueue = (layerId: string) => {
+    if (!affected.has(layerId)) {
+      affected.add(layerId);
+      bfsQueue.push(layerId);
+    }
+  };
+
+  for (const layerId of changedLayerIds) {
+    for (const downstream of graph.dependentsByLayer.get(layerId) ?? []) {
+      enqueue(downstream);
+    }
+  }
+  for (const paramId of changedParameterIds) {
+    for (const downstream of graph.dependentsByParameter.get(paramId) ?? []) {
+      enqueue(downstream);
+    }
+  }
+
+  for (let head = 0; head < bfsQueue.length; head++) {
+    const current = bfsQueue[head];
+    for (const next of graph.dependentsByLayer.get(current) ?? []) {
+      enqueue(next);
+    }
+  }
+
+  return orderAffectedSubgraph(graph, affected);
+}
+
+/**
+ * Code-level external-access / remote-reader check for automatically executed
+ * DuckDB SQL (reactive derivations and scheduled auto-refreshes).
+ *
+ * Blocks any external file/network reader table functions (including dynamic
+ * string concatenation such as `read_parquet('ht' || 'tp://...')`), bare file
+ * path relations (`FROM '...'`), statement-level external commands (`COPY`,
+ * `ATTACH`, `IMPORT`, `EXPORT`, `LOAD`, `INSTALL`, `PRAGMA`), and any `scheme://`
+ * URI token so automatic queries can read only registered in-memory project layers.
+ */
+const DISALLOWED_AUTO_SQL_FUNCTIONS =
+  /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_scan|parquet_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*)"?\s*\(/i;
+const DISALLOWED_AUTO_SQL_STATEMENTS =
+  /\b(?:attach|call|copy|export|import|load|install|pragma)\b|\bcreate\s+(?:or\s+replace\s+)?(?:persistent\s+|temporary\s+)?secret\b/i;
+const DISALLOWED_AUTO_SQL_URI = /\b[a-z][a-z0-9+.-]*:\/\//i;
+const DISALLOWED_AUTO_SQL_FILE_FROM = /\b(?:from|join)\s*'/i;
+
+export function hasDisallowedAutomaticSqlAccess(sql: string): boolean {
+  if (DISALLOWED_AUTO_SQL_URI.test(sql)) return true;
+  // Normalize comments to spaces and single-quoted literals to `''` so checks
+  // work across comments (e.g. `FROM /* c */ 'file.parquet'` or
+  // `read_text /* c */ (...)`) without false positives inside string literals
+  // or double-quoted layer names such as `"Copy of Airports"`.
+  const segments = splitSqlSegments(sql);
+  let normalizedWithQuotedIds = "";
+  let normalizedCodeOnly = "";
+  for (const seg of segments) {
+    if (seg.isCode) {
+      normalizedWithQuotedIds += seg.text;
+      normalizedCodeOnly += seg.text;
+    } else if (seg.text.startsWith("'")) {
+      normalizedWithQuotedIds += "''";
+      normalizedCodeOnly += "''";
+    } else if (seg.text.startsWith('"')) {
+      normalizedWithQuotedIds += seg.text;
+      normalizedCodeOnly += '""';
+    } else {
+      // SQL line or block comment
+      normalizedWithQuotedIds += " ";
+      normalizedCodeOnly += " ";
+    }
+  }
+  return (
+    DISALLOWED_AUTO_SQL_FUNCTIONS.test(normalizedWithQuotedIds) ||
+    DISALLOWED_AUTO_SQL_STATEMENTS.test(normalizedCodeOnly) ||
+    DISALLOWED_AUTO_SQL_FILE_FROM.test(normalizedCodeOnly)
+  );
 }
 
 // ---------------------------------------------------------------------------

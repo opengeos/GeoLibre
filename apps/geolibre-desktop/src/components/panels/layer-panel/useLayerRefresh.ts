@@ -5,6 +5,7 @@ import {
   createLayerSliceSelector,
   extractDerivationDependencies,
   getEffectiveLayerDerivation,
+  hasDisallowedAutomaticSqlAccess,
   interpolateSqlParameters,
   useAppStore,
   useLayerIds,
@@ -337,6 +338,12 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
               new Map(state.appParameters.map((p) => [p.id, p] as const)),
             );
             sqlSourcesAtStart = snapshotSqlSources(layer, state.layers);
+            // Apply the same local-only SQL policy to automatic interval /
+            // load-time refreshes as reactive derivations so shared projects
+            // cannot trigger unattended external reads in viewer mode.
+            if (automatic && hasDisallowedAutomaticSqlAccess(sqlResolvedAtStart)) {
+              throw new Error(t("appControls.errors.sqlRemoteDisallowed", { layer: layer.name }));
+            }
           }
           const { geojson, featureCount } = await refreshSqlQueryLayer(
             layer,

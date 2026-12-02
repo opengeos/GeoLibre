@@ -534,8 +534,9 @@ export function AppControlsPanel({
                         max={param.value[1]}
                         aria-label={startLabel}
                         onChange={(event) => {
-                          if (event.target.value) {
-                            setAppParameterValue(param.id, [event.target.value, param.value[1]]);
+                          const nextStart = event.target.value;
+                          if (nextStart && compareDateEndpoints(nextStart, param.value[1]) <= 0) {
+                            setAppParameterValue(param.id, [nextStart, param.value[1]]);
                           }
                         }}
                         className="h-7 rounded border bg-background px-1.5 text-[11px] text-foreground"
@@ -547,8 +548,9 @@ export function AppControlsPanel({
                         max={param.maxDate}
                         aria-label={endLabel}
                         onChange={(event) => {
-                          if (event.target.value) {
-                            setAppParameterValue(param.id, [param.value[0], event.target.value]);
+                          const nextEnd = event.target.value;
+                          if (nextEnd && compareDateEndpoints(param.value[0], nextEnd) <= 0) {
+                            setAppParameterValue(param.id, [param.value[0], nextEnd]);
                           }
                         }}
                         className="h-7 rounded border bg-background px-1.5 text-[11px] text-foreground"
