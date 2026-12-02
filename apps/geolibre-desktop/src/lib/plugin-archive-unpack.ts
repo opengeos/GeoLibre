@@ -8,6 +8,9 @@ import type {
   GeoLibreExternalPluginManifest,
   GeoLibrePluginAssistantInfo,
   GeoLibrePluginCapability,
+  GeoLibrePluginPermissionManifest,
+  GeoLibrePluginRuntimeMode,
+  GeoLibreSandboxCapability,
 } from "@geolibre/plugins";
 import { unzip } from "fflate";
 
@@ -121,6 +124,56 @@ export function normalizePluginCapabilities(
   return known;
 }
 
+const SANDBOX_CAPABILITY_RECORD: Record<GeoLibreSandboxCapability, true> = {
+  mapRead: true,
+  mapWrite: true,
+  layersRead: true,
+  layersWrite: true,
+  ui: true,
+  network: true,
+  storage: true,
+};
+
+/** Runtime-enforced capability identifiers for sandboxed external plugins. */
+export const SANDBOX_PLUGIN_CAPABILITIES: readonly GeoLibreSandboxCapability[] = Object.keys(
+  SANDBOX_CAPABILITY_RECORD,
+) as GeoLibreSandboxCapability[];
+
+const SANDBOX_CAPABILITY_SET: ReadonlySet<string> = new Set(SANDBOX_PLUGIN_CAPABILITIES);
+
+export function isPluginRuntimeMode(value: unknown): value is GeoLibrePluginRuntimeMode {
+  return value === "host" || value === "worker" || value === "iframe";
+}
+
+export function isPluginPermissionManifest(
+  value: unknown,
+): value is GeoLibrePluginPermissionManifest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const perms = value as Partial<GeoLibrePluginPermissionManifest>;
+  if (
+    !Array.isArray(perms.capabilities) ||
+    !perms.capabilities.every((c) => typeof c === "string" && SANDBOX_CAPABILITY_SET.has(c))
+  ) {
+    return false;
+  }
+  if (
+    perms.allowedHosts !== undefined &&
+    (!Array.isArray(perms.allowedHosts) ||
+      !perms.allowedHosts.every(
+        (h) => isRequiredManifestString(h) && !h.includes("/") && !h.includes("*"),
+      ))
+  ) {
+    return false;
+  }
+  if (
+    perms.maxUiNodes !== undefined &&
+    (!Number.isInteger(perms.maxUiNodes) || perms.maxUiNodes <= 0 || perms.maxUiNodes > 2000)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Type guard validating that a candidate object conforms to the GeoLibre external plugin manifest schema.
  *
@@ -139,6 +192,9 @@ export function isExternalPluginManifest(value: unknown): value is GeoLibreExter
     (manifest.description === undefined || typeof manifest.description === "string") &&
     (manifest.style === undefined ||
       (typeof manifest.style === "string" && manifest.style.endsWith(".css"))) &&
+    (manifest.runtime === undefined || isPluginRuntimeMode(manifest.runtime)) &&
+    (manifest.permissions === undefined || isPluginPermissionManifest(manifest.permissions)) &&
+    !(manifest.runtime === "host" && manifest.permissions !== undefined) &&
     (manifest.activeByDefault === undefined || typeof manifest.activeByDefault === "boolean") &&
     (manifest.engines === undefined || isPluginEngineList(manifest.engines)) &&
     (manifest.capabilities === undefined || isPluginCapabilityList(manifest.capabilities)) &&
