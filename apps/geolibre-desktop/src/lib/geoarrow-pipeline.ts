@@ -10,6 +10,7 @@ import {
   featureCollectionToGeoArrow,
   geoArrowToFeatureCollection,
   packPropertiesToColumns,
+  packPropertiesToColumnsAsync,
   type GeoArrowBatch,
   type GeoArrowGeometryType,
 } from "@geolibre/core";
@@ -213,9 +214,11 @@ export interface ArrowWkbBatchOptions {
  * Stream DuckDB Arrow record batches carrying binary `ST_AsWKB` geometry into a
  * columnar {@link GeoArrowBatch} without `ST_AsGeoJSON` serialization or `JSON.parse`.
  *
- * Yields to the event loop when a batch slice exceeds `sliceBudgetMs` so large
- * loads keep the UI responsive. Returns `null` if the dataset contains mixed
- * incompatible geometry families (e.g. Points mixed with Polygons).
+ * Yields to the event loop whenever row collection, header/property scanning,
+ * WKB decoding, coordinate extraction, or columnar attribute packing exceeds
+ * `sliceBudgetMs`, keeping the UI responsive on large imports. Returns `null` if
+ * the dataset contains mixed incompatible geometry families (e.g. Points mixed
+ * with Polygons).
  */
 export async function wkbArrowBatchesToGeoArrowBatch(
   batches: AsyncIterable<ArrowWkbBatch> | Iterable<ArrowWkbBatch>,
@@ -229,6 +232,13 @@ export async function wkbArrowBatchesToGeoArrowBatch(
   const collectedRows: Record<string, unknown>[] = [];
   let sliceStart = now();
 
+  const maybeYield = async () => {
+    if (now() - sliceStart > budget) {
+      await yieldFn();
+      sliceStart = now();
+    }
+  };
+
   for await (const batch of batches) {
     sliceStart = now();
     const rows = rowsFromResult(batch);
@@ -238,22 +248,174 @@ export async function wkbArrowBatchesToGeoArrowBatch(
         const cleaned: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(row)) {
           if (k === geometryColumn) continue;
-          cleaned[k] = v;
+          if (k === "__proto__") {
+            Object.defineProperty(cleaned, k, {
+              value: v,
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            });
+          } else {
+            cleaned[k] = v;
+          }
         }
         collectedRows.push(cleaned);
       } else {
         collectedRows.push(row);
       }
-      if ((collectedRows.length & 0xff) === 0 && now() - sliceStart > budget) {
-        await yieldFn();
-        sliceStart = now();
+      if ((collectedRows.length & 0xff) === 0) {
+        await maybeYield();
       }
     }
   }
 
-  return wkbRowsToGeoArrowBatch(collectedRows, wkbColumn, undefined, undefined, {
-    columnar: true,
+  const featureCount = collectedRows.length;
+  if (featureCount === 0) {
+    return {
+      geometryType: "Point",
+      coordinates: new Float64Array(0),
+      coordDimensions: 2,
+      featureCount: 0,
+      columns: { names: [], columns: [] },
+    };
+  }
+
+  // Pass 1: extract normalized properties and inspect WKB headers with yields.
+  const properties: Record<string, unknown>[] = new Array(featureCount);
+  const wkbBytesList: (Uint8Array | null)[] = new Array(featureCount);
+  const wkbHeaders: (DecodedWkbInfo | null)[] = new Array(featureCount);
+
+  let hasValidGeom = false;
+  let isAllPoints = true;
+  let hasZ = false;
+
+  for (let i = 0; i < featureCount; i++) {
+    const row = collectedRows[i];
+    const props: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(row)) {
+      if (key === wkbColumn || value instanceof Uint8Array) continue;
+      const normalized = normalizePropertyValue(value);
+      if (key === "__proto__") {
+        Object.defineProperty(props, key, {
+          value: normalized,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+      } else {
+        props[key] = normalized;
+      }
+    }
+    properties[i] = props;
+
+    const bytes = wkbCellToBytes(row[wkbColumn]);
+    wkbBytesList[i] = bytes;
+    if (bytes) {
+      const header = inspectWkbHeader(bytes);
+      wkbHeaders[i] = header;
+      if (header) {
+        hasValidGeom = true;
+        if (header.code !== 1) isAllPoints = false;
+        if (header.hasZ) hasZ = true;
+      }
+    } else {
+      wkbHeaders[i] = null;
+    }
+
+    if ((i & 0xff) === 0xff) {
+      await maybeYield();
+    }
+  }
+
+  const dim: 2 | 3 = hasZ ? 3 : 2;
+
+  if (hasValidGeom && isAllPoints) {
+    const coordinates = new Float64Array(featureCount * dim);
+    for (let i = 0; i < featureCount; i++) {
+      const bytes = wkbBytesList[i];
+      const header = wkbHeaders[i];
+      const o = i * dim;
+      if (bytes && header && bytes.length >= 21) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const coordOffset = header.hasSrid ? 9 : 5;
+        if (coordOffset + 16 <= bytes.length) {
+          coordinates[o] = view.getFloat64(coordOffset, header.little);
+          coordinates[o + 1] = view.getFloat64(coordOffset + 8, header.little);
+          if (dim === 3) {
+            coordinates[o + 2] =
+              header.hasZ && coordOffset + 24 <= bytes.length
+                ? view.getFloat64(coordOffset + 16, header.little)
+                : 0;
+          }
+        } else {
+          coordinates[o] = NaN;
+          coordinates[o + 1] = NaN;
+          if (dim === 3) coordinates[o + 2] = NaN;
+        }
+      } else {
+        coordinates[o] = NaN;
+        coordinates[o + 1] = NaN;
+        if (dim === 3) coordinates[o + 2] = NaN;
+      }
+      if ((i & 0xff) === 0xff) {
+        await maybeYield();
+      }
+    }
+
+    const columns = await packPropertiesToColumnsAsync(properties, featureCount, {
+      sliceBudgetMs: budget,
+      now,
+      yieldFn,
+    });
+    const batch: GeoArrowBatch = {
+      geometryType: "Point",
+      coordinates,
+      coordDimensions: dim,
+      featureCount,
+      columns,
+    };
+    const bbox = computeGeoArrowBBox(batch);
+    return bbox ? { ...batch, bbox } : batch;
+  }
+
+  // Non-Point geometries: decode WKB in bounded yielding slices, flatten
+  // geometry buffers, and pack attribute columns asynchronously.
+  const features: Feature<Geometry | null>[] = new Array(featureCount);
+  for (let i = 0; i < featureCount; i++) {
+    const bytes = wkbBytesList[i];
+    let geometry: Geometry | null = null;
+    if (bytes) {
+      try {
+        geometry = decodeWkb(bytes);
+      } catch (err) {
+        console.warn("[GeoLibre] Skipped an undecodable WKB geometry in GeoArrow pipeline", err);
+      }
+    }
+    features[i] = {
+      type: "Feature",
+      geometry,
+      properties: properties[i],
+    };
+    if ((i & 0xff) === 0xff) {
+      await maybeYield();
+    }
+  }
+
+  await maybeYield();
+  const fc = { type: "FeatureCollection" as const, features };
+  const geoBatch = featureCollectionToGeoArrow(fc as FeatureCollection<Geometry | null>, {
+    columnar: false,
   });
+  if (!geoBatch) return null;
+
+  await maybeYield();
+  const columns = await packPropertiesToColumnsAsync(properties, featureCount, {
+    sliceBudgetMs: budget,
+    now,
+    yieldFn,
+  });
+  const { properties: _rowProps, ...rest } = geoBatch;
+  return { ...rest, columns };
 }
 
 /**

@@ -7,6 +7,8 @@ import {
   decodeWkbRowsToFeatures,
 } from "../apps/geolibre-desktop/src/lib/geoarrow-pipeline";
 import { geometryWkbSql } from "../apps/geolibre-desktop/src/lib/duckdb-geometry";
+import { packPropertiesToColumns, getGeoArrowFeatureProperties } from "@geolibre/core";
+import { buildTileIndexFromBinary, encodeTile } from "../packages/map/src/geojson-vt-index";
 
 function makeWkbPoint(x: number, y: number, hasZ = false, z = 0): Uint8Array {
   const len = hasZ ? 29 : 21;
@@ -327,5 +329,86 @@ describe("Arrow WKB streaming to columnar GeoArrowBatch", () => {
       geometryWkbSql('"geom"', "EPSG:3857"),
       "ST_AsWKB(ST_Transform(\"geom\", 'EPSG:3857', 'EPSG:4326', true))",
     );
+  });
+
+  it("preserves BIGINT attributes without rounding and encodes MVT tiles without throwing", async () => {
+    const hugeBigInt = 9007199254740993n;
+    const safeBigInt = 42n;
+    const batch = {
+      toArray: () => [
+        {
+          safe_id: safeBigInt,
+          huge_id: hugeBigInt,
+          nested: { raw: hugeBigInt },
+          __wkb: makeWkbPoint(-73.98, 40.75),
+        },
+      ],
+    };
+
+    const result = await wkbArrowBatchesToGeoArrowBatch([batch], {
+      wkbColumn: "__wkb",
+    });
+    assert.ok(result);
+    assert.deepEqual(getGeoArrowFeatureProperties(result, 0), {
+      safe_id: 42,
+      huge_id: "9007199254740993",
+      nested: { raw: "9007199254740993" },
+    });
+
+    // Also verify packing raw bigint directly into GeoArrowBatch + direct MVT encoding.
+    const rawCols = packPropertiesToColumns(
+      [{ safe_id: safeBigInt, huge_id: hugeBigInt, nested: { raw: hugeBigInt } }],
+      1,
+    );
+    const rawBatch = {
+      geometryType: "Point" as const,
+      coordinates: new Float64Array([-73.98, 40.75]),
+      coordDimensions: 2 as const,
+      featureCount: 1,
+      columns: rawCols,
+    };
+    assert.equal(getGeoArrowFeatureProperties(rawBatch, 0).huge_id, "9007199254740993");
+    const index = buildTileIndexFromBinary(rawBatch, {
+      cluster: false,
+      clusterRadius: 50,
+      clusterMaxZoom: 16,
+    });
+    const tile = encodeTile(index, 0, 0, 0);
+    assert.ok(tile.byteLength > 0);
+  });
+
+  it("applies the slice budget to decoding and column packing passes", async () => {
+    const rows = Array.from({ length: 600 }, (_, i) => ({
+      id: i,
+      label: `poly-${i % 10}`,
+      __wkb: makeWkbPolygon([
+        [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 1],
+          [0, 0],
+        ],
+      ]),
+    }));
+
+    let clock = 0;
+    let yields = 0;
+    const result = await wkbArrowBatchesToGeoArrowBatch([{ toArray: () => rows }], {
+      wkbColumn: "__wkb",
+      sliceBudgetMs: 1,
+      now: () => {
+        clock += 2;
+        return clock;
+      },
+      yieldFn: async () => {
+        yields++;
+      },
+    });
+
+    assert.ok(result);
+    assert.equal(result.geometryType, "Polygon");
+    assert.equal(result.featureCount, 600);
+    assert.ok(yields >= 4, `expected yields across collection, decode, and pack; got ${yields}`);
   });
 });

@@ -723,6 +723,13 @@ export interface GeoArrowTileIndexOptions {
   layerName?: string;
 }
 
+function stringifyMvtPropertyValue(value: unknown): string | undefined {
+  if (typeof value === "bigint") return value.toString();
+  return JSON.stringify(value, (_key, nested) =>
+    typeof nested === "bigint" ? nested.toString() : nested,
+  );
+}
+
 /**
  * Direct binary spatial tile index over a {@link GeoArrowBatch}.
  *
@@ -748,8 +755,6 @@ export class GeoArrowTileIndex {
   private readonly globalMinY: number;
   private readonly globalMaxX: number;
   private readonly globalMaxY: number;
-  private readonly hasWorldWrapLeft: boolean;
-  private readonly hasWorldWrapRight: boolean;
 
   // Reusable per-tile encoders (single-threaded inside worker or inline).
   private readonly layerWriter = new MvtByteWriter(8192);
@@ -759,8 +764,10 @@ export class GeoArrowTileIndex {
   private readonly valueWriter = new MvtByteWriter(128);
   private readonly tileWriter = new MvtByteWriter(8192);
 
-  // Pre-allocated dictionary-code -> MVT value index scratch arrays for dict-string columns.
+  // Pre-allocated dictionary-code -> MVT value index scratch arrays for dict-string columns,
+  // plus flat `[colIdx, code]` pairs touched during the current tile so reset is O(touched).
   private readonly dictMvtIndex: (Int32Array | null)[] = [];
+  private readonly touchedDictEntries: number[] = [];
 
   constructor(batch: GeoArrowBatch, options: GeoArrowTileIndexOptions = {}) {
     this.batch = batch;
@@ -944,8 +951,6 @@ export class GeoArrowTileIndex {
     this.globalMinY = globalMinY;
     this.globalMaxX = globalMaxX;
     this.globalMaxY = globalMaxY;
-    this.hasWorldWrapLeft = globalMinX < 0;
-    this.hasWorldWrapRight = globalMaxX > 1;
 
     this.rtree =
       validCount >= RTREE_BUILD_THRESHOLD
@@ -1036,11 +1041,13 @@ export class GeoArrowTileIndex {
 
     let leftCandidates: number[] | null = null;
     let rightCandidates: number[] | null = null;
-    if (z > 0 && this.hasWorldWrapRight && x === 0) {
+    // Include buffered world copies whenever the buffered tile reaches either
+    // world seam (including both seams at z0), matching geojson-vt wrapping.
+    if (minX < 0 && this.globalMaxX >= minX + 1) {
       leftCandidates = [];
       this.queryCandidates(minX + 1, minY, maxX + 1, maxY, leftCandidates);
     }
-    if (z > 0 && this.hasWorldWrapLeft && x === z2 - 1) {
+    if (maxX > 1 && this.globalMinX <= maxX - 1) {
       rightCandidates = [];
       this.queryCandidates(minX - 1, minY, maxX - 1, maxY, rightCandidates);
     }
@@ -1073,11 +1080,12 @@ export class GeoArrowTileIndex {
       ? new Int32Array(this.batch.columns.names.length).fill(-1)
       : null;
 
-    // Reset dict-string lookup tables for this tile.
-    for (let c = 0; c < this.dictMvtIndex.length; c++) {
-      const map = this.dictMvtIndex[c];
-      if (map) map.fill(-1);
+    // Reset only dictionary entries touched by the previous tile (O(touched)).
+    const touched = this.touchedDictEntries;
+    for (let i = 0; i < touched.length; i += 2) {
+      this.dictMvtIndex[touched[i]]![touched[i + 1]] = -1;
     }
+    touched.length = 0;
 
     let encodedFeatures = 0;
 
@@ -1110,7 +1118,7 @@ export class GeoArrowTileIndex {
               : typeof rawId === "string"
                 ? Number.parseInt(rawId, 10)
                 : NaN;
-          if (!Number.isNaN(parsedId)) {
+          if (Number.isSafeInteger(parsedId) && parsedId >= 0) {
             fw.writeVarintField(1, parsedId);
           }
         }
@@ -1164,7 +1172,7 @@ export class GeoArrowTileIndex {
         vw.writeBoolField(7, val as boolean);
       } else if (t === "number") {
         const num = val as number;
-        if (num % 1 !== 0) {
+        if (!Number.isSafeInteger(num)) {
           vw.writeDoubleField(3, num);
         } else if (num < 0) {
           vw.writeSVarintField(6, num);
@@ -1222,6 +1230,7 @@ export class GeoArrowTileIndex {
                 stringValCache.set(str, vIdx);
               }
               dictMap[code] = vIdx;
+              this.touchedDictEntries.push(c, code);
             }
             tw.writeVarint(kIdx);
             tw.writeVarint(vIdx);
@@ -1319,7 +1328,8 @@ export class GeoArrowTileIndex {
               }
               vIdx = boolValIdx[b];
             } else {
-              const str = JSON.stringify(raw);
+              const str = stringifyMvtPropertyValue(raw);
+              if (str === undefined) continue;
               const cached = stringValCache.get(str);
               if (cached !== undefined) vIdx = cached;
               else {
@@ -1374,7 +1384,8 @@ export class GeoArrowTileIndex {
         }
         vIdx = boolValIdx[b];
       } else {
-        const str = JSON.stringify(value);
+        const str = stringifyMvtPropertyValue(value);
+        if (str === undefined) continue;
         const cached = stringValCache.get(str);
         if (cached !== undefined) vIdx = cached;
         else {
@@ -1537,9 +1548,13 @@ export class GeoArrowTileIndex {
 
       const emitPolygonRings = (rStart: number, rEnd: number) => {
         for (let r = rStart; r < rEnd; r++) {
+          const isOuter = r === rStart;
           const vStart = ringOffsets[r];
           const vEnd = ringOffsets[r + 1];
-          if (vEnd - vStart < 3) continue;
+          if (vEnd - vStart < 3) {
+            if (isOuter) return;
+            continue;
+          }
 
           const simplified: number[] = [];
           for (let v = vStart; v < vEnd; v++) {
@@ -1550,12 +1565,21 @@ export class GeoArrowTileIndex {
               simplified.push(mx, my);
             }
           }
-          if (simplified.length < 6) continue;
+          if (simplified.length < 6) {
+            if (isOuter) return;
+            continue;
+          }
 
           const xClipped = clipPolygonAxis(simplified, 0, minX, maxX);
-          if (xClipped.length < 6) continue;
+          if (xClipped.length < 6) {
+            if (isOuter) return;
+            continue;
+          }
           const xyClipped = clipPolygonAxis(xClipped, 1, minY, maxY);
-          if (xyClipped.length < 6) continue;
+          if (xyClipped.length < 6) {
+            if (isOuter) return;
+            continue;
+          }
 
           // Project to integer tile coordinates & deduplicate consecutive vertices.
           const tileRing: number[] = [];
@@ -1575,15 +1599,20 @@ export class GeoArrowTileIndex {
           ) {
             tileRing.length -= 2;
           }
-          if (tileRing.length < 6) continue;
+          if (tileRing.length < 6) {
+            if (isOuter) return;
+            continue;
+          }
 
           const area2 = ringSignedArea2(tileRing);
-          if (area2 === 0) continue;
+          if (area2 === 0) {
+            if (isOuter) return;
+            continue;
+          }
 
           // MVT v2 screen-space winding (Y increases downward):
           // outer ring (r === rStart) must be CW (`area2 > 0`),
           // hole rings must be CCW (`area2 < 0`).
-          const isOuter = r === rStart;
           const isClockwiseInScreen = area2 > 0;
           if (isOuter && !isClockwiseInScreen) {
             reverseRingInPlace(tileRing);

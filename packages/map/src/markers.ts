@@ -1,11 +1,13 @@
 import {
   drawMarkerPath,
+  isGeoArrowBatch,
   isRasterMarkerSource,
   isSvgMarkerResponse,
   normalizeHexColor,
   proportionalSizeRange,
   styleValue,
   vectorColorExpression,
+  type GeoArrowBatch,
   type LayerStyle,
   type MarkerShape,
 } from "@geolibre/core";
@@ -407,29 +409,65 @@ function loadRasterMarker(url: string): Promise<GeneratedImageResult | null> {
 }
 
 const kmlFeatureIconPairsCache = new WeakMap<
-  GeoJSON.FeatureCollection,
+  GeoJSON.FeatureCollection | GeoArrowBatch,
   readonly (readonly [string, string])[]
 >();
+
+function discoverGeoArrowKmlIconPairs(batch: GeoArrowBatch): [string, string][] {
+  const discovered: [string, string][] = [];
+  const seen = new Set<string>();
+  const addUrl = (url: unknown) => {
+    if (typeof url !== "string" || seen.has(url)) return;
+    seen.add(url);
+    discovered.push([url, `geolibre-kml-icon-${hashText(url)}`]);
+  };
+  if (batch.columns) {
+    const colIdx = batch.columns.names.indexOf(KML_ICON_URL_PROPERTY);
+    if (colIdx === -1) return discovered;
+    const col = batch.columns.columns[colIdx];
+    if (col.kind === "dict-string") {
+      const { codes, dictionary, nulls } = col;
+      for (let i = 0; i < codes.length; i++) {
+        if (nulls && (nulls[i >> 3] & (1 << (i & 7))) === 0) continue;
+        addUrl(dictionary[codes[i]]);
+      }
+    } else if (col.kind === "string" || col.kind === "json") {
+      for (const value of col.values) addUrl(value);
+    }
+    return discovered;
+  }
+  if (batch.properties) {
+    for (const props of batch.properties) {
+      addUrl(props?.[KML_ICON_URL_PROPERTY]);
+    }
+  }
+  return discovered;
+}
 
 /**
  * Register embedded KMZ raster icons and return an icon-image expression for
  * the features that carry them.
  */
 export function prepareKmlFeatureIcons(
-  collection: GeoJSON.FeatureCollection,
+  collection: GeoJSON.FeatureCollection | GeoArrowBatch | undefined,
   fallbackImage: unknown = "",
 ): unknown[] | null {
+  if (!collection) return null;
   let pairs = kmlFeatureIconPairsCache.get(collection);
   if (!pairs) {
-    const discovered: [string, string][] = [];
-    const seen = new Set<string>();
-    for (const feature of collection.features) {
-      const url = feature.properties?.[KML_ICON_URL_PROPERTY];
-      if (typeof url !== "string" || seen.has(url)) continue;
-      seen.add(url);
-      discovered.push([url, `geolibre-kml-icon-${hashText(url)}`]);
+    if (isGeoArrowBatch(collection)) {
+      pairs = discoverGeoArrowKmlIconPairs(collection);
+    } else {
+      const discovered: [string, string][] = [];
+      const seen = new Set<string>();
+      for (const feature of collection.features) {
+        const url = feature.properties?.[KML_ICON_URL_PROPERTY];
+        if (typeof url !== "string" || seen.has(url)) continue;
+        seen.add(url);
+        discovered.push([url, `geolibre-kml-icon-${hashText(url)}`]);
+      }
+      pairs = discovered;
     }
-    pairs = discovered;
     kmlFeatureIconPairsCache.set(collection, pairs);
   }
   if (pairs.length === 0) return null;

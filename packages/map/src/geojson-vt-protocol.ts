@@ -176,8 +176,9 @@ export class TileWorkerHost {
    * Send a {@link GeoArrowBatch} to the tiling worker.
    *
    * Columnar batches (`batch.columns` without row-oriented `batch.properties`)
-   * are posted in a single binary message since their typed-array buffers clone
-   * at memory bandwidth without per-feature JS object overhead. Legacy batches
+   * are posted in a single binary message via structured cloning (deliberately
+   * without a transfer list so typed arrays held in `VectorDatasetRegistry` or
+   * inline fallback storage are not detached on the main thread). Legacy batches
    * carrying `batch.properties` send geometry buffers first and then clone row
    * properties/IDs in yielding chunks.
    */

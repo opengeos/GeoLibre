@@ -125,8 +125,9 @@ export function syncLayer(map: maplibregl.Map, layer: GeoLibreLayer, beforeId?: 
       // the flag never leaves a layer invisible; the Z scan is cached per
       // GeoJSON object.
       if (
+        layer.geojson &&
         styleValue(layer.style, "elevation3dEnabled") === true &&
-        (layer.geojson ? geojsonHasZCoordinates(layer.geojson) : geoarrow?.coordDimensions === 3)
+        geojsonHasZCoordinates(layer.geojson)
       ) {
         removeLayerFromMap(map, layer.id, layer);
         return;

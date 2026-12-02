@@ -1,5 +1,6 @@
 import type * as duckdb from "@duckdb/duckdb-wasm";
 import {
+  deleteVectorDataset,
   geoArrowToFeatureCollection,
   LARGE_VECTOR_FEATURE_THRESHOLD,
   registerVectorDataset,
@@ -19,6 +20,7 @@ import {
   quoteIdentifier,
   quoteSqlString,
   stripAutoFidColumn,
+  SYNTHESIZED_GEOMETRY_COLUMN,
   wkbRowsToFeatureCollection,
 } from "./duckdb-geometry";
 import { wkbArrowBatchesToGeoArrowBatch } from "./geoarrow-pipeline";
@@ -744,6 +746,9 @@ export async function loadDuckDbVectorFile(
   options: DuckDbVectorLoadOptions = {},
 ): Promise<FeatureCollection> {
   const result = await loadDuckDbVectorFileWithDataset(file, options);
+  if (result.datasetId) {
+    deleteVectorDataset(result.datasetId);
+  }
   return result.geojson;
 }
 
@@ -841,14 +846,28 @@ export async function loadDuckDbVectorFileWithDataset(
         knownFeatureCount > LARGE_VECTOR_FEATURE_THRESHOLD
       ) {
         const wkbSql = geometryWkbSql(geometryExpr(detected), sourceCrs);
-        const batch = await queryGeoArrowBatch(
-          connection,
-          `SELECT *, ${wkbSql} AS ${quoteIdentifier(GEOMETRY_WKB_COLUMN)} FROM (${sql}) AS data`,
-          detected.column,
-        );
+        const selectAttrs =
+          detected.column !== SYNTHESIZED_GEOMETRY_COLUMN
+            ? `* EXCLUDE (${quoteIdentifier(detected.column)})`
+            : "*";
+        let batch: GeoArrowBatch | null = null;
+        try {
+          batch = await queryGeoArrowBatch(
+            connection,
+            `SELECT ${selectAttrs}, ${wkbSql} AS ${quoteIdentifier(GEOMETRY_WKB_COLUMN)} FROM (${sql}) AS data`,
+            detected.column,
+          );
+        } catch (fastPathError) {
+          console.warn(
+            "[GeoLibre] Binary GeoArrow load failed; falling back to GeoJSON path",
+            fastPathError,
+          );
+        }
         if (batch) {
-          const datasetId = registerVectorDataset(batch);
+          // Materialize GeoJSON before registering the handle so a conversion
+          // error never leaves an unowned entry in the dataset registry.
           const geojson = geoArrowToFeatureCollection(batch) as FeatureCollection;
+          const datasetId = registerVectorDataset(batch);
           return { geojson, datasetId };
         }
       }

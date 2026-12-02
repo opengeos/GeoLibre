@@ -24,6 +24,7 @@ import type {
   Polygon,
   Position,
 } from "geojson";
+import { shortestLongitudeExtent } from "./antimeridian";
 
 /** Supported GeoArrow geometry types. */
 export type GeoArrowGeometryType =
@@ -172,6 +173,34 @@ export function getGeoArrowFieldNames(batch: GeoArrowBatch): string[] {
   return [...seen];
 }
 
+/** Assign an own enumerable data property safely, including for `__proto__`. */
+function setOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
+/** Read an own property from a row object, normalizing bigint values losslessly. */
+function readOwnNormalizedValue(
+  row: Record<string, unknown> | null | undefined,
+  key: string,
+): unknown {
+  if (!row || !Object.prototype.hasOwnProperty.call(row, key)) return undefined;
+  const value = row[key];
+  if (typeof value === "bigint") {
+    const asNumber = Number(value);
+    return Number.isSafeInteger(asNumber) ? asNumber : value.toString();
+  }
+  return value;
+}
+
 /** Materialize the property object for a single feature `index` on demand. */
 export function getGeoArrowFeatureProperties(
   batch: GeoArrowBatch,
@@ -183,7 +212,7 @@ export function getGeoArrowFeatureProperties(
     for (let c = 0; c < names.length; c++) {
       const value = getGeoArrowColumnValue(columns[c], index);
       if (value !== undefined) {
-        out[names[c]] = value;
+        setOwnProperty(out, names[c], value);
       }
     }
     return out;
@@ -192,6 +221,157 @@ export function getGeoArrowFeatureProperties(
     return { ...batch.properties[index] };
   }
   return {};
+}
+
+function packSinglePropertyColumn(
+  properties: ReadonlyArray<Record<string, unknown> | null | undefined>,
+  featureCount: number,
+  name: string,
+  bitmapBytes: number,
+): GeoArrowColumn {
+  let hasNumber = false;
+  let allInt32 = true;
+  let hasString = false;
+  let hasBool = false;
+  let hasOther = false;
+  let hasNull = false;
+  let hasUndefined = false;
+
+  for (let i = 0; i < featureCount; i++) {
+    const v = readOwnNormalizedValue(properties[i], name);
+    if (v === null) {
+      hasNull = true;
+    } else if (v === undefined) {
+      hasUndefined = true;
+    } else if (typeof v === "number") {
+      hasNumber = true;
+      if (allInt32 && (!Number.isFinite(v) || (v | 0) !== v || Object.is(v, -0))) {
+        allInt32 = false;
+      }
+    } else if (typeof v === "string") {
+      hasString = true;
+    } else if (typeof v === "boolean") {
+      hasBool = true;
+    } else {
+      hasOther = true;
+      break;
+    }
+  }
+
+  const typeKinds = (hasNumber ? 1 : 0) + (hasString ? 1 : 0) + (hasBool ? 1 : 0);
+  const mixesNullAndUndefined = hasNull && hasUndefined;
+
+  if (hasOther || typeKinds > 1 || mixesNullAndUndefined) {
+    const values = new Array<unknown>(featureCount);
+    for (let i = 0; i < featureCount; i++) {
+      values[i] = readOwnNormalizedValue(properties[i], name);
+    }
+    return { kind: "json", values };
+  }
+
+  const needsNulls = hasNull || hasUndefined;
+  const omitNulls = hasUndefined && !hasNull;
+
+  if (hasNumber && allInt32) {
+    const values = new Int32Array(featureCount);
+    const nulls = needsNulls ? new Uint8Array(bitmapBytes) : undefined;
+    for (let i = 0; i < featureCount; i++) {
+      const v = readOwnNormalizedValue(properties[i], name);
+      if (typeof v === "number") {
+        values[i] = v;
+        if (nulls) nulls[i >> 3] |= 1 << (i & 7);
+      }
+    }
+    return {
+      kind: "int32",
+      values,
+      ...(nulls ? { nulls } : {}),
+      ...(omitNulls ? { omitNulls: true } : {}),
+    };
+  }
+  if (hasNumber) {
+    const values = new Float64Array(featureCount);
+    const nulls = needsNulls ? new Uint8Array(bitmapBytes) : undefined;
+    for (let i = 0; i < featureCount; i++) {
+      const v = readOwnNormalizedValue(properties[i], name);
+      if (typeof v === "number") {
+        values[i] = v;
+        if (nulls) nulls[i >> 3] |= 1 << (i & 7);
+      }
+    }
+    return {
+      kind: "float64",
+      values,
+      ...(nulls ? { nulls } : {}),
+      ...(omitNulls ? { omitNulls: true } : {}),
+    };
+  }
+  if (hasBool) {
+    const values = new Uint8Array(featureCount);
+    const nulls = needsNulls ? new Uint8Array(bitmapBytes) : undefined;
+    for (let i = 0; i < featureCount; i++) {
+      const v = readOwnNormalizedValue(properties[i], name);
+      if (typeof v === "boolean") {
+        values[i] = v ? 1 : 0;
+        if (nulls) nulls[i >> 3] |= 1 << (i & 7);
+      }
+    }
+    return {
+      kind: "bool",
+      values,
+      ...(nulls ? { nulls } : {}),
+      ...(omitNulls ? { omitNulls: true } : {}),
+    };
+  }
+  if (hasString) {
+    const dictMap = new Map<string, number>();
+    const dictionary: string[] = [];
+    const codes = new Uint32Array(featureCount);
+    const nulls = needsNulls ? new Uint8Array(bitmapBytes) : undefined;
+    const dictLimit = Math.max(64, Math.floor(featureCount * 0.5));
+    let overflowed = false;
+
+    for (let i = 0; i < featureCount; i++) {
+      const v = readOwnNormalizedValue(properties[i], name);
+      if (typeof v === "string") {
+        let code = dictMap.get(v);
+        if (code === undefined) {
+          if (dictionary.length >= dictLimit) {
+            overflowed = true;
+            break;
+          }
+          code = dictionary.length;
+          dictMap.set(v, code);
+          dictionary.push(v);
+        }
+        codes[i] = code;
+        if (nulls) nulls[i >> 3] |= 1 << (i & 7);
+      }
+    }
+
+    if (overflowed) {
+      const values = new Array<string | null | undefined>(featureCount);
+      for (let i = 0; i < featureCount; i++) {
+        const v = readOwnNormalizedValue(properties[i], name);
+        values[i] = typeof v === "string" || v === null ? v : undefined;
+      }
+      return { kind: "string", values };
+    }
+    return {
+      kind: "dict-string",
+      dictionary,
+      codes,
+      ...(nulls ? { nulls } : {}),
+      ...(omitNulls ? { omitNulls: true } : {}),
+    };
+  }
+
+  // Column has only null/undefined values.
+  const values = new Array<unknown>(featureCount);
+  for (let i = 0; i < featureCount; i++) {
+    values[i] = readOwnNormalizedValue(properties[i], name);
+  }
+  return { kind: "json", values };
 }
 
 /**
@@ -204,6 +384,10 @@ export function getGeoArrowFeatureProperties(
  * - `dict-string` for low/medium-cardinality strings (<= 50% distinct)
  * - `string` for high-cardinality strings
  * - `json` fallback for mixed-type or nested values
+ *
+ * JavaScript `bigint` values within the IEEE-754 safe integer range are stored as
+ * exact numbers; values outside the safe range are stored as exact decimal strings
+ * so they never lose precision or fail JSON serialization.
  */
 export function packPropertiesToColumns(
   properties: ReadonlyArray<Record<string, unknown> | null | undefined>,
@@ -231,153 +415,58 @@ export function packPropertiesToColumns(
   const bitmapBytes = (featureCount + 7) >> 3;
 
   for (let c = 0; c < names.length; c++) {
-    const name = names[c];
-    let hasNumber = false;
-    let allInt32 = true;
-    let hasString = false;
-    let hasBool = false;
-    let hasOther = false;
-    let hasNull = false;
-    let hasUndefined = false;
+    columns[c] = packSinglePropertyColumn(properties, featureCount, names[c], bitmapBytes);
+  }
 
-    for (let i = 0; i < featureCount; i++) {
-      const row = properties[i];
-      const v = row ? row[name] : undefined;
-      if (v === null) {
-        hasNull = true;
-      } else if (v === undefined) {
-        hasUndefined = true;
-      } else if (typeof v === "number") {
-        hasNumber = true;
-        if (allInt32 && (!Number.isFinite(v) || (v | 0) !== v || Object.is(v, -0))) {
-          allInt32 = false;
+  return { names, columns };
+}
+
+/**
+ * Async yielding variant of {@link packPropertiesToColumns} that yields to the
+ * event loop whenever key discovery or column packing exceeds `sliceBudgetMs`.
+ */
+export async function packPropertiesToColumnsAsync(
+  properties: ReadonlyArray<Record<string, unknown> | null | undefined>,
+  featureCount: number,
+  options: {
+    sliceBudgetMs: number;
+    now: () => number;
+    yieldFn: () => Promise<void>;
+  },
+): Promise<GeoArrowPropertyColumns> {
+  if (featureCount === 0) {
+    return { names: [], columns: [] };
+  }
+  const { sliceBudgetMs, now, yieldFn } = options;
+  let sliceStart = now();
+
+  const keyIndex = new Map<string, number>();
+  const names: string[] = [];
+  for (let i = 0; i < featureCount; i++) {
+    const row = properties[i];
+    if (row) {
+      for (const key in row) {
+        if (!Object.prototype.hasOwnProperty.call(row, key)) continue;
+        if (!keyIndex.has(key)) {
+          keyIndex.set(key, names.length);
+          names.push(key);
         }
-      } else if (typeof v === "string") {
-        hasString = true;
-      } else if (typeof v === "boolean") {
-        hasBool = true;
-      } else {
-        hasOther = true;
-        break;
       }
     }
-
-    const typeKinds = (hasNumber ? 1 : 0) + (hasString ? 1 : 0) + (hasBool ? 1 : 0);
-    const mixesNullAndUndefined = hasNull && hasUndefined;
-
-    if (hasOther || typeKinds > 1 || mixesNullAndUndefined) {
-      const values = new Array<unknown>(featureCount);
-      for (let i = 0; i < featureCount; i++) {
-        const row = properties[i];
-        values[i] = row ? row[name] : undefined;
-      }
-      columns[c] = { kind: "json", values };
-      continue;
+    if ((i & 0xff) === 0xff && now() - sliceStart > sliceBudgetMs) {
+      await yieldFn();
+      sliceStart = now();
     }
+  }
 
-    const needsNulls = hasNull || hasUndefined;
-    const omitNulls = hasUndefined && !hasNull;
-
-    if (hasNumber && allInt32) {
-      const values = new Int32Array(featureCount);
-      const nulls = needsNulls ? new Uint8Array(bitmapBytes) : undefined;
-      for (let i = 0; i < featureCount; i++) {
-        const v = properties[i]?.[name];
-        if (typeof v === "number") {
-          values[i] = v;
-          if (nulls) nulls[i >> 3] |= 1 << (i & 7);
-        }
-      }
-      columns[c] = {
-        kind: "int32",
-        values,
-        ...(nulls ? { nulls } : {}),
-        ...(omitNulls ? { omitNulls: true } : {}),
-      };
-    } else if (hasNumber) {
-      const values = new Float64Array(featureCount);
-      const nulls = needsNulls ? new Uint8Array(bitmapBytes) : undefined;
-      for (let i = 0; i < featureCount; i++) {
-        const v = properties[i]?.[name];
-        if (typeof v === "number") {
-          values[i] = v;
-          if (nulls) nulls[i >> 3] |= 1 << (i & 7);
-        }
-      }
-      columns[c] = {
-        kind: "float64",
-        values,
-        ...(nulls ? { nulls } : {}),
-        ...(omitNulls ? { omitNulls: true } : {}),
-      };
-    } else if (hasBool) {
-      const values = new Uint8Array(featureCount);
-      const nulls = needsNulls ? new Uint8Array(bitmapBytes) : undefined;
-      for (let i = 0; i < featureCount; i++) {
-        const v = properties[i]?.[name];
-        if (typeof v === "boolean") {
-          values[i] = v ? 1 : 0;
-          if (nulls) nulls[i >> 3] |= 1 << (i & 7);
-        }
-      }
-      columns[c] = {
-        kind: "bool",
-        values,
-        ...(nulls ? { nulls } : {}),
-        ...(omitNulls ? { omitNulls: true } : {}),
-      };
-    } else if (hasString) {
-      const dictMap = new Map<string, number>();
-      const dictionary: string[] = [];
-      const codes = new Uint32Array(featureCount);
-      const nulls = needsNulls ? new Uint8Array(bitmapBytes) : undefined;
-      const dictLimit = Math.max(64, Math.floor(featureCount * 0.5));
-      let overflowed = false;
-
-      for (let i = 0; i < featureCount; i++) {
-        const v = properties[i]?.[name];
-        if (typeof v === "string") {
-          let code = dictMap.get(v);
-          if (code === undefined) {
-            if (dictionary.length >= dictLimit) {
-              overflowed = true;
-              break;
-            }
-            code = dictionary.length;
-            dictMap.set(v, code);
-            dictionary.push(v);
-          }
-          codes[i] = code;
-          if (nulls) nulls[i >> 3] |= 1 << (i & 7);
-        }
-      }
-
-      if (overflowed) {
-        const values = new Array<string | null | undefined>(featureCount);
-        for (let i = 0; i < featureCount; i++) {
-          const row = properties[i];
-          const v = row ? row[name] : undefined;
-          values[i] = typeof v === "string" || v === null ? v : undefined;
-        }
-        columns[c] = { kind: "string", values };
-      } else {
-        columns[c] = {
-          kind: "dict-string",
-          dictionary,
-          codes,
-          ...(nulls ? { nulls } : {}),
-          ...(omitNulls ? { omitNulls: true } : {}),
-        };
-      }
-    } else {
-      // Column has only null/undefined values.
-      const values = new Array<unknown>(featureCount);
-      for (let i = 0; i < featureCount; i++) {
-        const row = properties[i];
-        values[i] = row ? row[name] : undefined;
-      }
-      columns[c] = { kind: "json", values };
+  const columns: GeoArrowColumn[] = new Array(names.length);
+  const bitmapBytes = (featureCount + 7) >> 3;
+  for (let c = 0; c < names.length; c++) {
+    if (now() - sliceStart > sliceBudgetMs) {
+      await yieldFn();
+      sliceStart = now();
     }
+    columns[c] = packSinglePropertyColumn(properties, featureCount, names[c], bitmapBytes);
   }
 
   return { names, columns };
@@ -589,6 +678,95 @@ export function computeGeoArrowBBox(batch: GeoArrowBatch): [number, number, numb
   }
 
   return minX === Infinity ? null : [minX, minY, maxX, maxY];
+}
+
+/**
+ * Antimeridian-aware extent `[west, south, east, north]` of a {@link GeoArrowBatch},
+ * matching {@link antimeridianAwareBbox} by taking the short way round 180 degrees
+ * across per-part longitude intervals (with `east > 180` when wrapped).
+ */
+export function antimeridianAwareGeoArrowBbox(
+  batch: GeoArrowBatch,
+): [number, number, number, number] | null {
+  const plain = computeGeoArrowBBox(batch);
+  if (!plain) return null;
+  const [plainWest, south, plainEast, north] = plain;
+  if (plainWest >= -180 && plainEast <= 180 && plainEast - plainWest <= 180) {
+    return plain;
+  }
+
+  const {
+    geometryType,
+    coordinates,
+    coordDimensions: dim,
+    geomOffsets,
+    ringOffsets,
+    polygonOffsets,
+    featureCount,
+  } = batch;
+  const intervals: [number, number][] = [];
+
+  const pushVertexRange = (vStart: number, vEnd: number) => {
+    let minLon = Infinity;
+    let maxLon = -Infinity;
+    for (let v = vStart; v < vEnd; v++) {
+      const o = v * dim;
+      const lon = coordinates[o];
+      const lat = coordinates[o + 1];
+      if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+      if (lon < minLon) minLon = lon;
+      if (lon > maxLon) maxLon = lon;
+    }
+    if (minLon !== Infinity) intervals.push([minLon, maxLon]);
+  };
+
+  if (geometryType === "Point" || geometryType === "MultiPoint") {
+    const vertexCount = Math.floor(coordinates.length / dim);
+    for (let v = 0; v < vertexCount; v++) {
+      const o = v * dim;
+      const lon = coordinates[o];
+      const lat = coordinates[o + 1];
+      if (Number.isFinite(lon) && Number.isFinite(lat)) {
+        intervals.push([lon, lon]);
+      }
+    }
+  } else if (geometryType === "LineString" && geomOffsets) {
+    for (let i = 0; i < featureCount; i++) {
+      pushVertexRange(geomOffsets[i], geomOffsets[i + 1]);
+    }
+  } else if (geometryType === "MultiLineString" && geomOffsets && ringOffsets) {
+    for (let i = 0; i < featureCount; i++) {
+      const lStart = geomOffsets[i];
+      const lEnd = geomOffsets[i + 1];
+      for (let l = lStart; l < lEnd; l++) {
+        pushVertexRange(ringOffsets[l], ringOffsets[l + 1]);
+      }
+    }
+  } else if (geometryType === "Polygon" && geomOffsets && ringOffsets) {
+    for (let i = 0; i < featureCount; i++) {
+      const rStart = geomOffsets[i];
+      const rEnd = geomOffsets[i + 1];
+      if (rEnd > rStart) {
+        // Outer ring bounds the polygon's holes.
+        pushVertexRange(ringOffsets[rStart], ringOffsets[rStart + 1]);
+      }
+    }
+  } else if (geometryType === "MultiPolygon" && polygonOffsets && geomOffsets && ringOffsets) {
+    for (let i = 0; i < featureCount; i++) {
+      const pStart = polygonOffsets[i];
+      const pEnd = polygonOffsets[i + 1];
+      for (let p = pStart; p < pEnd; p++) {
+        const rStart = geomOffsets[p];
+        const rEnd = geomOffsets[p + 1];
+        if (rEnd > rStart) {
+          pushVertexRange(ringOffsets[rStart], ringOffsets[rStart + 1]);
+        }
+      }
+    }
+  }
+
+  const lon = shortestLongitudeExtent(intervals);
+  return lon ? [lon[0], south, lon[1], north] : plain;
 }
 
 /**

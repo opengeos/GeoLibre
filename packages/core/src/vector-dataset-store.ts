@@ -10,6 +10,7 @@
 import { estimateGeoArrowByteLength, type GeoArrowBatch } from "./geoarrow";
 
 const datasets = new Map<string, GeoArrowBatch>();
+const pinnedCounts = new Map<string, number>();
 let nextDatasetSeq = 1;
 
 /**
@@ -20,6 +21,28 @@ export function registerVectorDataset(batch: GeoArrowBatch): string {
   const id = `vec-ds-${nextDatasetSeq++}`;
   datasets.set(id, batch);
   return id;
+}
+
+/**
+ * Pin a registered dataset handle so {@link pruneVectorDatasets} does not
+ * reclaim it while an async or multi-layer import is still attaching layers to
+ * the store. Pair every call with {@link unpinVectorDataset}.
+ */
+export function pinVectorDataset(id: string): void {
+  if (!id) return;
+  pinnedCounts.set(id, (pinnedCounts.get(id) ?? 0) + 1);
+}
+
+/** Release one pin acquired via {@link pinVectorDataset}. */
+export function unpinVectorDataset(id: string): void {
+  if (!id) return;
+  const count = pinnedCounts.get(id);
+  if (count === undefined) return;
+  if (count <= 1) {
+    pinnedCounts.delete(id);
+  } else {
+    pinnedCounts.set(id, count - 1);
+  }
 }
 
 /** Look up a registered {@link GeoArrowBatch} by handle ID. */
@@ -46,18 +69,20 @@ export function resolveLayerGeoArrow(
 
 /** Remove one registered dataset handle explicitly. */
 export function deleteVectorDataset(id: string): boolean {
+  pinnedCounts.delete(id);
   return datasets.delete(id);
 }
 
 /**
- * Reclaim every registered dataset whose handle is not in `activeIds`.
+ * Reclaim every registered dataset whose handle is not in `activeIds` and is
+ * not currently pinned by an in-flight import.
  *
  * @returns The number of reclaimed dataset entries.
  */
 export function pruneVectorDatasets(activeIds: ReadonlySet<string>): number {
   let removed = 0;
   for (const id of datasets.keys()) {
-    if (!activeIds.has(id)) {
+    if (!activeIds.has(id) && !pinnedCounts.has(id)) {
       datasets.delete(id);
       removed++;
     }
@@ -82,4 +107,5 @@ export function vectorDatasetTotalBytes(): number {
 /** Clear all entries from the registry. Intended for test isolation. */
 export function clearVectorDatasets(): void {
   datasets.clear();
+  pinnedCounts.clear();
 }

@@ -173,13 +173,6 @@ export function registerProjectRestoreHistory(
   notifyProjectRestoreHistory();
 }
 
-/**
- * Drop the oldest undo snapshots once their combined feature payload exceeds the
- * configured budget, bounding the memory held by history when a large vector
- * layer is edited repeatedly (issue #341). Called after a snapshot is appended.
- * Operates on the live temporal store directly; this never touches the main
- * store, so it does not itself record a history entry.
- */
 /** Collect all datasetIds still reachable from live layers or undo/redo history and prune the rest. */
 function reclaimUnreferencedVectorDatasets(): void {
   const store = boundStore();
@@ -197,6 +190,13 @@ function reclaimUnreferencedVectorDatasets(): void {
   pruneVectorDatasets(activeIds);
 }
 
+/**
+ * Drop the oldest undo snapshots once their combined feature payload exceeds the
+ * configured budget, bounding the memory held by history when a large vector
+ * layer is edited repeatedly (issue #341). Called after a snapshot is appended.
+ * Operates on the live temporal store directly; this never touches the main
+ * store, so it does not itself record a history entry.
+ */
 function pruneHistoryBySize(): void {
   const temporalStore = boundStore().temporal;
   const { pastStates } = temporalStore.getState();

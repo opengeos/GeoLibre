@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  antimeridianAwareGeoArrowBbox,
   applyJoinsToLayer,
   clearHistory,
   clearVectorDatasets,
@@ -19,10 +20,13 @@ import {
   packGeoArrowBatchColumns,
   packPropertiesToColumns,
   parseProject,
+  pinVectorDataset,
+  pruneVectorDatasets,
   registerVectorDataset,
   resolveLayerGeoArrow,
   serializeProject,
   shouldUseTiledRendering,
+  unpinVectorDataset,
   useAppStore,
   vectorDatasetCount,
   type GeoArrowBatch,
@@ -357,10 +361,54 @@ describe("GeoArrow core data structures and conversions", () => {
     assert.equal(getVectorDataset(datasetId), undefined);
     assert.equal(vectorDatasetCount(), 0);
 
-    // Manual dataset registration round-trip
+    // Manual dataset registration round-trip and pinning across sweeps
     const manualId = registerVectorDataset(resolved);
     assert.equal(getVectorDataset(manualId), resolved);
+    pinVectorDataset(manualId);
+    assert.equal(pruneVectorDatasets(new Set()), 0);
+    assert.equal(getVectorDataset(manualId), resolved);
+    unpinVectorDataset(manualId);
+    assert.equal(pruneVectorDatasets(new Set()), 1);
+    assert.equal(getVectorDataset(manualId), undefined);
     clearVectorDatasets();
+  });
+
+  it("preserves __proto__ as an own property, ignores inherited prototype keys, and handles bigint losslessly", () => {
+    const protoRow = JSON.parse('{"__proto__":"kept","constructor":"builder"}') as Record<
+      string,
+      unknown
+    >;
+    const plainRow: Record<string, unknown> = { big: 9007199254740993n, small: 42n };
+    const cols = packPropertiesToColumns([protoRow, plainRow], 2);
+    const batch: GeoArrowBatch = {
+      geometryType: "Point",
+      coordinates: new Float64Array([0, 0, 1, 1]),
+      coordDimensions: 2,
+      featureCount: 2,
+      columns: cols,
+    };
+
+    const props0 = getGeoArrowFeatureProperties(batch, 0);
+    assert.equal(Object.getPrototypeOf(props0), Object.prototype);
+    assert.equal(Object.prototype.hasOwnProperty.call(props0, "__proto__"), true);
+    assert.equal(props0["__proto__"], "kept");
+    assert.equal(props0.constructor, "builder");
+
+    const props1 = getGeoArrowFeatureProperties(batch, 1);
+    assert.equal(Object.prototype.hasOwnProperty.call(props1, "constructor"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(props1, "__proto__"), false);
+    assert.equal(props1.big, "9007199254740993");
+    assert.equal(props1.small, 42);
+  });
+
+  it("computes antimeridian-aware bounds for GeoArrow batches spanning 180 degrees", () => {
+    const batch: GeoArrowBatch = {
+      geometryType: "Point",
+      coordinates: new Float64Array([179, -18, -179, -16]),
+      coordDimensions: 2,
+      featureCount: 2,
+    };
+    assert.deepEqual(antimeridianAwareGeoArrowBbox(batch), [179, -18, 181, -16]);
   });
 
   it("computes accurate 2D bounding boxes in a single pass", () => {
