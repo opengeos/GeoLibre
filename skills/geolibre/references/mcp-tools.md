@@ -500,6 +500,9 @@ live_list_whitebox_tools(query=None)
 live_run_whitebox_tool(tool_id, parameters=None, timeout_seconds=None)
 live_run_model_builder(graph, timeout_seconds=None)
 live_to_image(out_path=None, overwrite=False)
+live_list_plugins()
+live_set_plugin_active(plugin_id, active)
+live_call_plugin_tool(plugin_id, tool, arguments=None)
 ```
 
 Processing runs in the app, so it is live-only: there is no file tool for it.
@@ -518,6 +521,19 @@ the app and the call reports that it did not finish, so check
 user sketches in the Geo Editor); `live_identify` queries rendered features at
 `(lng, lat)`. `live_to_image` captures the current viewport as a PNG data URL
 or writes a `.png` inside the workspace.
+
+`live_list_plugins` lists installed plugins, whether each is on, and the
+assistant tools of the active ones (the plugin's own tool name, description,
+input schema). `live_set_plugin_active` turns a plugin on or off, as the
+Plugins menu does; only plugins that declare assistant tools, and the change
+is saved with the project. `live_call_plugin_tool` runs one of an active
+plugin's tools with arguments that match its input schema and returns
+`{pluginId, tool, result}`, where `result` is the JSON the tool returned (a
+bare number, boolean or null comes back as a string). Cancelling the call asks
+the app to stop the tool; this is best effort, since the request must reach
+the app within three seconds and the plugin must honour it. These three answer
+only while Settings → Startup → "Allow AI agents to drive the map" is on: the
+Jupyter Notebook relay does not carry them.
 
 `live_set_basemap` takes a catalog name (`liberty`, `bright`, `positron`,
 `dark`, `fiord`) or an `http(s)` style URL. `live_add_geojson` confines a

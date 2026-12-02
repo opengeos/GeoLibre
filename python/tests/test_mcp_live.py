@@ -45,6 +45,7 @@ class _RelayServer:
         self.paths: list[str] = []
         self.authorization: str | None = None
         self.body: dict = {}
+        self.bodies: list[dict] = []
         self.response: dict = {"delivered": 1, "ok": True, "value": "layer-1"}
         self.status_code = 200
         self.redirect_to: str | None = None
@@ -58,6 +59,7 @@ class _RelayServer:
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length) if length else b""
                 server.body = json.loads(raw.decode("utf-8")) if raw else {}
+                server.bodies.append(server.body)
                 self._handle()
 
             def _handle(self) -> None:
@@ -273,6 +275,175 @@ def test_live_run_algorithm_reports_a_slow_run(relay_server, monkeypatch, tmp_pa
     relay_server.response = {"message": "GeoLibre did not return a result in time."}
     with pytest.raises(ToolError, match="may still be running"):
         asyncio.run(server.call_tool("live_run_algorithm", {"algorithm_id": "buffer"}))
+
+
+def test_live_list_plugins_returns_the_app_listing(relay_server, monkeypatch, tmp_path):
+    import asyncio
+
+    server = _live_server(tmp_path)
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    plugins = [
+        {"id": "rndt", "name": "RNDT", "active": True, "tools": [{"name": "search"}]},
+        {"id": "other", "name": "Other", "active": False, "tools": []},
+    ]
+    relay_server.response = {"delivered": 1, "ok": True, "value": plugins}
+    result = asyncio.run(server.call_tool("live_list_plugins", {}))
+    assert result.structured_content == {"result": plugins}
+    assert relay_server.body["method"] == "listPlugins"
+
+
+def test_live_set_plugin_active_waits_for_activation(relay_server, monkeypatch, tmp_path):
+    """Activation gets its own wait: the 5 s default is too short for a lazy plugin."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from geolibre.mcp.server import PLUGIN_ACTIVATION_TIMEOUT_SECONDS
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.response = {"delivered": 1, "ok": True, "value": True}
+    result = asyncio.run(
+        server.call_tool("live_set_plugin_active", {"plugin_id": "rndt", "active": True})
+    )
+    assert result.structured_content == {"result": True}
+    assert relay_server.body["method"] == "setPluginActive"
+    assert relay_server.body["params"] == {"pluginId": "rndt", "active": True}
+    assert relay_server.body["timeoutSeconds"] == PLUGIN_ACTIVATION_TIMEOUT_SECONDS
+    assert PLUGIN_ACTIVATION_TIMEOUT_SECONDS > 5
+
+
+def test_live_set_plugin_active_reports_a_slow_activation(relay_server, monkeypatch, tmp_path):
+    """A timed-out activation may still finish in the app, and the error says so."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.status_code = 504
+    relay_server.response = {"message": "GeoLibre did not return a result in time."}
+    with pytest.raises(ToolError, match="may still be running"):
+        asyncio.run(
+            server.call_tool("live_set_plugin_active", {"plugin_id": "rndt", "active": True})
+        )
+
+
+def test_live_call_plugin_tool_sends_the_call(relay_server, monkeypatch, tmp_path):
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from geolibre.mcp.server import PLUGIN_TOOL_TIMEOUT_SECONDS
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.response = {"delivered": 1, "ok": True, "value": [{"id": "r1"}, {"id": "r2"}]}
+    result = asyncio.run(
+        server.call_tool(
+            "live_call_plugin_tool",
+            {"plugin_id": "rndt", "tool": "search", "arguments": {"text": "alberi"}},
+        )
+    )
+    # One structured result, whatever the tool returned: a list stays one list.
+    assert result.structured_content == {
+        "pluginId": "rndt",
+        "tool": "search",
+        "result": [{"id": "r1"}, {"id": "r2"}],
+    }
+    assert [body["method"] for body in relay_server.bodies] == ["callPluginTool"]
+    params = relay_server.body["params"]
+    assert params["pluginId"] == "rndt"
+    assert params["tool"] == "search"
+    assert params["arguments"] == {"text": "alberi"}
+    assert isinstance(params["token"], str) and params["token"]
+    assert relay_server.body["timeoutSeconds"] == PLUGIN_TOOL_TIMEOUT_SECONDS
+
+
+def test_live_call_plugin_tool_cancels_in_the_app_on_a_relay_error(
+    relay_server, monkeypatch, tmp_path
+):
+    """A timed-out call may still be running in the app, so its token is cancelled."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.status_code = 504
+    relay_server.response = {"message": "GeoLibre did not return a result in time."}
+    with pytest.raises(ToolError, match="in time"):
+        asyncio.run(
+            server.call_tool(
+                "live_call_plugin_tool",
+                {"plugin_id": "rndt", "tool": "search"},
+            )
+        )
+    call, cancel = relay_server.bodies
+    assert call["params"]["arguments"] == {}
+    assert call["method"] == "callPluginTool"
+    assert cancel["method"] == "cancelPluginTool"
+    assert cancel["params"] == {"token": call["params"]["token"]}
+
+
+def test_live_call_plugin_tool_cancels_after_an_error_reply(relay_server, monkeypatch, tmp_path):
+    """The relay returns the first window's answer, so another may still be running."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.response = {"delivered": 2, "ok": False, "error": "Inactive plugin"}
+    with pytest.raises(ToolError, match="Inactive plugin"):
+        asyncio.run(
+            server.call_tool(
+                "live_call_plugin_tool",
+                {"plugin_id": "rndt", "tool": "search"},
+            )
+        )
+    call, cancel = relay_server.bodies
+    assert cancel["method"] == "cancelPluginTool"
+    assert cancel["params"] == {"token": call["params"]["token"]}
+
+
+def test_live_call_plugin_tool_forwards_cancellation(monkeypatch, tmp_path):
+    """Cancelling the MCP call sends cancelPluginTool with the running call's token."""
+    import asyncio
+
+    from geolibre.mcp import live
+
+    server = _live_server(tmp_path)
+    started = threading.Event()
+    stopped = threading.Event()
+    calls: list[tuple[str, dict]] = []
+
+    class FakeRelay:
+        def call(self, method, params=None, **kwargs):
+            calls.append((method, params))
+            if method == "callPluginTool":
+                started.set()
+                stopped.wait(5)
+                return None
+            stopped.set()
+            return True
+
+    monkeypatch.setattr(live, "require", lambda: FakeRelay())
+
+    async def run() -> None:
+        job = asyncio.create_task(
+            server.call_tool(
+                "live_call_plugin_tool",
+                {"plugin_id": "rndt", "tool": "search", "arguments": {}},
+            )
+        )
+        assert await asyncio.to_thread(started.wait, 5)
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+
+    asyncio.run(run())
+    assert stopped.is_set()
+    (call_method, call_params), (cancel_method, cancel_params) = calls
+    assert call_method == "callPluginTool"
+    assert cancel_method == "cancelPluginTool"
+    assert cancel_params == {"token": call_params["token"]}
 
 
 def test_live_get_layer_returns_matching_layer_or_raises(relay_server, monkeypatch, tmp_path):
