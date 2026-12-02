@@ -8,9 +8,6 @@
 
 import type { ParseKeys } from "i18next";
 import { applyRightPanelVisibility } from "./persisted-right-panel";
-
-const BROWSER_PANEL_ID = "browser";
-const COMMENTS_PANEL_ID = "comments";
 import {
   DEFAULT_UI_PROFILE_SETTINGS,
   useDesktopSettingsStore,
@@ -26,6 +23,9 @@ import {
   presetHiddenSets,
   type DataSourceSection,
 } from "./ui-profile";
+
+const BROWSER_PANEL_ID = "browser";
+const COMMENTS_PANEL_ID = "comments";
 
 export interface WorkspaceModeDefinition {
   readonly id: WorkspaceModeId;

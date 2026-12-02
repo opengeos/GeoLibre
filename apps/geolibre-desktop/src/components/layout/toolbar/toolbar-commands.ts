@@ -103,6 +103,8 @@ export interface ToolbarCommandContext {
   collaboration: { enabled: boolean };
   capabilities: { nativeMapInstance: boolean };
   primaryRenderer: AppState["primaryRenderer"];
+  /** Whether the active UI profile is locked by an admin policy. */
+  uiProfileLocked?: boolean;
   plugins: ReadonlyArray<PluginRef>;
   /**
    * Plugins that get no "Toggle" command because the Controls and Add Data
@@ -1033,7 +1035,11 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       icon: SlidersHorizontal,
       run: onSimplifyInterface,
     },
-    ...(useDesktopSettingsStore.getState().desktopSettings.uiProfile.locked
+    ...((
+      typeof context.uiProfileLocked === "boolean"
+        ? context.uiProfileLocked
+        : useDesktopSettingsStore.getState().desktopSettings.uiProfile.locked
+    )
       ? []
       : WORKSPACE_MODES.map((mode) => ({
           id: `workspace.mode.${mode.id}`,

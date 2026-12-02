@@ -106,6 +106,11 @@ describe("Pillar 5.1: Built-in Workspace Modes (Personas)", () => {
       activeWorkspaceMode(useDesktopSettingsStore.getState().desktopSettings.uiProfile),
       "cartographer",
     );
+    // Reset to unlocked defaults after verifying lock enforcement
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...afterCarto,
+      uiProfile: { ...DEFAULT_UI_PROFILE_SETTINGS },
+    });
   });
 });
 

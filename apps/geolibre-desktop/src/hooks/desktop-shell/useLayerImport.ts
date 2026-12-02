@@ -41,6 +41,7 @@ interface LayerImportOptions {
   setDropError: Dispatch<SetStateAction<string | null>>;
   setDropMessage: Dispatch<SetStateAction<string | null>>;
   setCrsWarning: Dispatch<SetStateAction<string | null>>;
+  viewer?: boolean;
   t: TFunction;
 }
 
@@ -56,6 +57,7 @@ export function useLayerImport({
   setDropError,
   setDropMessage,
   setCrsWarning,
+  viewer = false,
   t,
 }: LayerImportOptions) {
   const addImageOverlayLayer = useAppStore((s) => s.addImageOverlayLayer);
@@ -212,7 +214,7 @@ export function useLayerImport({
                 ...(layer.visible === false && !layer.timeSpan ? { visible: false } : {}),
               });
             }
-          } else {
+          } else if (!viewer) {
             const storeState = useAppStore.getState();
             const added = storeState.layers.find((item) => item.id === lastLayerId);
             if (added && !added.style.simpleStyleEnabled) {
@@ -364,6 +366,7 @@ export function useLayerImport({
       t,
       mapControllerRef,
       setCrsWarning,
+      viewer,
     ],
   );
 

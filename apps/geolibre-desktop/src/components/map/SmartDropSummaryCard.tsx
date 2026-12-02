@@ -102,7 +102,13 @@ export function SmartDropSummaryCard() {
             className="w-36 accent-primary"
             max={16}
             min={1}
-            onChange={(e) => applyHandle({ kind: "size", value: Number(e.target.value) })}
+            onChange={(e) =>
+              applyHandle({
+                kind: "size",
+                value: Number(e.target.value),
+                geometryFamily: summary.geometryFamily,
+              })
+            }
             step={0.5}
             type="range"
             value={currentSize}

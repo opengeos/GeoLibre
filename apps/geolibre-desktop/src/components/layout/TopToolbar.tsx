@@ -611,7 +611,7 @@ export function TopToolbar({
           <PluginToolbarMenus chrome={chrome} placement="external" />
         ) : null}
         <div className="ms-auto flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          {!viewer ? (
+          {!viewer && deploymentCapabilities.has("settings:manage") ? (
             <WorkspaceModeSwitcher pluginIds={plugins.map((plugin) => plugin.id)} />
           ) : null}
           <Button

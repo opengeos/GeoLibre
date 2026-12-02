@@ -28,6 +28,7 @@ function context(overrides: Partial<ToolbarCommandContext> = {}): ToolbarCommand
     collaboration: { enabled: true },
     capabilities: { nativeMapInstance: true },
     primaryRenderer: "maplibre",
+    uiProfileLocked: false,
     plugins: [
       { id: "demo", name: "Demo" },
       { id: "menu-managed", name: "Menu managed" },

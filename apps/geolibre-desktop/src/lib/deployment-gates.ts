@@ -45,6 +45,7 @@ const COMMAND_CAPABILITY_PREFIXES: ReadonlyArray<readonly [string, DeploymentCap
   ["plugin.", "plugins:install"],
   ["settings.manage-plugins", "plugins:install"],
   ["settings.", "settings:manage"],
+  ["workspace.", "settings:manage"],
   // `control.`, `view.`, and `help.` are unprivileged: they move the camera,
   // toggle map decorations, and open documentation. A locked-down deployment
   // still wants all of them.

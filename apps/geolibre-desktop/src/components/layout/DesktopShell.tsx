@@ -450,6 +450,7 @@ export function DesktopShell({
     setDropError,
     setDropMessage,
     setCrsWarning,
+    viewer: layoutOptions.viewer,
     t,
   });
   const { handleDragEnter, handleDragLeave, handleDragOver, handleDrop, isDraggingFiles } =

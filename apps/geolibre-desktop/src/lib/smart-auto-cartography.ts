@@ -14,16 +14,19 @@
 
 import {
   DEFAULT_LAYER_STYLE,
+  geoArrowToFeatureCollection,
+  getGeoArrowFeatureProperties,
   getVectorColorRamp,
   initialLayerStyle,
   normalizeHexColor,
   resolveLayerGeoArrow,
-  sampleGeoArrowFeatures,
+  type GeoArrowBatch,
+  type GeoArrowGeometryType,
   type GeoLibreLayer,
   type GraduatedClassificationScheme,
   type LayerStyle,
 } from "@geolibre/core";
-import type { Feature, FeatureCollection } from "geojson";
+import type { Feature, FeatureCollection, Geometry } from "geojson";
 import { buildStyleSuggestions } from "./style-suggestions";
 import {
   createCategorizedStops,
@@ -56,12 +59,13 @@ export interface SmartLabelDecision {
 }
 
 export type SmartCartographyMode = "single" | "categorized" | "graduated" | "heatmap";
+export type GeometryFamily = "point" | "line" | "polygon" | "mixed";
 
 export interface SmartCartographySummary {
   layerId: string;
   layerName: string;
   featureCount: number;
-  geometryFamily: "point" | "line" | "polygon" | "mixed";
+  geometryFamily: GeometryFamily;
   fieldCount: number;
   chosenMode: SmartCartographyMode;
   chosenProperty: string | null;
@@ -328,6 +332,63 @@ function discoverFieldNames(features: readonly Feature[]): string[] {
 
 const MAX_AUTO_CARTOGRAPHY_SAMPLE = 5000;
 
+function geometryFamilyFromGeoArrowType(geometryType: GeoArrowGeometryType): GeometryFamily {
+  if (geometryType === "Point" || geometryType === "MultiPoint") return "point";
+  if (geometryType === "LineString" || geometryType === "MultiLineString") return "line";
+  return "polygon";
+}
+
+function placeholderGeometryForGeoArrowType(geometryType: GeoArrowGeometryType): Geometry {
+  switch (geometryType) {
+    case "Point":
+    case "MultiPoint":
+      return { type: "Point", coordinates: [0, 0] };
+    case "LineString":
+    case "MultiLineString":
+      return {
+        type: "LineString",
+        coordinates: [
+          [0, 0],
+          [1, 1],
+        ],
+      };
+    case "Polygon":
+    case "MultiPolygon":
+      return {
+        type: "Polygon",
+        coordinates: [
+          [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 0],
+          ],
+        ],
+      };
+  }
+}
+
+function sampleGeoArrowBatchForCartography(
+  batch: GeoArrowBatch,
+  maxSamples: number,
+): FeatureCollection {
+  if (batch.featureCount <= maxSamples) {
+    return geoArrowToFeatureCollection(batch) as FeatureCollection;
+  }
+  const stride = batch.featureCount / maxSamples;
+  const geometry = placeholderGeometryForGeoArrowType(batch.geometryType);
+  const features: Feature[] = [];
+  for (let i = 0; i < maxSamples; i++) {
+    const idx = Math.min(batch.featureCount - 1, Math.floor(i * stride));
+    features.push({
+      type: "Feature",
+      geometry,
+      properties: getGeoArrowFeatureProperties(batch, idx),
+    });
+  }
+  return { type: "FeatureCollection", features };
+}
+
 function resolveSampledFeatureCollection(layer: GeoLibreLayer): {
   fc: FeatureCollection | null;
   totalFeatureCount: number;
@@ -350,7 +411,7 @@ function resolveSampledFeatureCollection(layer: GeoLibreLayer): {
   const batch = resolveLayerGeoArrow(layer);
   if (!batch) return { fc: null, totalFeatureCount: 0 };
   return {
-    fc: sampleGeoArrowFeatures(batch, MAX_AUTO_CARTOGRAPHY_SAMPLE) as FeatureCollection,
+    fc: sampleGeoArrowBatchForCartography(batch, MAX_AUTO_CARTOGRAPHY_SAMPLE),
     totalFeatureCount: batch.featureCount,
   };
 }
@@ -425,6 +486,7 @@ export function computeSmartAutoCartography(
   const catSuggestion = suggestions.find((s) => s.kind === "categorized" && s.property);
   const heatSuggestion = suggestions.find((s) => s.kind === "heatmap");
 
+  let thematicApplied = false;
   if (fc && gradSuggestion?.property) {
     const rawNumbers = getPropertyValues({ geojson: fc }, gradSuggestion.property)
       .map((v) => (typeof v === "number" ? v : Number(v)))
@@ -452,8 +514,10 @@ export function computeSmartAutoCartography(
       stylePatch.vectorStyleColorRamp = distribution.recommendedRamp;
       stylePatch.vectorStyleClassificationScheme = distribution.recommendedScheme;
       stylePatch.vectorStyleStops = stops;
+      thematicApplied = true;
     }
-  } else if (fc && catSuggestion?.property) {
+  }
+  if (!thematicApplied && fc && catSuggestion?.property) {
     const catRamp = basemapTone === "dark" ? "plasma" : "spectral";
     const stops = createCategorizedStops(
       { geojson: fc },
@@ -471,8 +535,10 @@ export function computeSmartAutoCartography(
       stylePatch.vectorStyleClassCount = stops.length;
       stylePatch.vectorStyleColorRamp = catRamp;
       stylePatch.vectorStyleStops = stops;
+      thematicApplied = true;
     }
-  } else if (heatSuggestion && geometryFamily === "point" && featureCount >= 200) {
+  }
+  if (!thematicApplied && heatSuggestion && geometryFamily === "point" && featureCount >= 200) {
     chosenMode = "heatmap";
     colorRampId = basemapTone === "dark" ? "plasma" : "viridis";
     stylePatch.pointRenderer = "heatmap";
@@ -501,7 +567,7 @@ export function computeSmartAutoCartography(
 
 export type DirectCanvasStyleHandleUpdate =
   | { kind: "opacity"; opacity: number }
-  | { kind: "size"; value: number }
+  | { kind: "size"; value: number; geometryFamily?: GeometryFamily }
   | { kind: "labels"; enabled: boolean }
   | { kind: "colorRamp"; ramp: string }
   | { kind: "mode"; mode: SmartCartographyMode };
@@ -520,8 +586,16 @@ export function buildDirectCanvasStylePatch(
       return { opacity: Math.min(1, Math.max(0.05, update.opacity)) };
     case "size": {
       const clamped = Math.min(24, Math.max(0.5, update.value));
-      const fc = resolveFeatureCollection(layer);
-      const family = detectGeometryFamily(fc?.features ?? []);
+      let family = update.geometryFamily;
+      if (!family) {
+        const batch = resolveLayerGeoArrow(layer);
+        if (batch && !layer.geojson) {
+          family = geometryFamilyFromGeoArrowType(batch.geometryType);
+        } else {
+          const fc = resolveFeatureCollection(layer);
+          family = detectGeometryFamily(fc?.features ?? []);
+        }
+      }
       return {
         style:
           family === "point"

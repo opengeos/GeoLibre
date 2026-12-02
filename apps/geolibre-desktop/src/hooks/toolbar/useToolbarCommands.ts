@@ -23,6 +23,7 @@ import {
   filterCommandsByCapabilities,
   filterCommandsByPrivileges,
 } from "../../lib/deployment-gates";
+import { useDesktopSettingsStore } from "../useDesktopSettings";
 import { useGlobalShortcuts } from "../useGlobalShortcuts";
 
 // Atmospheric Effects, Directions, Reverse Geocode, Gridlines, Clouds,
@@ -62,7 +63,8 @@ type HookSuppliedContext =
   | "setVectorToolOpen"
   | "setRasterToolOpen"
   | "setStyleManagerOpen"
-  | "setPerFeatureExportOpen";
+  | "setPerFeatureExportOpen"
+  | "uiProfileLocked";
 
 export interface UseToolbarCommandsOptions extends Omit<
   ToolbarCommandContext,
@@ -117,9 +119,11 @@ export function useToolbarCommands(options: UseToolbarCommandsOptions): Command[
   const setPythonConsoleOpen = useAppStore((s) => s.setPythonConsoleOpen);
   const setAssistantOpen = useAppStore((s) => s.setAssistantOpen);
   const setCollaborateDialogOpen = useAppStore((s) => s.setCollaborateDialogOpen);
+  const uiProfileLocked = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile.locked);
 
   const context: ToolbarCommandContext = {
     ...options,
+    uiProfileLocked,
     paletteExcludedPluginIds: PALETTE_EXCLUDED_PLUGIN_IDS,
     effectsPluginId: EFFECTS_PLUGIN_ID,
     isPluginEngineSupported,
@@ -188,6 +192,7 @@ export function useToolbarCommands(options: UseToolbarCommandsOptions): Command[
       nativeMapInstance,
       primaryRenderer,
       pluginKey,
+      uiProfileLocked,
     ],
   );
 
