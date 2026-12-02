@@ -6,6 +6,7 @@ import {
   isPluginPermissionManifest,
   type ExternalPluginBundle,
 } from "../apps/geolibre-desktop/src/lib/plugin-archive-unpack";
+import { computePluginBundleHash } from "../apps/geolibre-desktop/src/lib/plugin-integrity";
 import {
   PluginPermissionEnforcer,
   SandboxedPluginHost,
@@ -360,5 +361,119 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     assert.equal(mock.isTerminated(), true);
     assert.equal(getSandboxedPluginHost("sandbox-weather"), undefined);
     assert.deepEqual(uiEvents, [["sandbox-weather", null]]);
+  });
+
+  it("hardens IPv6/CGNAT SSRF checks, blob iframe CSP, storage types, fetch credentials/abort, and bundle hashing", async () => {
+    const enforcer = new PluginPermissionEnforcer("net-test", {
+      capabilities: ["network"],
+      allowedHosts: ["[::]", "[::ffff:127.0.0.1]", "100.64.0.1", "api.example.com"],
+    });
+    assert.throws(() => enforcer.assertNetworkUrlAllowed("https://[::]/"), /private|local|not in/);
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://[::ffff:127.0.0.1]/"),
+      /private|local|not in/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://100.64.0.1/"),
+      /private|local|not in/,
+    );
+    assert.equal(
+      enforcer.assertNetworkUrlAllowed("https://api.example.com/v1").hostname,
+      "api.example.com",
+    );
+
+    // Blob-loaded iframe srcdoc uses script-src blob: with no unsafe-inline
+    const blobDoc = buildIframeSandboxSrcdoc("module.exports = {};", "blob:https://app.test/123");
+    assert.ok(blobDoc.includes("script-src blob:"));
+    assert.ok(!blobDoc.includes("unsafe-inline"));
+    assert.ok(blobDoc.includes('<script src="blob:https://app.test/123"></script>'));
+
+    // Top-level entry errors post lifecycle:activate-result instead of hanging
+    const workerSrc = buildWorkerSandboxBootstrap("throw new Error('boom');");
+    assert.ok(workerSrc.includes("__loadError !== null"));
+    assert.ok(workerSrc.includes("lifecycle:activate-result"));
+
+    // Fetch passes credentials: "omit" and aborts unfinished response on HTTP error
+    let capturedInit: RequestInit | undefined;
+    let signalAbortedAfterError = false;
+    const host = new SandboxedPluginHost(
+      {
+        archiveName: "net.zip",
+        manifest: {
+          id: "net-test",
+          name: "Net Test",
+          version: "1.0.0",
+          entry: "index.js",
+          runtime: "iframe",
+          permissions: { capabilities: ["network", "storage"], allowedHosts: ["api.example.com"] },
+        },
+        entrySource: "module.exports = {};",
+      },
+      "iframe",
+      {
+        transportFactory: () => createMockTransport().transport,
+        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+          capturedInit = init;
+          return { ok: false, status: 404, text: async () => "" };
+        }) as unknown as typeof fetch,
+      },
+    );
+    host.start(createFakeAppApi());
+    const errResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "err-1",
+      method: "network.fetch",
+      params: { url: "https://api.example.com/missing" },
+    });
+    assert.equal(errResp.ok, false);
+    assert.equal(capturedInit?.credentials, "omit");
+    assert.equal(capturedInit?.redirect, "error");
+    signalAbortedAfterError = Boolean(capturedInit?.signal?.aborted);
+    assert.equal(signalAbortedAfterError, true);
+
+    // storage.set rejects non-string values instead of coercing to ""
+    const badStorage = await host.handleRpc({
+      kind: "rpc:request",
+      id: "st-1",
+      method: "storage.set",
+      params: { key: "k", value: { nested: true } },
+    });
+    assert.equal(badStorage.ok, false);
+    assert.match(badStorage.error ?? "", /string value/);
+    host.stop();
+
+    // Bundle hash changes when runtime or permissions change, while legacy hash stays stable
+    const legacyHashNoManifest = await computePluginBundleHash({
+      entrySource: "export default {};",
+    });
+    const legacyHashPlainManifest = await computePluginBundleHash({
+      entrySource: "export default {};",
+      manifest: { id: "p", name: "P", version: "1.0.0", entry: "index.js" },
+    });
+    assert.equal(legacyHashNoManifest, legacyHashPlainManifest);
+    const sandboxHashA = await computePluginBundleHash({
+      entrySource: "export default {};",
+      manifest: {
+        id: "p",
+        name: "P",
+        version: "1.0.0",
+        entry: "index.js",
+        runtime: "iframe",
+        permissions: { capabilities: ["mapRead"] },
+      },
+    });
+    const sandboxHashB = await computePluginBundleHash({
+      entrySource: "export default {};",
+      manifest: {
+        id: "p",
+        name: "P",
+        version: "1.0.0",
+        entry: "index.js",
+        runtime: "iframe",
+        permissions: { capabilities: ["mapRead", "network"] },
+      },
+    });
+    assert.notEqual(sandboxHashA, legacyHashPlainManifest);
+    assert.notEqual(sandboxHashA, sandboxHashB);
   });
 });

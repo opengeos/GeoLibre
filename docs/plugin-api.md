@@ -2555,17 +2555,28 @@ Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
 ```
 
 - `runtime`: `"iframe"` (default whenever `permissions` is declared; executes
-  in a `<iframe sandbox="allow-scripts">` srcdoc with `connect-src 'none'` CSP),
-  `"worker"` (Web Worker with ambient network/storage globals locked down), or
-  legacy `"host"` (cannot be combined with `permissions`). Sandboxed plugins
-  use classic `.js` entries and cannot inject host-document CSS.
+  in a `<iframe sandbox="allow-scripts">` srcdoc loading a `blob:` bootstrap
+  script under `script-src blob:; connect-src 'none'` CSP for strict network
+  and origin isolation), `"worker"` (Web Worker with ambient network/storage
+  globals locked down as best-effort isolation; prefer `"iframe"` for strict
+  CSP network isolation), or legacy `"host"` (cannot be combined with
+  `permissions`; legacy manifests without `runtime` or `permissions` continue
+  to run in `"host"` mode for backward compatibility). Sandboxed plugins use
+  classic `.js` entries and cannot inject host-document CSS.
 - `permissions.capabilities`: explicit allowlist of sandbox RPC capabilities:
   `mapRead`, `mapWrite`, `layersRead`, `layersWrite` (removals are scoped to
   layers created by the plugin), `ui` (declarative JSON UI trees only, no raw
-  HTML), `network` (HTTPS GET via host proxy with `redirect: "error"`, 2 MiB
-  response cap, private/local IP blocking, and `allowedHosts` enforcement), and
-  `storage` (key/value quota-bounded scoped storage).
-- `permissions.allowedHosts`: exact hostnames permitted for `network.fetch`
-  (wildcards and paths are rejected; IDN hostnames are normalized to Punycode).
+  HTML; host UI surfaces subscribe via `subscribeSandboxedPluginUi` and
+  dispatch events through `host.dispatchUiEvent`), `network` (HTTPS GET via
+  host proxy with `redirect: "error"`, `credentials: "omit"`, 2 MiB response
+  cap, concurrency cap, private/local IPv4/IPv6 blocking, and `allowedHosts`
+  enforcement), and `storage` (string key/value quota-bounded scoped storage).
+- `permissions.allowedHosts`: exact public hostnames permitted for
+  `network.fetch` (wildcards, paths, and private/loopback/IPv4-mapped IPv6
+  hosts are rejected; IDN hostnames are normalized to Punycode).
 - `permissions.maxUiNodes`: maximum declarative UI nodes (including `select`
   options) accepted per `ui.render` call.
+- Lifecycle & integrity: `SandboxedPluginHost.waitForActivation()` resolves
+  with the guest's activation outcome (including top-level module load errors),
+  and `computePluginBundleHash` pins canonicalized `runtime` and `permissions`
+  so manifest permission changes invalidate existing pin approvals.

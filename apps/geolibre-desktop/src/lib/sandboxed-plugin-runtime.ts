@@ -123,17 +123,48 @@ const PRIVATE_HOST_PATTERNS: readonly RegExp[] = [
   /^127\./,
   /^10\./,
   /^0\./,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
   /^169\.254\./,
   /^192\.168\./,
   /^172\.(1[6-9]|2\d|3[01])\./,
+  /^\[?::\]?$/i,
   /^\[?::1\]?$/i,
-  /^\[?fe80:/i,
+  /^\[?0*:0*:0*:0*:0*:0*:0*:[01]\]?$/i,
+  /^\[?::ffff:/i,
+  /^\[?0*:0*:0*:0*:0*:ffff:/i,
+  /^\[?fe[89ab][0-9a-f]:/i,
   /^\[?f[cd][0-9a-f]{2}:/i,
 ];
 
 function isPrivateOrLocalHostname(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase();
   if (!normalized) return true;
+  // Reject raw integer / hex IPv4 literals (e.g. 2130706433, 0x7f000001).
+  if (/^(0x[0-9a-f]+|\d+)$/i.test(normalized)) return true;
+  // Strip IPv6 brackets and inspect compact/expanded forms.
+  const bare =
+    normalized.startsWith("[") && normalized.endsWith("]") ? normalized.slice(1, -1) : normalized;
+  if (bare.includes(":")) {
+    if (
+      bare === "::" ||
+      bare === "::1" ||
+      bare.startsWith("::ffff:") ||
+      /^0*:0*:0*:0*:0*:ffff:/i.test(bare) ||
+      /^fe[89ab][0-9a-f]:/i.test(bare) ||
+      /^f[cd][0-9a-f]{2}:/i.test(bare)
+    ) {
+      return true;
+    }
+    const groups = bare.split(":").filter((g) => g.length > 0);
+    if (groups.every((g) => /^0+$/.test(g))) return true;
+    if (
+      groups.length > 0 &&
+      groups.slice(0, -1).every((g) => /^0+$/.test(g)) &&
+      /^0*1$/.test(groups[groups.length - 1]!)
+    ) {
+      return true;
+    }
+  }
   return PRIVATE_HOST_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
@@ -145,9 +176,11 @@ function normalizeAllowedHost(host: string): string {
   const trimmed = host.trim().toLowerCase();
   if (!trimmed) return "";
   try {
-    return new URL(`https://${trimmed}`).hostname.toLowerCase();
+    const normalized = new URL(`https://${trimmed}`).hostname.toLowerCase();
+    if (isPrivateOrLocalHostname(normalized)) return "";
+    return normalized;
   } catch {
-    return trimmed;
+    return "";
   }
 }
 
@@ -395,7 +428,12 @@ for (const __g of __blockedGlobals) {
   } catch {
     try { globalThis[__g] = undefined; } catch {}
   }
-}`;
+}
+try {
+  if (typeof navigator !== "undefined" && navigator && "storage" in navigator) {
+    Object.defineProperty(navigator, "storage", { value: undefined, writable: false, configurable: false });
+  }
+} catch {}`;
   return `"use strict";
 const __pending = new Map();
 let __seq = 0;
@@ -429,12 +467,21 @@ const __ctx = Object.freeze({
   }),
 });
 ${lockdownBlock}
-const __pluginModule = ((fetch, XMLHttpRequest, WebSocket, EventSource, importScripts) => {
-  const exports = {};
-  const module = { exports };
-  ${entrySource}
-  return module.exports.default || module.exports.plugin || module.exports;
-})(undefined, undefined, undefined, undefined, undefined);
+let __pluginModule = null;
+let __loadError = null;
+try {
+  __pluginModule = ((fetch, XMLHttpRequest, WebSocket, EventSource, importScripts) => {
+    const exports = {};
+    const module = { exports };
+    ${entrySource}
+    return module.exports.default || module.exports.plugin || module.exports;
+  })(undefined, undefined, undefined, undefined, undefined);
+} catch (err) {
+  __loadError = err instanceof Error ? err.message : String(err);
+}
+if (__loadError !== null) {
+  __post({ kind: "lifecycle:activate-result", ok: false, error: __loadError });
+} else {
 ${listenTarget}.onmessage = async (ev) => {
   const msg = ev.data;
   if (!msg || typeof msg !== "object") return;
@@ -473,6 +520,7 @@ ${listenTarget}.onmessage = async (ev) => {
   }
 };
 __post({ kind: "lifecycle:ready" });
+}
 `;
 }
 
@@ -489,8 +537,29 @@ export function buildWorkerSandboxBootstrap(entrySource: string): string {
  * Build an `<iframe sandbox="allow-scripts">` srcdoc with a strict CSP that
  * blocks direct network access, framing, and host origin access, routing every
  * action exclusively through `window.parent.postMessage(msg, "*")`.
+ *
+ * When `scriptBlobUrl` is supplied (the browser runtime path), the iframe loads
+ * the bootstrap via `<script src="blob:...">` with `script-src blob:` so it
+ * complies with parent CSP policies that omit `'unsafe-inline'`.
  */
-export function buildIframeSandboxSrcdoc(entrySource: string): string {
+export function buildIframeSandboxSrcdoc(entrySource: string, scriptBlobUrl?: string): string {
+  if (scriptBlobUrl) {
+    const escapedUrl = scriptBlobUrl
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none';" />
+</head>
+<body>
+  <script src="${escapedUrl}"></script>
+</body>
+</html>`;
+  }
   const safeScript = buildSandboxBootstrap(entrySource, "iframe").replace(
     /<\/script/gi,
     "<\\/script",
@@ -535,10 +604,14 @@ function createBrowserIframeTransport(entrySource: string): SandboxTransport {
   if (typeof document === "undefined") {
     throw new Error("Iframe sandbox requires a browser DOM environment.");
   }
+  const bootstrapBlob = new Blob([buildSandboxBootstrap(entrySource, "iframe")], {
+    type: "text/javascript",
+  });
+  const scriptBlobUrl = URL.createObjectURL(bootstrapBlob);
   const iframe = document.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-scripts");
   iframe.style.display = "none";
-  iframe.srcdoc = buildIframeSandboxSrcdoc(entrySource);
+  iframe.srcdoc = buildIframeSandboxSrcdoc(entrySource, scriptBlobUrl);
   document.body.appendChild(iframe);
 
   let listener: ((ev: MessageEvent) => void) | null = null;
@@ -561,6 +634,7 @@ function createBrowserIframeTransport(entrySource: string): SandboxTransport {
         listener = null;
       }
       iframe.remove();
+      URL.revokeObjectURL(scriptBlobUrl);
     },
   };
 }
@@ -578,6 +652,7 @@ export interface SandboxedPluginHostOptions {
  */
 const MAX_NETWORK_RESPONSE_BYTES = 2 * 1024 * 1024;
 const NETWORK_FETCH_TIMEOUT_MS = 30_000;
+const MAX_CONCURRENT_NETWORK_FETCHES = 4;
 const MAX_GEOJSON_FEATURES_PER_RPC = 50_000;
 const MAX_GEOJSON_BYTES_PER_RPC = 10 * 1024 * 1024;
 const MAX_STORAGE_KEY_BYTES = 256;
@@ -669,6 +744,7 @@ export class SandboxedPluginHost {
   private latestUiTree: DeclarativeUiNode | null = null;
   private appApi: GeoLibreAppAPI | null = null;
   private abortController: AbortController | null = null;
+  private inFlightFetches = 0;
   private activationOutcome: { ok: boolean; error?: string } | null = null;
   private activationResolver: ((ok: boolean) => void) | null = null;
 
@@ -812,18 +888,25 @@ export class SandboxedPluginHost {
       case "network.fetch": {
         const rawUrl = typeof params.url === "string" ? params.url : "";
         const parsed = this.enforcer.assertNetworkUrlAllowed(rawUrl);
+        if (this.inFlightFetches >= MAX_CONCURRENT_NETWORK_FETCHES) {
+          throw new Error(
+            `network.fetch concurrency limit (${MAX_CONCURRENT_NETWORK_FETCHES}) exceeded.`,
+          );
+        }
         const fetchFn = this.options.fetchImpl ?? fetch;
         const reqController = new AbortController();
         const hostSignal = this.abortController?.signal;
         const onHostAbort = () => reqController.abort();
         hostSignal?.addEventListener("abort", onHostAbort, { once: true });
         const timeoutId = setTimeout(() => reqController.abort(), NETWORK_FETCH_TIMEOUT_MS);
+        this.inFlightFetches += 1;
         try {
-          // Use `redirect: "error"` so browser fetch rejects any cross-host or
-          // SSRF redirect cleanly without opaque-redirect status 0 failures.
+          // Use `redirect: "error"` and `credentials: "omit"` so browser fetch
+          // rejects cross-host/SSRF redirects and never attaches host cookies.
           const response = await fetchFn(parsed.toString(), {
             method: "GET",
             redirect: "error",
+            credentials: "omit",
             signal: reqController.signal,
           });
           if (!response.ok) {
@@ -831,21 +914,29 @@ export class SandboxedPluginHost {
           }
           return await readResponseTextWithCap(response, MAX_NETWORK_RESPONSE_BYTES);
         } finally {
+          this.inFlightFetches = Math.max(0, this.inFlightFetches - 1);
+          reqController.abort();
           clearTimeout(timeoutId);
           hostSignal?.removeEventListener("abort", onHostAbort);
         }
       }
       case "storage.get": {
         this.enforcer.assertCapability("storage", "storage.get");
-        const key = typeof params.key === "string" ? params.key : "";
-        if (!key) throw new Error("storage.get requires a key.");
-        return this.scopedStorage.get(key) ?? null;
+        if (typeof params.key !== "string" || !params.key) {
+          throw new Error("storage.get requires a non-empty string key.");
+        }
+        return this.scopedStorage.get(params.key) ?? null;
       }
       case "storage.set": {
         this.enforcer.assertCapability("storage", "storage.set");
-        const key = typeof params.key === "string" ? params.key : "";
-        const value = typeof params.value === "string" ? params.value : "";
-        if (!key) throw new Error("storage.set requires a key.");
+        if (typeof params.key !== "string" || !params.key) {
+          throw new Error("storage.set requires a non-empty string key.");
+        }
+        if (typeof params.value !== "string") {
+          throw new Error("storage.set requires a string value.");
+        }
+        const key = params.key;
+        const value = params.value;
         if (UTF8_ENCODER.encode(key).byteLength > MAX_STORAGE_KEY_BYTES) {
           throw new Error(`storage.set key exceeds ${MAX_STORAGE_KEY_BYTES} bytes.`);
         }
