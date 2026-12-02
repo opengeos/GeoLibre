@@ -234,7 +234,7 @@ export async function callPluginAssistantTool(
     throw new Error(
       available.length
         ? `Plugin ${pluginId} has no tool named ${name}. Its tools: ${available.join(", ")}.`
-        : `Plugin ${pluginId} has no tools registered. Turn it on first.`,
+        : `Plugin ${pluginId} has no tools registered yet. Turn it on, or call live_list_plugins to check its tools.`,
     );
   }
   if (entry.spec) {

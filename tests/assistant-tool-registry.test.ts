@@ -378,7 +378,7 @@ test("Live MCP lists a plugin's tools by their own names and calls them directly
     callPluginAssistantTool("test", "foreign", {}, signal),
     /no tool named foreign\. Its tools: echo, typed/,
   );
-  await assert.rejects(callPluginAssistantTool("a", "echo", {}, signal), /Turn it on first/);
+  await assert.rejects(callPluginAssistantTool("a", "echo", {}, signal), /no tools registered yet/);
 });
 
 test("Live MCP returns an SDK tool's result exactly, strings and arrays included", async () => {

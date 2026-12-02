@@ -38,6 +38,9 @@ export interface AgentPluginHost {
   listTools: (pluginId: string) => PluginAssistantToolInfo[];
 }
 
+/** How long turning a plugin off waits for a mount still in flight. */
+export const PENDING_MOUNT_WAIT_MS = 10_000;
+
 /** An installed plugin as Live MCP clients see it (`live_list_plugins`). */
 export interface AgentPluginSummary {
   id: string;
@@ -119,7 +122,17 @@ export async function setAgentPluginActive(
   } else if (plugin.active) {
     // Let a mount in flight settle first, or it could finish after the
     // teardown and leave the plugin on while the agent was told it is off.
-    await host.pendingActivation(pluginId)?.catch(() => false);
+    // Bounded, so a mount that never settles cannot hold the call past the
+    // relay's wait; the teardown below then runs against it anyway.
+    const pending = host.pendingActivation(pluginId);
+    if (pending) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        pending.catch(() => false),
+        new Promise((resolve) => (timer = setTimeout(resolve, PENDING_MOUNT_WAIT_MS))),
+      ]);
+      clearTimeout(timer);
+    }
     try {
       host.deactivate(pluginId);
     } catch {

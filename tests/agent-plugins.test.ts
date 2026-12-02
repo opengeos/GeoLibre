@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import {
   DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS,
   MAX_PLUGIN_TOOL_TIMEOUT_SECONDS,
+  PENDING_MOUNT_WAIT_MS,
   listAgentPlugins,
   runPluginToolCommand,
   setAgentPluginActive,
@@ -219,4 +220,21 @@ test("callPluginTool only reaches active plugins the UI profile shows", async ()
     /Turn it on first/,
   );
   assert.deepEqual(ran, ["rndt"]);
+});
+
+test("turning off a plugin whose mount never settles stops waiting after a bound", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const { host, calls } = fakeHost([{ ...rndt, active: true }], {
+      pendingActivation: () => new Promise<boolean>(() => {}),
+    });
+    const result = setAgentPluginActive(host, "rndt", false);
+    await Promise.resolve();
+    assert.deepEqual(calls, []);
+    mock.timers.tick(PENDING_MOUNT_WAIT_MS);
+    assert.equal((await result).active, false);
+    assert.deepEqual(calls, ["deactivate:rndt"]);
+  } finally {
+    mock.timers.reset();
+  }
 });

@@ -485,7 +485,9 @@ map" is on (or the Notebook relay is running).
 That consent is broader than the in-app Assistant's: there the user's own
 prompt starts each activation, while a Live MCP client may turn on any visible
 installed plugin and call its tools with any input, including tools that reach
-the network or use the plugin's stored credentials. Leave the setting off when
+the network or use the plugin's stored credentials. Turning a plugin off does
+not stop a `live_call_plugin_tool` call already running; it ends when the tool
+returns or its wait runs out. Leave the setting off when
 no agent you trust is connected.
 
 ### Export
