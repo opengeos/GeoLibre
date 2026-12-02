@@ -308,6 +308,9 @@ export function normalizeStreamPayload(
               typeof obs.phenomenonTime === "string"
                 ? obs.phenomenonTime
                 : new Date(clampDateMs(ts, 0)).toISOString();
+            const rawIotId = obs["@iot.id"];
+            const validIotId =
+              typeof rawIotId === "string" || typeof rawIotId === "number" ? rawIotId : undefined;
             results.push({
               entityId: String(iotId),
               lon,
@@ -317,7 +320,7 @@ export function normalizeStreamPayload(
               properties: {
                 result: obs.result,
                 phenomenonTime: isoTime,
-                ...(obs["@iot.id"] !== undefined ? { "@iot.id": obs["@iot.id"] } : {}),
+                ...(validIotId !== undefined ? { "@iot.id": validIotId } : {}),
                 ...(typeof obs.name === "string" ? { name: obs.name } : {}),
               },
             });
@@ -338,7 +341,7 @@ export function normalizeStreamPayload(
         entityIdField,
         timestampField,
         nowMs,
-        `entity-${i}`,
+        options.topic ? `${options.topic}#${i}` : `entity-${i}`,
       );
       if (obs) {
         if (options.topic) obs.properties.__mqttTopic = options.topic;
@@ -475,6 +478,7 @@ export class StreamingRingBuffer {
       this.tracks.set(observation.entityId, track);
     }
 
+    const isOlderThanLatest = track.size > 0 && observation.timestampMs < track.lastTimestampMs;
     const sample: TrailSample = {
       lon: observation.lon,
       lat: observation.lat,
@@ -483,46 +487,54 @@ export class StreamingRingBuffer {
       properties: { ...observation.properties },
       seq: track.nextSeq++,
     };
-    track.samples[track.head] = sample;
-    track.head = (track.head + 1) % this.trailCapacity;
-    if (track.size < this.trailCapacity) {
-      track.size += 1;
+    // When trailCapacity is 1, never let a late out-of-order sample overwrite
+    // the newer current position.
+    if (!(this.trailCapacity === 1 && isOlderThanLatest)) {
+      track.samples[track.head] = sample;
+      track.head = (track.head + 1) % this.trailCapacity;
+      if (track.size < this.trailCapacity) {
+        track.size += 1;
+      }
     }
-    track.lastTimestampMs = Math.max(track.lastTimestampMs, observation.timestampMs);
+    if (!isOlderThanLatest) {
+      track.lastTimestampMs = observation.timestampMs;
+    }
 
     const alerts: GeofenceAlertEvent[] = [];
-    for (const fence of this.geofences) {
-      const inside = isInsideGeofence(observation.lon, observation.lat, fence);
-      const wasInside = track.activeGeofences.has(fence.id);
-      if (inside && !wasInside) {
-        track.activeGeofences.add(fence.id);
-        alerts.push({
-          geofenceId: fence.id,
-          geofenceName: fence.name,
-          entityId: observation.entityId,
-          transition: "enter",
-          lon: observation.lon,
-          lat: observation.lat,
-          timestampMs: observation.timestampMs,
-        });
-      } else if (!inside && wasInside) {
-        track.activeGeofences.delete(fence.id);
-        alerts.push({
-          geofenceId: fence.id,
-          geofenceName: fence.name,
-          entityId: observation.entityId,
-          transition: "exit",
-          lon: observation.lon,
-          lat: observation.lat,
-          timestampMs: observation.timestampMs,
-        });
+    // Only evaluate current-position geofence transitions for non-stale samples.
+    if (!isOlderThanLatest) {
+      for (const fence of this.geofences) {
+        const inside = isInsideGeofence(observation.lon, observation.lat, fence);
+        const wasInside = track.activeGeofences.has(fence.id);
+        if (inside && !wasInside) {
+          track.activeGeofences.add(fence.id);
+          alerts.push({
+            geofenceId: fence.id,
+            geofenceName: fence.name,
+            entityId: observation.entityId,
+            transition: "enter",
+            lon: observation.lon,
+            lat: observation.lat,
+            timestampMs: observation.timestampMs,
+          });
+        } else if (!inside && wasInside) {
+          track.activeGeofences.delete(fence.id);
+          alerts.push({
+            geofenceId: fence.id,
+            geofenceName: fence.name,
+            entityId: observation.entityId,
+            transition: "exit",
+            lon: observation.lon,
+            lat: observation.lat,
+            timestampMs: observation.timestampMs,
+          });
+        }
       }
     }
     return alerts;
   }
 
-  /** Ordered trail samples for an entity, filtered by the active temporal window. */
-  getEntityTrail(entityId: string, nowMs = Date.now()): TrailSample[] {
+  private getOrderedSamples(entityId: string, nowMs: number): TrailSample[] {
     const track = this.tracks.get(entityId);
     if (!track || track.size === 0) return [];
     const cutoff = this.temporalWindowMs !== null ? nowMs - this.temporalWindowMs : -Infinity;
@@ -538,6 +550,19 @@ export class StreamingRingBuffer {
     return result;
   }
 
+  /** Ordered trail positions for an entity, filtered by the active temporal window. */
+  getEntityTrail(
+    entityId: string,
+    nowMs = Date.now(),
+  ): Array<{ lon: number; lat: number; altitude?: number; timestampMs: number }> {
+    return this.getOrderedSamples(entityId, nowMs).map((s) => ({
+      lon: s.lon,
+      lat: s.lat,
+      ...(s.altitude !== undefined ? { altitude: s.altitude } : {}),
+      timestampMs: s.timestampMs,
+    }));
+  }
+
   /**
    * Build a GeoJSON {@link FeatureCollection} containing current entity Point
    * features and ring-buffered trail LineString features within the active
@@ -546,7 +571,7 @@ export class StreamingRingBuffer {
   toFeatureCollection(nowMs = Date.now()): FeatureCollection {
     const features: Feature[] = [];
     for (const track of this.tracks.values()) {
-      const trail = this.getEntityTrail(track.entityId, nowMs);
+      const trail = this.getOrderedSamples(track.entityId, nowMs);
       if (trail.length === 0) continue;
 
       if (trail.length >= 2) {

@@ -39,6 +39,8 @@ export interface WarehouseConnectionConfig {
   readonly database?: string;
   readonly schema?: string;
   readonly warehouse?: string;
+  /** Optional BigQuery H3 routine qualifier (defaults to `` `carto-os`.carto ``, e.g. `"carto-os-eu.carto"` for EU datasets). */
+  readonly h3RoutinePrefix?: string;
 }
 
 export interface ViewportBBox {
@@ -305,7 +307,10 @@ const bigQueryConnector: WarehouseConnectorAdapter = {
     const geom = this.quoteIdentifier(config.geometryColumn);
     const metricCol = request.metricColumn ? this.quoteIdentifier(request.metricColumn) : null;
     const metricExpr = buildAggregationExpr(request.aggregation, metricCol);
-    const cellExpr = `\`carto-os\`.carto.H3_FROMGEOGPOINT(ST_CENTROID(${geom}), ${res})`;
+    const h3Prefix = config.h3RoutinePrefix
+      ? quoteQualifiedTable(config.h3RoutinePrefix, quoteBacktickIdent)
+      : "`carto-os`.carto";
+    const cellExpr = `${h3Prefix}.H3_FROMGEOGPOINT(ST_CENTROID(${geom}), ${res})`;
     const sql = `SELECT ${cellExpr} AS cell_id, AVG(ST_X(ST_CENTROID(${geom}))) AS lon, AVG(ST_Y(ST_CENTROID(${geom}))) AS lat, COUNT(*) AS feature_count, ${metricExpr} FROM ${tbl} WHERE ST_INTERSECTSBOX(${geom}, ${bbox.west}, ${bbox.south}, ${bbox.east}, ${bbox.north}) GROUP BY cell_id LIMIT ${limit}`;
     return { dialect: "bigquery", sql, mode: indexKind, resolution: res, bbox, limit };
   },
@@ -630,7 +635,12 @@ export function warehouseRowsToFeatureCollection(
     const properties: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(row)) {
       if (k === "geometry") continue;
-      properties[k] = v;
+      Object.defineProperty(properties, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     features.push({
       type: "Feature",

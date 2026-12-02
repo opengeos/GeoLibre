@@ -48,19 +48,37 @@ export interface StreamingTransportAdapters {
 }
 
 const MAX_SEEN_SENSORTHINGS_KEYS = 10_000;
+const SENSORTHINGS_POLL_TIMEOUT_MS = 30_000;
 
 function resolveSensorThingsUrl(baseUrl: string, topic?: string): string {
   const trimmedTopic = topic?.trim();
   if (!trimmedTopic) return baseUrl;
-  if (/^https?:\/\//i.test(trimmedTopic)) return trimmedTopic;
-  if (trimmedTopic.startsWith("?")) {
-    return baseUrl.includes("?")
-      ? `${baseUrl}&${trimmedTopic.slice(1)}`
-      : `${baseUrl}${trimmedTopic}`;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedTopic) || trimmedTopic.startsWith("//")) {
+    throw new Error("SensorThings topic must be a relative path or query, not an absolute URL.");
   }
-  const normalizedBase = baseUrl.replace(/\/+$/, "");
-  const normalizedPath = trimmedTopic.replace(/^\/+/, "");
-  return `${normalizedBase}/${normalizedPath}`;
+  try {
+    const parsed = new URL(baseUrl);
+    if (trimmedTopic.startsWith("?")) {
+      const extra = new URLSearchParams(trimmedTopic.slice(1));
+      extra.forEach((v, k) => parsed.searchParams.set(k, v));
+      return parsed.toString();
+    }
+    const [pathPart, queryPart] = trimmedTopic.split("?", 2);
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    const relPath = pathPart.replace(/^\/+/, "");
+    parsed.pathname = relPath ? `${basePath}/${relPath}` : basePath || "/";
+    if (queryPart) {
+      const extra = new URLSearchParams(queryPart);
+      extra.forEach((v, k) => parsed.searchParams.set(k, v));
+    }
+    return parsed.toString();
+  } catch {
+    const [urlBase, urlQuery] = baseUrl.split("?", 2);
+    const normalizedBase = urlBase.replace(/\/+$/, "");
+    const normalizedPath = trimmedTopic.replace(/^\/+/, "");
+    const joined = `${normalizedBase}/${normalizedPath}`;
+    return urlQuery ? `${joined}${joined.includes("?") ? "&" : "?"}${urlQuery}` : joined;
+  }
 }
 
 export interface StreamingLayerControllerCallbacks {
@@ -87,6 +105,7 @@ export class StreamingLayerController {
   private sessionId = 0;
   private lastIngestNowMs: number | null = null;
   private seenSensorThingsKeys = new Set<string>();
+  private pollAbortController: AbortController | null = null;
 
   constructor(
     config: StreamingLayerConfig,
@@ -123,8 +142,9 @@ export class StreamingLayerController {
     payload: unknown,
     topic?: string,
     nowMs = Date.now(),
-    options?: { deduplicateSensorThings?: boolean },
+    options?: { deduplicateSensorThings?: boolean; runId?: number },
   ): number {
+    const runId = options?.runId;
     const observations = normalizeStreamPayload(this.config.protocol, payload, {
       entityIdField: this.config.entityIdField,
       timestampField: this.config.timestampField,
@@ -133,6 +153,7 @@ export class StreamingLayerController {
     });
     let ingested = 0;
     for (const obs of observations) {
+      if (runId !== undefined && runId !== this.sessionId) break;
       if (options?.deduplicateSensorThings) {
         const iotId = obs.properties["@iot.id"];
         const dedupKey =
@@ -149,10 +170,12 @@ export class StreamingLayerController {
       const alerts = this.buffer.ingest(obs);
       ingested += 1;
       for (const alert of alerts) {
+        if (runId !== undefined && runId !== this.sessionId) break;
         this.callbacks.onGeofenceAlert?.(alert);
       }
+      if (runId !== undefined && runId !== this.sessionId) break;
     }
-    if (ingested > 0) {
+    if (ingested > 0 && (runId === undefined || runId === this.sessionId)) {
       this.scheduleFlush(nowMs);
     }
     return ingested;
@@ -191,9 +214,12 @@ export class StreamingLayerController {
 
   /** Start streaming from the configured protocol endpoint. */
   start(): void {
+    const beforeStopSession = this.sessionId;
     this.stop();
+    // If stop()'s `closed` callback re-entrantly called start(), do not
+    // overwrite the newer session it created.
+    if (this.sessionId !== beforeStopSession + 1) return;
     const runId = ++this.sessionId;
-    this.seenSensorThingsKeys.clear();
     this.setStatus("connecting");
     if (runId !== this.sessionId) return;
 
@@ -214,7 +240,7 @@ export class StreamingLayerController {
           };
           ws.onmessage = (ev: { data: unknown }) => {
             if (runId !== this.sessionId) return;
-            this.ingestRawPayload(ev.data);
+            this.ingestRawPayload(ev.data, undefined, Date.now(), { runId });
           };
           ws.onerror = () => {
             if (runId !== this.sessionId) return;
@@ -253,7 +279,7 @@ export class StreamingLayerController {
           };
           es.onmessage = (ev: { data: unknown }) => {
             if (runId !== this.sessionId) return;
-            this.ingestRawPayload(ev.data);
+            this.ingestRawPayload(ev.data, undefined, Date.now(), { runId });
           };
           es.onerror = () => {
             if (runId !== this.sessionId) return;
@@ -282,8 +308,11 @@ export class StreamingLayerController {
             topic,
             (payload, msgTopic) => {
               if (runId !== this.sessionId) return;
-              if (this.status !== "connected") this.setStatus("connected");
-              this.ingestRawPayload(payload, msgTopic);
+              if (this.status !== "connected") {
+                this.setStatus("connected");
+                if (runId !== this.sessionId) return;
+              }
+              this.ingestRawPayload(payload, msgTopic, Date.now(), { runId });
             },
             (err) => {
               if (runId !== this.sessionId) return;
@@ -312,9 +341,13 @@ export class StreamingLayerController {
           const pollOnce = async () => {
             if (runId !== this.sessionId || pollInFlight) return;
             pollInFlight = true;
+            const reqAbort = new AbortController();
+            this.pollAbortController = reqAbort;
+            const timeoutId = setTimeout(() => reqAbort.abort(), SENSORTHINGS_POLL_TIMEOUT_MS);
             try {
               const resp = await fetchImpl(requestUrl, {
                 headers: { Accept: "application/json" },
+                signal: reqAbort.signal,
               });
               if (runId !== this.sessionId) return;
               if (!resp.ok) {
@@ -323,18 +356,27 @@ export class StreamingLayerController {
               }
               const json = await resp.json();
               if (runId !== this.sessionId) return;
-              if (this.status !== "connected") this.setStatus("connected");
+              if (this.status !== "connected") {
+                this.setStatus("connected");
+                if (runId !== this.sessionId) return;
+              }
               this.ingestRawPayload(json, undefined, Date.now(), {
                 deduplicateSensorThings: true,
+                runId,
               });
             } catch (err) {
               if (runId !== this.sessionId) return;
               this.setStatus("error", err instanceof Error ? err.message : String(err));
             } finally {
+              clearTimeout(timeoutId);
+              if (this.pollAbortController === reqAbort) {
+                this.pollAbortController = null;
+              }
               pollInFlight = false;
             }
           };
           void pollOnce();
+          if (runId !== this.sessionId) return;
           const intervalMs = Math.max(500, this.config.pollIntervalMs ?? 5000);
           this.pollTimer = setInterval(() => {
             if (runId !== this.sessionId) return;
@@ -342,6 +384,10 @@ export class StreamingLayerController {
           }, intervalMs);
           this.handle = {
             close: () => {
+              if (this.pollAbortController) {
+                this.pollAbortController.abort();
+                this.pollAbortController = null;
+              }
               if (this.pollTimer !== null) {
                 clearInterval(this.pollTimer);
                 this.pollTimer = null;
@@ -365,14 +411,20 @@ export class StreamingLayerController {
       this.flushTimer = null;
     }
     this.dirty = false;
+    if (this.pollAbortController) {
+      this.pollAbortController.abort();
+      this.pollAbortController = null;
+    }
     if (this.pollTimer !== null) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
-    if (this.handle) {
-      const activeHandle = this.handle;
-      this.handle = null;
-      activeHandle.close();
+    const activeHandle = this.handle;
+    this.handle = null;
+    try {
+      activeHandle?.close();
+    } catch {
+      // Complete controller shutdown even if an adapter close hook throws.
     }
     if (this.status !== "idle") {
       this.setStatus("closed");
