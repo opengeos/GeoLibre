@@ -28,6 +28,7 @@ function context(overrides: Partial<ToolbarCommandContext> = {}): ToolbarCommand
     collaboration: { enabled: true },
     capabilities: { nativeMapInstance: true },
     primaryRenderer: "maplibre",
+    uiProfileLocked: false,
     plugins: [
       { id: "demo", name: "Demo" },
       { id: "menu-managed", name: "Menu managed" },
@@ -237,6 +238,12 @@ const FULL_REGISTRY_IDS = [
   "settings.manage-plugins",
   "settings.style-manager",
   "settings.simplify-interface",
+  "workspace.mode.explorer",
+  "workspace.mode.analyst",
+  "workspace.mode.cartographer",
+  "workspace.mode.3d-remote-sensing",
+  "workspace.mode.field",
+  "workspace.mode.developer",
 ];
 
 describe("buildToolbarCommands", () => {
