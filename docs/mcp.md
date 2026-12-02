@@ -473,8 +473,11 @@ has: turning on an installed plugin and calling the tools it registers with
 Live MCP and are answered only by GeoLibre Desktop with Settings → Startup →
 "Allow AI agents to drive the map" on; the Jupyter Notebook relay does not
 carry them. Only plugins that declare assistant tools can be turned on this
-way. `live_call_plugin_tool` waits up to two minutes for a result, and
-cancelling the call, or a relay timeout, cancels the tool in the app.
+way. `live_call_plugin_tool` waits up to two minutes for a result. Cancelling
+the call, or a relay timeout, asks the app to stop the tool through its
+cancel signal. This is best effort: the request is abandoned if the relay
+does not deliver it within three seconds, and a plugin that ignores the
+signal keeps running until it finishes.
 
 ### Export
 

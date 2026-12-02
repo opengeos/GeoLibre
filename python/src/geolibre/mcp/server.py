@@ -3236,7 +3236,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             arguments: Arguments matching the tool's ``inputSchema``; omit for
                 a tool that takes none.
 
-        Cancelling the call cancels the tool in the app.
+        Cancelling the call asks the app to stop the tool (best effort).
         """
         relay = await anyio.to_thread.run_sync(live.require)
         token = secrets.token_hex(16)
