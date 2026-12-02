@@ -320,6 +320,7 @@ export interface StacLabels {
   formatGeoJson: string;
   formatPmtiles: string;
   formatParquet: string;
+  formatIceberg: string;
   formatZarr: string;
   formatPointCloud: string;
   formatUnknown: string;
@@ -455,7 +456,7 @@ let labels: StacLabels = {
   add: "Add",
   download: "Download",
   addUnsupported:
-    "Only GeoTIFF/COG, GeoJSON, GeoParquet, PMTiles, Zarr, and COPC/LAZ/EPT point cloud assets can be added to the map",
+    "Only GeoTIFF/COG, GeoJSON, GeoParquet, Iceberg, PMTiles, Zarr, and COPC/LAZ/EPT point cloud assets can be added to the map",
   addFailed: "Could not add asset",
   addNoSourceLayers: "This archive lists no layers to draw",
   cogUnsupported: "This GeoLibre host cannot visualize remote GeoTIFF assets",
@@ -463,6 +464,7 @@ let labels: StacLabels = {
   formatGeoJson: "GeoJSON",
   formatPmtiles: "PMTiles",
   formatParquet: "Parquet",
+  formatIceberg: "Iceberg",
   formatZarr: "Zarr",
   formatPointCloud: "Point cloud",
   formatUnknown: "Unknown format",
@@ -1004,6 +1006,8 @@ function assetFormatLabel(asset: StacAsset): string {
       return labels.formatPmtiles;
     case "parquet":
       return labels.formatParquet;
+    case "iceberg":
+      return labels.formatIceberg;
     case "zarr":
       return labels.formatZarr;
     case "pointcloud":
@@ -1138,6 +1142,13 @@ async function visualizeAsset(
         throw new Error(labels.addFailed);
       }
       for (const layerId of layerIds) rememberAssetAccess(layerId, access);
+      return;
+    }
+    case "iceberg": {
+      if (!appRef?.addIcebergLayer) throw new Error(labels.addUnsupported);
+      // Unsigned: DuckDB's iceberg extension resolves the table's data files itself, and a
+      // signature on the metadata URL would not carry over to them.
+      await appRef.addIcebergLayer(asset.href, { name });
       return;
     }
     case "zarr": {

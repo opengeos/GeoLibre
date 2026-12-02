@@ -88,6 +88,7 @@ import { createPluginMapCrsApi } from "./plugin-map-crs";
 import { createPluginHttpSend, createPluginNativeFetch } from "./plugin-native-fetch";
 import { authorizeInPopup, getPluginOAuthRedirectUri } from "./plugin-oauth";
 import { openProjectFromUrlForPlugin } from "./plugin-open-project";
+import { addPluginIcebergLayer, type PluginIcebergLayerOptions } from "./plugin-iceberg-layer";
 import { addPluginPointCloudLayer } from "./plugin-point-cloud-layer";
 import {
   clearLayerRequestHeaders,
@@ -630,6 +631,8 @@ export function createAppAPI(
       source: string | File | ArrayBuffer | Uint8Array,
       options?: GeoLibrePointCloudLayerOptions,
     ) => addPluginPointCloudLayer(api, host, source, options),
+    addIcebergLayer: (url: string, options?: PluginIcebergLayerOptions) =>
+      addPluginIcebergLayer(mapControllerRef, url, options),
     resolvePluginAssetUrl: resolvePluginAssetUrlForLoadedPlugin,
     readPluginAsset: readPluginAssetForLoadedPlugin,
     activatePlugin: async (pluginId: string, state?: unknown) => {

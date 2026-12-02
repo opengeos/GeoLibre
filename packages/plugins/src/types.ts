@@ -1116,6 +1116,18 @@ export interface GeoLibreAppAPI {
     options?: GeoLibrePointCloudLayerOptions,
   ) => Promise<string>;
   /**
+   * Add an Apache Iceberg table as a vector layer, read through the host's own Iceberg
+   * reader (DuckDB `iceberg` + `spatial`) exactly like Add Data → Iceberg in table mode.
+   * `url` is the table's metadata JSON (a STAC `application/vnd.apache.iceberg+json` asset).
+   * Rows are capped by `rowLimit` and the layer is a snapshot, never refreshed on a timer.
+   * Resolves with the new layer's id; rejects when the table cannot be read or has no
+   * geometry column. Typed optional for forward-compatibility.
+   */
+  addIcebergLayer?: (
+    url: string,
+    options?: { name?: string; rowLimit?: number; zoomTo?: boolean },
+  ) => Promise<string>;
+  /**
    * Ask the user for a folder to save several downloads into, for
    * {@link downloadRemoteFile}'s `"folder"` target. Resolves null when the user
    * cancels. Desktop only.

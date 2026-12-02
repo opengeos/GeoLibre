@@ -1260,7 +1260,7 @@ export function itemBbox(item: StacItem): [number, number, number, number] | und
 }
 
 /** A format {@link assetFormat} recognizes, and {@link visualizeAsset} knows how to add. */
-export type StacAssetFormat = "pmtiles" | "geojson" | "cog" | "parquet" | "zarr" | "pointcloud";
+export type StacAssetFormat = "pmtiles" | "geojson" | "cog" | "parquet" | "iceberg" | "zarr" | "pointcloud";
 export type StacAssetDisplayFormat = StacAssetFormat;
 
 interface AssetFormatRule {
@@ -1277,6 +1277,9 @@ const ASSET_FORMATS: readonly AssetFormatRule[] = [
   { format: "geojson", mediaType: "geo+json", extension: /\.geojson($|\?)/i },
   { format: "cog", mediaType: "geotiff", extension: /\.tiff?($|\?)/i },
   { format: "parquet", mediaType: "parquet", extension: /\.parquet($|\?)/i },
+  // An Iceberg table asset points at the table's metadata JSON
+  // (`application/vnd.apache.iceberg+json`); the host's Iceberg reader scans it from there.
+  { format: "iceberg", mediaType: "iceberg", extension: /\.metadata\.json($|\?)/i },
   { format: "zarr", mediaType: "zarr", extension: /\.zarr(\/|$|\?)/i },
   // An Icechunk repository is a Zarr hierarchy behind a manifest; isIcechunkAsset routes it to its
   // own reader.

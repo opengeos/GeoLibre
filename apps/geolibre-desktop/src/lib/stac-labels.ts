@@ -135,6 +135,7 @@ export function buildStacLabels(t: TFunction, i18n: Pick<I18n, "t">): Partial<St
     formatGeoJson: t("stacPlugin.formatGeoJson"),
     formatPmtiles: t("stacPlugin.formatPmtiles"),
     formatParquet: t("stacPlugin.formatParquet"),
+    formatIceberg: t("stacPlugin.formatIceberg"),
     formatZarr: t("stacPlugin.formatZarr"),
     formatPointCloud: t("stacPlugin.formatPointCloud"),
     formatUnknown: t("stacPlugin.formatUnknown"),
