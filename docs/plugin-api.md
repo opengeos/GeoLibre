@@ -224,6 +224,12 @@ export interface GeoLibreAppAPI {
     source: string | File | ArrayBuffer | Uint8Array,
     options?: GeoLibrePointCloudLayerOptions
   ) => Promise<string>;
+  // Apache Iceberg table (metadata JSON URL) through the host's Iceberg reader.
+  // Resolves with the new layer's id (see "Iceberg layers" below).
+  addIcebergLayer?: (
+    url: string,
+    options?: GeoLibreIcebergLayerOptions
+  ) => Promise<string>;
   setZarrLayerSelector?: (
     layerId: string,
     selector: Record<string, number | string>
@@ -1370,6 +1376,28 @@ const loader = new lidar.PointCloudLoader();
 ```
 
 Both members are typed optional for forward-compatibility; call them with optional chaining.
+
+## Iceberg layers
+
+`addIcebergLayer` adds an Apache Iceberg table as a vector layer, the same way **Add Data → Iceberg** does in table mode (and the STAC panel does for `application/vnd.apache.iceberg+json` assets). The host reads it with DuckDB's `iceberg` and `spatial` extensions and renders the geometry column as GeoJSON. `url` is the table's metadata JSON (an `http(s)` URL).
+
+```typescript
+export interface GeoLibreIcebergLayerOptions {
+  name?: string; // Layers panel name (default: the table name derived from the URL)
+  rowLimit?: number; // maximum rows read (default 5,000, clamped by the host)
+  zoomTo?: boolean; // fly to the layer once it loads (default: the project's zoom-to-new-layers preference)
+  signal?: AbortSignal; // abandon the load; no layer is added once it aborts
+}
+
+const id = await app.addIcebergLayer?.("https://example.com/warehouse/t/metadata/v3.metadata.json", {
+  name: "Parcels",
+  rowLimit: 20_000,
+});
+```
+
+The table is read **unsigned**: the host does not sign the metadata URL or the data files it points to. A catalog that protects its tables with a token (for example a signed-URL catalog such as Planetary Computer) is not supported yet.
+
+It resolves with the new layer's id, and rejects when the URL is not `http(s)`, the table cannot be read, it has no geometry column, or `signal` aborts. The layer is a snapshot capped at `rowLimit`, is saved with the project, and is never refreshed on a timer; reloading it is a manual action. The method is typed optional for forward-compatibility; call it with optional chaining.
 
 ## Driving a layer's own time dimension from the Time Slider
 

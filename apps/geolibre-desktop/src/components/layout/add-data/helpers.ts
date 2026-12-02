@@ -17,6 +17,8 @@ import {
 } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import type { TFunction } from "i18next";
+import { icebergLayerMetadata, type IcebergLayerConfig } from "../../../lib/iceberg";
+import type { IcebergLoadResult } from "../../../lib/iceberg-loader";
 import { classifyFetchFailure } from "../../../lib/fetch-error";
 import { readLimitedBody } from "../../../lib/bounded-response";
 import { isTauri } from "../../../lib/is-tauri";
@@ -135,6 +137,37 @@ export function createBaseLayer(
     opacity: 1,
     style: initialStyleFor(vector),
     metadata,
+  };
+}
+
+/**
+ * The layer an Iceberg load becomes: a GeoJSON snapshot tagged with the table
+ * definition, so Add Data → Iceberg and the plugin `addIcebergLayer` produce the
+ * same layer and it reloads, saves and restores identically from either.
+ *
+ * @param name Layer name.
+ * @param config The table definition the result was read with.
+ * @param result What `loadIcebergTable` returned for `config`.
+ */
+export function createIcebergGeoJsonLayer(
+  name: string,
+  config: IcebergLayerConfig,
+  result: IcebergLoadResult,
+): GeoLibreLayer {
+  return {
+    ...createBaseLayer(
+      name,
+      "geojson",
+      { type: "geojson", service: "iceberg" },
+      {
+        ...icebergLayerMetadata(config),
+        featureCount: result.featureCount,
+        icebergTotalRows: result.totalRows,
+        icebergTruncated: result.truncated,
+      },
+      { geojson: result.geojson },
+    ),
+    geojson: result.geojson,
   };
 }
 
