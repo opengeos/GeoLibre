@@ -1,4 +1,4 @@
-import type { GeoLibreLayer } from "@geolibre/core";
+import { getLayerFieldNames, materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
 import {
   DuckDBDataProtocol,
@@ -161,13 +161,22 @@ export function previewLayerColumns(
     // property already provides it under different casing (e.g. "GEOM").
     const seenLower = new Set<string>();
     const columns: string[] = [];
-    const features = layer.geojson?.features ?? [];
-    for (const feature of features.slice(0, COLUMN_SCAN_FEATURE_LIMIT)) {
-      const properties = feature.properties;
-      if (!properties) continue;
-      for (const key of Object.keys(properties)) {
-        // Skip GDAL's synthetic FID: it is dropped from registered layers, so
-        // offering it as a completion would only mislead.
+    const features = layer.geojson?.features;
+    if (features) {
+      for (const feature of features.slice(0, COLUMN_SCAN_FEATURE_LIMIT)) {
+        const properties = feature.properties;
+        if (!properties) continue;
+        for (const key of Object.keys(properties)) {
+          // Skip GDAL's synthetic FID: it is dropped from registered layers, so
+          // offering it as a completion would only mislead.
+          if (isAutoFidColumn(key) || seen.has(key)) continue;
+          seen.add(key);
+          seenLower.add(key.toLowerCase());
+          columns.push(key);
+        }
+      }
+    } else {
+      for (const key of getLayerFieldNames(layer, COLUMN_SCAN_FEATURE_LIMIT)) {
         if (isAutoFidColumn(key) || seen.has(key)) continue;
         seen.add(key);
         seenLower.add(key.toLowerCase());
@@ -218,15 +227,13 @@ export async function registerLayerTables(
   const registered: SqlWorkspaceTable[] = [];
 
   for (const { layer, tableName } of assignTableNames(layers)) {
-    // assignTableNames already filters out layers without geojson; this guard
-    // narrows the optional `layer.geojson` to FeatureCollection for the call
-    // below (TypeScript does not carry the filter's narrowing across functions).
-    if (!layer.geojson) continue;
+    const geojson = materializeLayerGeoJson(layer);
+    if (!geojson) continue;
     const fileName = `${filePrefix}__${tableName}.geojson`;
     // Drop GDAL's reserved OGC_FID and rename case-only duplicate property
     // names (DuckDB columns are case-insensitive), either of which would make
     // ST_Read fail with a duplicate-column binder error (issues #499, #3514).
-    await db.registerFileText(fileName, JSON.stringify(prepareGeoJsonForStRead(layer.geojson)));
+    await db.registerFileText(fileName, JSON.stringify(prepareGeoJsonForStRead(geojson)));
     // Track immediately after registration so a failure in the CREATE TABLE
     // below still leaves this file in the cleanup list.
     registeredFiles?.push(fileName);

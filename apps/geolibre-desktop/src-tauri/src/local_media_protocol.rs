@@ -820,7 +820,50 @@ pub(crate) fn authorized_mbtiles_source(app: &AppHandle, path: &str) -> Result<P
     canonicalize_scoped_media_path(app, path, &[".mbtiles"])
 }
 
-fn canonicalize_scoped_media_path(
+fn is_ept_hierarchy_json(path: &str) -> bool {
+    let p = Path::new(path);
+    let Some(file_name) = p.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some(stem) = file_name.strip_suffix(".json") else {
+        return false;
+    };
+    let parts: Vec<&str> = stem.split('-').collect();
+    if parts.len() != 4
+        || !parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Some(parent) = p.parent() else {
+        return false;
+    };
+    parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|dir| dir.eq_ignore_ascii_case("ept-hierarchy"))
+}
+
+fn matches_allowed_media_path(path: &str, allowed_extensions: &[&str]) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let basename = Path::new(&lower)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    allowed_extensions.iter().any(|entry| {
+        if *entry == "ept.json" && is_ept_hierarchy_json(&lower) {
+            return true;
+        }
+        if entry.starts_with('.') {
+            lower.ends_with(entry)
+        } else {
+            basename == *entry
+        }
+    })
+}
+
+pub(crate) fn canonicalize_scoped_media_path(
     app: &AppHandle,
     path: &str,
     allowed_extensions: &[&str],
@@ -828,8 +871,7 @@ fn canonicalize_scoped_media_path(
     if !crate::local_files::is_safe_absolute_path(path) {
         return Err(format!("Refusing to stream \"{path}\": unsafe path"));
     }
-    let lower = path.to_ascii_lowercase();
-    if !allowed_extensions.iter().any(|ext| lower.ends_with(ext)) {
+    if !matches_allowed_media_path(path, allowed_extensions) {
         return Err(format!(
             "Refusing to stream \"{path}\": unsupported file extension"
         ));
@@ -842,7 +884,7 @@ fn canonicalize_scoped_media_path(
             "Refusing to stream \"{path}\": resolves to a network path"
         ));
     }
-    if !allowed_extensions.iter().any(|ext| resolved.ends_with(ext)) || !canonical.is_file() {
+    if !matches_allowed_media_path(&resolved, allowed_extensions) || !canonical.is_file() {
         return Err(format!(
             "Refusing to stream \"{path}\": resolves to a disallowed file"
         ));
@@ -889,7 +931,9 @@ pub(crate) fn is_bundled_app_origin(origin: &str) -> bool {
 /// in `Access-Control-Allow-Origin` (including literal `"null"` when confirmed
 /// by a bundled `Referer`), `Ok(None)` when no `Origin` (or an empty `Origin`)
 /// was sent, or `Err` when a non-bundled remote origin attempted access.
-fn validated_request_origin(request: &Request<Vec<u8>>) -> Result<Option<String>, String> {
+pub(crate) fn validated_request_origin(
+    request: &Request<Vec<u8>>,
+) -> Result<Option<String>, String> {
     let mut null_origin = false;
     let mut empty_origin = false;
     if let Some(origin_val) = request
@@ -954,7 +998,7 @@ fn validated_request_origin(request: &Request<Vec<u8>>) -> Result<Option<String>
     Ok(None)
 }
 
-fn query_param_path(url: &tauri::Url) -> Option<String> {
+pub(crate) fn query_param_path(url: &tauri::Url) -> Option<String> {
     url.query_pairs()
         .find(|(key, _)| key == "path")
         .map(|(_, value)| value.into_owned())
@@ -998,7 +1042,7 @@ fn sniff_tile_content_type(bytes: &[u8]) -> &'static str {
     }
 }
 
-fn apply_cors_headers(
+pub(crate) fn apply_cors_headers(
     mut builder: tauri::http::response::Builder,
     allowed_origin: Option<&str>,
 ) -> tauri::http::response::Builder {
@@ -1010,7 +1054,7 @@ fn apply_cors_headers(
     builder
 }
 
-fn error_response(
+pub(crate) fn error_response(
     status: StatusCode,
     message: &str,
     allowed_origin: Option<&str>,
@@ -1025,7 +1069,7 @@ fn error_response(
     .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
-fn cors_preflight_response(allowed_origin: Option<&str>) -> Response<Vec<u8>> {
+pub(crate) fn cors_preflight_response(allowed_origin: Option<&str>) -> Response<Vec<u8>> {
     apply_cors_headers(
         Response::builder()
             .status(StatusCode::NO_CONTENT)

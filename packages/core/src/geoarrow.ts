@@ -773,13 +773,14 @@ export function antimeridianAwareGeoArrowBbox(
 }
 
 /**
- * Convert a {@link GeoArrowBatch} to a standard GeoJSON {@link FeatureCollection}.
- * Lossless round-trip converter for renderers or components (Cesium, Attribute Table, Turf)
- * that expect standard GeoJSON objects.
+ * Read a single GeoJSON {@link Feature} at `index` from a {@link GeoArrowBatch}
+ * without materializing the entire collection.
  */
-export function geoArrowToFeatureCollection(
+export function getGeoArrowFeature(
   batch: GeoArrowBatch,
-): FeatureCollection<Geometry | null> {
+  index: number,
+): Feature<Geometry | null> | null {
+  if (index < 0 || index >= batch.featureCount) return null;
   const {
     geometryType,
     coordinates,
@@ -787,105 +788,125 @@ export function geoArrowToFeatureCollection(
     geomOffsets,
     ringOffsets,
     polygonOffsets,
-    featureCount,
     properties,
     featureIds,
   } = batch;
 
-  const features: Feature<Geometry | null>[] = new Array(featureCount);
-
-  function readPosition(vertexIdx: number): Position {
+  const readPosition = (vertexIdx: number): Position => {
     const o = vertexIdx * dim;
     return dim === 3
       ? [coordinates[o], coordinates[o + 1], coordinates[o + 2]]
       : [coordinates[o], coordinates[o + 1]];
-  }
+  };
 
-  function readLine(startVertex: number, endVertex: number): Position[] {
+  const readLine = (startVertex: number, endVertex: number): Position[] => {
     const count = endVertex - startVertex;
     const line: Position[] = new Array(count);
     for (let i = 0; i < count; i++) {
       line[i] = readPosition(startVertex + i);
     }
     return line;
-  }
+  };
 
-  for (let i = 0; i < featureCount; i++) {
-    const props = batch.columns
-      ? getGeoArrowFeatureProperties(batch, i)
-      : properties
-        ? { ...properties[i] }
-        : {};
-    const id = featureIds ? featureIds[i] : undefined;
+  const props = batch.columns
+    ? getGeoArrowFeatureProperties(batch, index)
+    : properties
+      ? { ...properties[index] }
+      : {};
+  const id = featureIds ? featureIds[index] : undefined;
 
-    let geometry: Geometry | null = null;
-
-    switch (geometryType) {
-      case "Point": {
-        const o = i * dim;
-        if (
-          o + 1 < coordinates.length &&
-          Number.isFinite(coordinates[o]) &&
-          Number.isFinite(coordinates[o + 1])
-        ) {
+  let geometry: Geometry | null = null;
+  switch (geometryType) {
+    case "Point": {
+      const o = index * dim;
+      if (
+        o + 1 < coordinates.length &&
+        Number.isFinite(coordinates[o]) &&
+        Number.isFinite(coordinates[o + 1])
+      ) {
+        geometry = {
+          type: "Point",
+          coordinates: readPosition(index),
+        } as Point;
+      }
+      break;
+    }
+    case "MultiPoint": {
+      if (geomOffsets) {
+        const start = geomOffsets[index];
+        const end = geomOffsets[index + 1];
+        if (end > start) {
           geometry = {
-            type: "Point",
-            coordinates: readPosition(i),
-          } as Point;
+            type: "MultiPoint",
+            coordinates: readLine(start, end),
+          } as MultiPoint;
         }
-        break;
       }
-      case "MultiPoint": {
-        if (geomOffsets) {
-          const start = geomOffsets[i];
-          const end = geomOffsets[i + 1];
-          if (end > start) {
-            geometry = {
-              type: "MultiPoint",
-              coordinates: readLine(start, end),
-            } as MultiPoint;
+      break;
+    }
+    case "LineString": {
+      if (geomOffsets) {
+        const start = geomOffsets[index];
+        const end = geomOffsets[index + 1];
+        if (end > start) {
+          geometry = {
+            type: "LineString",
+            coordinates: readLine(start, end),
+          } as LineString;
+        }
+      }
+      break;
+    }
+    case "MultiLineString": {
+      if (geomOffsets && ringOffsets) {
+        const startLine = geomOffsets[index];
+        const endLine = geomOffsets[index + 1];
+        const lines: Position[][] = [];
+        for (let l = startLine; l < endLine; l++) {
+          const vStart = ringOffsets[l];
+          const vEnd = ringOffsets[l + 1];
+          if (vEnd > vStart) {
+            lines.push(readLine(vStart, vEnd));
           }
         }
-        break;
+        if (lines.length > 0) {
+          geometry = {
+            type: "MultiLineString",
+            coordinates: lines,
+          } as MultiLineString;
+        }
       }
-      case "LineString": {
-        if (geomOffsets) {
-          const start = geomOffsets[i];
-          const end = geomOffsets[i + 1];
-          if (end > start) {
-            geometry = {
-              type: "LineString",
-              coordinates: readLine(start, end),
-            } as LineString;
+      break;
+    }
+    case "Polygon": {
+      if (geomOffsets && ringOffsets) {
+        const startRing = geomOffsets[index];
+        const endRing = geomOffsets[index + 1];
+        const rings: Position[][] = [];
+        for (let r = startRing; r < endRing; r++) {
+          const vStart = ringOffsets[r];
+          const vEnd = ringOffsets[r + 1];
+          if (vEnd > vStart) {
+            rings.push(readLine(vStart, vEnd));
           }
         }
-        break;
-      }
-      case "MultiLineString": {
-        if (geomOffsets && ringOffsets) {
-          const startLine = geomOffsets[i];
-          const endLine = geomOffsets[i + 1];
-          const lines: Position[][] = [];
-          for (let l = startLine; l < endLine; l++) {
-            const vStart = ringOffsets[l];
-            const vEnd = ringOffsets[l + 1];
-            if (vEnd > vStart) {
-              lines.push(readLine(vStart, vEnd));
-            }
-          }
-          if (lines.length > 0) {
-            geometry = {
-              type: "MultiLineString",
-              coordinates: lines,
-            } as MultiLineString;
-          }
+        if (rings.length > 0) {
+          geometry = {
+            type: "Polygon",
+            coordinates: rings,
+          } as Polygon;
         }
-        break;
       }
-      case "Polygon": {
-        if (geomOffsets && ringOffsets) {
-          const startRing = geomOffsets[i];
-          const endRing = geomOffsets[i + 1];
+      break;
+    }
+    case "MultiPolygon": {
+      if (polygonOffsets && geomOffsets && ringOffsets) {
+        const startPoly = polygonOffsets[index];
+        const endPoly = polygonOffsets[index + 1];
+        const polys: Position[][][] = [];
+        for (let p = startPoly; p < endPoly; p++) {
+          const startRing = geomOffsets[p];
+          const endRing = geomOffsets[p + 1];
           const rings: Position[][] = [];
           for (let r = startRing; r < endRing; r++) {
             const vStart = ringOffsets[r];
@@ -894,52 +915,278 @@ export function geoArrowToFeatureCollection(
               rings.push(readLine(vStart, vEnd));
             }
           }
-          if (rings.length > 0) {
-            geometry = {
-              type: "Polygon",
-              coordinates: rings,
-            } as Polygon;
-          }
+          if (rings.length > 0) polys.push(rings);
         }
-        break;
-      }
-      case "MultiPolygon": {
-        if (polygonOffsets && geomOffsets && ringOffsets) {
-          const startPoly = polygonOffsets[i];
-          const endPoly = polygonOffsets[i + 1];
-          const polys: Position[][][] = [];
-          for (let p = startPoly; p < endPoly; p++) {
-            const startRing = geomOffsets[p];
-            const endRing = geomOffsets[p + 1];
-            const rings: Position[][] = [];
-            for (let r = startRing; r < endRing; r++) {
-              const vStart = ringOffsets[r];
-              const vEnd = ringOffsets[r + 1];
-              if (vEnd > vStart) {
-                rings.push(readLine(vStart, vEnd));
-              }
-            }
-            if (rings.length > 0) polys.push(rings);
-          }
-          if (polys.length > 0) {
-            geometry = {
-              type: "MultiPolygon",
-              coordinates: polys,
-            } as MultiPolygon;
-          }
+        if (polys.length > 0) {
+          geometry = {
+            type: "MultiPolygon",
+            coordinates: polys,
+          } as MultiPolygon;
         }
-        break;
       }
+      break;
     }
-
-    features[i] = {
-      type: "Feature",
-      id,
-      properties: props,
-      geometry,
-    };
   }
 
+  return {
+    type: "Feature",
+    id,
+    properties: props,
+    geometry,
+  };
+}
+
+/**
+ * Materialize at most `maxCount` leading features from a {@link GeoArrowBatch}
+ * into a {@link FeatureCollection}. Used by sampling consumers (style
+ * suggestions, quick-filter profiling) without materializing 100k+ features.
+ */
+export function sampleGeoArrowFeatures(
+  batch: GeoArrowBatch,
+  maxCount: number,
+): FeatureCollection<Geometry | null> {
+  if (!Number.isFinite(maxCount) || maxCount <= 0) {
+    return { type: "FeatureCollection", features: [] };
+  }
+  const count = Math.min(batch.featureCount, Math.floor(maxCount));
+  const features: Feature<Geometry | null>[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    features[i] = getGeoArrowFeature(batch, i)!;
+  }
+  return {
+    type: "FeatureCollection",
+    features,
+  };
+}
+
+const geoArrowHasZCache = new WeakMap<GeoArrowBatch, boolean>();
+const geoArrowHasFiniteZCache = new WeakMap<GeoArrowBatch, boolean>();
+
+/**
+ * Returns true when any coordinate in a {@link GeoArrowBatch} carries a finite,
+ * non-zero Z value (or any finite Z when `includeZero` is true). Cached per
+ * immutable batch.
+ */
+export function geoArrowHasZCoordinates(
+  batch: GeoArrowBatch | null | undefined,
+  includeZero = false,
+): boolean {
+  if (!batch || batch.coordDimensions < 3) return false;
+  const cache = includeZero ? geoArrowHasFiniteZCache : geoArrowHasZCache;
+  const cached = cache.get(batch);
+  if (cached !== undefined) return cached;
+  const stride = batch.coordDimensions;
+  const coordinates = batch.coordinates;
+  let result = false;
+  for (let i = 2; i < coordinates.length; i += stride) {
+    const z = coordinates[i];
+    if (Number.isFinite(z) && (includeZero || z !== 0)) {
+      result = true;
+      break;
+    }
+  }
+  cache.set(batch, result);
+  return result;
+}
+
+/**
+ * Estimate the UTF-8 byte length of a JSON-serialized string literal (including
+ * surrounding quotes, multi-byte UTF-8 sequences, and JSON escape sequences).
+ */
+function estimateJsonStringUtf8Bytes(value: string): number {
+  let bytes = 2; // opening and closing quotes
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x22 || code === 0x5c || (code >= 0x08 && code <= 0x0d)) {
+      // \", \\, \b, \t, \n, \f, \r
+      bytes += 2;
+    } else if (code < 0x20) {
+      // \u00XX
+      bytes += 6;
+    } else if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Estimate the serialized UTF-8 GeoJSON byte length of a {@link GeoArrowBatch}
+ * without materializing or stringifying the collection. Unlike
+ * {@link estimateGeoArrowByteLength} (which measures resident typed-array bytes
+ * and counts dictionary strings once), this accounts for multi-byte UTF-8
+ * encoding, JSON string escaping, repeated dictionary string occurrences, and
+ * per-feature JSON framing so save-time embed warnings reflect actual
+ * serialized file size.
+ */
+export function estimateGeoArrowSerializedGeoJsonBytes(batch: GeoArrowBatch): number {
+  const { featureCount, coordinates, coordDimensions, columns, properties } = batch;
+  if (featureCount === 0) return 44; // {"type":"FeatureCollection","features":[]}
+
+  // Per-feature GeoJSON wrapper (~75 bytes) + ~12 UTF-8 bytes per ordinate.
+  let bytes = 44 + featureCount * 75 + coordinates.length * 12;
+  if (coordDimensions === 3) bytes += featureCount * 4;
+
+  if (columns) {
+    const sampleStep = Math.max(1, Math.floor(featureCount / 2000));
+    const sampledCount = Math.ceil(featureCount / sampleStep);
+    const scale = featureCount / sampledCount;
+    const encoder = new TextEncoder();
+
+    for (let c = 0; c < columns.names.length; c++) {
+      // "key": + comma separator
+      const keyOverhead = estimateJsonStringUtf8Bytes(columns.names[c]) + 2;
+      const col = columns.columns[c];
+      let sampleValueBytes = 0;
+      switch (col.kind) {
+        case "int32":
+          sampleValueBytes = sampledCount * 7;
+          break;
+        case "float64":
+          sampleValueBytes = sampledCount * 12;
+          break;
+        case "bool":
+          sampleValueBytes = sampledCount * 5;
+          break;
+        case "dict-string": {
+          const dict = col.dictionary;
+          const dictByteLengths = new Uint32Array(dict.length);
+          for (let d = 0; d < dict.length; d++) {
+            const entry = dict[d];
+            dictByteLengths[d] = entry !== undefined ? estimateJsonStringUtf8Bytes(entry) : 4;
+          }
+          const codes = col.codes;
+          for (let i = 0; i < featureCount; i += sampleStep) {
+            const code = codes[i];
+            sampleValueBytes += code < dictByteLengths.length ? dictByteLengths[code] : 4;
+          }
+          break;
+        }
+        case "string": {
+          for (let i = 0; i < featureCount; i += sampleStep) {
+            const s = col.values[i];
+            sampleValueBytes += typeof s === "string" ? estimateJsonStringUtf8Bytes(s) : 4;
+          }
+          break;
+        }
+        case "json": {
+          for (let i = 0; i < featureCount; i += sampleStep) {
+            const v = col.values[i];
+            if (typeof v === "string") {
+              sampleValueBytes += estimateJsonStringUtf8Bytes(v);
+            } else if (v == null) {
+              sampleValueBytes += 4;
+            } else {
+              try {
+                sampleValueBytes += encoder.encode(JSON.stringify(v)).byteLength;
+              } catch {
+                sampleValueBytes += 24;
+              }
+            }
+          }
+          break;
+        }
+      }
+      bytes += Math.round(featureCount * keyOverhead + sampleValueBytes * scale);
+    }
+  } else if (properties && properties.length > 0) {
+    const encoder = new TextEncoder();
+    const sampleStep = Math.max(1, Math.floor(properties.length / 500));
+    let sampled = 0;
+    let propBytes = 0;
+    for (let i = 0; i < properties.length; i += sampleStep) {
+      sampled++;
+      try {
+        propBytes += encoder.encode(JSON.stringify(properties[i])).byteLength;
+      } catch {
+        propBytes += 32;
+      }
+    }
+    if (sampled > 0) {
+      bytes += Math.round((propBytes / sampled) * featureCount);
+    }
+  }
+
+  return bytes;
+}
+
+/**
+ * True when a GeoJSON FeatureCollection mixes 2D (`[x, y]`) and 3D (`[x, y, z]`)
+ * positions across features/vertices. Because {@link GeoArrowBatch} uses a single
+ * `coordDimensions` per batch and zero-fills missing Z ordinates, deferring
+ * GeoJSON on mixed-dimension inputs would alter round-tripped coordinates.
+ */
+export function hasMixedCoordinateDimensions(fc: FeatureCollection): boolean {
+  let seen2d = false;
+  let seen3d = false;
+  const checkPosition = (pos: unknown): boolean => {
+    if (!Array.isArray(pos) || pos.length < 2) return false;
+    if (pos.length >= 3 && typeof pos[2] === "number" && Number.isFinite(pos[2])) {
+      seen3d = true;
+    } else {
+      seen2d = true;
+    }
+    return seen2d && seen3d;
+  };
+  const walkCoords = (coords: unknown): boolean => {
+    if (!Array.isArray(coords) || coords.length === 0) return false;
+    if (typeof coords[0] === "number") return checkPosition(coords);
+    for (let i = 0; i < coords.length; i++) {
+      if (walkCoords(coords[i])) return true;
+    }
+    return false;
+  };
+  for (const feature of fc.features) {
+    const g = feature?.geometry;
+    if (!g || g.type === "GeometryCollection") continue;
+    if (walkCoords(g.coordinates)) return true;
+  }
+  return false;
+}
+
+/**
+ * Return the attribute field names of a {@link GeoArrowBatch} in O(columns)
+ * when columnar attributes are present, or by scanning a sample of row objects.
+ */
+export function getGeoArrowColumnNames(batch: GeoArrowBatch): string[] {
+  if (batch.columns) {
+    return [...batch.columns.names];
+  }
+  if (!batch.properties || batch.properties.length === 0) return [];
+  const names = new Set<string>();
+  const sampleLimit = Math.min(batch.properties.length, 500);
+  for (let i = 0; i < sampleLimit; i++) {
+    const props = batch.properties[i];
+    if (!props) continue;
+    for (const key of Object.keys(props)) names.add(key);
+  }
+  return [...names];
+}
+
+/**
+ * Convert a {@link GeoArrowBatch} to a standard GeoJSON {@link FeatureCollection}.
+ * Lossless round-trip converter for renderers or components (Cesium, Attribute Table, Turf)
+ * that expect standard GeoJSON objects.
+ */
+export function geoArrowToFeatureCollection(
+  batch: GeoArrowBatch,
+): FeatureCollection<Geometry | null> {
+  const features: Feature<Geometry | null>[] = new Array(batch.featureCount);
+  for (let i = 0; i < batch.featureCount; i++) {
+    features[i] = getGeoArrowFeature(batch, i)!;
+  }
   return {
     type: "FeatureCollection",
     features,

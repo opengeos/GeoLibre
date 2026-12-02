@@ -225,6 +225,10 @@ export function configForProfile(
 ): AssistantProviderConfig | null {
   // Merge the profile's field values into the runtime env so configForProvider
   // can resolve them alongside any broader env vars (fallback keys, OS env).
-  const augmented: RuntimeEnv = { ...env, ...profile.fieldValues };
+  const augmented: RuntimeEnv = {
+    ...env,
+    ...(profile.provider === "webgpu" ? { GEOLIBRE_WEBGPU_AI_ENABLED: "true" } : {}),
+    ...profile.fieldValues,
+  };
   return configForProvider(profile.provider, profile.modelId, augmented);
 }

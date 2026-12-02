@@ -1,7 +1,9 @@
 import {
   applyLayerFilters,
   type GeoLibreLayer,
-  geojsonHasZCoordinates,
+  hasLayerVectorData,
+  layerHasZCoordinates,
+  materializeLayerGeoJson,
   styleValue,
   transformGeojsonElevation,
 } from "@geolibre/core";
@@ -29,9 +31,9 @@ import { colorToRgba } from "../deck-style-utils";
 export function isElevation3dLayer(layer: GeoLibreLayer): boolean {
   return (
     layer.type === "geojson" &&
-    !!layer.geojson &&
+    hasLayerVectorData(layer) &&
     styleValue(layer.style, "elevation3dEnabled") === true &&
-    geojsonHasZCoordinates(layer.geojson)
+    layerHasZCoordinates(layer)
   );
 }
 
@@ -173,7 +175,9 @@ export function buildElevation3dLayers(deckGL: GeoLibreDeckGL, layer: GeoLibreLa
   // The overlay rebuilds on store changes, not on zoom, so a ["zoom"] term in
   // a filter is read at zoom 0 here; floor, attribute and expression filters
   // need no zoom.
-  const geojson = applyLayerFilters(layer, layer.geojson as FeatureCollection);
+  const sourceGeojson = materializeLayerGeoJson(layer, { cache: true });
+  if (!sourceGeojson) return [];
+  const geojson = applyLayerFilters(layer, sourceGeojson);
   const data = elevationData(geojson, verticalScale, offset);
   const { nonPointData, pointData } = splitPointFeatures(data);
   const fillColor = colorToRgba(styleValue(style, "fillColor"), styleValue(style, "fillOpacity"));

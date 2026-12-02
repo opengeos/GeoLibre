@@ -1,5 +1,6 @@
 import {
-  geojsonHasZCoordinates,
+  layerHasZCoordinates,
+  materializeLayerGeoJson,
   resolveLayerGeoArrow,
   shouldUseTiledRendering,
   styleValue,
@@ -124,11 +125,7 @@ export function syncLayer(map: maplibregl.Map, layer: GeoLibreLayer, beforeId?: 
       // flag is set (e.g. a saved flag after a tool dropped the Z values), so
       // the flag never leaves a layer invisible; the Z scan is cached per
       // GeoJSON object.
-      if (
-        layer.geojson &&
-        styleValue(layer.style, "elevation3dEnabled") === true &&
-        geojsonHasZCoordinates(layer.geojson)
-      ) {
+      if (styleValue(layer.style, "elevation3dEnabled") === true && layerHasZCoordinates(layer)) {
         removeLayerFromMap(map, layer.id, layer);
         return;
       }
@@ -137,8 +134,15 @@ export function syncLayer(map: maplibregl.Map, layer: GeoLibreLayer, beforeId?: 
       // workers, lands features in the right place.
       if (shouldUseTiledRendering(geoarrow ?? layer.geojson) && !getActiveMapCrs(map)) {
         syncGeoJsonVtLayer(map, layer, beforeId);
-      } else if (layer.geojson) {
-        syncGeoJsonLayer(map, layer, beforeId);
+      } else {
+        const materialized = layer.geojson ?? materializeLayerGeoJson(layer, { cache: true });
+        if (materialized) {
+          syncGeoJsonLayer(
+            map,
+            layer.geojson ? layer : { ...layer, geojson: materialized },
+            beforeId,
+          );
+        }
       }
       return;
     }

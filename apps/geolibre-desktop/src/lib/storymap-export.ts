@@ -15,6 +15,7 @@ import {
   isTileAddressError,
   lineWidthValue,
   mapZoomStepOutputs,
+  materializeLayerGeoJson,
   resolveConfiguredPopupTitle,
   resolveLayerTileAddress,
   resolvePopupBody,
@@ -364,9 +365,15 @@ export function buildStoryMapHtml(options: StoryMapExportOptions): string {
  *   it has no inline features or no excluded fields.
  */
 function withoutExcludedFields(layer: GeoLibreLayer): GeoLibreLayer {
-  if (!layer.geojson || !layer.fieldVisibility) return layer;
-  const geojson = excludeHiddenFieldsFromGeojson(layer.geojson, layer.fieldVisibility);
-  return geojson === layer.geojson ? layer : { ...layer, geojson };
+  if (!layer.fieldVisibility) return layer;
+  const hasExcluded = Object.values(layer.fieldVisibility).some((v) => v === "excluded");
+  if (!hasExcluded) return layer;
+  const sourceGeojson = materializeLayerGeoJson(layer);
+  if (!sourceGeojson) return layer;
+  const geojson = excludeHiddenFieldsFromGeojson(sourceGeojson, layer.fieldVisibility);
+  return geojson === layer.geojson
+    ? layer
+    : { ...layer, geojson, datasetId: undefined, geoarrow: undefined };
 }
 
 /**
@@ -632,15 +639,19 @@ function buildInlineLayer(
   layerSpec: Record<string, unknown>;
   labelSpec?: Record<string, unknown>;
 } | null {
-  if (layer.type === "geojson" && layer.geojson) {
-    const layerSpec = buildLayerSpec(layer, markerImage);
-    if (!layerSpec) return null;
-    const labelSpec = buildLabelSpec(layer);
-    return {
-      source: { type: "geojson", data: layer.geojson },
-      layerSpec,
-      ...(labelSpec ? { labelSpec } : {}),
-    };
+  if (layer.type === "geojson") {
+    const geojson = materializeLayerGeoJson(layer);
+    if (geojson) {
+      const layerWithGeojson = layer.geojson ? layer : { ...layer, geojson };
+      const layerSpec = buildLayerSpec(layerWithGeojson, markerImage);
+      if (!layerSpec) return null;
+      const labelSpec = buildLabelSpec(layerWithGeojson);
+      return {
+        source: { type: "geojson", data: geojson },
+        layerSpec,
+        ...(labelSpec ? { labelSpec } : {}),
+      };
+    }
   }
   const rasterSource = buildRasterTileSource(layer) ?? buildCogSource(layer);
   if (rasterSource) {

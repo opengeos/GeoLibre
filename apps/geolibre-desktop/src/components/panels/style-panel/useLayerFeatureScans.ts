@@ -1,8 +1,8 @@
 import {
   DEFAULT_LAYER_STYLE,
   collectDiagramData,
-  geojsonHasZCoordinates,
   isInitialLayerStyle,
+  layerHasZCoordinates,
   styleValue,
   type GeoLibreLayer,
 } from "@geolibre/core";
@@ -147,8 +147,14 @@ export function useLayerFeatureScans(layer: GeoLibreLayer | undefined) {
   // order stays stable.
   const supportsElevation3d = useMemo(
     () =>
-      layer?.type === "geojson" && layer.geojson ? geojsonHasZCoordinates(layer.geojson) : false,
-    [layer?.type, layer?.geojson],
+      layer?.type === "geojson"
+        ? layerHasZCoordinates({
+            geojson: layer.geojson,
+            datasetId: layer.datasetId,
+            geoarrow: layer.geoarrow,
+          })
+        : false,
+    [layer?.type, layer?.geojson, layer?.datasetId, layer?.geoarrow],
   );
 
   return {

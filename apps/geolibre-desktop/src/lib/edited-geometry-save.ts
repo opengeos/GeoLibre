@@ -1,4 +1,4 @@
-import { redactUrlCredentials } from "@geolibre/core";
+import { hasLayerVectorData, redactUrlCredentials } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import { isAbsoluteLocalPath } from "./file-io/paths";
 
@@ -52,7 +52,11 @@ export function markAttributeEdit(
   layer: GeoLibreLayer,
   patch: Partial<GeoLibreLayer>,
 ): Partial<GeoLibreLayer> {
-  if (patch.geojson === undefined || !layer.geojson || !reloadsFeaturesFromSource(layer)) {
+  if (
+    patch.geojson === undefined ||
+    !hasLayerVectorData(layer) ||
+    !reloadsFeaturesFromSource(layer)
+  ) {
     return patch;
   }
   // `updateLayer` replaces metadata wholesale, so build on the patch's own

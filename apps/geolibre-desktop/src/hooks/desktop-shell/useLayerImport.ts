@@ -226,14 +226,11 @@ export function useLayerImport({
               },
             );
           }
-          const addExtra =
-            layer.datasetId || smartDropPlan
-              ? {
-                  ...(layer.datasetId ? { datasetId: layer.datasetId } : {}),
-                  ...(smartDropPlan ? { style: smartDropPlan.stylePatch } : {}),
-                }
-              : undefined;
-          lastLayerId = addGeoJsonLayer(layerName, layer.data, layer.path, null, addExtra);
+          lastLayerId = addGeoJsonLayer(layerName, layer.data, layer.path, null, {
+            ...(layer.datasetId ? { datasetId: layer.datasetId } : {}),
+            ...(smartDropPlan ? { style: smartDropPlan.stylePatch } : {}),
+            deferGeojson: true,
+          });
           recordSourceLayer(layer.path, lastLayerId);
           // Loader-supplied presentation (an IMDF import's stacked floors and
           // floor picker links). `addGeoJsonLayer` picks the default style, so

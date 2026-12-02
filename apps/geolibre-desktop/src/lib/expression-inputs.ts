@@ -1,4 +1,4 @@
-import type { ExpressionVariable } from "@geolibre/core";
+import { getLayerFieldNames, type ExpressionVariable, type GeoArrowBatch } from "@geolibre/core";
 import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "@geolibre/map";
 
 /**
@@ -39,12 +39,23 @@ export function getAttributePropertyNames(layer: {
       properties?: Record<string, unknown> | null;
     }>;
   };
+  datasetId?: string;
+  geoarrow?: GeoArrowBatch;
   metadata: Record<string, unknown>;
 }): string[] {
   const names = new Set<string>();
 
-  for (const feature of layer.geojson?.features ?? []) {
-    for (const key of Object.keys(feature.properties ?? {})) {
+  if (layer.geojson?.features) {
+    for (const feature of layer.geojson.features) {
+      for (const key of Object.keys(feature.properties ?? {})) {
+        names.add(key);
+      }
+    }
+  } else if (layer.datasetId || layer.geoarrow) {
+    for (const key of getLayerFieldNames({
+      datasetId: layer.datasetId,
+      geoarrow: layer.geoarrow,
+    })) {
       names.add(key);
     }
   }

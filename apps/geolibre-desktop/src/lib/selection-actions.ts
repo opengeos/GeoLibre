@@ -1,6 +1,10 @@
 import {
   featureSelectionId,
+  getGeoArrowFeature,
+  hasLayerVectorData,
   invertSelection,
+  materializeLayerGeoJson,
+  resolveLayerGeoArrow,
   useAppStore,
   type GeoLibreLayer,
 } from "@geolibre/core";
@@ -17,18 +21,44 @@ import type { Feature, FeatureCollection } from "geojson";
 export function selectionHolderLayer(): GeoLibreLayer | null {
   const store = useAppStore.getState();
   const layer = store.layers.find((l) => l.id === store.selectedLayerId);
-  return layer?.geojson?.features ? layer : null;
+  return layer && hasLayerVectorData(layer) ? layer : null;
 }
 
 /** The selected features of the active layer, in layer order. */
-function selectedFeatures(): { layer: GeoLibreLayer; features: Feature[] } | null {
+function selectedFeatures(): {
+  layer: GeoLibreLayer;
+  features: Feature[];
+  indices: number[];
+} | null {
   const layer = selectionHolderLayer();
   if (!layer) return null;
   const selected = new Set(useAppStore.getState().selectedFeatureIds);
-  const features = (layer.geojson?.features ?? []).filter((feature, index) =>
-    selected.has(featureSelectionId(feature, index)),
-  );
-  return { layer, features };
+  if (layer.geojson) {
+    const features: Feature[] = [];
+    const indices: number[] = [];
+    layer.geojson.features.forEach((feature, index) => {
+      if (selected.has(featureSelectionId(feature, index))) {
+        features.push(feature);
+        indices.push(index);
+      }
+    });
+    return { layer, features, indices };
+  }
+  const batch = resolveLayerGeoArrow(layer);
+  if (!batch) return null;
+  const features: Feature[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i < batch.featureCount; i++) {
+    const id = String(batch.featureIds ? (batch.featureIds[i] ?? i) : i);
+    if (selected.has(id)) {
+      const feature = getGeoArrowFeature(batch, i);
+      if (feature) {
+        features.push(feature as Feature);
+        indices.push(i);
+      }
+    }
+  }
+  return { layer, features, indices };
 }
 
 /**
@@ -46,7 +76,16 @@ export function invertLayerSelection(): void {
   const layer = selectionHolderLayer();
   if (!layer) return;
   const store = useAppStore.getState();
-  const allIds = (layer.geojson?.features ?? []).map(featureSelectionId);
+  let allIds: string[];
+  if (layer.geojson) {
+    allIds = layer.geojson.features.map(featureSelectionId);
+  } else {
+    const batch = resolveLayerGeoArrow(layer);
+    if (!batch) return;
+    allIds = Array.from({ length: batch.featureCount }, (_, i) =>
+      String(batch.featureIds ? (batch.featureIds[i] ?? i) : i),
+    );
+  }
   store.selectFeatures(invertSelection(allIds, store.selectedFeatureIds));
 }
 
@@ -89,7 +128,7 @@ export function pinSelectedFeature(): boolean {
   const [feature] = selection.features;
   // The id of the matched feature itself: `selectedFeatureIds` can still hold
   // a stale id next to it, in any order.
-  const index = selection.layer.geojson?.features.indexOf(feature) ?? -1;
+  const index = selection.indices[0] ?? -1;
   useAppStore.getState().setComparePin({
     layerId: selection.layer.id,
     featureId: featureSelectionId(feature, index),
@@ -112,7 +151,13 @@ export function zoomToSelection(controller: MapEngine | null): void {
   const store = useAppStore.getState();
   const layer = selectionHolderLayer();
   if (!layer || store.selectedFeatureIds.length === 0) return;
-  controller?.highlightFeature(layer, store.selectedFeatureIds, { fit: true });
+  const target = layer.geojson
+    ? layer
+    : (() => {
+        const geojson = materializeLayerGeoJson(layer);
+        return geojson ? { ...layer, geojson } : layer;
+      })();
+  controller?.highlightFeature(target, store.selectedFeatureIds, { fit: true });
 }
 
 /**

@@ -431,7 +431,7 @@ function layerReferences(layer: GeoLibreLayer): { field: string; url: string }[]
 /** Whether the layer's features travel inside the project file. */
 function carriesOwnData(layer: GeoLibreLayer, embeddedLayerIds?: ReadonlySet<string>): boolean {
   if (embeddedLayerIds?.has(layer.id)) return true;
-  if (layer.geojson) return true;
+  if (layer.geojson || layer.datasetId || layer.geoarrow) return true;
   const metadata = layer.metadata ?? {};
   if (metadata.embeddedGeoJSON) return true;
   const data = (layer.source ?? {}).data;
