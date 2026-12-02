@@ -1,0 +1,351 @@
+"""Project validation for the headless GeoLibre CLI."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Stripe live key", re.compile(r"sk_live_[A-Za-z0-9]{16,}")),
+    ("GitHub token", re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}")),
+    ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
+    ("Bearer token", re.compile(r"Bearer\s+[A-Za-z0-9._\-]{20,}")),
+    ("Private key block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+)
+
+_KNOWN_GEOMETRY_TYPES = frozenset(
+    {
+        "Point",
+        "MultiPoint",
+        "LineString",
+        "MultiLineString",
+        "Polygon",
+        "MultiPolygon",
+        "GeometryCollection",
+    }
+)
+
+
+@dataclass
+class ValidationIssue:
+    """Single validation diagnostic emitted for a project."""
+
+    severity: str
+    code: str
+    message: str
+    layer_id: str | None = None
+
+
+@dataclass
+class ValidationReport:
+    """Structured result from validating a GeoLibre project."""
+
+    path: str
+    passed: bool
+    layer_count: int
+    feature_count: int
+    errors: list[ValidationIssue] = field(default_factory=list)
+    warnings: list[ValidationIssue] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the report to a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+def _walk_coordinates(coords: Any, stats: dict[str, Any]) -> None:
+    if not isinstance(coords, list) or not coords:
+        return
+    if isinstance(coords[0], (int, float)) and not isinstance(coords[0], bool):
+        if len(coords) < 2:
+            stats["invalid_coords"] += 1
+            return
+        x, y = coords[0], coords[1]
+        if (
+            isinstance(x, (int, float))
+            and isinstance(y, (int, float))
+            and not isinstance(x, bool)
+            and not isinstance(y, bool)
+            and math.isfinite(x)
+            and math.isfinite(y)
+        ):
+            if abs(x) > 180.5 or abs(y) > 90.5:
+                stats["out_of_wgs84"] = True
+        else:
+            stats["invalid_coords"] += 1
+        return
+    for item in coords:
+        _walk_coordinates(item, stats)
+
+
+def _inspect_geometry(geom: Any, stats: dict[str, Any]) -> None:
+    if not isinstance(geom, dict):
+        stats["null_geoms"] += 1
+        return
+    gtype = geom.get("type")
+    if gtype not in _KNOWN_GEOMETRY_TYPES:
+        stats["invalid_geoms"] += 1
+        return
+    if gtype == "GeometryCollection":
+        children = geom.get("geometries")
+        if isinstance(children, list):
+            for child in children:
+                _inspect_geometry(child, stats)
+        return
+    _walk_coordinates(geom.get("coordinates"), stats)
+
+
+def _detect_dag_cycles(edges: dict[str, list[str]]) -> list[list[str]]:
+    visited: set[str] = set()
+    in_stack: set[str] = set()
+    stack: list[str] = []
+    cycles: list[list[str]] = []
+
+    def dfs(node: str) -> None:
+        visited.add(node)
+        in_stack.add(node)
+        stack.append(node)
+        for nxt in edges.get(node, ()):
+            if nxt not in visited:
+                dfs(nxt)
+            elif nxt in in_stack:
+                idx = stack.index(nxt)
+                cycles.append(stack[idx:] + [nxt])
+        stack.pop()
+        in_stack.remove(node)
+
+    for node in edges:
+        if node not in visited:
+            dfs(node)
+    return cycles
+
+
+def _scan_secrets(value: Any, findings: list[str], path: str = "") -> None:
+    if isinstance(value, str):
+        for label, pattern in _SECRET_PATTERNS:
+            if pattern.search(value):
+                findings.append(f"{label} detected at {path or 'project'}")
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _scan_secrets(v, findings, f"{path}.{k}" if path else str(k))
+    elif isinstance(value, list):
+        for idx, item in enumerate(value):
+            _scan_secrets(item, findings, f"{path}[{idx}]")
+
+
+def validate_project(
+    project_path: Path,
+    *,
+    strict: bool = False,
+    check_files: bool = False,
+) -> ValidationReport:
+    """Validate a `.geolibre.json` project file for CI/CD checks.
+
+    Checks JSON structure, layer schemas, GeoJSON coordinate validity and WGS84
+    bounds, reactive dataflow DAG acyclicity, missing local files (when
+    ``check_files=True``), and embedded secret patterns.
+    """
+    errors: list[ValidationIssue] = []
+    warnings: list[ValidationIssue] = []
+
+    if not project_path.exists():
+        errors.append(
+            ValidationIssue("error", "file_not_found", f"Project file not found: {project_path}")
+        )
+        return ValidationReport(str(project_path), False, 0, 0, errors, warnings)
+
+    try:
+        raw_text = project_path.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+    except (OSError, json.JSONDecodeError) as exc:
+        errors.append(ValidationIssue("error", "invalid_json", f"Failed to parse JSON: {exc}"))
+        return ValidationReport(str(project_path), False, 0, 0, errors, warnings)
+
+    if not isinstance(data, dict):
+        errors.append(
+            ValidationIssue("error", "invalid_root", "Project root must be a JSON object.")
+        )
+        return ValidationReport(str(project_path), False, 0, 0, errors, warnings)
+
+    layers = data.get("layers")
+    if not isinstance(layers, list):
+        errors.append(ValidationIssue("error", "missing_layers", "Project must contain a layers array."))
+        return ValidationReport(str(project_path), False, 0, 0, errors, warnings)
+
+    if "version" not in data:
+        warnings.append(
+            ValidationIssue("warning", "missing_version", "Project is missing a top-level version field.")
+        )
+
+    seen_ids: set[str] = set()
+    dag_edges: dict[str, list[str]] = {}
+    total_features = 0
+    project_dir = project_path.parent
+
+    for idx, layer in enumerate(layers):
+        if not isinstance(layer, dict):
+            errors.append(
+                ValidationIssue("error", "invalid_layer", f"Layer at index {idx} is not an object.")
+            )
+            continue
+        layer_id = layer.get("id")
+        layer_name = layer.get("name")
+        layer_type = layer.get("type")
+        if not isinstance(layer_id, str) or not layer_id.strip():
+            errors.append(
+                ValidationIssue("error", "missing_layer_id", f"Layer at index {idx} lacks a valid id.")
+            )
+            layer_id = f"layer-{idx}"
+        elif layer_id in seen_ids:
+            errors.append(
+                ValidationIssue("error", "duplicate_layer_id", f"Duplicate layer id: {layer_id}", layer_id)
+            )
+        else:
+            seen_ids.add(layer_id)
+
+        if not isinstance(layer_name, str) or not layer_name.strip():
+            warnings.append(
+                ValidationIssue("warning", "missing_layer_name", f"Layer '{layer_id}' lacks a name.", layer_id)
+            )
+        if not isinstance(layer_type, str) or not layer_type.strip():
+            errors.append(
+                ValidationIssue("error", "missing_layer_type", f"Layer '{layer_id}' lacks a type.", layer_id)
+            )
+
+        # Reactive dataflow lineage edges
+        deps: list[str] = []
+        derived = layer.get("derivedFrom")
+        if isinstance(derived, dict):
+            inputs = derived.get("inputLayerIds")
+            if isinstance(inputs, list):
+                deps.extend(str(d) for d in inputs if isinstance(d, str))
+            parent = derived.get("sourceLayerId")
+            if isinstance(parent, str):
+                deps.append(parent)
+        if deps:
+            dag_edges[layer_id] = deps
+
+        # Local file check
+        if check_files:
+            source_path = layer.get("sourcePath") or (
+                layer.get("source", {}).get("path") if isinstance(layer.get("source"), dict) else None
+            )
+            if isinstance(source_path, str) and source_path.strip() and "://" not in source_path:
+                candidate = Path(source_path)
+                if not candidate.is_absolute():
+                    candidate = project_dir / candidate
+                if not candidate.exists():
+                    errors.append(
+                        ValidationIssue(
+                            "error",
+                            "missing_source_file",
+                            f"Layer '{layer_id}' references missing local file: {source_path}",
+                            layer_id,
+                        )
+                    )
+
+        # Inline GeoJSON inspection
+        geojson = layer.get("geojson")
+        if isinstance(geojson, dict):
+            features = geojson.get("features")
+            if geojson.get("type") != "FeatureCollection" or not isinstance(features, list):
+                errors.append(
+                    ValidationIssue(
+                        "error",
+                        "invalid_geojson",
+                        f"Layer '{layer_id}' geojson must be a FeatureCollection.",
+                        layer_id,
+                    )
+                )
+            else:
+                total_features += len(features)
+                if len(features) == 0:
+                    warnings.append(
+                        ValidationIssue(
+                            "warning",
+                            "empty_layer",
+                            f"Layer '{layer_id}' contains 0 features.",
+                            layer_id,
+                        )
+                    )
+                stats: dict[str, Any] = {
+                    "null_geoms": 0,
+                    "invalid_geoms": 0,
+                    "invalid_coords": 0,
+                    "out_of_wgs84": False,
+                }
+                for feat in features:
+                    if not isinstance(feat, dict):
+                        stats["invalid_geoms"] += 1
+                        continue
+                    _inspect_geometry(feat.get("geometry"), stats)
+                if stats["invalid_geoms"] > 0 or stats["invalid_coords"] > 0:
+                    errors.append(
+                        ValidationIssue(
+                            "error",
+                            "invalid_geometry",
+                            (
+                                f"Layer '{layer_id}' has {stats['invalid_geoms']} invalid geometries "
+                                f"and {stats['invalid_coords']} non-finite coordinates."
+                            ),
+                            layer_id,
+                        )
+                    )
+                if stats["null_geoms"] > 0:
+                    warnings.append(
+                        ValidationIssue(
+                            "warning",
+                            "null_geometry",
+                            f"Layer '{layer_id}' contains {stats['null_geoms']} null geometries.",
+                            layer_id,
+                        )
+                    )
+                if stats["out_of_wgs84"]:
+                    errors.append(
+                        ValidationIssue(
+                            "error",
+                            "non_wgs84_coords",
+                            f"Layer '{layer_id}' has coordinates outside WGS84 bounds (possible unprojected CRS).",
+                            layer_id,
+                        )
+                    )
+
+    # Check dangling DAG refs and cycles
+    for layer_id, deps in dag_edges.items():
+        for dep in deps:
+            if dep not in seen_ids:
+                errors.append(
+                    ValidationIssue(
+                        "error",
+                        "missing_dag_dependency",
+                        f"Derived layer '{layer_id}' depends on unknown layer '{dep}'.",
+                        layer_id,
+                    )
+                )
+    for cycle in _detect_dag_cycles(dag_edges):
+        errors.append(
+            ValidationIssue(
+                "error",
+                "dag_cycle",
+                f"Cyclic reactive layer dependency detected: {' -> '.join(cycle)}",
+            )
+        )
+
+    # Scan for credential leaks
+    secret_hits: list[str] = []
+    _scan_secrets(data, secret_hits)
+    for hit in secret_hits:
+        errors.append(ValidationIssue("error", "credential_leak", hit))
+
+    passed = len(errors) == 0 and (not strict or len(warnings) == 0)
+    return ValidationReport(
+        path=str(project_path),
+        passed=passed,
+        layer_count=len(layers),
+        feature_count=total_features,
+        errors=errors,
+        warnings=warnings,
+    )
