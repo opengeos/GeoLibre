@@ -521,6 +521,186 @@ fn load_native_vector_file_binary_blocking(
     }
 }
 
+/// Query TileJSON metadata (bounds, count, geometry type, fields) for a local
+/// GeoParquet/GeoPackage/vector file directly via native DuckDB Spatial.
+pub(crate) fn read_native_vector_tile_metadata(
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+) -> Result<crate::local_vector_tiles::NativeVectorTileMetadata, String> {
+    let options = native_options_with_bbox(path.clone(), layer.clone(), override_source_crs, None)?;
+    let conn = open_native_duckdb()?;
+    let prepared = prepare_vector_query(&conn, &options)?;
+    let meta_sql = format!(
+        "SELECT count(*), \
+         MIN(ST_XMin({geom})), MIN(ST_YMin({geom})), \
+         MAX(ST_XMax({geom})), MAX(ST_YMax({geom})), \
+         ANY_VALUE(ST_GeometryType({geom})) \
+         FROM ({sql}) AS data",
+        geom = prepared.geometry_wgs84_sql,
+        sql = prepared.sql,
+    );
+    let (feature_count, bounds, geometry_type) = conn
+        .query_row(&meta_sql, [], |row| {
+            let count: i64 = row.get(0)?;
+            let min_x: Option<f64> = row.get(1)?;
+            let min_y: Option<f64> = row.get(2)?;
+            let max_x: Option<f64> = row.get(3)?;
+            let max_y: Option<f64> = row.get(4)?;
+            let gtype: Option<String> = row.get(5)?;
+            let bounds = match (min_x, min_y, max_x, max_y) {
+                (Some(w), Some(s), Some(e), Some(n))
+                    if w.is_finite() && s.is_finite() && e.is_finite() && n.is_finite() =>
+                {
+                    Some([w, s, e, n])
+                }
+                _ => None,
+            };
+            Ok((count.max(0) as usize, bounds, gtype))
+        })
+        .map_err(|error| format!("Could not read native DuckDB tile metadata: {error}"))?;
+
+    let layer_name = layer
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            Path::new(&path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "layer".to_string());
+
+    Ok(crate::local_vector_tiles::NativeVectorTileMetadata {
+        layer_name,
+        bounds,
+        feature_count,
+        geometry_type,
+        fields: prepared.property_columns,
+        minzoom: 0,
+        maxzoom: 16,
+        backend: "rust-native-duckdb".to_string(),
+    })
+}
+
+/// Stream WKB geometries and typed attributes within a tile bounding box from
+/// native DuckDB Spatial directly into the Rust MVT v2 encoder (zero GeoJSON).
+pub(crate) fn query_native_vector_tile_features(
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+    bbox: [f64; 4],
+    max_features: usize,
+) -> Result<(String, Vec<crate::local_vector_tiles::NativeTileFeature>), String> {
+    use crate::local_vector_tiles::{NativeTileFeature, NativeTileValue};
+
+    let options =
+        native_options_with_bbox(path.clone(), layer.clone(), override_source_crs, Some(bbox))?;
+    let conn = open_native_duckdb()?;
+    let prepared = prepare_vector_query(&conn, &options)?;
+    let wkb_col = "__geolibre_tile_wkb";
+    let mut select_columns: Vec<String> = prepared
+        .property_columns
+        .iter()
+        .map(|column| quote_identifier(column))
+        .collect();
+    select_columns.push(format!(
+        "ST_AsWKB({}) AS {}",
+        prepared.geometry_wgs84_sql,
+        quote_identifier(wkb_col)
+    ));
+    let query_sql = format!(
+        "SELECT {} FROM ({}) AS data{} LIMIT {}",
+        select_columns.join(", "),
+        prepared.sql,
+        prepared.bbox_where_clause,
+        max_features.max(1)
+    );
+
+    let mut stmt = conn
+        .prepare(&query_sql)
+        .map_err(|error| format!("Could not prepare native DuckDB tile query: {error}"))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|error| format!("Could not execute native DuckDB tile query: {error}"))?;
+
+    let wkb_idx = prepared.property_columns.len();
+    let mut features = Vec::new();
+    let mut seq_id: u64 = 1;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| format!("Could not iterate native DuckDB tile rows: {error}"))?
+    {
+        let wkb: Vec<u8> = match row.get(wkb_idx) {
+            Ok(bytes) => bytes,
+            Err(_) => continue,
+        };
+        let mut properties = Vec::with_capacity(prepared.property_columns.len());
+        for (idx, col_name) in prepared.property_columns.iter().enumerate() {
+            if let Ok(val) = row.get_ref(idx) {
+                match val {
+                    ValueRef::Null => {}
+                    ValueRef::Boolean(b) => {
+                        properties.push((col_name.clone(), NativeTileValue::Bool(b)));
+                    }
+                    ValueRef::TinyInt(i) => {
+                        properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
+                    }
+                    ValueRef::SmallInt(i) => {
+                        properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
+                    }
+                    ValueRef::Int(i) => {
+                        properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
+                    }
+                    ValueRef::BigInt(i) => {
+                        properties.push((col_name.clone(), NativeTileValue::Int(i)));
+                    }
+                    ValueRef::Float(f) if f.is_finite() => {
+                        properties.push((col_name.clone(), NativeTileValue::Double(f64::from(f))));
+                    }
+                    ValueRef::Double(f) if f.is_finite() => {
+                        properties.push((col_name.clone(), NativeTileValue::Double(f)));
+                    }
+                    ValueRef::Text(bytes) => {
+                        let text = String::from_utf8_lossy(bytes).into_owned();
+                        properties.push((col_name.clone(), NativeTileValue::String(text)));
+                    }
+                    other => {
+                        let json_val = duckdb_value_to_json(&other.to_owned());
+                        if let Some(s) = json_val.as_str() {
+                            properties
+                                .push((col_name.clone(), NativeTileValue::String(s.to_string())));
+                        } else if let Some(n) = json_val.as_i64() {
+                            properties.push((col_name.clone(), NativeTileValue::Int(n)));
+                        } else if let Some(f) = json_val.as_f64() {
+                            properties.push((col_name.clone(), NativeTileValue::Double(f)));
+                        } else if let Some(b) = json_val.as_bool() {
+                            properties.push((col_name.clone(), NativeTileValue::Bool(b)));
+                        }
+                    }
+                }
+            }
+        }
+        features.push(NativeTileFeature {
+            id: Some(seq_id),
+            wkb,
+            properties,
+        });
+        seq_id += 1;
+    }
+
+    let layer_name = layer
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            Path::new(&path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "layer".to_string());
+
+    Ok((layer_name, features))
+}
+
 fn open_native_duckdb() -> Result<Connection, String> {
     let conn = Connection::open_in_memory()
         .map_err(|error| format!("Could not open native DuckDB: {error}"))?;

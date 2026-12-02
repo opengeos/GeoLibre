@@ -56,3 +56,85 @@ export function nativeLocalPmtilesProtocolUrl(
 export function nativeLocalCogProtocolUrl(path: string, platform?: NativeMediaPlatform): string {
   return `${nativeProtocolOrigin("local-cog", platform)}/file?path=${encodeURIComponent(path)}`;
 }
+
+/**
+ * Build a custom-protocol URL for a local LiDAR / point-cloud file (`.copc.laz`,
+ * `.laz`, `.las`, `.ply`, `.ept.json`) served with HTTP `Range` (`206 Partial Content`)
+ * support by the pooled Tauri `local-lidar` handler.
+ */
+export function nativeLocalLidarProtocolUrl(path: string, platform?: NativeMediaPlatform): string {
+  return `${nativeProtocolOrigin("local-lidar", platform)}/file?path=${encodeURIComponent(path)}`;
+}
+
+export interface NativeLocalVectorUrlOptions {
+  /** Optional named feature layer inside a multi-layer container (e.g. GeoPackage). */
+  layer?: string;
+  /** Optional source CRS override (e.g. `"EPSG:3857"`). */
+  crs?: string;
+  platform?: NativeMediaPlatform;
+}
+
+function appendVectorQueryParams(path: string, options?: NativeLocalVectorUrlOptions): string {
+  const params = new URLSearchParams();
+  params.set("path", path);
+  if (options?.layer?.trim()) params.set("layer", options.layer.trim());
+  if (options?.crs?.trim()) params.set("crs", options.crs.trim());
+  return params.toString();
+}
+
+/**
+ * Build a custom-protocol MVT v2 PBF tile URL template for a local GeoParquet,
+ * GeoPackage, FlatGeobuf, or Shapefile dataset served directly from Rust over
+ * `local-vector://`, preserving `{z}/{x}/{y}` placeholders.
+ */
+export function nativeLocalVectorTileUrl(
+  path: string,
+  options?: NativeLocalVectorUrlOptions,
+): string {
+  const origin = nativeProtocolOrigin("local-vector", options?.platform);
+  return `${origin}/tile/{z}/{x}/{y}.pbf?${appendVectorQueryParams(path, options)}`;
+}
+
+/**
+ * Build a custom-protocol metadata URL (`local-vector://localhost/metadata`)
+ * returning TileJSON bounds, feature count, geometry type, and field names.
+ */
+export function nativeLocalVectorMetadataUrl(
+  path: string,
+  options?: NativeLocalVectorUrlOptions,
+): string {
+  const origin = nativeProtocolOrigin("local-vector", options?.platform);
+  return `${origin}/metadata?${appendVectorQueryParams(path, options)}`;
+}
+
+export type NativeLocalStreamKind = "vector" | "cog" | "lidar" | "pmtiles" | "mbtiles";
+
+/**
+ * Classify a local file path into its native Rust streaming protocol kind, or
+ * `null` when the extension is not served by a pooled custom URI scheme.
+ */
+export function classifyNativeLocalStreamKind(path: string): NativeLocalStreamKind | null {
+  const lower = path.trim().toLowerCase();
+  if (
+    lower.endsWith(".parquet") ||
+    lower.endsWith(".geoparquet") ||
+    lower.endsWith(".gpq") ||
+    lower.endsWith(".gpkg") ||
+    lower.endsWith(".fgb")
+  ) {
+    return "vector";
+  }
+  if (lower.endsWith(".tif") || lower.endsWith(".tiff")) return "cog";
+  if (
+    lower.endsWith(".copc.laz") ||
+    lower.endsWith(".laz") ||
+    lower.endsWith(".las") ||
+    lower.endsWith(".ply") ||
+    lower.endsWith(".ept.json")
+  ) {
+    return "lidar";
+  }
+  if (lower.endsWith(".pmtiles")) return "pmtiles";
+  if (lower.endsWith(".mbtiles")) return "mbtiles";
+  return null;
+}

@@ -820,7 +820,7 @@ pub(crate) fn authorized_mbtiles_source(app: &AppHandle, path: &str) -> Result<P
     canonicalize_scoped_media_path(app, path, &[".mbtiles"])
 }
 
-fn canonicalize_scoped_media_path(
+pub(crate) fn canonicalize_scoped_media_path(
     app: &AppHandle,
     path: &str,
     allowed_extensions: &[&str],
@@ -889,7 +889,9 @@ pub(crate) fn is_bundled_app_origin(origin: &str) -> bool {
 /// in `Access-Control-Allow-Origin` (including literal `"null"` when confirmed
 /// by a bundled `Referer`), `Ok(None)` when no `Origin` (or an empty `Origin`)
 /// was sent, or `Err` when a non-bundled remote origin attempted access.
-fn validated_request_origin(request: &Request<Vec<u8>>) -> Result<Option<String>, String> {
+pub(crate) fn validated_request_origin(
+    request: &Request<Vec<u8>>,
+) -> Result<Option<String>, String> {
     let mut null_origin = false;
     let mut empty_origin = false;
     if let Some(origin_val) = request
@@ -954,7 +956,7 @@ fn validated_request_origin(request: &Request<Vec<u8>>) -> Result<Option<String>
     Ok(None)
 }
 
-fn query_param_path(url: &tauri::Url) -> Option<String> {
+pub(crate) fn query_param_path(url: &tauri::Url) -> Option<String> {
     url.query_pairs()
         .find(|(key, _)| key == "path")
         .map(|(_, value)| value.into_owned())
@@ -998,7 +1000,7 @@ fn sniff_tile_content_type(bytes: &[u8]) -> &'static str {
     }
 }
 
-fn apply_cors_headers(
+pub(crate) fn apply_cors_headers(
     mut builder: tauri::http::response::Builder,
     allowed_origin: Option<&str>,
 ) -> tauri::http::response::Builder {
@@ -1010,7 +1012,7 @@ fn apply_cors_headers(
     builder
 }
 
-fn error_response(
+pub(crate) fn error_response(
     status: StatusCode,
     message: &str,
     allowed_origin: Option<&str>,
@@ -1025,7 +1027,7 @@ fn error_response(
     .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
-fn cors_preflight_response(allowed_origin: Option<&str>) -> Response<Vec<u8>> {
+pub(crate) fn cors_preflight_response(allowed_origin: Option<&str>) -> Response<Vec<u8>> {
     apply_cors_headers(
         Response::builder()
             .status(StatusCode::NO_CONTENT)

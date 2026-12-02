@@ -1,0 +1,157 @@
+/**
+ * Native Rust local data engine client for GeoLibre Desktop.
+ *
+ * Bridges local GeoParquet, GeoPackage, COG, and LiDAR files to Tauri's pooled
+ * custom URI schemes (`local-vector://`, `local-cog://`, `local-lidar://`) so
+ * multi-GB desktop datasets stream directly from Rust without WebView JSON
+ * serialization or the Python sidecar.
+ */
+
+import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
+import { v4 as uuidv4 } from "uuid";
+import {
+  classifyNativeLocalStreamKind,
+  nativeLocalCogProtocolUrl,
+  nativeLocalLidarProtocolUrl,
+  nativeLocalPmtilesProtocolUrl,
+  nativeLocalVectorMetadataUrl,
+  nativeLocalVectorTileUrl,
+  nativeMbtilesProtocolUrl,
+  type NativeLocalStreamKind,
+  type NativeLocalVectorUrlOptions,
+  type NativeMediaPlatform,
+} from "./local-media-url";
+
+/** Metadata payload served by `local-vector://localhost/metadata`. */
+export interface NativeLocalVectorMetadata {
+  layerName: string;
+  bounds: [number, number, number, number] | null;
+  featureCount: number;
+  geometryType: string | null;
+  fields: string[];
+  minzoom: number;
+  maxzoom: number;
+  backend: string;
+}
+
+/** Descriptor for streaming any supported local geospatial file over Rust protocols. */
+export interface NativeLocalStreamDescriptor {
+  kind: NativeLocalStreamKind;
+  url: string;
+  metadataUrl?: string;
+}
+
+/**
+ * Resolve the native Rust custom-protocol streaming URL(s) for a local desktop
+ * geospatial file (GeoParquet, GeoPackage, FlatGeobuf, COG, LiDAR, PMTiles, MBTiles).
+ */
+export function resolveNativeLocalStream(
+  path: string,
+  options?: NativeLocalVectorUrlOptions,
+): NativeLocalStreamDescriptor | null {
+  const kind = classifyNativeLocalStreamKind(path);
+  if (!kind) return null;
+  const platform: NativeMediaPlatform | undefined = options?.platform;
+  switch (kind) {
+    case "vector":
+      return {
+        kind,
+        url: nativeLocalVectorTileUrl(path, options),
+        metadataUrl: nativeLocalVectorMetadataUrl(path, options),
+      };
+    case "cog":
+      return { kind, url: nativeLocalCogProtocolUrl(path, platform) };
+    case "lidar":
+      return { kind, url: nativeLocalLidarProtocolUrl(path, platform) };
+    case "pmtiles":
+      return { kind, url: nativeLocalPmtilesProtocolUrl(path, platform) };
+    case "mbtiles":
+      return { kind, url: nativeMbtilesProtocolUrl(path, platform) };
+  }
+}
+
+/**
+ * Fetch TileJSON metadata from the Rust `local-vector://` protocol endpoint.
+ */
+export async function fetchNativeLocalVectorMetadata(
+  path: string,
+  options?: NativeLocalVectorUrlOptions,
+  fetchImpl: typeof fetch = fetch,
+): Promise<NativeLocalVectorMetadata> {
+  const url = nativeLocalVectorMetadataUrl(path, options);
+  const response = await fetchImpl(url);
+  if (!response.ok) {
+    const detail = await response.text().catch(() => response.statusText);
+    throw new Error(`Native local vector metadata failed (${response.status}): ${detail}`);
+  }
+  const raw = (await response.json()) as Partial<NativeLocalVectorMetadata>;
+  return {
+    layerName: typeof raw.layerName === "string" && raw.layerName ? raw.layerName : "layer",
+    bounds:
+      Array.isArray(raw.bounds) &&
+      raw.bounds.length === 4 &&
+      raw.bounds.every((n) => typeof n === "number" && Number.isFinite(n))
+        ? (raw.bounds as [number, number, number, number])
+        : null,
+    featureCount:
+      typeof raw.featureCount === "number" && Number.isFinite(raw.featureCount)
+        ? Math.max(0, Math.floor(raw.featureCount))
+        : 0,
+    geometryType: typeof raw.geometryType === "string" ? raw.geometryType : null,
+    fields: Array.isArray(raw.fields)
+      ? raw.fields.filter((f): f is string => typeof f === "string")
+      : [],
+    minzoom: typeof raw.minzoom === "number" && Number.isFinite(raw.minzoom) ? raw.minzoom : 0,
+    maxzoom: typeof raw.maxzoom === "number" && Number.isFinite(raw.maxzoom) ? raw.maxzoom : 16,
+    backend: typeof raw.backend === "string" ? raw.backend : "rust-local-vector",
+  };
+}
+
+function normalizeGeometryFamily(raw: string | null): "point" | "line" | "polygon" | undefined {
+  if (!raw) return undefined;
+  const upper = raw.toUpperCase();
+  if (upper.includes("POLYGON")) return "polygon";
+  if (upper.includes("LINE")) return "line";
+  if (upper.includes("POINT")) return "point";
+  return undefined;
+}
+
+/**
+ * Construct a `vector-tiles` {@link GeoLibreLayer} backed directly by Rust's
+ * `local-vector://` MVT v2 tile streamer so multi-GB local GeoParquet and
+ * GeoPackage files render in MapLibre with zero WebView feature serialization.
+ */
+export function buildNativeLocalVectorTileLayer(
+  name: string,
+  path: string,
+  metadata: NativeLocalVectorMetadata,
+  options?: NativeLocalVectorUrlOptions,
+): GeoLibreLayer {
+  const tileUrl = nativeLocalVectorTileUrl(path, options);
+  const geometryFamily = normalizeGeometryFamily(metadata.geometryType);
+  return {
+    id: uuidv4(),
+    name,
+    type: "vector-tiles",
+    source: {
+      type: "vector",
+      tiles: [tileUrl],
+      minzoom: metadata.minzoom,
+      maxzoom: metadata.maxzoom,
+      ...(metadata.bounds ? { bounds: metadata.bounds } : {}),
+    },
+    visible: true,
+    opacity: 1,
+    style: { ...DEFAULT_LAYER_STYLE },
+    sourcePath: path,
+    metadata: {
+      sourceKind: "native-local-vector",
+      sourceLayer: metadata.layerName,
+      backend: metadata.backend,
+      featureCount: metadata.featureCount,
+      fields: metadata.fields,
+      ...(metadata.bounds ? { bounds: metadata.bounds } : {}),
+      ...(geometryFamily ? { geometryType: geometryFamily } : {}),
+    },
+  };
+}
