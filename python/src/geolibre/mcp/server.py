@@ -3187,6 +3187,37 @@ def build_server(workspace: Workspace) -> MCPServer:
         raise ValueError(f"No layer with id {layer_id!r}")
 
     @tool()
+    def live_list_plugins() -> list[dict[str, Any]]:
+        """List installed desktop plugins and the tools registered by active plugins."""
+        return live.require().call("listPlugins")
+
+    @tool()
+    def live_set_plugin_active(plugin_id: str, active: bool) -> bool:
+        """Turn an installed desktop plugin on or off; return the resulting state."""
+        return live.require().call("setPluginActive", {"pluginId": plugin_id, "active": active})
+
+    @tool()
+    async def live_call_plugin_tool(plugin_id: str, tool: str, arguments: dict[str, Any]) -> Any:
+        """Call a scoped tool from live_list_plugins with its declared arguments."""
+        import anyio
+
+        relay = await anyio.to_thread.run_sync(live.require)
+        token = secrets.token_hex(16)
+        try:
+            return await anyio.to_thread.run_sync(
+                functools.partial(relay.call, "callPluginTool", {
+                    "pluginId": plugin_id, "tool": tool, "arguments": arguments, "token": token,
+                }, timeout=120),
+                abandon_on_cancel=True,
+            )
+        except anyio.get_cancelled_exc_class():
+            with anyio.move_on_after(3, shield=True):
+                await anyio.to_thread.run_sync(
+                    relay.call, "cancelPluginTool", {"token": token}, abandon_on_cancel=True,
+                )
+            raise
+
+    @tool()
     def live_get_view() -> dict[str, Any]:
         """Return the current camera of the map open in GeoLibre Desktop.
 

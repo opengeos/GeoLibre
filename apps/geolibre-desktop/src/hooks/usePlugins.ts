@@ -1480,6 +1480,13 @@ export async function activatePluginForAssistant(
   return true;
 }
 
+export async function deactivateLivePlugin(id: string, ref: RefObject<MapEngine | null>) {
+  const before = JSON.stringify(projectPluginStateSnapshot());
+  await manager.deactivate(id, createAppAPI(ref));
+  persistProjectPluginState(before);
+  return manager.isActive(id);
+}
+
 function persistProjectPluginState(previousJson: string): void {
   const nextState = projectPluginStateSnapshot();
   if (JSON.stringify(nextState) === previousJson) return;

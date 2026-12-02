@@ -12,7 +12,11 @@ import {
 } from "../lib/jupyter-relay";
 import { connectLiveRelay, subscribeLiveRelayReady } from "../lib/live-relay";
 import { isDesktopRuntime } from "../lib/is-mobile";
-import { type ScriptingHandlers, createScriptingHandlers } from "../lib/scripting/scriptingApi";
+import { livePluginHandlers } from "../lib/live-plugin-tools";
+import {
+  type ScriptingHandlers,
+  createScriptingHandlers,
+} from "../lib/scripting/scriptingApi";
 
 // The app side of the desktop map-command relays. This is the SIBLING of
 // useNotebookBridge: that one receives commands over postMessage from the
@@ -49,7 +53,7 @@ function connectRelay<T>(
   subscribe: (listener: (info: T | null) => void) => () => void,
   socketUrl: (info: T) => string,
   handlers: ScriptingHandlers,
-  label: string,
+  label: string
 ): () => void {
   let socket: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -142,7 +146,9 @@ function connectRelay<T>(
  * @param mapControllerRef - Ref to the live map controller, read lazily by the
  *   command handlers.
  */
-export function useJupyterRelay(mapControllerRef: RefObject<MapEngine | null>): void {
+export function useJupyterRelay(
+  mapControllerRef: RefObject<MapEngine | null>
+): void {
   useEffect(() => {
     const handlers = createScriptingHandlers({
       getController: () => mapControllerRef.current,
@@ -151,10 +157,13 @@ export function useJupyterRelay(mapControllerRef: RefObject<MapEngine | null>): 
       subscribeJupyterServer,
       relaySocketUrl,
       handlers,
-      "Jupyter relay",
+      "Jupyter relay"
     );
     const stopDesktop = isDesktopRuntime()
-      ? connectLiveRelay(subscribeLiveRelayReady, handlers)
+      ? connectLiveRelay(subscribeLiveRelayReady, {
+          ...handlers,
+          ...livePluginHandlers(mapControllerRef),
+        })
       : null;
     return () => {
       stopJupyter();
