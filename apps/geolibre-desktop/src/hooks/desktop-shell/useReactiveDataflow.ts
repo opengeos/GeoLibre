@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import {
   buildReactiveDependencyGraph,
   computeDerivationFingerprint,
+  partitionCycleNodes,
   planReactiveRecompute,
   useAppStore,
   withoutHistory,
@@ -15,26 +16,35 @@ import type { MapEngine } from "@geolibre/map";
 import { createDuckDbCapability } from "../../lib/duckdb-processing";
 import {
   clearReactiveStatuses,
+  deleteReactiveLayerStatus,
   executeReactivePlan,
+  getReactiveLayerStatus,
   setReactiveLayerStatus,
 } from "../../lib/reactive-executor";
 
 const REACTIVE_DEBOUNCE_MS = 120;
 
+interface ActiveRunState {
+  seq: number;
+  startFingerprints: Map<string, string>;
+  plannedIds: Set<string>;
+}
+
 /**
  * Given a set of derived layers whose direct inputs changed, return a
  * topological execution plan covering those layers plus all transitive
- * downstream derived layers.
+ * downstream derived layers, separating true cycle members from downstream
+ * layers merely blocked by an upstream cycle.
  */
 function buildAffectedPlan(
   graph: ReactiveDependencyGraph,
   directlyDirtyIds: ReadonlySet<string>,
 ): ReactiveRecomputePlan {
-  // Include directly dirty derived layers AND anything downstream of them.
   const downstream = planReactiveRecompute(graph, directlyDirtyIds);
   const allAffected = new Set<string>(directlyDirtyIds);
   for (const id of downstream.orderedLayerIds) allAffected.add(id);
   for (const id of downstream.cycleLayerIds) allAffected.add(id);
+  for (const id of downstream.blockedByCycleLayerIds ?? []) allAffected.add(id);
 
   // Kahn topological sort restricted to `allAffected`.
   const indegree = new Map<string, number>();
@@ -66,14 +76,16 @@ function buildAffectedPlan(
     }
   }
 
-  const cycleLayerIds: string[] = [];
   if (orderedLayerIds.length < allAffected.size) {
     const emitted = new Set(orderedLayerIds);
+    const unprocessed = new Set<string>();
     for (const id of allAffected) {
-      if (!emitted.has(id)) cycleLayerIds.push(id);
+      if (!emitted.has(id)) unprocessed.add(id);
     }
+    const { cycleLayerIds, blockedByCycleLayerIds } = partitionCycleNodes(graph, unprocessed);
+    return { orderedLayerIds, cycleLayerIds, blockedByCycleLayerIds };
   }
-  return { orderedLayerIds, cycleLayerIds };
+  return { orderedLayerIds, cycleLayerIds: [], blockedByCycleLayerIds: [] };
 }
 
 function snapshotFingerprints(
@@ -101,8 +113,9 @@ function snapshotFingerprints(
  * Watches project layers, `appParameters`, and `models`. Whenever an upstream
  * layer's data/filters or a bound parameter value changes, debounces rapid
  * slider drags, cancels any stale in-flight worker run, recomputes only the
- * affected downstream subgraph in topological order, and commits updated
- * features via `withoutHistory` so undo/redo stays clean.
+ * affected downstream subgraph in topological order, and batch-commits updated
+ * features via `withoutHistory` so undo/redo stays clean and multi-hop chains
+ * execute each hop once per trigger.
  */
 export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null>): void {
   const layers = useAppStore((s) => s.layers);
@@ -112,22 +125,29 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
 
   const lastFingerprintsRef = useRef<Map<string, string>>(new Map());
   const pendingDirtyRef = useRef<Set<string>>(new Set());
+  const activeRunRef = useRef<ActiveRunState | null>(null);
   const lastProjectLoadCountRef = useRef<number>(-1);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const runSeqRef = useRef<number>(0);
 
   useEffect(() => {
-    // On first mount or full project load, seed fingerprints from the saved
-    // snapshot so opening a project renders immediately without recomputing.
-    if (lastProjectLoadCountRef.current !== projectLoadCount) {
-      lastProjectLoadCountRef.current = projectLoadCount;
+    const cancelOutstandingWork = () => {
       if (timerRef.current) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
       abortRef.current?.abort();
       abortRef.current = null;
+      activeRunRef.current = null;
+      runSeqRef.current += 1;
+    };
+
+    // On first mount or full project load, seed fingerprints from the saved
+    // snapshot so opening a project renders immediately without recomputing.
+    if (lastProjectLoadCountRef.current !== projectLoadCount) {
+      lastProjectLoadCountRef.current = projectLoadCount;
+      cancelOutstandingWork();
       pendingDirtyRef.current.clear();
       clearReactiveStatuses();
       lastFingerprintsRef.current = snapshotFingerprints(layers, appParameters, models);
@@ -136,8 +156,10 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
 
     const graph = buildReactiveDependencyGraph(layers, appParameters, models);
     if (graph.derivedLayerIds.length === 0) {
+      cancelOutstandingWork();
       lastFingerprintsRef.current.clear();
       pendingDirtyRef.current.clear();
+      clearReactiveStatuses();
       return;
     }
 
@@ -164,22 +186,54 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
       }
     }
 
-    // Prune fingerprints and pending entries for removed derived layers.
+    // Prune fingerprints, pending work, and runtime status for layers that left
+    // the reactive graph (deleted or autoUpdate disabled).
     for (const id of [...prevFingerprints.keys()]) {
       if (!nextFingerprints.has(id)) {
         prevFingerprints.delete(id);
         pendingDirtyRef.current.delete(id);
+        deleteReactiveLayerStatus(id);
       }
     }
 
-    // Ignore store updates caused exclusively by committing a layer that is
-    // already executing in an active pass when no new external inputs changed.
+    // Check if an active or scheduled pass was started for inputs that no longer
+    // match the current state (for example, dragging a control to 50 km and
+    // resetting back to the already-completed 10 km before 50 km finishes).
+    const activeRun = activeRunRef.current;
+    if (activeRun) {
+      let inputsDiverged = false;
+      for (const id of activeRun.plannedIds) {
+        if (nextFingerprints.get(id) !== activeRun.startFingerprints.get(id)) {
+          inputsDiverged = true;
+          break;
+        }
+      }
+      if (inputsDiverged) {
+        const previousPlanned = [...activeRun.plannedIds];
+        cancelOutstandingWork();
+        for (const id of previousPlanned) {
+          const currentFp = nextFingerprints.get(id);
+          const completedFp = prevFingerprints.get(id);
+          if (currentFp !== undefined && currentFp === completedFp) {
+            pendingDirtyRef.current.delete(id);
+            if (getReactiveLayerStatus(id)?.status === "computing") {
+              setReactiveLayerStatus(id, { status: "idle", updatedAt: Date.now() });
+            }
+          }
+        }
+      }
+    }
+
     for (const id of newlyDirtyIds) {
       pendingDirtyRef.current.add(id);
     }
 
     if (newlyDirtyIds.size === 0 && pendingDirtyRef.current.size === 0) return;
-    if (newlyDirtyIds.size === 0 && (timerRef.current !== null || abortRef.current !== null)) {
+    if (
+      newlyDirtyIds.size === 0 &&
+      activeRunRef.current !== null &&
+      (timerRef.current !== null || abortRef.current !== null)
+    ) {
       return;
     }
 
@@ -192,15 +246,27 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
         updatedAt: Date.now(),
       });
     }
+    for (const blockedId of plan.blockedByCycleLayerIds ?? []) {
+      pendingDirtyRef.current.delete(blockedId);
+      setReactiveLayerStatus(blockedId, {
+        status: "error",
+        error: "Blocked by an upstream circular reactive dependency.",
+        updatedAt: Date.now(),
+      });
+    }
     if (plan.orderedLayerIds.length === 0) return;
 
-    // Track every planned downstream layer in pendingDirtyRef until it completes.
     for (const id of plan.orderedLayerIds) {
       pendingDirtyRef.current.add(id);
     }
 
     if (timerRef.current) clearTimeout(timerRef.current);
     const seq = ++runSeqRef.current;
+    activeRunRef.current = {
+      seq,
+      startFingerprints: new Map(nextFingerprints),
+      plannedIds: new Set(plan.orderedLayerIds),
+    };
 
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
@@ -216,9 +282,22 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
       );
       const currentPlan = buildAffectedPlan(currentGraph, pendingDirtyRef.current);
       if (currentPlan.orderedLayerIds.length === 0) {
-        abortRef.current = null;
+        if (abortRef.current === controller) abortRef.current = null;
+        if (activeRunRef.current?.seq === seq) activeRunRef.current = null;
         return;
       }
+
+      const runStartFingerprints = snapshotFingerprints(
+        state.layers,
+        state.appParameters,
+        state.models,
+      );
+      const plannedIds = new Set(currentPlan.orderedLayerIds);
+      activeRunRef.current = {
+        seq,
+        startFingerprints: runStartFingerprints,
+        plannedIds,
+      };
 
       void executeReactivePlan(currentPlan, {
         layers: state.layers,
@@ -227,46 +306,90 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
         duckdb: createDuckDbCapability(),
         viewportBounds: () => mapControllerRef.current?.getViewBounds() ?? null,
         signal: controller.signal,
-        onLayerComputed: (layerId, geojson) => {
-          if (controller.signal.aborted || runSeqRef.current !== seq) return;
-          withoutHistory(() => {
-            useAppStore.getState().updateLayer(layerId, {
-              geojson,
-              datasetId: undefined,
-              geoarrow: undefined,
+        isStatusCurrent: () => runSeqRef.current === seq,
+      })
+        .then((result) => {
+          if (result.cancelled || controller.signal.aborted || runSeqRef.current !== seq) {
+            return;
+          }
+
+          // Re-check live inputs before publishing so results computed against
+          // superseded parameters or removed/disabled layers are discarded.
+          const latestBeforeCommit = useAppStore.getState();
+          const liveGraph = buildReactiveDependencyGraph(
+            latestBeforeCommit.layers,
+            latestBeforeCommit.appParameters,
+            latestBeforeCommit.models,
+          );
+          const liveDerivedSet = new Set(liveGraph.derivedLayerIds);
+          const liveFingerprints = snapshotFingerprints(
+            latestBeforeCommit.layers,
+            latestBeforeCommit.appParameters,
+            latestBeforeCommit.models,
+          );
+
+          for (const id of plannedIds) {
+            if (!liveDerivedSet.has(id)) continue;
+            if (liveFingerprints.get(id) !== runStartFingerprints.get(id)) {
+              // External inputs changed while the pass was in flight: discard.
+              return;
+            }
+          }
+
+          const eligibleUpdates = result.updated.filter((item) => liveDerivedSet.has(item.layerId));
+          if (eligibleUpdates.length > 0) {
+            withoutHistory(() => {
+              const store = useAppStore.getState();
+              for (const item of eligibleUpdates) {
+                store.updateLayer(item.layerId, {
+                  geojson: item.geojson,
+                  datasetId: undefined,
+                  geoarrow: undefined,
+                });
+              }
             });
-          });
-          pendingDirtyRef.current.delete(layerId);
-          const latest = useAppStore.getState();
-          const latestSnaps = snapshotFingerprints(
-            latest.layers,
-            latest.appParameters,
-            latest.models,
-          );
-          const fp = latestSnaps.get(layerId);
-          if (fp !== undefined) {
-            lastFingerprintsRef.current.set(layerId, fp);
           }
-        },
-        onLayerError: (layerId) => {
-          if (controller.signal.aborted || runSeqRef.current !== seq) return;
-          pendingDirtyRef.current.delete(layerId);
-          const latest = useAppStore.getState();
-          const latestSnaps = snapshotFingerprints(
-            latest.layers,
-            latest.appParameters,
-            latest.models,
+
+          // Snapshot post-commit fingerprints atomically across all hops so the
+          // resulting React effect sees every committed layer as up to date and
+          // does not re-trigger downstream hops.
+          const postCommit = useAppStore.getState();
+          const postFingerprints = snapshotFingerprints(
+            postCommit.layers,
+            postCommit.appParameters,
+            postCommit.models,
           );
-          const fp = latestSnaps.get(layerId);
-          if (fp !== undefined) {
-            lastFingerprintsRef.current.set(layerId, fp);
+
+          for (const item of eligibleUpdates) {
+            pendingDirtyRef.current.delete(item.layerId);
+            const fp = postFingerprints.get(item.layerId);
+            if (fp !== undefined) {
+              lastFingerprintsRef.current.set(item.layerId, fp);
+            }
           }
-        },
-      }).finally(() => {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-        }
-      });
+          for (const errItem of result.errors) {
+            if (!liveDerivedSet.has(errItem.layerId)) continue;
+            pendingDirtyRef.current.delete(errItem.layerId);
+            const fp = postFingerprints.get(errItem.layerId);
+            if (fp !== undefined) {
+              lastFingerprintsRef.current.set(errItem.layerId, fp);
+            }
+          }
+          // Blocked downstream layers keep their previous completed fingerprint
+          // and remain outside the committed set so they recompute once their
+          // upstream layer succeeds on a later pass.
+          for (const blockedItem of result.blocked) {
+            pendingDirtyRef.current.delete(blockedItem.layerId);
+          }
+        })
+        .finally(() => {
+          if (abortRef.current === controller) {
+            abortRef.current = null;
+          }
+          if (activeRunRef.current?.seq === seq) {
+            activeRunRef.current = null;
+          }
+        });
     }, REACTIVE_DEBOUNCE_MS);
   }, [layers, appParameters, models, projectLoadCount, mapControllerRef]);
 
@@ -274,6 +397,8 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
       abortRef.current?.abort();
+      activeRunRef.current = null;
+      runSeqRef.current += 1;
     };
   }, []);
 }

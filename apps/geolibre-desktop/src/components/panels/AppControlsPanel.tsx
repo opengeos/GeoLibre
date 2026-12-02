@@ -54,7 +54,7 @@ function slugifyParameterId(label: string): string {
     .replace(/[^a-z0-9_]+/g, "_")
     .replace(/^_+|_+$/g, "");
   if (!slug) return "param_1";
-  return /^[0-9]/.test(slug) ? `p_${slug}` : slug.slice(0, 48);
+  return (/^[0-9]/.test(slug) ? `p_${slug}` : slug).slice(0, 48);
 }
 
 /**
@@ -198,16 +198,22 @@ export function AppControlsPanel({
         defaultValue: false,
       };
     } else if (draftType === "date-range") {
-      if (!draftStartDate.trim() || !draftEndDate.trim()) {
+      const start = draftStartDate.trim();
+      const end = draftEndDate.trim();
+      if (!start || !end) {
         setFormError(t("appControls.errorDatesRequired"));
+        return;
+      }
+      if (start > end) {
+        setFormError(t("appControls.errorDateOrder"));
         return;
       }
       next = {
         id,
         label,
         type: "date-range",
-        value: [draftStartDate.trim(), draftEndDate.trim()],
-        defaultValue: [draftStartDate.trim(), draftEndDate.trim()],
+        value: [start, end],
+        defaultValue: [start, end],
       };
     } else if (draftType === "aoi") {
       next = {
@@ -418,7 +424,7 @@ export function AppControlsPanel({
                     value={param.value[0]}
                     min={param.minDate}
                     max={param.value[1]}
-                    aria-label={`${param.label} start`}
+                    aria-label={t("appControls.dateStartLabel", { label: param.label })}
                     onChange={(event) => {
                       if (event.target.value) {
                         setAppParameterValue(param.id, [event.target.value, param.value[1]]);
@@ -431,7 +437,7 @@ export function AppControlsPanel({
                     value={param.value[1]}
                     min={param.value[0]}
                     max={param.maxDate}
-                    aria-label={`${param.label} end`}
+                    aria-label={t("appControls.dateEndLabel", { label: param.label })}
                     onChange={(event) => {
                       if (event.target.value) {
                         setAppParameterValue(param.id, [param.value[0], event.target.value]);
@@ -503,31 +509,36 @@ export function AppControlsPanel({
                   <Input
                     value={draftMin}
                     onChange={(e) => setDraftMin(e.target.value)}
-                    placeholder="Min"
+                    placeholder={t("appControls.minPlaceholder")}
+                    aria-label={t("appControls.minPlaceholder")}
                     className="h-7 text-[11px]"
                   />
                   <Input
                     value={draftMax}
                     onChange={(e) => setDraftMax(e.target.value)}
-                    placeholder="Max"
+                    placeholder={t("appControls.maxPlaceholder")}
+                    aria-label={t("appControls.maxPlaceholder")}
                     className="h-7 text-[11px]"
                   />
                   <Input
                     value={draftStep}
                     onChange={(e) => setDraftStep(e.target.value)}
-                    placeholder="Step"
+                    placeholder={t("appControls.stepPlaceholder")}
+                    aria-label={t("appControls.stepPlaceholder")}
                     className="h-7 text-[11px]"
                   />
                   <Input
                     value={draftUnit}
                     onChange={(e) => setDraftUnit(e.target.value)}
-                    placeholder="Unit"
+                    placeholder={t("appControls.unitPlaceholder")}
+                    aria-label={t("appControls.unitPlaceholder")}
                     className="h-7 text-[11px]"
                   />
                   <Input
                     value={draftValue}
                     onChange={(e) => setDraftValue(e.target.value)}
-                    placeholder="Default"
+                    placeholder={t("appControls.defaultPlaceholder")}
+                    aria-label={t("appControls.defaultPlaceholder")}
                     className="col-span-4 h-7 text-[11px]"
                   />
                 </div>
@@ -547,12 +558,14 @@ export function AppControlsPanel({
                   <input
                     type="date"
                     value={draftStartDate}
+                    aria-label={t("appControls.startDateLabel")}
                     onChange={(e) => setDraftStartDate(e.target.value)}
                     className="h-7 rounded border bg-background px-1.5 text-[11px]"
                   />
                   <input
                     type="date"
                     value={draftEndDate}
+                    aria-label={t("appControls.endDateLabel")}
                     onChange={(e) => setDraftEndDate(e.target.value)}
                     className="h-7 rounded border bg-background px-1.5 text-[11px]"
                   />

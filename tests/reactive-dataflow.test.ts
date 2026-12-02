@@ -234,7 +234,7 @@ describe("Pillar 2: SQL parameter interpolation and tool parameter binding", () 
   it("extracts placeholders and safely interpolates SQL literals", () => {
     const template =
       "SELECT * FROM sites WHERE pop >= {{min_pop}} AND name = {{city}} AND active = {{only_open}} " +
-      "AND dt BETWEEN {{dates.start}} AND {{dates.end}} AND ST_Intersects(geom, {{aoi}}) AND tag = '{{unknown}}'";
+      "AND dt BETWEEN {{dates.start}} AND {{dates.end}} AND ST_Intersects(geom, {{aoi}}) AND extra = {{unknown}} AND literal = '{{city}}'";
     assert.deepEqual(extractSqlParameterIds(template), [
       "min_pop",
       "city",
@@ -250,7 +250,8 @@ describe("Pillar 2: SQL parameter interpolation and tool parameter binding", () 
     assert.ok(interpolated.includes("active = TRUE"));
     assert.ok(interpolated.includes("BETWEEN '2025-01-01' AND '2025-03-31'"));
     assert.ok(interpolated.includes('ST_GeomFromGeoJSON(\'{"type":"Polygon"'));
-    assert.ok(interpolated.includes("tag = '{{unknown}}'"));
+    assert.ok(interpolated.includes("extra = {{unknown}}"));
+    assert.ok(interpolated.includes("literal = '{{city}}'"));
   });
 
   it("resolves tool bindings and wraps AOI polygons into synthetic overlay layers", () => {
@@ -832,5 +833,291 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
     );
     assert.strictEqual(resolved.parameters.distance, 50);
     assert.strictEqual(resolved.parameters.dissolve, true);
+  });
+
+  it("handles negative SQL numbers, quoted SQL placeholders, SQL relation positions, self-cycles, cycle blocking, and nested model inputs", () => {
+    // 1. Negative numbers parenthesized; quoted strings and comments untouched
+    const params = new Map<string, AppParameter>([
+      [
+        "offset",
+        {
+          id: "offset",
+          label: "Offset",
+          type: "number",
+          min: -100,
+          max: 100,
+          value: -5,
+          defaultValue: 0,
+        },
+      ],
+      [
+        "mode",
+        {
+          id: "mode",
+          label: "Mode",
+          type: "select",
+          options: [{ value: "large" }],
+          value: "large",
+          defaultValue: "large",
+        },
+      ],
+    ]);
+    const interpolated = interpolateSqlParameters(
+      "SELECT x-{{offset}}, '{{mode}}' AS literal, {{mode}} AS bound -- {{offset}}\nFROM airports",
+      params,
+    );
+    assert.equal(
+      interpolated,
+      "SELECT x-(-5), '{{mode}}' AS literal, 'large' AS bound -- {{offset}}\nFROM airports",
+    );
+    assert.deepEqual(
+      extractSqlParameterIds("SELECT '{{mode}}', {{offset}} /* {{ignored}} */ FROM airports"),
+      ["offset"],
+    );
+
+    // 2. SQL dependency extraction matches relation positions only (not column names)
+    const emptyFc: FeatureCollection = { type: "FeatureCollection", features: [] };
+    const airports = makeLayer("l_airports", "Airports", emptyFc);
+    const distance = makeLayer("l_distance", "Distance", emptyFc, {
+      derivation: {
+        kind: "vector-tool",
+        toolId: "buffer",
+        parameters: { layer: "l_buffers", distance: 10 },
+      },
+    });
+    const buffers = makeLayer("l_buffers", "Buffers", emptyFc, {
+      derivation: {
+        kind: "sql-query",
+        engine: "duckdb",
+        sql: "SELECT * FROM airports WHERE distance < {{radius}}",
+      },
+    });
+    const sqlDeps = extractDerivationDependencies(buffers, [airports, distance, buffers]);
+    assert.deepEqual(sqlDeps.upstreamLayerIds, ["l_airports"]);
+
+    // 3. Self-referencing vector derivation is detected as a cycle
+    const selfRef = makeLayer("l_self", "Self", emptyFc, {
+      derivation: {
+        kind: "vector-tool",
+        toolId: "buffer",
+        parameters: { layer: "l_self", distance: 5 },
+        parameterBindings: { distance: "r" },
+      },
+    });
+    const selfGraph = buildReactiveDependencyGraph([selfRef], [{ id: "r" }]);
+    const selfPlan = planReactiveRecompute(selfGraph, [], ["r"]);
+    assert.deepEqual(selfPlan.orderedLayerIds, []);
+    assert.deepEqual(selfPlan.cycleLayerIds, ["l_self"]);
+    assert.deepEqual(selfPlan.blockedByCycleLayerIds, []);
+
+    // 4. Cycle members vs. downstream layers blocked by an upstream cycle
+    const cycA = makeLayer("cycA", "Cycle A", emptyFc, {
+      derivation: {
+        kind: "vector-tool",
+        toolId: "buffer",
+        parameters: { layer: "cycB", distance: 1 },
+      },
+    });
+    const cycB = makeLayer("cycB", "Cycle B", emptyFc, {
+      derivation: {
+        kind: "vector-tool",
+        toolId: "buffer",
+        parameters: { layer: "cycA", distance: 1 },
+      },
+    });
+    const downC = makeLayer("downC", "Downstream C", emptyFc, {
+      derivation: { kind: "vector-tool", toolId: "centroids", parameters: { layer: "cycB" } },
+    });
+    const cycGraph = buildReactiveDependencyGraph([cycA, cycB, downC]);
+    const cycPlan = planReactiveRecompute(cycGraph, ["cycA"]);
+    assert.deepEqual(cycPlan.orderedLayerIds, []);
+    assert.deepEqual(cycPlan.cycleLayerIds.slice().sort(), ["cycA", "cycB"]);
+    assert.deepEqual(cycPlan.blockedByCycleLayerIds, ["downC"]);
+
+    // 5. Nested model-graph input nodes register upstream layer dependencies
+    const nestedSrc = makeLayer("l_nested_src", "Nested Source", emptyFc);
+    const nestedModel: ProcessingModel = {
+      id: "m_nested",
+      name: "Nested Model",
+      steps: [],
+      graph: {
+        nodes: [
+          {
+            id: "loop1",
+            kind: "iterate-features",
+            x: 0,
+            y: 0,
+            body: {
+              nodes: [{ id: "inner_in", kind: "input", x: 0, y: 0, layerId: "l_nested_src" }],
+              edges: [],
+            },
+          },
+        ],
+        edges: [],
+      },
+    };
+    const modelDerived = makeLayer("l_model", "Model Out", emptyFc, {
+      derivation: { kind: "model-graph", modelId: "m_nested", outputNodeId: "out1" },
+    });
+    const nestedDeps = extractDerivationDependencies(
+      modelDerived,
+      [nestedSrc, modelDerived],
+      [nestedModel],
+    );
+    assert.deepEqual(nestedDeps.upstreamLayerIds, ["l_nested_src"]);
+
+    // 6. Reversed date-range pairs normalize into chronological order
+    const normalizedDates = normalizeAppParameters([
+      {
+        id: "window",
+        label: "Window",
+        type: "date-range",
+        value: ["2025-12-31", "2024-01-01"],
+        defaultValue: ["2025-12-31", "2024-01-01"],
+      },
+    ]);
+    assert.ok(normalizedDates);
+    assert.deepEqual(normalizedDates[0].value, ["2024-01-01", "2025-12-31"]);
+  });
+
+  it("blocks downstream layers on upstream failure, keeps independent branches running, and handles model output IDs/errors", async () => {
+    const src = makeLayer("src", "Source", {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { name: "A" },
+          geometry: { type: "Point", coordinates: [-105, 40] },
+        },
+      ],
+    });
+    const prevDownstreamFc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { preserved: true },
+          geometry: { type: "Point", coordinates: [0, 0] },
+        },
+      ],
+    };
+    const failingA = makeLayer(
+      "failA",
+      "Failing A",
+      { type: "FeatureCollection", features: [] },
+      {
+        derivation: {
+          kind: "vector-tool",
+          toolId: "nonexistent-tool",
+          parameters: { layer: "src" },
+        },
+      },
+    );
+    const blockedB = makeLayer("blockB", "Blocked B", prevDownstreamFc, {
+      derivation: { kind: "vector-tool", toolId: "centroids", parameters: { layer: "failA" } },
+    });
+    const independentC = makeLayer(
+      "indepC",
+      "Independent C",
+      { type: "FeatureCollection", features: [] },
+      {
+        derivation: {
+          kind: "vector-tool",
+          toolId: "buffer",
+          parameters: { layer: "src", distance: 10, units: "kilometers" },
+        },
+      },
+    );
+
+    const exec = await executeReactivePlan(
+      { orderedLayerIds: ["failA", "blockB", "indepC"], cycleLayerIds: [] },
+      { layers: [src, failingA, blockedB, independentC], appParameters: [] },
+    );
+    assert.equal(exec.errors.length, 1);
+    assert.equal(exec.errors[0].layerId, "failA");
+    assert.equal(exec.blocked.length, 1);
+    assert.equal(exec.blocked[0].layerId, "blockB");
+    assert.equal(exec.updated.length, 1);
+    assert.equal(exec.updated[0].layerId, "indepC");
+
+    // Model output node ID takes precedence over another output's matching display name
+    const collisionModel: ProcessingModel = {
+      id: "m_col",
+      name: "Collision Model",
+      steps: [],
+      graph: {
+        nodes: [
+          { id: "in1", kind: "input", x: 0, y: 0, layerId: "src" },
+          {
+            id: "t1",
+            kind: "tool",
+            x: 100,
+            y: 0,
+            provider: "vector",
+            toolId: "buffer",
+            parameters: { distance: 5, units: "kilometers" },
+          },
+          {
+            id: "t2",
+            kind: "tool",
+            x: 100,
+            y: 100,
+            provider: "vector",
+            toolId: "centroids",
+            parameters: {},
+          },
+          { id: "out-a", kind: "output", x: 200, y: 0, name: "First Output" },
+          { id: "out-b", kind: "output", x: 200, y: 100, name: "out-a" },
+        ],
+        edges: [
+          { id: "e1", from: "in1", fromPort: "out", to: "t1", toPort: "layer" },
+          { id: "e2", from: "t1", fromPort: "out", to: "out-a", toPort: "in" },
+          { id: "e3", from: "in1", fromPort: "out", to: "t2", toPort: "layer" },
+          { id: "e4", from: "t2", fromPort: "out", to: "out-b", toPort: "in" },
+        ],
+      },
+    };
+    const colLayer = makeLayer(
+      "l_col",
+      "Out A",
+      { type: "FeatureCollection", features: [] },
+      { derivation: { kind: "model-graph", modelId: "m_col", outputNodeId: "out-a" } },
+    );
+    const outA = await executeDerivedLayer(colLayer, {
+      layers: [src, colLayer],
+      appParameters: [],
+      models: [collisionModel],
+    });
+    // out-a is the buffered Polygon, NOT out-b's Point centroid named "out-a"
+    assert.equal(outA.features[0]?.geometry?.type, "Polygon");
+
+    // runModelGraph error is propagated when output is absent (e.g. missing input layer)
+    const brokenModel: ProcessingModel = {
+      id: "m_broken",
+      name: "Broken Model",
+      steps: [],
+      graph: {
+        nodes: [
+          { id: "in1", kind: "input", x: 0, y: 0, layerId: "missing-layer" },
+          { id: "out1", kind: "output", x: 200, y: 0, name: "Out" },
+        ],
+        edges: [{ id: "e1", from: "in1", fromPort: "out", to: "out1", toPort: "in" }],
+      },
+    };
+    const brokenLayer = makeLayer(
+      "l_broken",
+      "Broken Out",
+      { type: "FeatureCollection", features: [] },
+      { derivation: { kind: "model-graph", modelId: "m_broken", outputNodeId: "out1" } },
+    );
+    await assert.rejects(
+      () =>
+        executeDerivedLayer(brokenLayer, {
+          layers: [brokenLayer],
+          appParameters: [],
+          models: [brokenModel],
+        }),
+      (err: unknown) => err instanceof Error && !err.message.includes("did not emit output"),
+    );
   });
 });

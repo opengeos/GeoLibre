@@ -134,4 +134,43 @@ describe("AppControlsPanel component", () => {
     fireEvent.click(getByLabelText("Remove parameter"));
     assert.equal(useAppStore.getState().appParameters.length, 0);
   });
+
+  it("truncates long digit-prefixed labels and rejects reversed date ranges", () => {
+    const { getByLabelText, getByPlaceholderText, getByText } = render(
+      createElement(AppControlsPanel, {
+        mapControllerRef: fakeMapControllerRef,
+        editable: true,
+      }),
+    );
+
+    // 1. Long digit-prefixed label produces a valid truncated ID (<= 48 chars)
+    fireEvent.click(getByLabelText("Add parameter control"));
+    fireEvent.change(getByPlaceholderText("Label (e.g. Buffer Radius)"), {
+      target: {
+        value:
+          "2026 very long digit prefixed label name that would otherwise exceed sixty four characters",
+      },
+    });
+    fireEvent.click(getByText("Create"));
+    assert.equal(useAppStore.getState().appParameters.length, 1);
+    assert.ok(useAppStore.getState().appParameters[0].id.startsWith("p_2026_"));
+    assert.ok(useAppStore.getState().appParameters[0].id.length <= 48);
+
+    // 2. Reversed date range is rejected while equal dates are accepted
+    fireEvent.click(getByLabelText("Add parameter control"));
+    fireEvent.change(getByLabelText("Control type"), { target: { value: "date-range" } });
+    fireEvent.change(getByPlaceholderText("Label (e.g. Buffer Radius)"), {
+      target: { value: "Event Dates" },
+    });
+    fireEvent.change(getByLabelText("Start date"), { target: { value: "2025-12-31" } });
+    fireEvent.change(getByLabelText("End date"), { target: { value: "2024-01-01" } });
+    fireEvent.click(getByText("Create"));
+    assert.equal(useAppStore.getState().appParameters.length, 1);
+    assert.ok(getByText("End date must be on or after start date."));
+
+    // Equal dates succeed
+    fireEvent.change(getByLabelText("End date"), { target: { value: "2025-12-31" } });
+    fireEvent.click(getByText("Create"));
+    assert.equal(useAppStore.getState().appParameters.length, 2);
+  });
 });

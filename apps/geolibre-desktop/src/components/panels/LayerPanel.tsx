@@ -692,7 +692,11 @@ export function LayerPanel({
           />
         </div>
       </ScrollArea>
-      <AppControlsPanel mapControllerRef={mapControllerRef} editable />
+      <AppControlsPanel
+        mapControllerRef={mapControllerRef}
+        editable
+        className="max-h-[min(22rem,42vh)] overflow-y-auto"
+      />
       <Separator />
       <LayerPanelPlaceSearch mapControllerRef={mapControllerRef} />
       <BasemapPickerDialog open={basemapPickerOpen} onOpenChange={setBasemapPickerOpen} />

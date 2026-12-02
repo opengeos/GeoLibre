@@ -253,6 +253,9 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           // statement against the current layers (the query layer itself is
           // excluded so it cannot shadow a source table name).
           const state = useAppStore.getState();
+          const paramsSnapshotAtStart = JSON.stringify(
+            state.appParameters.map((p) => [p.id, p.value]),
+          );
           const { geojson, featureCount } = await refreshSqlQueryLayer(
             layer,
             state.layers,
@@ -260,6 +263,14 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           );
           const latest = getCurrentRequestLayer();
           if (!latest) return;
+
+          // Discard stale SQL refresh results if app parameters changed while
+          // the query was in flight so an interval refresh cannot overwrite a
+          // newer reactive recompute.
+          const currentParamsSnapshot = JSON.stringify(
+            useAppStore.getState().appParameters.map((p) => [p.id, p.value]),
+          );
+          if (currentParamsSnapshot !== paramsSnapshotAtStart) return;
 
           updateLayer(layer.id, {
             geojson,

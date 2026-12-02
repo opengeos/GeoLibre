@@ -342,7 +342,9 @@ export function normalizeAppParameters(raw: unknown): AppParameter[] | null {
             pair[0].trim().length > 0 &&
             pair[1].trim().length > 0
           ) {
-            return [pair[0].trim(), pair[1].trim()];
+            const start = pair[0].trim();
+            const end = pair[1].trim();
+            return start <= end ? [start, end] : [end, start];
           }
           return null;
         };
@@ -473,13 +475,112 @@ export function resetAppParametersToDefaults(parameters: readonly AppParameter[]
 
 const SQL_PARAM_PLACEHOLDER = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_-]{0,63})(?:\.(start|end))?\s*\}\}/g;
 
+interface SqlSegment {
+  text: string;
+  isCode: boolean;
+}
+
+/**
+ * Split a SQL string into code vs. quoted-literal / quoted-identifier / comment
+ * segments so parameter interpolation and relation extraction never mutate or
+ * misread text inside string literals or SQL comments.
+ */
+function splitSqlSegments(sql: string): SqlSegment[] {
+  const segments: SqlSegment[] = [];
+  let i = 0;
+  let codeStart = 0;
+  const n = sql.length;
+
+  const flushCode = (end: number) => {
+    if (end > codeStart) {
+      segments.push({ text: sql.slice(codeStart, end), isCode: true });
+    }
+  };
+
+  while (i < n) {
+    const ch = sql[i];
+    const next = i + 1 < n ? sql[i + 1] : "";
+
+    // Single-quoted string literal ('...' with '' escapes)
+    if (ch === "'") {
+      flushCode(i);
+      const start = i++;
+      while (i < n) {
+        if (sql[i] === "'") {
+          if (i + 1 < n && sql[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      segments.push({ text: sql.slice(start, i), isCode: false });
+      codeStart = i;
+      continue;
+    }
+
+    // Double-quoted identifier ("..." with "" escapes)
+    if (ch === '"') {
+      flushCode(i);
+      const start = i++;
+      while (i < n) {
+        if (sql[i] === '"') {
+          if (i + 1 < n && sql[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      segments.push({ text: sql.slice(start, i), isCode: false });
+      codeStart = i;
+      continue;
+    }
+
+    // Single-line comment (-- ... \n)
+    if (ch === "-" && next === "-") {
+      flushCode(i);
+      const start = i;
+      i += 2;
+      while (i < n && sql[i] !== "\n") i++;
+      segments.push({ text: sql.slice(start, i), isCode: false });
+      codeStart = i;
+      continue;
+    }
+
+    // Block comment (/* ... */)
+    if (ch === "/" && next === "*") {
+      flushCode(i);
+      const start = i;
+      i += 2;
+      while (i < n && !(sql[i] === "*" && i + 1 < n && sql[i + 1] === "/")) i++;
+      if (i < n) i += 2;
+      segments.push({ text: sql.slice(start, i), isCode: false });
+      codeStart = i;
+      continue;
+    }
+
+    i++;
+  }
+
+  flushCode(n);
+  return segments;
+}
+
 /** Extract unique {@link AppParameter} IDs referenced by `{{id}}` placeholders in `sql`. */
 export function extractSqlParameterIds(sql: string): string[] {
   const seen = new Set<string>();
-  let match: RegExpExecArray | null;
-  SQL_PARAM_PLACEHOLDER.lastIndex = 0;
-  while ((match = SQL_PARAM_PLACEHOLDER.exec(sql)) !== null) {
-    seen.add(match[1]);
+  for (const segment of splitSqlSegments(sql)) {
+    if (!segment.isCode) continue;
+    let match: RegExpExecArray | null;
+    SQL_PARAM_PLACEHOLDER.lastIndex = 0;
+    while ((match = SQL_PARAM_PLACEHOLDER.exec(segment.text)) !== null) {
+      seen.add(match[1]);
+    }
   }
   return [...seen];
 }
@@ -492,38 +593,45 @@ function sqlQuoteLiteral(value: string): string {
  * Substitute `{{param_id}}` (and `{{param_id.start}}` / `{{param_id.end}}` for
  * date ranges) in a DuckDB SQL template with safely escaped SQL literals.
  *
- * Unknown placeholders are left untouched so non-parameter moustache text in
- * strings is preserved. Throws when a number parameter is non-finite.
+ * Placeholders inside single-quoted string literals, double-quoted identifiers,
+ * or SQL comments are preserved untouched. Unknown placeholders are also left
+ * untouched. Negative numbers are parenthesized so expressions like `x-{{n}}`
+ * never form a `--` SQL comment. Throws when a number parameter is non-finite.
  */
 export function interpolateSqlParameters(
   sql: string,
   paramsById: ReadonlyMap<string, AppParameter>,
 ): string {
-  SQL_PARAM_PLACEHOLDER.lastIndex = 0;
-  return sql.replace(
-    SQL_PARAM_PLACEHOLDER,
-    (fullMatch, id: string, subfield: "start" | "end" | undefined) => {
-      const param = paramsById.get(id);
-      if (!param) return fullMatch;
-      switch (param.type) {
-        case "number":
-          if (!Number.isFinite(param.value)) {
-            throw new Error(`Parameter "${id}" has a non-finite numeric value.`);
+  return splitSqlSegments(sql)
+    .map((segment) => {
+      if (!segment.isCode) return segment.text;
+      SQL_PARAM_PLACEHOLDER.lastIndex = 0;
+      return segment.text.replace(
+        SQL_PARAM_PLACEHOLDER,
+        (fullMatch, id: string, subfield: "start" | "end" | undefined) => {
+          const param = paramsById.get(id);
+          if (!param) return fullMatch;
+          switch (param.type) {
+            case "number":
+              if (!Number.isFinite(param.value)) {
+                throw new Error(`Parameter "${id}" has a non-finite numeric value.`);
+              }
+              return param.value < 0 ? `(${String(param.value)})` : String(param.value);
+            case "boolean":
+              return param.value ? "TRUE" : "FALSE";
+            case "select":
+              return sqlQuoteLiteral(param.value);
+            case "date-range":
+              if (subfield === "end") return sqlQuoteLiteral(param.value[1]);
+              return sqlQuoteLiteral(param.value[0]);
+            case "aoi":
+              if (!param.value) return "NULL";
+              return `ST_GeomFromGeoJSON(${sqlQuoteLiteral(JSON.stringify(param.value))})`;
           }
-          return String(param.value);
-        case "boolean":
-          return param.value ? "TRUE" : "FALSE";
-        case "select":
-          return sqlQuoteLiteral(param.value);
-        case "date-range":
-          if (subfield === "end") return sqlQuoteLiteral(param.value[1]);
-          return sqlQuoteLiteral(param.value[0]);
-        case "aoi":
-          if (!param.value) return "NULL";
-          return `ST_GeomFromGeoJSON(${sqlQuoteLiteral(JSON.stringify(param.value))})`;
-      }
-    },
-  );
+        },
+      );
+    })
+    .join("");
 }
 
 // ---------------------------------------------------------------------------
@@ -531,15 +639,13 @@ export function interpolateSqlParameters(
 // ---------------------------------------------------------------------------
 
 /**
- * Resolve a `vector-tool` derivation's effective parameter map by applying its
- * `parameterBindings` against `paramsById`.
- *
- * Any bound `"aoi"` parameter with an active polygon produces a synthetic
- * GeoJSON layer (returned in `syntheticLayers`) and binds the tool parameter
- * to that synthetic layer's ID so spatial tools (`clip`, `points-in-polygon`,
- * `spatial-join`, etc.) work directly against a user-drawn AOI.
+ * Coerce a bound parameter value to match a tool parameter's declared schema
+ * type (e.g. a numeric slider bound to `select-by-value`'s string `value`).
  */
-function coerceBoundParameterValue(value: unknown, expectedType: string | undefined): unknown {
+export function coerceBoundParameterValue(
+  value: unknown,
+  expectedType: string | undefined,
+): unknown {
   if (expectedType === "string" || expectedType === "select" || expectedType === "field") {
     if (typeof value === "number" || typeof value === "boolean") return String(value);
   } else if (expectedType === "number") {
@@ -647,7 +753,154 @@ function buildSqlTableNameMap(
   return map;
 }
 
-/** Find layer IDs whose SQL table names appear as identifiers in `sql`. */
+const SQL_FROM_TERMINATORS = new Set([
+  "where",
+  "group",
+  "order",
+  "having",
+  "limit",
+  "offset",
+  "fetch",
+  "union",
+  "except",
+  "intersect",
+  "window",
+  "qualify",
+  "select",
+  "set",
+  "values",
+  "returning",
+  "on",
+  "using",
+  "join",
+  "inner",
+  "left",
+  "right",
+  "full",
+  "cross",
+  "natural",
+  "semi",
+  "anti",
+  "positional",
+  "asof",
+]);
+
+const SQL_RELATION_MODIFIERS = new Set(["lateral", "only"]);
+
+/**
+ * Extract lowercased table identifiers appearing in SQL relation positions
+ * (`FROM`, `JOIN`, and comma-separated `FROM` lists), ignoring string literals,
+ * comments, column names, and aliases.
+ */
+function extractSqlRelationIdentifiers(sql: string): Set<string> {
+  interface SqlToken {
+    kind: "word" | "quoted" | "punct";
+    value: string;
+  }
+  const tokens: SqlToken[] = [];
+  for (const segment of splitSqlSegments(sql)) {
+    if (!segment.isCode) {
+      // Preserve double-quoted identifiers (e.g. FROM "airports"), ignore strings/comments.
+      if (segment.text.startsWith('"') && segment.text.endsWith('"') && segment.text.length >= 2) {
+        const unquoted = segment.text.slice(1, -1).replaceAll('""', '"').toLowerCase();
+        if (unquoted) tokens.push({ kind: "quoted", value: unquoted });
+      }
+      continue;
+    }
+    const re = /[a-zA-Z_][a-zA-Z0-9_]*|[(),.;]/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(segment.text)) !== null) {
+      const raw = m[0];
+      if (raw.length === 1 && "(),.;".includes(raw)) {
+        tokens.push({ kind: "punct", value: raw });
+      } else {
+        tokens.push({ kind: "word", value: raw.toLowerCase() });
+      }
+    }
+  }
+
+  const relations = new Set<string>();
+  let expectingRelation = false;
+  let inFromList = false;
+  let fromParenDepth = 0;
+  let parenDepth = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.kind === "punct") {
+      if (tok.value === "(") {
+        parenDepth++;
+        if (expectingRelation) expectingRelation = false;
+      } else if (tok.value === ")") {
+        if (inFromList && parenDepth === fromParenDepth) {
+          inFromList = false;
+        }
+        parenDepth = Math.max(0, parenDepth - 1);
+        expectingRelation = false;
+      } else if (tok.value === ",") {
+        if (inFromList && parenDepth === fromParenDepth) {
+          expectingRelation = true;
+        }
+      } else if (tok.value === ";") {
+        inFromList = false;
+        expectingRelation = false;
+      }
+      continue;
+    }
+
+    const prevPunct = i > 0 && tokens[i - 1].kind === "punct" ? tokens[i - 1].value : null;
+
+    if (tok.kind === "word" && prevPunct !== ".") {
+      if (tok.value === "from") {
+        // Track relation identifiers immediately after FROM (and comma-separated
+        // tables in the same FROM list) so column references in WHERE/SELECT are ignored.
+        expectingRelation = true;
+        inFromList = true;
+        fromParenDepth = parenDepth;
+        continue;
+      }
+      if (tok.value === "join") {
+        expectingRelation = true;
+        if (inFromList && parenDepth === fromParenDepth) {
+          inFromList = false;
+        }
+        continue;
+      }
+      if (expectingRelation && SQL_RELATION_MODIFIERS.has(tok.value)) {
+        continue;
+      }
+      if (inFromList && parenDepth === fromParenDepth && SQL_FROM_TERMINATORS.has(tok.value)) {
+        inFromList = false;
+        expectingRelation = false;
+        continue;
+      }
+    }
+
+    if (expectingRelation) {
+      // Handle optional schema qualification: schema.table
+      let relName = tok.value;
+      if (
+        i + 2 < tokens.length &&
+        tokens[i + 1].kind === "punct" &&
+        tokens[i + 1].value === "." &&
+        tokens[i + 2].kind !== "punct"
+      ) {
+        relName = tokens[i + 2].value;
+        i += 2;
+      }
+      // Skip table-valued function calls like read_parquet(...)
+      const nextTok = i + 1 < tokens.length ? tokens[i + 1] : null;
+      if (!(nextTok?.kind === "punct" && nextTok.value === "(")) {
+        relations.add(relName);
+      }
+      expectingRelation = false;
+    }
+  }
+
+  return relations;
+}
+
+/** Find layer IDs whose SQL table names appear in relation positions of `sql`. */
 function detectSqlUpstreamLayerIds(
   sql: string,
   layerId: string,
@@ -655,14 +908,10 @@ function detectSqlUpstreamLayerIds(
 ): string[] {
   const tableMap = buildSqlTableNameMap(allLayers, layerId);
   if (tableMap.size === 0) return [];
-  // Strip single-quoted string literals so words inside literals do not match table names.
-  const stripped = sql.replace(/'(?:''|[^'])*'/g, "''");
-  const lower = stripped.toLowerCase();
+  const referenced = extractSqlRelationIdentifiers(sql);
   const matched: string[] = [];
   for (const [tableName, upstreamId] of tableMap.entries()) {
-    const escaped = tableName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const pattern = new RegExp(`(?<![a-z0-9_])${escaped}(?![a-z0-9_])`, "i");
-    if (pattern.test(lower)) {
+    if (referenced.has(tableName)) {
       matched.push(upstreamId);
     }
   }
@@ -707,8 +956,9 @@ export function extractDerivationDependencies(
     return { upstreamLayerIds: [], parameterIds: [] };
   }
 
+  // Retain layer.id in validLayerIds so self-referencing derivations keep their
+  // self-edge and are flagged as cycles by planReactiveRecompute.
   const validLayerIds = new Set(allLayers.map((l) => l.id));
-  validLayerIds.delete(layer.id);
   const upstream = new Set<string>();
   const params = new Set<string>();
 
@@ -745,11 +995,19 @@ export function extractDerivationDependencies(
   } else if (derivation.kind === "model-graph") {
     const model = models.find((m) => m.id === derivation.modelId);
     if (model?.graph) {
-      for (const node of model.graph.nodes) {
-        if (node.kind === "input" && node.layerId && validLayerIds.has(node.layerId)) {
-          upstream.add(node.layerId);
+      const collectInputLayerIds = (
+        nodes: NonNullable<ProcessingModel["graph"]>["nodes"],
+      ): void => {
+        for (const node of nodes) {
+          if (node.kind === "input" && node.layerId && validLayerIds.has(node.layerId)) {
+            upstream.add(node.layerId);
+          }
+          if (node.body) {
+            collectInputLayerIds(node.body.nodes);
+          }
         }
-      }
+      };
+      collectInputLayerIds(model.graph.nodes);
     }
     if (derivation.parameterBindings) {
       for (const paramId of Object.values(derivation.parameterBindings)) {
@@ -823,8 +1081,51 @@ export function buildReactiveDependencyGraph(
 export interface ReactiveRecomputePlan {
   /** Affected derived layer IDs in valid topological execution order. */
   orderedLayerIds: string[];
-  /** Any affected derived layer IDs involved in a dependency cycle (skipped safely). */
+  /** Affected derived layer IDs that directly participate in a dependency cycle (skipped safely). */
   cycleLayerIds: string[];
+  /** Affected derived layer IDs that are not in a cycle themselves but are blocked by an upstream cycle. */
+  blockedByCycleLayerIds?: string[];
+}
+
+/**
+ * Partition unprocessed affected nodes (after Kahn's topological sort) into
+ * actual cycle members vs. downstream nodes merely blocked by an upstream cycle.
+ */
+export function partitionCycleNodes(
+  graph: ReactiveDependencyGraph,
+  unprocessed: ReadonlySet<string>,
+): { cycleLayerIds: string[]; blockedByCycleLayerIds: string[] } {
+  const cycleLayerIds: string[] = [];
+  const blockedByCycleLayerIds: string[] = [];
+
+  for (const startId of unprocessed) {
+    // A node participates in a directed cycle iff it can reach itself along
+    // directed edges inside the unprocessed subgraph.
+    const visited = new Set<string>();
+    const stack: string[] = [];
+    for (const next of graph.dependentsByLayer.get(startId) ?? []) {
+      if (unprocessed.has(next)) stack.push(next);
+    }
+    let inCycle = false;
+    while (stack.length > 0) {
+      const curr = stack.pop()!;
+      if (curr === startId) {
+        inCycle = true;
+        break;
+      }
+      if (visited.has(curr)) continue;
+      visited.add(curr);
+      for (const next of graph.dependentsByLayer.get(curr) ?? []) {
+        if (unprocessed.has(next) && !visited.has(next)) {
+          stack.push(next);
+        }
+      }
+    }
+    if (inCycle) cycleLayerIds.push(startId);
+    else blockedByCycleLayerIds.push(startId);
+  }
+
+  return { cycleLayerIds, blockedByCycleLayerIds };
 }
 
 /**
@@ -869,7 +1170,7 @@ export function planReactiveRecompute(
   }
 
   if (affected.size === 0) {
-    return { orderedLayerIds: [], cycleLayerIds: [] };
+    return { orderedLayerIds: [], cycleLayerIds: [], blockedByCycleLayerIds: [] };
   }
 
   // Kahn topological sort restricted to the affected subgraph.
@@ -902,15 +1203,17 @@ export function planReactiveRecompute(
     }
   }
 
-  const cycleLayerIds: string[] = [];
   if (orderedLayerIds.length < affected.size) {
     const emitted = new Set(orderedLayerIds);
+    const unprocessed = new Set<string>();
     for (const id of affected) {
-      if (!emitted.has(id)) cycleLayerIds.push(id);
+      if (!emitted.has(id)) unprocessed.add(id);
     }
+    const { cycleLayerIds, blockedByCycleLayerIds } = partitionCycleNodes(graph, unprocessed);
+    return { orderedLayerIds, cycleLayerIds, blockedByCycleLayerIds };
   }
 
-  return { orderedLayerIds, cycleLayerIds };
+  return { orderedLayerIds, cycleLayerIds: [], blockedByCycleLayerIds: [] };
 }
 
 // ---------------------------------------------------------------------------

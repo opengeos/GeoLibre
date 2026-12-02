@@ -337,8 +337,10 @@ export function SqlWorkspacePanel({
   // even if the editor has been modified since. Set together with setResult.
   const [lastRun, setLastRun] = useState<{
     sql: string;
+    interpolatedSql: string;
     engine: SqlEngine;
   } | null>(null);
+  const [autoUpdateQueryLayer, setAutoUpdateQueryLayer] = useState(false);
   // The statement (and engine) behind the query error on screen, captured at
   // run time for the same reason as `lastRun`: "Fix" must send the SQL that
   // actually failed, not whatever the editor holds by the time it is clicked.
@@ -477,7 +479,10 @@ export function SqlWorkspacePanel({
             ? await services.runSedonaQuery(trimmed, layers)
             : await services.runSqlQuery(effectiveSql, layers);
       setResult(queryResult);
-      setLastRun({ sql: trimmed, engine });
+      setLastRun({ sql: trimmed, interpolatedSql: effectiveSql, engine });
+      if (engine === "duckdb") {
+        setAutoUpdateQueryLayer(extractSqlParameterIds(trimmed).length > 0);
+      }
     } catch (err) {
       setResult(null);
       setError(describeQueryError(err));
@@ -558,21 +563,48 @@ export function SqlWorkspacePanel({
   const canAddAsQueryLayer = !!result?.geojson && lastRun?.engine === "duckdb";
 
   // Like handleAddAsLayer, but the executed SQL is stored on the layer so it
-  // can be re-run later (Refresh / auto-refresh in the Layers panel).
-  const handleAddAsQueryLayer = () => {
+  // can be re-run later (Refresh / auto-refresh in the Layers panel, or
+  // reactively when auto-update is enabled).
+  const handleAddAsQueryLayer = async () => {
     if (!result?.geojson || lastRun?.engine !== "duckdb") return;
     setError(null);
-    const featureCount = result.geojson.features.length;
     const name = layerName.trim() || `SQL query ${new Date().toLocaleTimeString()}`;
     const parameterIds = extractSqlParameterIds(lastRun.sql);
-    addGeoJsonLayer(name, result.geojson, undefined, null, {
+    let layerGeoJson = result.geojson;
+
+    // If parameters changed after the query ran and auto-update is enabled,
+    // re-execute against current parameters so the attached features match the
+    // live fingerprint seeded when the layer is inserted.
+    if (autoUpdateQueryLayer && parameterIds.length > 0) {
+      const state = useAppStore.getState();
+      const currentInterpolated = interpolateSqlParameters(
+        lastRun.sql,
+        new Map(state.appParameters.map((p) => [p.id, p] as const)),
+      );
+      if (currentInterpolated !== lastRun.interpolatedSql) {
+        try {
+          const fresh = await services.runSqlQuery(currentInterpolated, state.layers);
+          if (fresh.geojson) {
+            layerGeoJson = fresh.geojson;
+            setResult(fresh);
+            setLastRun({ ...lastRun, interpolatedSql: currentInterpolated });
+          }
+        } catch (err) {
+          setError(describeQueryError(err));
+          return;
+        }
+      }
+    }
+
+    const featureCount = layerGeoJson.features.length;
+    addGeoJsonLayer(name, layerGeoJson, undefined, null, {
       metadata: sqlQueryLayerMetadata(lastRun.sql),
       derivation: {
         kind: "sql-query",
         engine: "duckdb",
         sql: lastRun.sql,
         ...(parameterIds.length > 0 ? { parameterIds } : {}),
-        autoUpdate: true,
+        autoUpdate: autoUpdateQueryLayer,
       },
     });
 
@@ -1053,16 +1085,27 @@ export function SqlWorkspacePanel({
               {t("toolbar.sqlWorkspace.addAsLayer")}
             </Button>
             {canAddAsQueryLayer ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleAddAsQueryLayer}
-                disabled={exporting}
-                title={t("toolbar.sqlWorkspace.addAsQueryLayerHint")}
-              >
-                <DatabaseZap className="h-4 w-4" />
-                {t("toolbar.sqlWorkspace.addAsQueryLayer")}
-              </Button>
+              <>
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={autoUpdateQueryLayer}
+                    onChange={(e) => setAutoUpdateQueryLayer(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-primary"
+                  />
+                  <span>{t("toolbar.sqlWorkspace.autoUpdateQueryLayer")}</span>
+                </label>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleAddAsQueryLayer()}
+                  disabled={exporting || running}
+                  title={t("toolbar.sqlWorkspace.addAsQueryLayerHint")}
+                >
+                  <DatabaseZap className="h-4 w-4" />
+                  {t("toolbar.sqlWorkspace.addAsQueryLayer")}
+                </Button>
+              </>
             ) : null}
             <Button
               variant="outline"

@@ -316,21 +316,21 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
 
   const addResultLayer = useCallback(
     (name: string, fc: FeatureCollection) => {
-      if (!fc.features.length) {
+      const isLinkedClientRun = keepLinked && engine === "client";
+      if (!fc.features.length && !isLinkedClientRun) {
         appendLog(`No features produced for "${name}"`);
         return;
       }
       const layerName = uniqueLayerName(name, useAppStore.getState().layers);
-      const derivation: LayerDerivation | undefined =
-        keepLinked && engine === "client"
-          ? {
-              kind: "vector-tool",
-              toolId: tool.id,
-              parameters: { ...params },
-              ...(activeBindings ? { parameterBindings: activeBindings } : {}),
-              autoUpdate: true,
-            }
-          : undefined;
+      const derivation: LayerDerivation | undefined = isLinkedClientRun
+        ? {
+            kind: "vector-tool",
+            toolId: tool.id,
+            parameters: { ...params },
+            ...(activeBindings ? { parameterBindings: activeBindings } : {}),
+            autoUpdate: true,
+          }
+        : undefined;
       const layerId = addGeoJsonLayer(
         layerName,
         fc,
@@ -340,7 +340,9 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       );
       runTrackerRef.current?.addOutputLayer(layerName);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
-      if (layer && shouldZoomToNewLayers()) mapControllerRef.current?.fitLayer(layer);
+      if (layer && fc.features.length > 0 && shouldZoomToNewLayers()) {
+        mapControllerRef.current?.fitLayer(layer);
+      }
     },
     [
       addGeoJsonLayer,
@@ -409,9 +411,11 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
   const handleRun = useCallback(async () => {
     setLog([]);
     softErrorRef.current = null;
-    // Validate required parameters before doing any work.
+    // Validate required parameters before doing any work. Skip raw validation
+    // for parameters supplied by active linked app-control bindings.
     for (const param of tool.parameters) {
       if (!param.required || !isParamVisible(param)) continue;
+      if (keepLinked && engine === "client" && activeBindings?.[param.id]) continue;
       const value = params[param.id];
       if (
         value === undefined ||
@@ -422,6 +426,36 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       ) {
         appendLog(`Error: "${param.label}" is required`);
         return;
+      }
+    }
+
+    const paramsById = new Map(appParameters.map((p) => [p.id, p] as const));
+    const resolvedRun =
+      engine === "client" && keepLinked && activeBindings
+        ? resolveToolParametersWithBindings(
+            {
+              kind: "vector-tool",
+              toolId: tool.id,
+              parameters: params,
+              parameterBindings: activeBindings,
+            },
+            paramsById,
+            undefined,
+            tool.parameters,
+          )
+        : { parameters: params, syntheticLayers: [] };
+
+    // Record the effective parameters in Processing History so replaying the
+    // run reproduces the actual execution. Replace ephemeral synthetic AOI
+    // layer IDs with replayable GeoJSON geometry instead of transient IDs.
+    const historyParameters: Record<string, unknown> = { ...resolvedRun.parameters };
+    if (engine === "client" && keepLinked && activeBindings) {
+      for (const [toolParamKey, appParamId] of Object.entries(activeBindings)) {
+        const bound = paramsById.get(appParamId);
+        if (bound?.type === "aoi") {
+          if (bound.value) historyParameters[toolParamKey] = bound.value;
+          else delete historyParameters[toolParamKey];
+        }
       }
     }
 
@@ -445,7 +479,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       toolId: tool.id,
       toolName: tool.name,
       engine,
-      parameters: params,
+      parameters: historyParameters,
     });
     runTrackerRef.current = tracker;
     setRunning(true);
@@ -467,20 +501,6 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             unsubscribe();
           }
         }
-        const resolvedRun =
-          keepLinked && activeBindings
-            ? resolveToolParametersWithBindings(
-                {
-                  kind: "vector-tool",
-                  toolId: tool.id,
-                  parameters: params,
-                  parameterBindings: activeBindings,
-                },
-                new Map(appParameters.map((p) => [p.id, p] as const)),
-                undefined,
-                tool.parameters,
-              )
-            : { parameters: params, syntheticLayers: [] };
         const runLayers =
           resolvedRun.syntheticLayers.length > 0
             ? [
@@ -706,7 +726,9 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
                                 [p.id]: e.target.value,
                               }))
                             }
-                            aria-label={`Bind ${p.label}`}
+                            aria-label={t("processing.vectorTools.bindParameter", {
+                              name: p.label,
+                            })}
                             className="h-6 max-w-[11rem] rounded border bg-background px-1.5 text-[11px]"
                           >
                             <option value="">{t("processing.vectorTools.bindNone")}</option>

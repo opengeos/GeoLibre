@@ -81,6 +81,7 @@ reprojected.
 | `printLayout` | object | Print composer settings; omitted when default |
 | `storymap` | object | Scroll-driven chapters; omitted when there are none |
 | `widgets` / `dashboardColumns` | array / number | Dashboard charts |
+| `appParameters` | array | Reactive app controls (`number`, `select`, `boolean`, `date-range`, `aoi`) bound to derived layers (`layer.derivation`) in authoring and `layout=viewer` modes |
 | `bookmarks` / `bookmarkGroups` | array / array | Saved views and their folders (Bookmarks panel) |
 | `styleLibrary` | array | Project-scoped Style Manager entries |
 | `metadata` | object | Free-form |
