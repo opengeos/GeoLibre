@@ -3212,6 +3212,8 @@ def build_server(workspace: Workspace) -> MCPServer:
 
         Only plugins that declare assistant tools can be turned on or off this
         way. The change is saved with the project, as from the Plugins menu.
+        If the call times out, the plugin may still turn on: check
+        ``live_list_plugins``.
         Turning one on waits for it to register its tools.
 
         Returns:
@@ -3219,11 +3221,18 @@ def build_server(workspace: Workspace) -> MCPServer:
         """
         # Activation can lazy-load the plugin and then wait up to 3 s for its
         # tools, longer than the relay's 5 s default leaves room for.
-        return live.require().call(
-            "setPluginActive",
-            {"pluginId": plugin_id, "active": active},
-            timeout=PLUGIN_ACTIVATION_TIMEOUT_SECONDS,
-        )
+        relay = live.require()
+        try:
+            return relay.call(
+                "setPluginActive",
+                {"pluginId": plugin_id, "active": active},
+                timeout=PLUGIN_ACTIVATION_TIMEOUT_SECONDS,
+            )
+        except live.LiveError as error:
+            # After a timeout the app may still finish turning the plugin on.
+            raise live.LiveError(
+                f"{error} Check live_list_plugins for the plugin's current state."
+            ) from error
 
     @tool()
     async def live_call_plugin_tool(

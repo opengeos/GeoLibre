@@ -50,7 +50,12 @@ export function createLivePluginCommands(host: LivePluginHost): {
   // A cancel can reach the app before its call does (separate relay requests).
   const cancelled = new Set<string>();
 
+  // Bumped when consent is withdrawn, so an activation that was in flight
+  // then can tell, once it resolves, that it must not stand.
+  let consentEpoch = 0;
+
   const abortAll = () => {
+    consentEpoch += 1;
     for (const { controller } of running.values()) controller.abort();
     cancelled.clear();
   };
@@ -76,40 +81,42 @@ export function createLivePluginCommands(host: LivePluginHost): {
         };
       }),
     setPluginActive: async ({ pluginId, active }) => {
-      if (
-        typeof pluginId !== "string" ||
-        typeof active !== "boolean" ||
-        !host.list().some((plugin) => plugin.id === pluginId)
-      ) {
-        throw new Error("Invalid plugin or state");
-      }
+      const plugin =
+        typeof pluginId === "string" ? host.list().find(({ id }) => id === pluginId) : undefined;
+      if (!plugin || typeof active !== "boolean") throw new Error("Invalid plugin or state");
       if (!active) {
-        if (!host.isActive(pluginId)) return false;
+        if (!host.isActive(plugin.id)) return false;
         // Only the plugins an agent may turn on can be turned off, so an agent
         // cannot switch off (and persist off) a plugin unrelated to its tools.
-        if (!host.list().find((plugin) => plugin.id === pluginId)?.assistant) {
-          throw new Error("Plugin does not declare assistant tools");
-        }
+        if (!plugin.assistant) throw new Error("Plugin does not declare assistant tools");
         // The registry only checks a tool when its run starts, so stop the
         // plugin's running calls before tearing it down.
         for (const call of running.values()) {
-          if (call.pluginId === pluginId) call.controller.abort();
+          if (call.pluginId === plugin.id) call.controller.abort();
         }
-        return host.deactivate(pluginId);
+        return host.deactivate(plugin.id);
       }
-      if (!host.isActive(pluginId)) {
-        if (!host.listActivatable().some((plugin) => plugin.id === pluginId)) {
+      if (!host.isActive(plugin.id)) {
+        if (!host.listActivatable().some(({ id }) => id === plugin.id)) {
           throw new Error("Plugin unavailable for assistant activation");
         }
-        if (!(await host.activate(pluginId))) throw new Error("Activation failed");
-      } else if (!host.list().find((plugin) => plugin.id === pluginId)?.assistant) {
+        const epoch = consentEpoch;
+        const activated = await host.activate(plugin.id);
+        if (epoch !== consentEpoch) {
+          // Consent was withdrawn while the plugin turned on: undo it, so it is
+          // not left on (and saved on) after the agent lost access.
+          if (host.isActive(plugin.id)) await host.deactivate(plugin.id);
+          throw new Error("Live MCP access was withdrawn during activation");
+        }
+        if (!activated) throw new Error("Activation failed");
+      } else if (!plugin.assistant) {
         // Already on and declares no tools: there is nothing to wait for.
         return true;
       }
       // A plugin reads as active before an async activation has finished, so
       // wait for its tools even when it was already on.
-      await host.waitForTools(pluginId);
-      return host.isActive(pluginId);
+      await host.waitForTools(plugin.id);
+      return host.isActive(plugin.id);
     },
     cancelPluginTool: ({ token }) => {
       if (typeof token !== "string") return false;

@@ -278,3 +278,30 @@ test("callPluginTool returns the plugin's JSON, not the SDK's content blocks", a
     assert.deepEqual(await call(`u${index}`), expected, JSON.stringify(returned));
   }
 });
+
+test("setPluginActive reports a plugin that refuses to turn on", async () => {
+  const { host } = fakeHost();
+  host.activate = async () => false;
+  const handlers = createLivePluginCommands(host).handlers;
+  await assert.rejects(
+    async () => handlers.setPluginActive({ pluginId: "rndt", active: true }),
+    /Activation failed/,
+  );
+});
+
+test("withdrawing consent during an activation turns the plugin back off", async () => {
+  const { host, calls, active } = fakeHost();
+  const commands = createLivePluginCommands(host);
+  const activate = host.activate;
+  host.activate = async (pluginId) => {
+    const on = await activate(pluginId);
+    commands.abortAll(); // "Allow AI agents to drive the map" turned off meanwhile.
+    return on;
+  };
+  await assert.rejects(
+    async () => commands.handlers.setPluginActive({ pluginId: "rndt", active: true }),
+    /access was withdrawn/,
+  );
+  assert.equal(active.has("rndt"), false);
+  assert.deepEqual(calls, ["activate:rndt", "deactivate:rndt"]);
+});

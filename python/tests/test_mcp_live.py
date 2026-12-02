@@ -310,6 +310,22 @@ def test_live_set_plugin_active_waits_for_activation(relay_server, monkeypatch, 
     assert relay_server.body["timeoutSeconds"] == PLUGIN_ACTIVATION_TIMEOUT_SECONDS > 5
 
 
+def test_live_set_plugin_active_reports_a_slow_activation(relay_server, monkeypatch, tmp_path):
+    """A timed-out activation may still finish in the app, and the error says so."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
+    relay_server.status_code = 504
+    relay_server.response = {"message": "GeoLibre did not return a result in time."}
+    with pytest.raises(ToolError, match="live_list_plugins"):
+        asyncio.run(
+            server.call_tool("live_set_plugin_active", {"plugin_id": "rndt", "active": True})
+        )
+
+
 def test_live_call_plugin_tool_sends_the_call(relay_server, monkeypatch, tmp_path):
     import asyncio
 
