@@ -1982,8 +1982,8 @@ function withoutZarrHeaders(layer: GeoLibreLayer): GeoLibreLayer {
 }
 
 function withoutRuntimeGeoArrow(layer: GeoLibreLayer): GeoLibreLayer {
-  if (layer.geoarrow === undefined) return layer;
-  const { geoarrow: _geoarrow, ...rest } = layer;
+  if (layer.geoarrow === undefined && layer.datasetId === undefined) return layer;
+  const { geoarrow: _geoarrow, datasetId: _datasetId, ...rest } = layer;
   return rest;
 }
 
@@ -2072,6 +2072,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     filterExpression: rawFilterExpression,
     descriptiveMetadata: rawDescriptiveMetadata,
     geoarrow: _rawGeoarrow,
+    datasetId: _rawDatasetId,
     ...rest
   } = layer;
   const capabilities = normalizeLayerCapabilities(rawCapabilities);

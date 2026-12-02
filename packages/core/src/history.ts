@@ -1,3 +1,5 @@
+import { getVectorDataset } from "./vector-dataset-store";
+
 /**
  * Runtime-settable window (ms) used to coalesce rapid history-producing changes
  * (e.g. a continuous opacity/style slider drag) into a single undo entry. Tests
@@ -45,6 +47,7 @@ export function getMaxHistoryFeatureCount(): number {
 interface HistorySnapshot {
   layers?: {
     geojson?: { features?: unknown[] } | null;
+    datasetId?: string;
     source?: { url?: unknown } | null;
   }[];
 }
@@ -76,6 +79,10 @@ function distinctFeatureCount(snapshot: HistorySnapshot, seen: Set<unknown>): nu
     if (geojson && !seen.has(geojson)) {
       seen.add(geojson);
       if (Array.isArray(geojson.features)) count += geojson.features.length;
+    } else if (!geojson && layer?.datasetId && !seen.has(layer.datasetId)) {
+      seen.add(layer.datasetId);
+      const batch = getVectorDataset(layer.datasetId);
+      if (batch) count += batch.featureCount;
     }
     const url = layer?.source?.url;
     // Strings have no stable identity to dedup by reference, so `seen` holds the

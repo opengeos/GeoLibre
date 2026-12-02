@@ -3,7 +3,18 @@ import { describe, it } from "node:test";
 import { createRequire } from "node:module";
 import { config } from "maplibre-gl";
 import Pbf from "pbf";
-import { featureCollectionToGeoArrow, type GeoArrowBatch } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  featureCollectionToGeoArrow,
+  registerVectorDataset,
+  clearVectorDatasets,
+  type GeoArrowBatch,
+  type GeoLibreLayer,
+} from "@geolibre/core";
+import { getLayerBounds } from "../packages/map/src/geojson-loader";
+import { hasTextMarkerFeatures } from "../packages/map/src/symbology-shared";
+import { prepareKmlFeatureIcons, KML_ICON_URL_PROPERTY } from "../packages/map/src/markers";
+import { GEOMAN_SHAPE_PROPERTY, TEXT_MARKER_SHAPE } from "../packages/map/src/label-style";
 import {
   ensureGeoJsonVtProtocol,
   GEOJSONVT_PROTOCOL,
@@ -20,10 +31,23 @@ import {
   type TileWorkerRequest,
 } from "../packages/map/src/geojson-vt-index";
 
+interface DecodedPoint {
+  x: number;
+  y: number;
+}
+
 interface DecodedTile {
   layers: Record<
     string,
-    { length: number; feature(index: number): { properties: Record<string, unknown> } }
+    {
+      version: number;
+      length: number;
+      feature(index: number): {
+        type: number;
+        properties: Record<string, unknown>;
+        loadGeometry(): DecodedPoint[][];
+      };
+    }
   >;
 }
 
@@ -262,5 +286,324 @@ describe("GeoArrow binary vector tiling integration", () => {
 
     const decoded = new VectorTile(new Pbf(response.data));
     assert.equal(decoded.layers.data.length, 10);
+  });
+
+  it("posts columnar GeoArrowBatch in a single binary message without row-property chunking", async () => {
+    const messages: TileWorkerRequest[] = [];
+    let response: ArrayBuffer | undefined;
+    const session = createTileIndexSession(
+      (message) => {
+        response = message.data;
+      },
+      (run) => run(),
+    );
+    const worker = {
+      addEventListener() {},
+      postMessage(message: TileWorkerRequest) {
+        messages.push(message);
+        session(message);
+      },
+      terminate() {},
+    } as unknown as Worker;
+    const host = new TileWorkerHost(worker);
+    const fc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: Array.from({ length: 3000 }, (_, i) => ({
+        type: "Feature",
+        properties: { cat: i % 4 === 0 ? "A" : "B", score: i * 1.25, active: i % 2 === 0 },
+        geometry: { type: "Point", coordinates: [(i % 60) * 0.01, Math.floor(i / 60) * 0.01] },
+      })),
+    };
+    const batch = featureCollectionToGeoArrow(fc, { columnar: true });
+    assert.ok(batch?.columns);
+    assert.equal(batch.properties, undefined);
+
+    const options = { cluster: false, clusterRadius: 50, clusterMaxZoom: 14 };
+    await host.buildBinary("columnar-one-shot", 1, batch, options, () => true);
+
+    assert.deepEqual(
+      messages.map((m) => m.type),
+      ["binary"],
+      "columnar batch without featureIds should transfer in a single binary message",
+    );
+
+    session({ type: "tile", requestId: 7, layerId: "columnar-one-shot", z: 0, x: 0, y: 0 });
+    assert.ok(response && response.byteLength > 0);
+    const decoded = new VectorTile(new Pbf(response));
+    assert.equal(decoded.layers.data.length, 3000);
+    assert.equal(decoded.layers.data.feature(0).properties.cat, "A");
+    assert.equal(decoded.layers.data.feature(1).properties.cat, "B");
+    assert.equal(decoded.layers.data.feature(1).properties.score, 1.25);
+    assert.equal(decoded.layers.data.feature(0).properties.active, true);
+    assert.equal(decoded.layers.data.feature(1).properties.active, false);
+  });
+
+  it("encodes MultiLineString and MultiPolygon columnar batches directly to valid MVT v2 tiles", () => {
+    const multiPolyFc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { name: "IslandGroup", rank: 7 },
+          geometry: {
+            type: "MultiPolygon",
+            coordinates: [
+              [
+                [
+                  [0, 0],
+                  [10, 0],
+                  [10, 10],
+                  [0, 10],
+                  [0, 0],
+                ],
+                [
+                  [3, 3],
+                  [5, 3],
+                  [5, 5],
+                  [3, 5],
+                  [3, 3],
+                ],
+              ],
+              [
+                [
+                  [20, 20],
+                  [30, 20],
+                  [30, 30],
+                  [20, 30],
+                  [20, 20],
+                ],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+    const mpBatch = featureCollectionToGeoArrow(multiPolyFc, { columnar: true });
+    assert.ok(mpBatch);
+    const mpIndex = buildTileIndexFromBinary(mpBatch, {
+      cluster: false,
+      clusterRadius: 50,
+      clusterMaxZoom: 16,
+    });
+    const mpTile = encodeTile(mpIndex, 0, 0, 0);
+    assert.ok(mpTile.byteLength > 0);
+    const decodedPoly = new VectorTile(new Pbf(mpTile));
+    assert.equal(decodedPoly.layers.data.version, 2);
+    assert.equal(decodedPoly.layers.data.length, 1);
+    const polyFeature = decodedPoly.layers.data.feature(0);
+    assert.equal(polyFeature.properties.name, "IslandGroup");
+    assert.equal(polyFeature.properties.rank, 7);
+    const rings = polyFeature.loadGeometry();
+    assert.equal(rings.length, 3, "expected 2 exterior rings and 1 hole");
+    const ringArea = (ring: DecodedPoint[]) => {
+      let sum = 0;
+      for (let i = 0; i < ring.length - 1; i++) {
+        sum += ring[i].x * ring[i + 1].y - ring[i + 1].x * ring[i].y;
+      }
+      return sum;
+    };
+    assert.ok(ringArea(rings[0]) > 0, "first polygon exterior must be CW in screen space");
+    assert.ok(ringArea(rings[1]) < 0, "hole ring must be CCW in screen space");
+    assert.ok(ringArea(rings[2]) > 0, "second polygon exterior must be CW in screen space");
+
+    const multiLineFc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { highway: "motorway" },
+          geometry: {
+            type: "MultiLineString",
+            coordinates: [
+              [
+                [-10, 10],
+                [10, 10],
+              ],
+              [
+                [-10, 20],
+                [10, 20],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+    const mlBatch = featureCollectionToGeoArrow(multiLineFc, { columnar: true });
+    assert.ok(mlBatch);
+    const mlIndex = buildTileIndexFromBinary(mlBatch, {
+      cluster: false,
+      clusterRadius: 50,
+      clusterMaxZoom: 16,
+    });
+    const mlTile = encodeTile(mlIndex, 1, 1, 0);
+    assert.ok(mlTile.byteLength > 0);
+    const decodedLine = new VectorTile(new Pbf(mlTile));
+    assert.equal(decodedLine.layers.data.version, 2);
+    assert.equal(decodedLine.layers.data.length, 1);
+    const lineFeature = decodedLine.layers.data.feature(0);
+    assert.equal(lineFeature.properties.highway, "motorway");
+    const lineParts = lineFeature.loadGeometry();
+    assert.equal(lineParts.length, 2, "expected 2 separate line parts");
+  });
+
+  it("includes buffered world copies at the antimeridian without duplicating 0 degrees at z0", () => {
+    const fc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { name: "east-seam" },
+          geometry: { type: "Point", coordinates: [179, 0] },
+        },
+        {
+          type: "Feature",
+          properties: { name: "prime" },
+          geometry: { type: "Point", coordinates: [0, 0] },
+        },
+      ],
+    };
+    const batch = featureCollectionToGeoArrow(fc, { columnar: true });
+    assert.ok(batch);
+    const index = buildTileIndexFromBinary(batch, {
+      cluster: false,
+      clusterRadius: 50,
+      clusterMaxZoom: 16,
+    });
+
+    // At z=1, x=0, y=0 (west tile), 179 deg must appear in the west buffer (x < 0).
+    const westTile = new VectorTile(new Pbf(encodeTile(index, 1, 0, 0)));
+    const westNames = Array.from(
+      { length: westTile.layers.data.length },
+      (_, i) => westTile.layers.data.feature(i).properties.name,
+    );
+    assert.ok(westNames.includes("east-seam"));
+
+    // At z=0, 179 deg has its primary copy + wrapped west-buffer copy; 0 deg appears once.
+    const z0Tile = new VectorTile(new Pbf(encodeTile(index, 0, 0, 0)));
+    const z0Names = Array.from(
+      { length: z0Tile.layers.data.length },
+      (_, i) => z0Tile.layers.data.feature(i).properties.name,
+    );
+    assert.equal(z0Names.filter((n) => n === "prime").length, 1);
+    assert.equal(z0Names.filter((n) => n === "east-seam").length, 2);
+  });
+
+  it("encodes numbers outside the safe integer range as MVT doubles and resets dict codes per tile", () => {
+    const fc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { huge: 1e30, negHuge: -1e30, cat: "west" },
+          geometry: { type: "Point", coordinates: [-90, 20] },
+        },
+        {
+          type: "Feature",
+          properties: { huge: 42, negHuge: -7, cat: "east" },
+          geometry: { type: "Point", coordinates: [90, 20] },
+        },
+      ],
+    };
+    const batch = featureCollectionToGeoArrow(fc, { columnar: true });
+    assert.ok(batch);
+    const index = buildTileIndexFromBinary(batch, {
+      cluster: false,
+      clusterRadius: 50,
+      clusterMaxZoom: 16,
+    });
+
+    const west = new VectorTile(new Pbf(encodeTile(index, 1, 0, 0)));
+    assert.equal(west.layers.data.feature(0).properties.huge, 1e30);
+    assert.equal(west.layers.data.feature(0).properties.negHuge, -1e30);
+    assert.equal(west.layers.data.feature(0).properties.cat, "west");
+
+    const east = new VectorTile(new Pbf(encodeTile(index, 1, 1, 0)));
+    assert.equal(east.layers.data.feature(0).properties.huge, 42);
+    assert.equal(east.layers.data.feature(0).properties.negHuge, -7);
+    assert.equal(east.layers.data.feature(0).properties.cat, "east");
+  });
+
+  it("skips interior holes when a polygon exterior ring collapses to zero area", () => {
+    const fc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { id: 1 },
+          geometry: {
+            type: "Polygon",
+            coordinates: [
+              // Degenerate zero-area exterior ring
+              [
+                [0, 0],
+                [10, 0],
+                [5, 0],
+                [0, 0],
+              ],
+              // Non-degenerate hole ring that must not be emitted without an exterior
+              [
+                [2, 2],
+                [4, 2],
+                [4, 4],
+                [2, 4],
+                [2, 2],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+    const batch = featureCollectionToGeoArrow(fc, { columnar: true });
+    assert.ok(batch);
+    const index = buildTileIndexFromBinary(batch, {
+      cluster: false,
+      clusterRadius: 50,
+      clusterMaxZoom: 16,
+    });
+    assert.equal(encodeTile(index, 0, 0, 0).byteLength, 0);
+  });
+
+  it("handles GeoArrow-only layers in getLayerBounds, hasTextMarkerFeatures, and prepareKmlFeatureIcons", () => {
+    clearVectorDatasets();
+    const fc: GeoJSON.FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: {
+            [GEOMAN_SHAPE_PROPERTY]: TEXT_MARKER_SHAPE,
+            [KML_ICON_URL_PROPERTY]: "https://example.com/pin.png",
+          },
+          geometry: { type: "Point", coordinates: [179, 10] },
+        },
+        {
+          type: "Feature",
+          properties: {},
+          geometry: { type: "Point", coordinates: [-179, 12] },
+        },
+      ],
+    };
+    const batch = featureCollectionToGeoArrow(fc, { columnar: true });
+    assert.ok(batch);
+    const datasetId = registerVectorDataset(batch);
+    const layer: GeoLibreLayer = {
+      id: "geoarrow-only",
+      name: "GeoArrow Only",
+      type: "geojson",
+      source: { type: "geojson" },
+      visible: true,
+      opacity: 1,
+      style: { ...DEFAULT_LAYER_STYLE },
+      metadata: {},
+      datasetId,
+    };
+
+    assert.deepEqual(getLayerBounds(layer), [179, 10, 181, 12]);
+    assert.equal(hasTextMarkerFeatures(batch), true);
+    assert.equal(hasTextMarkerFeatures(undefined), false);
+    const iconExpr = prepareKmlFeatureIcons(batch, "");
+    assert.ok(Array.isArray(iconExpr));
+    assert.equal(prepareKmlFeatureIcons(undefined, ""), null);
+    clearVectorDatasets();
   });
 });

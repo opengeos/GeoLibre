@@ -173,8 +173,14 @@ export class TileWorkerHost {
   }
 
   /**
-   * Send geometry buffers once, then clone row properties and IDs in yielding
-   * chunks. The store owns the buffers, so they must not be detached.
+   * Send a {@link GeoArrowBatch} to the tiling worker.
+   *
+   * Columnar batches (`batch.columns` without row-oriented `batch.properties`)
+   * are posted in a single binary message via structured cloning (deliberately
+   * without a transfer list so typed arrays held in `VectorDatasetRegistry` or
+   * inline fallback storage are not detached on the main thread). Legacy batches
+   * carrying `batch.properties` send geometry buffers first and then clone row
+   * properties/IDs in yielding chunks.
    */
   async buildBinary(
     layerId: string,
@@ -184,21 +190,27 @@ export class TileWorkerHost {
     isCurrent: () => boolean,
   ): Promise<void> {
     if (!isCurrent()) return;
+    if (batch.columns && !batch.properties && !batch.featureIds) {
+      this.post({ type: "binary", layerId, generation, options, batch });
+      return;
+    }
     const { properties, featureIds, ...geometry } = batch;
     if (!this.post({ type: "binary-begin", layerId, generation, options, batch: geometry })) return;
-    for (let start = 0; start < batch.featureCount; start += TILE_WORKER_CHUNK_FEATURES) {
-      if (
-        !this.post({
-          type: "binary-properties",
-          layerId,
-          generation,
-          properties: properties?.slice(start, start + TILE_WORKER_CHUNK_FEATURES),
-          featureIds: featureIds?.slice(start, start + TILE_WORKER_CHUNK_FEATURES),
-        })
-      )
-        return;
-      await yieldToEventLoop();
-      if (!isCurrent()) return;
+    if (properties || featureIds) {
+      for (let start = 0; start < batch.featureCount; start += TILE_WORKER_CHUNK_FEATURES) {
+        if (
+          !this.post({
+            type: "binary-properties",
+            layerId,
+            generation,
+            properties: properties?.slice(start, start + TILE_WORKER_CHUNK_FEATURES),
+            featureIds: featureIds?.slice(start, start + TILE_WORKER_CHUNK_FEATURES),
+          })
+        )
+          return;
+        await yieldToEventLoop();
+        if (!isCurrent()) return;
+      }
     }
     this.post({ type: "build", layerId, generation });
   }

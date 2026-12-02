@@ -1410,6 +1410,12 @@ export interface GeoLibreLayer {
    * zero-copy Web Worker vector tiling, and compact in-memory storage.
    */
   geoarrow?: GeoArrowBatch;
+  /**
+   * Out-of-store handle referencing an immutable {@link GeoArrowBatch} held in
+   * the runtime vector dataset registry, keeping bulk typed arrays out of
+   * Zustand and undo/redo snapshots. Runtime-only; omitted from project files.
+   */
+  datasetId?: string;
   /** A SQL Server write needs a successful table reread before it may be submitted again. */
   mssqlWritebackPending?: boolean;
   /**

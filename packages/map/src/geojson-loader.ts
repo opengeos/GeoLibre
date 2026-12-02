@@ -1,9 +1,10 @@
 import type { FeatureCollection, Geometry } from "geojson";
 import {
   antimeridianAwareBbox,
+  antimeridianAwareGeoArrowBbox,
   type GeoLibreLayer,
   isGeoArrowBatch,
-  computeGeoArrowBBox,
+  resolveLayerGeoArrow,
   type GeoArrowBatch,
 } from "@geolibre/core";
 
@@ -84,10 +85,6 @@ export function getLayerBounds(layer: GeoLibreLayer): [number, number, number, n
     const stored = storedLayerBounds(layer);
     if (stored) return stored;
   }
-  if (layer.geoarrow) {
-    const box = computeGeoArrowBBox(layer.geoarrow);
-    if (box) return box;
-  }
   if (layer.geojson?.features?.length) {
     // A collection whose features all carry a null geometry (e.g. a delimited
     // text file imported as an attribute table, or a non-spatial SQL result)
@@ -103,6 +100,11 @@ export function getLayerBounds(layer: GeoLibreLayer): [number, number, number, n
     // (GeoLibre#3469). A consumer that needs RFC 7946 longitudes converts with
     // `toRfc7946Bbox`.
     const box = antimeridianAwareBbox(layer.geojson);
+    if (box) return box;
+  }
+  const geoarrow = resolveLayerGeoArrow(layer);
+  if (geoarrow) {
+    const box = antimeridianAwareGeoArrowBbox(geoarrow);
     if (box) return box;
   }
   return storedLayerBounds(layer);

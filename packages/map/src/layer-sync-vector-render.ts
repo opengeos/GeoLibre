@@ -1,11 +1,17 @@
 // GeoJSON / geojson-vt data layers and their polygon, line, point and geometry-generator render layers.
 
 import {
+  compileLayerFilters,
   DEFAULT_LAYER_STYLE,
   generatorCircleRadiusValue,
+  geoArrowToFeatureCollection,
+  isGeoArrowBatch,
+  resolveLayerGeoArrow,
   styleValue,
+  type GeoArrowBatch,
   type GeoLibreLayer,
 } from "@geolibre/core";
+import type { FeatureCollection } from "geojson";
 import { GEOMAN_TEXT_PROPERTY } from "./label-style";
 import { flatExtrusionCutoff, hasTextMarkerFeatures } from "./symbology-shared";
 import { authoredClusterInput, resolveVectorRenderMode } from "./cluster-input";
@@ -86,6 +92,17 @@ import {
   removeGeoJsonRenderLayers,
 } from "./layer-sync-common";
 import { applyAttributeLabelLayer, lineGapPlacement } from "./layer-sync-labels";
+
+const materializedGeoArrowCache = new WeakMap<GeoArrowBatch, FeatureCollection>();
+
+function getMaterializedGeoArrowCollection(batch: GeoArrowBatch): FeatureCollection {
+  let cached = materializedGeoArrowCache.get(batch);
+  if (!cached) {
+    cached = geoArrowToFeatureCollection(batch) as FeatureCollection;
+    materializedGeoArrowCache.set(batch, cached);
+  }
+  return cached;
+}
 
 export function syncGeoJsonLayer(
   map: maplibregl.Map,
@@ -178,13 +195,21 @@ export function syncGeoJsonVtLayer(
   beforeId?: string,
 ): void {
   const src = sourceId(layer.id);
-  const data = layer.geoarrow ?? layer.geojson!;
+  const data = resolveLayerGeoArrow(layer) ?? layer.geojson!;
   const profile = detectGeometryProfile(data);
   const { renderer, wantCluster, clusterRadius, clusterMaxZoom } = resolveVectorRenderMode(
     layer,
     profile,
   );
-  const sourceData = wantCluster ? authoredClusterInput(layer, map.getZoom()) : data;
+  let sourceData: FeatureCollection | GeoArrowBatch = data;
+  if (wantCluster) {
+    if (layer.geojson) {
+      sourceData = authoredClusterInput(layer, map.getZoom());
+    } else if (compileLayerFilters(layer) && isGeoArrowBatch(data)) {
+      const materialized = getMaterializedGeoArrowCollection(data);
+      sourceData = authoredClusterInput({ ...layer, geojson: materialized }, map.getZoom());
+    }
+  }
 
   ensureGeoJsonVtProtocol();
 
@@ -250,9 +275,10 @@ function applyVectorDataRenderLayers(
     ? { source: src, "source-layer": sourceLayer }
     : { source: src };
 
+  const vectorData = layer.geojson ?? resolveLayerGeoArrow(layer);
   const visibility = layer.visible ? "visible" : "none";
   const opacity = layer.opacity;
-  const hasTextMarkers = hasTextMarkerFeatures(layer.geojson!);
+  const hasTextMarkers = hasTextMarkerFeatures(vectorData);
   // Lazy sprite generation for fill patterns and marker icons relies on the
   // map's styleimagemissing handler being installed before any layer references
   // a generated image id.
@@ -261,7 +287,7 @@ function applyVectorDataRenderLayers(
   // markerImageValue resolves the same base marker internally, so it is null
   // exactly when no marker applies — no separate prepareMarker call is needed.
   const markerImage = markerImageValue(layer.style);
-  const kmlIconImage = prepareKmlFeatureIcons(layer.geojson!, markerImage ?? "");
+  const kmlIconImage = prepareKmlFeatureIcons(vectorData, markerImage ?? "");
   // Derived companion symbology (inverted mask, geometry generator, dedup
   // labels) is built from the raw features, so no MapLibre filter applies to
   // it. While a Time Slider window or a rule-based visibility filter is
