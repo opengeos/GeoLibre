@@ -17,6 +17,8 @@ import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEff
 import type { GeotaggedPhotoResult } from "../../lib/geotagged-photos";
 import { groupKmlLayersBySourceFile } from "../../lib/kml-file-group";
 import { buildKmlModelLayer } from "../../lib/kml-model-layer";
+import { computeSmartAutoCartography } from "../../lib/smart-auto-cartography";
+import { useSmartDropCardStore } from "../../lib/smart-drop-card-store";
 import {
   isLoadedImageOverlay,
   isLoadedKmlSuperOverlay,
@@ -209,6 +211,20 @@ export function useLayerImport({
                 ...(layer.filterExpression ? { filterExpression: layer.filterExpression } : {}),
                 ...(layer.visible === false && !layer.timeSpan ? { visible: false } : {}),
               });
+            }
+          } else {
+            const storeState = useAppStore.getState();
+            const added = storeState.layers.find((item) => item.id === lastLayerId);
+            if (added && !added.style.simpleStyleEnabled) {
+              const previousStyle = { ...added.style };
+              const plan = computeSmartAutoCartography(added, {
+                basemapStyleUrl: storeState.basemapStyleUrl,
+                existingLayers: storeState.layers.filter((item) => item.id !== added.id),
+              });
+              useAppStore.getState().updateLayer(lastLayerId, {
+                style: { ...added.style, ...plan.stylePatch },
+              });
+              useSmartDropCardStore.getState().showCard(plan, previousStyle);
             }
           }
           // Time-tagged KML placemarks are Time Slider frames, animated through

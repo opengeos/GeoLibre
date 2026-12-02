@@ -52,6 +52,7 @@ import type { ProjectFileActions } from "../../../hooks/useProjectFileActions";
 import type { ThemeMode } from "../../../hooks/useThemeMode";
 import type { ToolbarPanels } from "../../../hooks/useToolbarPanels";
 import type { ViewportHistory } from "../../../hooks/useViewportHistory";
+import { WORKSPACE_MODES, applyWorkspaceMode } from "../../../lib/workspace-modes";
 import { IS_MAS_BUILD } from "../../../lib/build-flags";
 import type { Command } from "../../../lib/commands";
 import { resolveProjectStorage } from "../../../lib/project-storage";
@@ -1031,6 +1032,19 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       icon: SlidersHorizontal,
       run: onSimplifyInterface,
     },
+    ...WORKSPACE_MODES.map((mode) => ({
+      id: `workspace.mode.${mode.id}`,
+      title: t("workspaceModes.switchCommand", { mode: t(mode.labelKey) }),
+      group: t("workspaceModes.commandGroup"),
+      keywords: `workspace mode persona preset ${mode.id} ${t(mode.labelKey).toLowerCase()}`,
+      icon: Layers,
+      run: () => {
+        applyWorkspaceMode(
+          mode.id,
+          plugins.map((plugin) => plugin.id),
+        );
+      },
+    })),
   ];
   return commands;
 }

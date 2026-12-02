@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import { beforeEach, describe, it } from "node:test";
+import type { FeatureCollection, Point, Polygon } from "geojson";
+import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "../packages/core/src/index";
+import {
+  DEFAULT_UI_PROFILE_SETTINGS,
+  useDesktopSettingsStore,
+} from "../apps/geolibre-desktop/src/hooks/useDesktopSettings";
+import {
+  WORKSPACE_MODES,
+  activeWorkspaceMode,
+  applyWorkspaceMode,
+  buildWorkspaceModeLayoutPatch,
+  buildWorkspaceModeProfile,
+} from "../apps/geolibre-desktop/src/lib/workspace-modes";
+import {
+  analyzeNumericDistribution,
+  buildDirectCanvasStylePatch,
+  chooseBasemapContrastingStroke,
+  chooseSensibleLabelConfig,
+  computeSmartAutoCartography,
+  hexContrastRatio,
+  inferBasemapTone,
+} from "../apps/geolibre-desktop/src/lib/smart-auto-cartography";
+import { useSmartDropCardStore } from "../apps/geolibre-desktop/src/lib/smart-drop-card-store";
+import { isDataSourceVisible, isMenuVisible } from "../apps/geolibre-desktop/src/lib/ui-profile";
+
+function makeLayer(overrides: Partial<GeoLibreLayer> = {}): GeoLibreLayer {
+  return {
+    id: overrides.id ?? "drop-1",
+    name: overrides.name ?? "Dropped Data",
+    type: overrides.type ?? "geojson",
+    source: overrides.source ?? { type: "geojson" },
+    visible: overrides.visible ?? true,
+    opacity: overrides.opacity ?? 1,
+    style: { ...DEFAULT_LAYER_STYLE, ...(overrides.style ?? {}) },
+    metadata: overrides.metadata ?? {},
+    geojson: overrides.geojson,
+  };
+}
+
+describe("Pillar 5.1: Built-in Workspace Modes (Personas)", () => {
+  const samplePlugins = [
+    "maplibre-basemap-control",
+    "maplibre-duckdb",
+    "maplibre-lidar",
+    "maplibre-storymap",
+    "maplibre-geo-editor",
+  ];
+
+  beforeEach(() => {
+    const current = useDesktopSettingsStore.getState().desktopSettings;
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...current,
+      uiProfile: { ...DEFAULT_UI_PROFILE_SETTINGS },
+    });
+  });
+
+  it("defines all 6 personas and builds concrete UiProfileSettings per role", () => {
+    assert.deepEqual(
+      WORKSPACE_MODES.map((m) => m.id),
+      ["explorer", "analyst", "cartographer", "3d-remote-sensing", "field", "developer"],
+    );
+
+    const explorer = buildWorkspaceModeProfile("explorer", samplePlugins);
+    assert.equal(explorer.enabled, true);
+    assert.equal(activeWorkspaceMode(explorer), "explorer");
+    assert.equal(isMenuVisible(explorer, "processing"), false);
+    assert.equal(isDataSourceVisible(explorer, "vector"), true);
+    assert.equal(isDataSourceVisible(explorer, "postgres"), false);
+    assert.equal(buildWorkspaceModeLayoutPatch("explorer").browserPanelVisible, false);
+
+    const remoteSensing = buildWorkspaceModeProfile("3d-remote-sensing", samplePlugins);
+    assert.equal(activeWorkspaceMode(remoteSensing), "3d-remote-sensing");
+    assert.equal(isDataSourceVisible(remoteSensing, "zarr"), true);
+    assert.equal(isDataSourceVisible(remoteSensing, "lidar"), true);
+    assert.equal(isDataSourceVisible(remoteSensing, "3d-tiles"), true);
+    assert.equal(isDataSourceVisible(remoteSensing, "postgres"), false);
+
+    const field = buildWorkspaceModeProfile("field", samplePlugins);
+    assert.equal(isDataSourceVisible(field, "gpx"), true);
+    assert.equal(isDataSourceVisible(field, "photos"), true);
+    assert.equal(buildWorkspaceModeLayoutPatch("field").compactLayerList, true);
+
+    const dev = buildWorkspaceModeProfile("developer", samplePlugins);
+    assert.equal(dev.enabled, false);
+    assert.equal(activeWorkspaceMode(dev), "developer");
+    assert.equal(dev.hiddenMenus.length, 0);
+    assert.equal(dev.hiddenDataSources.length, 0);
+  });
+
+  it("applies workspace modes to desktop settings and respects locked admin policies", () => {
+    assert.equal(applyWorkspaceMode("cartographer", samplePlugins), true);
+    const afterCarto = useDesktopSettingsStore.getState().desktopSettings;
+    assert.equal(activeWorkspaceMode(afterCarto.uiProfile), "cartographer");
+    assert.equal(afterCarto.layout.stylePanelVisible, true);
+    assert.equal(afterCarto.layout.browserPanelVisible, false);
+
+    // Locked profile must refuse workspace mode changes
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...afterCarto,
+      uiProfile: { ...afterCarto.uiProfile, locked: true },
+    });
+    assert.equal(applyWorkspaceMode("explorer", samplePlugins), false);
+    assert.equal(
+      activeWorkspaceMode(useDesktopSettingsStore.getState().desktopSettings.uiProfile),
+      "cartographer",
+    );
+  });
+});
+
+describe("Pillar 5.2: Smart Auto-Cartography on Drop & Direct Canvas Handles", () => {
+  beforeEach(() => {
+    useSmartDropCardStore.getState().dismissCard();
+  });
+
+  it("analyzes numeric distributions for skewed, diverging, and uniform data", () => {
+    // Heavily right-skewed distribution -> quantile
+    const skewed = [1, 1, 2, 2, 3, 3, 4, 5, 6, 8, 12, 20, 40, 200, 1000];
+    const skewedResult = analyzeNumericDistribution(skewed, "light")!;
+    assert.equal(skewedResult.recommendedScheme, "quantile");
+    assert.equal(skewedResult.isDiverging, false);
+    assert.equal(skewedResult.recommendedRamp, "viridis");
+
+    // Diverging temperature anomaly around 0 -> rdbu on light, coolwarm on dark
+    const diverging = [-8, -5, -3, -1, 0, 1, 2, 4, 6, 9];
+    const divLight = analyzeNumericDistribution(diverging, "light")!;
+    assert.equal(divLight.isDiverging, true);
+    assert.equal(divLight.recommendedRamp, "rdbu");
+    const divDark = analyzeNumericDistribution(diverging, "dark")!;
+    assert.equal(divDark.recommendedRamp, "coolwarm");
+
+    // Uniform sequential -> equal-interval
+    const uniform = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+    const uniResult = analyzeNumericDistribution(uniform, "dark")!;
+    assert.equal(uniResult.recommendedScheme, "equal-interval");
+    assert.equal(uniResult.recommendedRamp, "plasma");
+  });
+
+  it("chooses basemap-contrasting strokes and sensible density-aware labels", () => {
+    assert.equal(
+      inferBasemapTone("https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png"),
+      "dark",
+    );
+    assert.equal(inferBasemapTone("https://tiles.openfreemap.org/styles/positron"), "light");
+
+    const strokeOnDark = chooseBasemapContrastingStroke("#2563eb", "dark");
+    const strokeOnLight = chooseBasemapContrastingStroke("#fde047", "light");
+    assert.ok(hexContrastRatio(strokeOnDark, "#0f172a") >= 4.5);
+    assert.ok(hexContrastRatio(strokeOnLight, "#f8fafc") >= 4.5);
+
+    const smallPoints: FeatureCollection<Point> = {
+      type: "FeatureCollection",
+      features: Array.from({ length: 12 }, (_, i) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [-122 + i * 0.1, 37 + i * 0.05] },
+        properties: { id: i, name: `Station ${i}`, updated_at: "2026-01-01" },
+      })),
+    };
+    const labelDecision = chooseSensibleLabelConfig(smallPoints.features, "dark")!;
+    assert.equal(labelDecision.property, "name");
+    assert.equal(labelDecision.enabled, true);
+    assert.equal(labelDecision.minZoom, 0);
+    assert.equal(labelDecision.textColor, "#f8fafc");
+  });
+
+  it("computes end-to-end auto-cartography plan, direct canvas handle patches, and card store", () => {
+    const counties: FeatureCollection<Polygon> = {
+      type: "FeatureCollection",
+      features: Array.from({ length: 24 }, (_, i) => ({
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [-122 + i * 0.1, 37],
+              [-121.9 + i * 0.1, 37],
+              [-121.9 + i * 0.1, 37.1],
+              [-122 + i * 0.1, 37.1],
+              [-122 + i * 0.1, 37],
+            ],
+          ],
+        },
+        properties: {
+          name: `County ${i}`,
+          pop_change: (i - 10) * 1200,
+        },
+      })),
+    };
+    const layer = makeLayer({ id: "counties", name: "Counties", geojson: counties });
+    const plan = computeSmartAutoCartography(layer, {
+      basemapStyleUrl: "https://tiles.openfreemap.org/styles/positron",
+    });
+
+    assert.equal(plan.summary.chosenMode, "graduated");
+    assert.equal(plan.summary.chosenProperty, "pop_change");
+    assert.equal(plan.summary.colorRampId, "rdbu");
+    assert.equal(plan.summary.labelField, "name");
+    assert.equal(plan.stylePatch.vectorStyleMode, "graduated");
+    assert.ok((plan.stylePatch.vectorStyleStops?.length ?? 0) >= 4);
+
+    // Direct canvas handles produce valid update patches
+    const styledLayer = { ...layer, style: { ...layer.style, ...plan.stylePatch } };
+    const opacityPatch = buildDirectCanvasStylePatch(styledLayer, {
+      kind: "opacity",
+      opacity: 0.4,
+    });
+    assert.equal(opacityPatch.opacity, 0.4);
+
+    const rampPatch = buildDirectCanvasStylePatch(styledLayer, {
+      kind: "colorRamp",
+      ramp: "spectral",
+    });
+    assert.equal(rampPatch.style?.vectorStyleColorRamp, "spectral");
+    assert.ok((rampPatch.style?.vectorStyleStops?.length ?? 0) >= 4);
+
+    const labelPatch = buildDirectCanvasStylePatch(styledLayer, { kind: "labels", enabled: false });
+    assert.equal(labelPatch.style?.labels?.enabled, false);
+
+    // SmartDropCardStore lifecycle
+    useSmartDropCardStore.getState().showCard(plan, layer.style);
+    assert.equal(useSmartDropCardStore.getState().activeCard?.plan.summary.layerId, "counties");
+    useSmartDropCardStore.getState().dismissCard();
+    assert.equal(useSmartDropCardStore.getState().activeCard, null);
+  });
+});

@@ -259,6 +259,24 @@ export interface DesktopLayoutSettings {
 /** Experience-level presets offered by the onboarding wizard and Settings. */
 export type ExperienceLevel = "beginner" | "intermediate" | "advanced";
 
+/** Role-focused workspace persona presets built on top of {@link UiProfileSettings}. */
+export type WorkspaceModeId =
+  | "explorer"
+  | "analyst"
+  | "cartographer"
+  | "3d-remote-sensing"
+  | "field"
+  | "developer";
+
+export const WORKSPACE_MODE_IDS: readonly WorkspaceModeId[] = [
+  "explorer",
+  "analyst",
+  "cartographer",
+  "3d-remote-sensing",
+  "field",
+  "developer",
+];
+
 export interface UiProfileSettings {
   /**
    * When false, every data source and plugin is visible regardless of the hidden
@@ -271,6 +289,8 @@ export interface UiProfileSettings {
    * (the user manually toggled an item). Only used to highlight the active preset.
    */
   level: ExperienceLevel | null;
+  /** Active role-focused workspace persona, or null when using a generic/custom profile. */
+  workspaceMode?: WorkspaceModeId | null;
   /** Whether the first-launch onboarding wizard has been completed or dismissed. */
   onboarded: boolean;
   /**
@@ -336,6 +356,7 @@ export const DEFAULT_UI_PROFILE_SETTINGS: UiProfileSettings = {
   // curated preset from the Settings dialog.
   enabled: false,
   level: null,
+  workspaceMode: null,
   onboarded: true,
   locked: false,
   hiddenDataSources: [],
@@ -610,6 +631,11 @@ function normalizeUiProfileSettings(profile: unknown): UiProfileSettings {
       typeof candidate.level === "string" &&
       EXPERIENCE_LEVELS.includes(candidate.level as ExperienceLevel)
         ? (candidate.level as ExperienceLevel)
+        : null,
+    workspaceMode:
+      typeof candidate.workspaceMode === "string" &&
+      WORKSPACE_MODE_IDS.includes(candidate.workspaceMode as WorkspaceModeId)
+        ? (candidate.workspaceMode as WorkspaceModeId)
         : null,
     onboarded:
       typeof candidate.onboarded === "boolean"

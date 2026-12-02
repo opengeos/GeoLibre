@@ -51,6 +51,7 @@ import { HelpMenu } from "./toolbar/HelpMenu";
 import { ImageControlDialog } from "./toolbar/ImageControlDialog";
 import { PluginsMenu } from "./toolbar/PluginsMenu";
 import { PluginToolbarMenus } from "./toolbar/PluginToolbarMenus";
+import { WorkspaceModeSwitcher } from "./toolbar/WorkspaceModeSwitcher";
 import { ProcessingMenu } from "./toolbar/ProcessingMenu";
 import { ProjectMenu } from "./toolbar/ProjectMenu";
 import { ProjectNameField } from "./toolbar/ProjectNameField";
@@ -610,6 +611,9 @@ export function TopToolbar({
           <PluginToolbarMenus chrome={chrome} placement="external" />
         ) : null}
         <div className="ms-auto flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          {!viewer ? (
+            <WorkspaceModeSwitcher pluginIds={plugins.map((plugin) => plugin.id)} />
+          ) : null}
           <Button
             aria-label={
               themeMode === "dark"

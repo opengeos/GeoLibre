@@ -13578,5 +13578,54 @@
       "circularDependency": "Circular reactive dependency detected.",
       "blockedByCycle": "Blocked by an upstream circular reactive dependency."
     }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "Switch workspace mode",
+    "switcherTitle": "Switch workspace mode",
+    "switcherDefault": "Workspace",
+    "menuHeading": "Workspace modes",
+    "commandGroup": "Workspace",
+    "switchCommand": "Switch workspace: {{mode}}",
+    "explorer": {
+      "label": "Explorer",
+      "description": "Clean map canvas with essential file and web-layer controls."
+    },
+    "analyst": {
+      "label": "Analyst",
+      "description": "SQL, spatial processing, cloud tables, and attribute workflows."
+    },
+    "cartographer": {
+      "label": "Cartographer",
+      "description": "Symbology, labels, print layouts, and story maps."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D & remote sensing",
+      "description": "COGs, Zarr, STAC, LiDAR, 3D tiles, and terrain analysis."
+    },
+    "field": {
+      "label": "Field",
+      "description": "GPS tracks, geotagged photos, offline tiles, and compact panels."
+    },
+    "developer": {
+      "label": "Developer",
+      "description": "Full toolset with diagnostics, plugins, and all data sources."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "Auto-cartography summary and quick style controls",
+    "summaryLine": "{{count}} features · {{fields}} fields · {{geometry}}",
+    "dismiss": "Dismiss summary",
+    "opacity": "Opacity",
+    "pointSize": "Point size",
+    "strokeWidth": "Stroke width",
+    "colorRamp": "Color ramp",
+    "labels": "Labels",
+    "reset": "Reset",
+    "modes": {
+      "single": "Single",
+      "categorized": "Categorized",
+      "graduated": "Graduated",
+      "heatmap": "Heatmap"
+    }
   }
 }
