@@ -56,23 +56,26 @@ class ValidationReport:
         return asdict(self)
 
 
+def _is_finite_number(val: Any) -> bool:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    try:
+        return math.isfinite(val)
+    except OverflowError:
+        return False
+
+
 def _walk_coordinates(coords: Any, stats: dict[str, Any]) -> None:
     if not isinstance(coords, list) or not coords:
+        stats["invalid_coords"] += 1
         return
     if not isinstance(coords[0], list):
         if len(coords) < 2:
             stats["invalid_coords"] += 1
             return
         x, y = coords[0], coords[1]
-        if (
-            isinstance(x, (int, float))
-            and isinstance(y, (int, float))
-            and not isinstance(x, bool)
-            and not isinstance(y, bool)
-            and math.isfinite(x)
-            and math.isfinite(y)
-        ):
-            if abs(x) > 180.5 or abs(y) > 90.5:
+        if _is_finite_number(x) and _is_finite_number(y):
+            if abs(x) > 180 or abs(y) > 90:
                 stats["out_of_wgs84"] = True
         else:
             stats["invalid_coords"] += 1

@@ -141,6 +141,29 @@ def _line_centroid(coords: list[Any]) -> tuple[float, float, float] | None:
     return (total_len, sx / total_len, sy / total_len)
 
 
+def _polygon_area_centroid(rings: list[Any]) -> tuple[float, float, float] | None:
+    """Compute net area and centroid of a polygon with optional interior holes."""
+    if not rings or not isinstance(rings[0], list):
+        return None
+    ext = _ring_area_centroid(rings[0])
+    if ext is None:
+        return None
+    net_area, cx, cy = ext
+    mx = net_area * cx
+    my = net_area * cy
+    for hole in rings[1:]:
+        if not isinstance(hole, list):
+            continue
+        h = _ring_area_centroid(hole)
+        if h is not None and h[0] > 0.0:
+            net_area -= h[0]
+            mx -= h[0] * h[1]
+            my -= h[0] * h[2]
+    if net_area > 1e-12:
+        return (net_area, mx / net_area, my / net_area)
+    return ext
+
+
 def _feature_centroid(feature: dict[str, Any]) -> tuple[float, float] | None:
     geom = feature.get("geometry")
     if not isinstance(geom, dict):
@@ -157,14 +180,12 @@ def _feature_centroid(feature: dict[str, Any]) -> tuple[float, float] | None:
     coords = geom.get("coordinates")
     if gtype == "Point" and isinstance(coords, list) and len(coords) >= 2:
         return (float(coords[0]), float(coords[1]))
-    if gtype == "Polygon" and isinstance(coords, list) and coords and isinstance(coords[0], list):
-        res = _ring_area_centroid(coords[0])
+    if gtype == "Polygon" and isinstance(coords, list) and coords:
+        res = _polygon_area_centroid(coords)
         return (res[1], res[2]) if res else None
     if gtype == "MultiPolygon" and isinstance(coords, list):
         weighted = [
-            _ring_area_centroid(poly[0])
-            for poly in coords
-            if isinstance(poly, list) and poly and isinstance(poly[0], list)
+            _polygon_area_centroid(poly) for poly in coords if isinstance(poly, list) and poly
         ]
         valid = [w for w in weighted if w is not None]
         if not valid:
@@ -424,11 +445,14 @@ def _execute_step(
                 )
                 continue
             if all(g.get("type") == "Point" for g in geoms):
-                pts = [
-                    [float(g["coordinates"][0]), float(g["coordinates"][1])]
-                    for g in geoms
-                    if isinstance(g.get("coordinates"), list) and len(g["coordinates"]) >= 2
-                ]
+                unique_pts = list(
+                    dict.fromkeys(
+                        (float(g["coordinates"][0]), float(g["coordinates"][1]))
+                        for g in geoms
+                        if isinstance(g.get("coordinates"), list) and len(g["coordinates"]) >= 2
+                    )
+                )
+                pts = [[x, y] for x, y in unique_pts]
                 if not pts:
                     continue
                 out_geom = (
@@ -550,8 +574,8 @@ def run_workflow(
             step.get("parameters") if isinstance(step.get("parameters"), dict) else {},
             effective_params,
         )
-        # Allow step to pick a specific named input layer from the project
-        if is_project and isinstance(step_params.get("layer"), str):
+        # Only the first step selects a named input layer; subsequent steps chain prior output.
+        if is_project and idx == 0 and isinstance(step_params.get("layer"), str):
             target_layer = layers_by_id.get(step_params["layer"])
             if target_layer is None:
                 raise ValueError(
