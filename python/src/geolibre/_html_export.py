@@ -80,6 +80,11 @@ _HTML_EXPORT_TEMPLATE = """<!doctype html>
 DEFAULT_HTML_APP_URL = "https://web.geolibre.app/"
 
 
+_TILE_SOURCE_LAYER_TYPES = frozenset(
+    {"vector-tiles", "raster", "wms", "wmts", "xyz", "arcgis", "pmtiles", "mbtiles"}
+)
+
+
 def _is_http_url(value: Any) -> bool:
     """Return True when *value* is a trimmed, case-insensitive HTTP(S) URL."""
     return isinstance(value, str) and value.strip().lower().startswith(("http://", "https://"))
@@ -111,15 +116,23 @@ def _layers_emptied_by_export(project: dict[str, Any]) -> list[str]:
         inline = bool(layer.get("geojson")) or (
             isinstance(metadata, dict) and bool(metadata.get("embeddedGeoJSON"))
         )
+        layer_type = str(layer.get("type") or "")
         source = layer.get("source")
         tiles = source.get("tiles") if isinstance(source, dict) else None
-        has_url = (
-            isinstance(source, dict)
-            and (
-                any(_is_http_url(source.get(key)) for key in ("url", "data"))
-                or (isinstance(tiles, list) and any(_is_http_url(tile) for tile in tiles))
-            )
-        ) or (isinstance(metadata, dict) and _is_http_url(metadata.get("originalUrl")))
+        has_source_url = isinstance(source, dict) and any(
+            _is_http_url(source.get(key)) for key in ("url", "data")
+        )
+        has_tile_url = (
+            layer_type in _TILE_SOURCE_LAYER_TYPES
+            and isinstance(tiles, list)
+            and any(_is_http_url(tile) for tile in tiles)
+        )
+        has_original_url = (
+            layer_type != "geojson"
+            and isinstance(metadata, dict)
+            and _is_http_url(metadata.get("originalUrl"))
+        )
+        has_url = has_source_url or has_tile_url or has_original_url
         if inline and not has_url:
             names.append(str(layer.get("name") or layer.get("id") or "?"))
     return names
@@ -242,9 +255,6 @@ def render_project_html(
         raise ValueError(f"to_html: invalid CSS width value {width!r}")
     if not _CSS_DIMENSION_RE.match(height):
         raise ValueError(f"to_html: invalid CSS height value {height!r}")
-    # Inline the project inside a JSON <script> block and escape "<" so a
-    # property value can never break out of the script element; "<" is valid
-    # JSON that JSON.parse restores to "<".
     emptied = _layers_emptied_by_export(project)
     if emptied:
         # redact_credentials drops the inline features of a layer marked
@@ -256,6 +266,9 @@ def render_project_html(
             UserWarning,
             stacklevel=3,
         )
+    # Inline the project inside a JSON <script> block and escape "<" so a
+    # property value can never break out of the script element; "<" is valid
+    # JSON that JSON.parse restores to "<".
     project_json = json.dumps(_project.redact_credentials(project), allow_nan=False).replace(
         "<", "\\u003c"
     )

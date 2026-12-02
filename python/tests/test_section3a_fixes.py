@@ -179,9 +179,25 @@ def _no_export_layer(name, source=None):
 def test_render_project_html_warns_when_a_layer_is_left_empty():
     embedded_only = _no_export_layer("EmbeddedOnly")
     embedded_only["metadata"] = {"embeddedGeoJSON": embedded_only.pop("geojson")}
-    project = {"layers": [_no_export_layer("Hexagons"), embedded_only]}
+    geojson_with_original_url = _no_export_layer("GeoJsonOrigUrl")
+    geojson_with_original_url["metadata"] = {"originalUrl": "https://example.com/only-meta.geojson"}
+    geojson_with_tiles = _no_export_layer(
+        "GeoJsonTiles", {"type": "geojson", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"]}
+    )
+    project = {
+        "layers": [
+            _no_export_layer("Hexagons"),
+            embedded_only,
+            geojson_with_original_url,
+            geojson_with_tiles,
+        ]
+    }
     with pytest.warns(
-        UserWarning, match="render empty in the exported page: Hexagons, EmbeddedOnly"
+        UserWarning,
+        match=(
+            "render empty in the exported page: "
+            "Hexagons, EmbeddedOnly, GeoJsonOrigUrl, GeoJsonTiles"
+        ),
     ):
         html = render_project_html(project)
     assert '"features"' not in html
@@ -197,8 +213,10 @@ def test_render_project_html_does_not_warn_for_url_backed_or_exportable_layers()
     tiles_backed = _no_export_layer(
         "Tiles", {"type": "vector", "tiles": ["https://example.com/{z}/{x}/{y}.pbf"]}
     )
+    tiles_backed["type"] = "vector-tiles"
     original_url_backed = _no_export_layer("OriginalUrl")
-    original_url_backed["metadata"] = {"originalUrl": "https://example.com/c.geojson"}
+    original_url_backed["type"] = "xyz"
+    original_url_backed["metadata"] = {"originalUrl": "https://example.com/{z}/{x}/{y}.png"}
     exportable = _no_export_layer("Open")
     exportable["capabilities"] = {"export": True}
     with warnings.catch_warnings():
