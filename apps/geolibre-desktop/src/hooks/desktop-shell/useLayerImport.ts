@@ -1,4 +1,6 @@
 import {
+  hasSimpleStyleProperties,
+  initialLayerStyle,
   pinVectorDataset,
   shouldZoomToNewLayers,
   detectNonGeographicCoordinates,
@@ -184,24 +186,59 @@ export function useLayerImport({
                 `mislabelled — reproject it, or correct its .prj/crs, and load it again.`,
             );
           }
-          lastLayerId = addGeoJsonLayer(
-            layerName,
-            layer.data,
-            layer.path,
-            null,
-            layer.datasetId ? { datasetId: layer.datasetId } : undefined,
-          );
-          recordSourceLayer(layer.path, lastLayerId);
-          // Loader-supplied presentation (an IMDF import's stacked floors and
-          // floor picker links). `addGeoJsonLayer` picks the default style, so
-          // the overrides are merged over it rather than replacing it.
-          if (
+          const hasLoaderPresentation = Boolean(
             layer.style ||
             layer.levelFilter ||
             layer.filterExpression ||
             layer.sourceEntry ||
-            layer.visible === false
+            layer.visible === false,
+          );
+          let smartDropPlan: ReturnType<typeof computeSmartAutoCartography> | null = null;
+          let smartDropPreviousStyle: ReturnType<typeof initialLayerStyle> | null = null;
+          if (
+            !hasLoaderPresentation &&
+            !viewer &&
+            importedLayers.length === 1 &&
+            !hasSimpleStyleProperties(layer.data)
           ) {
+            const storeState = useAppStore.getState();
+            smartDropPreviousStyle = initialLayerStyle({
+              geojson: layer.data,
+              layers: storeState.layers,
+              overrides: { simpleStyleEnabled: false },
+            });
+            smartDropPlan = computeSmartAutoCartography(
+              {
+                id: "",
+                name: layerName,
+                type: "geojson",
+                source: { type: "geojson" },
+                visible: true,
+                opacity: 1,
+                style: smartDropPreviousStyle,
+                metadata: {},
+                geojson: layer.data,
+                ...(layer.datasetId ? { datasetId: layer.datasetId } : {}),
+              },
+              {
+                basemapStyleUrl: storeState.basemapStyleUrl,
+                existingLayers: storeState.layers,
+              },
+            );
+          }
+          const addExtra =
+            layer.datasetId || smartDropPlan
+              ? {
+                  ...(layer.datasetId ? { datasetId: layer.datasetId } : {}),
+                  ...(smartDropPlan ? { style: smartDropPlan.stylePatch } : {}),
+                }
+              : undefined;
+          lastLayerId = addGeoJsonLayer(layerName, layer.data, layer.path, null, addExtra);
+          recordSourceLayer(layer.path, lastLayerId);
+          // Loader-supplied presentation (an IMDF import's stacked floors and
+          // floor picker links). `addGeoJsonLayer` picks the default style, so
+          // the overrides are merged over it rather than replacing it.
+          if (hasLoaderPresentation) {
             const added = useAppStore.getState().layers.find((item) => item.id === lastLayerId);
             if (added) {
               useAppStore.getState().updateLayer(lastLayerId, {
@@ -214,21 +251,15 @@ export function useLayerImport({
                 ...(layer.visible === false && !layer.timeSpan ? { visible: false } : {}),
               });
             }
-          } else if (!viewer && importedLayers.length === 1) {
-            const storeState = useAppStore.getState();
-            const added = storeState.layers.find((item) => item.id === lastLayerId);
-            if (added && !added.style.simpleStyleEnabled) {
-              const previousStyle = { ...added.style };
-              const previousOpacity = added.opacity;
-              const plan = computeSmartAutoCartography(added, {
-                basemapStyleUrl: storeState.basemapStyleUrl,
-                existingLayers: storeState.layers.filter((item) => item.id !== added.id),
-              });
-              useAppStore.getState().updateLayer(lastLayerId, {
-                style: { ...added.style, ...plan.stylePatch },
-              });
-              useSmartDropCardStore.getState().showCard(plan, previousStyle, previousOpacity);
-            }
+          } else if (smartDropPlan && smartDropPreviousStyle) {
+            useSmartDropCardStore.getState().showCard(
+              {
+                ...smartDropPlan,
+                summary: { ...smartDropPlan.summary, layerId: lastLayerId },
+              },
+              smartDropPreviousStyle,
+              1,
+            );
           }
           // Time-tagged KML placemarks are Time Slider frames, animated through
           // the same `metadata.timeSpan` visibility toggling as ground overlays.

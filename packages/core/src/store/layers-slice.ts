@@ -223,6 +223,7 @@ export interface LayersSlice {
       datasetId?: string;
       metadata?: Record<string, unknown>;
       derivation?: LayerDerivation;
+      style?: Partial<LayerStyle>;
     },
   ) => string;
   /**
@@ -658,6 +659,7 @@ export const createLayersSlice: SliceCreator<LayersSlice> = (set, get) => ({
         layers: get().layers,
         overrides: {
           simpleStyleEnabled: hasSimpleStyleProperties(geojson),
+          ...extra?.style,
         },
       }),
       metadata: { ...extra?.metadata },
