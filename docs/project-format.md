@@ -437,6 +437,17 @@ again when they are restored. Share and the standalone HTML export, which must w
 their own, embed the downloaded features. When a layer has both an inline
 `geojson` and a URL, the inline copy is drawn and the URL is not fetched.
 
+A layer can carry an optional `beforeId`: the id of a basemap style layer to
+draw it below, for example `"highway_minor"` to keep a basemap's roads and
+labels above your data. GeoLibre keeps its own layers together in project
+order, so `beforeId` is read on the topmost GeoLibre layer only: that layer
+goes below the named basemap layer, and every layer under it in the project is
+stacked directly beneath it. A `beforeId` set on a lower layer is ignored.
+To slide the whole stack under a basemap layer, set `beforeId` on the topmost
+layer (setting the same value on every layer also works). The id must exist in
+the current basemap style; otherwise the layer is drawn on top as if
+`beforeId` were absent.
+
 A layer can define an optional `capabilities` set (`query`, `create`, `update`,
 `delete`, `export`) to explicitly declare allowed user and session actions. Each
 flag gates only the actions it names: `query` the identify/attribute-table and
