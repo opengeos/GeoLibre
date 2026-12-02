@@ -118,6 +118,83 @@ function hasAnyActiveDerivation(layers: readonly GeoLibreLayer[]): boolean {
   return false;
 }
 
+interface LayerGraphInputSlice {
+  id: string;
+  name: string;
+  type: unknown;
+  geojson: unknown;
+  datasetId: unknown;
+  timeFilter: unknown;
+  quickFilters: unknown;
+  filterExpression: unknown;
+  derivation: unknown;
+  sourceKind: unknown;
+  sqlQuery: unknown;
+}
+
+interface ReactiveGraphInputsSnapshot {
+  layers: LayerGraphInputSlice[];
+  appParameters: readonly AppParameter[];
+  models: readonly ProcessingModel[];
+}
+
+function captureGraphInputsSnapshot(
+  layers: readonly GeoLibreLayer[],
+  appParameters: readonly AppParameter[],
+  models: readonly ProcessingModel[],
+): ReactiveGraphInputsSnapshot {
+  return {
+    layers: layers.map((layer) => ({
+      id: layer.id,
+      name: layer.name,
+      type: layer.type,
+      geojson: layer.geojson,
+      datasetId: layer.datasetId,
+      timeFilter: layer.timeFilter,
+      quickFilters: layer.quickFilters,
+      filterExpression: layer.filterExpression,
+      derivation: layer.derivation,
+      sourceKind: layer.metadata?.sourceKind,
+      sqlQuery: layer.metadata?.sqlQuery,
+    })),
+    appParameters,
+    models,
+  };
+}
+
+function isSameGraphInputsSnapshot(
+  prev: ReactiveGraphInputsSnapshot | null,
+  layers: readonly GeoLibreLayer[],
+  appParameters: readonly AppParameter[],
+  models: readonly ProcessingModel[],
+): boolean {
+  if (!prev) return false;
+  if (!Object.is(prev.appParameters, appParameters) || !Object.is(prev.models, models)) {
+    return false;
+  }
+  if (prev.layers.length !== layers.length) return false;
+  for (let i = 0; i < layers.length; i++) {
+    const a = prev.layers[i];
+    const b = layers[i];
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.type !== b.type ||
+      !Object.is(a.geojson, b.geojson) ||
+      !Object.is(a.datasetId, b.datasetId) ||
+      !Object.is(a.timeFilter, b.timeFilter) ||
+      !Object.is(a.quickFilters, b.quickFilters) ||
+      !Object.is(a.filterExpression, b.filterExpression) ||
+      !Object.is(a.derivation, b.derivation) ||
+      !Object.is(a.sourceKind, b.metadata?.sourceKind) ||
+      !Object.is(a.sqlQuery, b.metadata?.sqlQuery)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Live reactive dataflow coordinator mounted once in `DesktopShell`.
  *
@@ -143,6 +220,7 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
   const pendingDirtyRef = useRef<Set<string>>(new Set());
   const activeRunRef = useRef<ActiveRunState | null>(null);
   const lastProjectLoadCountRef = useRef<number>(-1);
+  const lastGraphInputsRef = useRef<ReactiveGraphInputsSnapshot | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const runSeqRef = useRef<number>(0);
@@ -163,6 +241,7 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
     // snapshot so opening a project renders immediately without recomputing.
     if (lastProjectLoadCountRef.current !== projectLoadCount) {
       lastProjectLoadCountRef.current = projectLoadCount;
+      lastGraphInputsRef.current = captureGraphInputsSnapshot(layers, appParameters, models);
       cancelOutstandingWork();
       pendingDirtyRef.current.clear();
       retiredFingerprintsRef.current.clear();
@@ -182,6 +261,14 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
       }
       return;
     }
+
+    // Skip rebuilding the dependency graph, re-parsing SQL relations, and
+    // snapshotting fingerprints on renders that only touch non-dataflow fields
+    // such as layer style, opacity, or visibility.
+    if (isSameGraphInputsSnapshot(lastGraphInputsRef.current, layers, appParameters, models)) {
+      return;
+    }
+    lastGraphInputsRef.current = captureGraphInputsSnapshot(layers, appParameters, models);
 
     const existingLayerIds = new Set(layers.map((l) => l.id));
     for (const id of [...retiredFingerprintsRef.current.keys()]) {

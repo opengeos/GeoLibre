@@ -1544,11 +1544,85 @@ export function planReactiveRecompute(
  * URI token so automatic queries can read only registered in-memory project layers.
  */
 const DISALLOWED_AUTO_SQL_FUNCTIONS =
-  /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_scan|parquet_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*)"?\s*\(/i;
+  /(?:\b|")(?:read_[a-z0-9_]+|st_read[a-z0-9_]*|[a-z0-9_]+_scan|parquet_[a-z0-9_]+|sniff_csv|glob|http[a-z0-9_]*|query|query_table|from_substrait(?:_json)?|duckdb_secrets|which_secret)"?\s*\(/i;
 const DISALLOWED_AUTO_SQL_STATEMENTS =
   /\b(?:attach|call|copy|export|import|load|install|pragma)\b|\bcreate\s+(?:or\s+replace\s+)?(?:persistent\s+|temporary\s+)?secret\b/i;
 const DISALLOWED_AUTO_SQL_URI = /\b[a-z][a-z0-9+.-]*:\/\//i;
 const DISALLOWED_AUTO_SQL_FILE_FROM = /\b(?:from|join)\s*'/i;
+const DISALLOWED_AUTO_SQL_QUOTED_FILE_FROM = /\b(?:from|join)\s*"[^"]*[./\\:*][^"]*"/i;
+const FROM_LIST_TERMINATOR =
+  /^(?:join|inner|left|right|full|cross|natural|positional|semi|anti|on|using|where|group|having|order|limit|offset|qualify|window|union|intersect|except|fetch|for)\b/i;
+
+/**
+ * Inspect top-level (depth-0) comma-separated relations inside `FROM ...` clauses
+ * so `FROM airports, 'data.parquet'` or `FROM airports, "data.parquet"` cannot
+ * bypass single-target `FROM`/`JOIN` file checks while string literals inside
+ * subqueries or `ON`/`WHERE` clauses remain allowed.
+ */
+function hasFromListFileRelation(normalizedWithQuotedIds: string): boolean {
+  const fromRe = /\bfrom\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fromRe.exec(normalizedWithQuotedIds)) !== null) {
+    let i = match.index + match[0].length;
+    let depth = 0;
+    const len = normalizedWithQuotedIds.length;
+    while (i < len) {
+      const ch = normalizedWithQuotedIds[i];
+      if (ch === "(") {
+        depth += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === ")") {
+        if (depth === 0) break;
+        depth -= 1;
+        i += 1;
+        continue;
+      }
+      if (ch === "'") {
+        // Placeholder single-quoted string literal (`''`) at depth 0 inside a
+        // FROM table list is a DuckDB file replacement scan.
+        if (depth === 0) return true;
+        i += 1;
+        while (i < len && normalizedWithQuotedIds[i] !== "'") i += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        const start = i + 1;
+        i += 1;
+        while (i < len) {
+          if (normalizedWithQuotedIds[i] === '"') {
+            if (i + 1 < len && normalizedWithQuotedIds[i + 1] === '"') {
+              i += 2;
+              continue;
+            }
+            break;
+          }
+          i += 1;
+        }
+        if (depth === 0) {
+          const content = normalizedWithQuotedIds.slice(start, i);
+          if (/[./\\:*]/.test(content)) return true;
+        }
+        i += 1;
+        continue;
+      }
+      if (depth === 0) {
+        if (ch === ";") break;
+        if (/[a-zA-Z_]/.test(ch)) {
+          const rest = normalizedWithQuotedIds.slice(i);
+          if (FROM_LIST_TERMINATOR.test(rest)) break;
+          const wordMatch = /^[a-zA-Z0-9_]+/.exec(rest);
+          i += wordMatch ? wordMatch[0].length : 1;
+          continue;
+        }
+      }
+      i += 1;
+    }
+  }
+  return false;
+}
 
 export function hasDisallowedAutomaticSqlAccess(sql: string): boolean {
   if (DISALLOWED_AUTO_SQL_URI.test(sql)) return true;
@@ -1578,7 +1652,9 @@ export function hasDisallowedAutomaticSqlAccess(sql: string): boolean {
   return (
     DISALLOWED_AUTO_SQL_FUNCTIONS.test(normalizedWithQuotedIds) ||
     DISALLOWED_AUTO_SQL_STATEMENTS.test(normalizedCodeOnly) ||
-    DISALLOWED_AUTO_SQL_FILE_FROM.test(normalizedCodeOnly)
+    DISALLOWED_AUTO_SQL_FILE_FROM.test(normalizedCodeOnly) ||
+    DISALLOWED_AUTO_SQL_QUOTED_FILE_FROM.test(normalizedWithQuotedIds) ||
+    hasFromListFileRelation(normalizedWithQuotedIds)
   );
 }
 

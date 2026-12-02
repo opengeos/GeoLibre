@@ -4,9 +4,7 @@ import { useTranslation } from "react-i18next";
 import {
   createLayerSliceSelector,
   extractDerivationDependencies,
-  getEffectiveLayerDerivation,
   hasDisallowedAutomaticSqlAccess,
-  interpolateSqlParameters,
   useAppStore,
   useLayerIds,
   useLayerSlices,
@@ -33,7 +31,12 @@ import {
   reloadLocalFileLayer,
   setLayerWatchConfig,
 } from "../../../lib/local-file-watch";
-import { isSqlQueryLayer, refreshSqlQueryLayer } from "../../../lib/sql-query-layer";
+import {
+  getSqlQueryLayerConfig,
+  isSqlQueryLayer,
+  refreshSqlQueryLayer,
+  resolveSqlQueryLayerSql,
+} from "../../../lib/sql-query-layer";
 import { isTauri } from "../../../lib/is-tauri";
 import {
   REFRESH_STATUS_DURATION_MS,
@@ -219,13 +222,20 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         targetLayer: GeoLibreLayer,
         allLayers: readonly GeoLibreLayer[],
       ) => {
-        const derivation = getEffectiveLayerDerivation(targetLayer);
-        // Extract only the upstream layers referenced by this SQL query
-        // (even when `autoUpdate === false` on legacy SQL layers).
-        const probeLayer =
-          derivation?.kind === "sql-query"
-            ? { ...targetLayer, derivation: { ...derivation, autoUpdate: true } }
-            : targetLayer;
+        const config = getSqlQueryLayerConfig(targetLayer);
+        // Extract only the upstream layers referenced by the exact metadata SQL
+        // that refreshSqlQueryLayer executes (even when autoUpdate is false).
+        const probeLayer: GeoLibreLayer = config
+          ? {
+              ...targetLayer,
+              derivation: {
+                kind: "sql-query",
+                engine: config.engine,
+                sql: config.sql,
+                autoUpdate: true,
+              },
+            }
+          : targetLayer;
         const referencedIds = new Set(
           extractDerivationDependencies(probeLayer, allLayers).upstreamLayerIds,
         );
@@ -242,11 +252,10 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         if (sqlResolvedAtStart === null) return false;
         const liveState = useAppStore.getState();
         const liveLayer = liveState.layers.find((candidate) => candidate.id === layer.id);
-        const liveDerivation = liveLayer ? getEffectiveLayerDerivation(liveLayer) : null;
-        if (!liveLayer || !liveDerivation || liveDerivation.kind !== "sql-query") return true;
-        const currentParams = new Map(liveState.appParameters.map((p) => [p.id, p] as const));
+        if (!liveLayer) return true;
         try {
-          if (interpolateSqlParameters(liveDerivation.sql, currentParams) !== sqlResolvedAtStart) {
+          const liveResolved = resolveSqlQueryLayerSql(liveLayer, liveState.appParameters);
+          if (liveResolved === null || liveResolved !== sqlResolvedAtStart) {
             return true;
           }
         } catch {
@@ -329,14 +338,12 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         if (isSqlQueryLayer(layer)) {
           // SQL query layers refresh by re-executing their stored DuckDB
           // statement against the current layers (the query layer itself is
-          // excluded so it cannot shadow a source table name).
+          // excluded so it cannot shadow a source table name). Resolve the SQL
+          // once from `metadata.sqlQuery` so policy checks and execution always
+          // inspect the exact same statement.
           const state = useAppStore.getState();
-          const derivation = getEffectiveLayerDerivation(layer);
-          if (derivation?.kind === "sql-query") {
-            sqlResolvedAtStart = interpolateSqlParameters(
-              derivation.sql,
-              new Map(state.appParameters.map((p) => [p.id, p] as const)),
-            );
+          sqlResolvedAtStart = resolveSqlQueryLayerSql(layer, state.appParameters);
+          if (sqlResolvedAtStart !== null) {
             sqlSourcesAtStart = snapshotSqlSources(layer, state.layers);
             // Apply the same local-only SQL policy to automatic interval /
             // load-time refreshes as reactive derivations so shared projects
@@ -349,6 +356,10 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
             layer,
             state.layers,
             state.appParameters,
+            {
+              automatic,
+              resolvedSql: sqlResolvedAtStart ?? undefined,
+            },
           );
           const latest = getCurrentRequestLayer();
           if (!latest) return;
