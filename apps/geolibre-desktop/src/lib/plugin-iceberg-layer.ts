@@ -38,6 +38,8 @@ export async function addPluginIcebergLayer(
       "addIcebergLayer: the table location must be an http(s) URL."
     );
   }
+  // Nothing to load for a caller that has already given up.
+  if (options.signal?.aborted) throw abortReason(options.signal);
   const tableName = icebergNameFromLocation(location);
   const config: IcebergLayerConfig = {
     mode: "table",
