@@ -128,6 +128,8 @@ export interface WarehouseConnectorAdapter {
 }
 
 const SAFE_IDENT_PART = /^[A-Za-z_][A-Za-z0-9_-]{0,127}$/;
+const SAFE_BQ_PROJECT_PART = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/;
+const SAFE_BQ_DATASET_PART = /^[A-Za-z0-9_]{1,128}$/;
 
 /** Validate and quote an identifier segment to prevent SQL injection. */
 function validateIdentSegment(segment: string): string {
@@ -136,6 +138,32 @@ function validateIdentSegment(segment: string): string {
     throw new Error(`Unsafe SQL identifier segment: "${segment}"`);
   }
   return trimmed;
+}
+
+/**
+ * Validate and quote a BigQuery routine prefix (`dataset` or `project.dataset`).
+ * BigQuery dataset names may begin with a digit (e.g. `my-project.2026`).
+ */
+function quoteBigQueryRoutinePrefix(prefix: string): string {
+  const parts = prefix
+    .trim()
+    .split(".")
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  if (parts.length === 1) {
+    if (!SAFE_BQ_DATASET_PART.test(parts[0]!)) {
+      throw new Error(`Unsafe BigQuery dataset identifier: "${prefix}"`);
+    }
+    return `\`${parts[0]}\``;
+  }
+  if (parts.length === 2) {
+    const [project, dataset] = parts;
+    if (!SAFE_BQ_PROJECT_PART.test(project!) || !SAFE_BQ_DATASET_PART.test(dataset!)) {
+      throw new Error(`Unsafe BigQuery routine prefix: "${prefix}"`);
+    }
+    return `\`${project}\`.\`${dataset}\``;
+  }
+  throw new Error(`Invalid BigQuery routine prefix: "${prefix}"`);
 }
 
 function quoteBacktickIdent(name: string): string {
@@ -308,7 +336,7 @@ const bigQueryConnector: WarehouseConnectorAdapter = {
     const metricCol = request.metricColumn ? this.quoteIdentifier(request.metricColumn) : null;
     const metricExpr = buildAggregationExpr(request.aggregation, metricCol);
     const h3Prefix = config.h3RoutinePrefix
-      ? quoteQualifiedTable(config.h3RoutinePrefix, quoteBacktickIdent)
+      ? quoteBigQueryRoutinePrefix(config.h3RoutinePrefix)
       : "`carto-os`.carto";
     const cellExpr = `${h3Prefix}.H3_FROMGEOGPOINT(ST_CENTROID(${geom}), ${res})`;
     const sql = `SELECT ${cellExpr} AS cell_id, AVG(ST_X(ST_CENTROID(${geom}))) AS lon, AVG(ST_Y(ST_CENTROID(${geom}))) AS lat, COUNT(*) AS feature_count, ${metricExpr} FROM ${tbl} WHERE ST_INTERSECTSBOX(${geom}, ${bbox.west}, ${bbox.south}, ${bbox.east}, ${bbox.north}) GROUP BY cell_id LIMIT ${limit}`;

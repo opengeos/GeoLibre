@@ -76,7 +76,9 @@ function resolveSensorThingsUrl(baseUrl: string, topic?: string): string {
     const [urlBase, urlQuery] = baseUrl.split("?", 2);
     const normalizedBase = urlBase.replace(/\/+$/, "");
     const normalizedPath = trimmedTopic.replace(/^\/+/, "");
-    const joined = `${normalizedBase}/${normalizedPath}`;
+    const joined = trimmedTopic.startsWith("?")
+      ? `${normalizedBase}${trimmedTopic}`
+      : `${normalizedBase}/${normalizedPath}`;
     return urlQuery ? `${joined}${joined.includes("?") ? "&" : "?"}${urlQuery}` : joined;
   }
 }
