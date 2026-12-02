@@ -316,10 +316,10 @@ export async function loadExternalPlugins(
       }
       registeredPluginIds.add(plugin.id);
       externallyLoadedPluginSources.set(plugin.id, bundle.archiveName);
-      // Inject the style only after registration succeeds; an orphaned
-      // <style> element would block re-injection on a later scan because
-      // injectExternalPluginStyle skips existing style ids.
-      if (bundle.styleSource) {
+      // Inject the style only after registration succeeds, and only for legacy
+      // host-context plugins; sandboxed worker/iframe plugins must not inject
+      // arbitrary CSS into the host document.
+      if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
         injectExternalPluginStyle(bundle.manifest.id, bundle.styleSource);
       }
       loadedPluginIds.push(plugin.id);
@@ -813,7 +813,7 @@ export async function installWebPluginArchive(
     policyDefaultActivePluginIds.add(plugin.id);
   }
   externallyLoadedPluginSources.set(plugin.id, webPluginSource(plugin.id));
-  if (bundle.styleSource) {
+  if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
     injectExternalPluginStyle(plugin.id, bundle.styleSource);
   }
   if (wasActive) manager.activate(plugin.id, app);

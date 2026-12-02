@@ -74,6 +74,10 @@ struct ExternalPluginManifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     style: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    runtime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     capabilities: Option<Vec<String>>,
 }
 

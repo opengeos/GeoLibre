@@ -124,16 +124,20 @@ export function normalizePluginCapabilities(
   return known;
 }
 
+const SANDBOX_CAPABILITY_RECORD: Record<GeoLibreSandboxCapability, true> = {
+  mapRead: true,
+  mapWrite: true,
+  layersRead: true,
+  layersWrite: true,
+  ui: true,
+  network: true,
+  storage: true,
+};
+
 /** Runtime-enforced capability identifiers for sandboxed external plugins. */
-export const SANDBOX_PLUGIN_CAPABILITIES: readonly GeoLibreSandboxCapability[] = [
-  "mapRead",
-  "mapWrite",
-  "layersRead",
-  "layersWrite",
-  "ui",
-  "network",
-  "storage",
-] as const;
+export const SANDBOX_PLUGIN_CAPABILITIES: readonly GeoLibreSandboxCapability[] = Object.keys(
+  SANDBOX_CAPABILITY_RECORD,
+) as GeoLibreSandboxCapability[];
 
 const SANDBOX_CAPABILITY_SET: ReadonlySet<string> = new Set(SANDBOX_PLUGIN_CAPABILITIES);
 

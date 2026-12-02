@@ -18,12 +18,27 @@ const PIN_STORAGE_KEY = "geolibre.pluginBundlePins";
 export interface PluginBundleForHashing {
   entrySource: string;
   styleSource?: string | null;
+  manifest?: {
+    runtime?: string;
+    permissions?: unknown;
+  };
+}
+
+function canonicalizeJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalizeJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizeJson(v)}`).join(",")}}`;
 }
 
 /**
- * Compute the hex SHA-256 of a plugin bundle's executable + style sources.
+ * Compute the hex SHA-256 of a plugin bundle's executable + style sources
+ * (plus canonicalized `runtime`/`permissions` when declared on the manifest so
+ * manifest privilege escalations cannot slip past a pinned bundle hash).
  *
- * @param bundle - The fetched entry source and optional style source.
+ * @param bundle - The fetched entry source, optional style source, and optional manifest metadata.
  * @returns The lowercase hex SHA-256 digest.
  */
 export async function computePluginBundleHash(bundle: PluginBundleForHashing): Promise<string> {
@@ -35,11 +50,26 @@ export async function computePluginBundleHash(bundle: PluginBundleForHashing): P
   // pinned hash, defeating change detection. Fixed-length digests have no such
   // boundary ambiguity.
   const encoder = new TextEncoder();
-  const [entryDigest, styleDigest] = await Promise.all([
+  const hasSecurityMeta =
+    bundle.manifest?.runtime !== undefined || bundle.manifest?.permissions !== undefined;
+  const digests = await Promise.all([
     crypto.subtle.digest("SHA-256", encoder.encode(bundle.entrySource)),
     crypto.subtle.digest("SHA-256", encoder.encode(bundle.styleSource ?? "")),
+    ...(hasSecurityMeta
+      ? [
+          crypto.subtle.digest(
+            "SHA-256",
+            encoder.encode(
+              canonicalizeJson({
+                runtime: bundle.manifest?.runtime ?? null,
+                permissions: bundle.manifest?.permissions ?? null,
+              }),
+            ),
+          ),
+        ]
+      : []),
   ]);
-  const combined = new Uint8Array([...new Uint8Array(entryDigest), ...new Uint8Array(styleDigest)]);
+  const combined = new Uint8Array(digests.flatMap((d) => Array.from(new Uint8Array(d))));
   const digest = await crypto.subtle.digest("SHA-256", combined);
   return Array.from(new Uint8Array(digest))
     .map((byte) => byte.toString(16).padStart(2, "0"))

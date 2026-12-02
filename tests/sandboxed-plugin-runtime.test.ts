@@ -249,9 +249,13 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     const app = createFakeAppApi();
     plugin.activate(app);
 
-    // Guest signals ready -> host dispatches lifecycle:activate
+    // Guest signals ready -> host dispatches lifecycle:activate and observes outcome
+    const activationPromise = host.waitForActivation();
     mock.emitFromGuest({ kind: "lifecycle:ready" });
     assert.equal(mock.hostSent.at(-1)?.kind, "lifecycle:activate");
+    mock.emitFromGuest({ kind: "lifecycle:activate-result", ok: true });
+    assert.equal(await activationPromise, true);
+    assert.deepEqual(host.getActivationOutcome(), { ok: true });
 
     // Allowed RPCs succeed
     const viewResp = await host.handleRpc({ kind: "rpc:request", id: "1", method: "map.getView" });

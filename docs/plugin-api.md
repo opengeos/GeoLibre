@@ -2531,3 +2531,41 @@ clears parameters only if that activation published them, preserving untouched
 inbound deep links for retries. Callbacks from an older activation cannot republish them.
 Desktop hosts accept the API but leave the address unchanged. Older hosts may
 omit it, so plugins should use optional chaining.
+
+## Sandboxed external plugin manifests (`runtime` and `permissions`)
+
+External plugins packaged as `.zip` archives or hosted manifests can run inside
+an isolated capability sandbox instead of legacy host-context `blob:` execution.
+Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
+`plugin.json`:
+
+```json
+{
+  "id": "community-weather",
+  "name": "Community Weather",
+  "version": "1.0.0",
+  "entry": "index.js",
+  "runtime": "iframe",
+  "permissions": {
+    "capabilities": ["mapRead", "layersWrite", "ui", "network", "storage"],
+    "allowedHosts": ["api.open-meteo.com"],
+    "maxUiNodes": 120
+  }
+}
+```
+
+- `runtime`: `"iframe"` (default whenever `permissions` is declared; executes
+  in a `<iframe sandbox="allow-scripts">` srcdoc with `connect-src 'none'` CSP),
+  `"worker"` (Web Worker with ambient network/storage globals locked down), or
+  legacy `"host"` (cannot be combined with `permissions`). Sandboxed plugins
+  use classic `.js` entries and cannot inject host-document CSS.
+- `permissions.capabilities`: explicit allowlist of sandbox RPC capabilities:
+  `mapRead`, `mapWrite`, `layersRead`, `layersWrite` (removals are scoped to
+  layers created by the plugin), `ui` (declarative JSON UI trees only, no raw
+  HTML), `network` (HTTPS GET via host proxy with `redirect: "error"`, 2 MiB
+  response cap, private/local IP blocking, and `allowedHosts` enforcement), and
+  `storage` (key/value quota-bounded scoped storage).
+- `permissions.allowedHosts`: exact hostnames permitted for `network.fetch`
+  (wildcards and paths are rejected; IDN hostnames are normalized to Punycode).
+- `permissions.maxUiNodes`: maximum declarative UI nodes (including `select`
+  options) accepted per `ui.render` call.

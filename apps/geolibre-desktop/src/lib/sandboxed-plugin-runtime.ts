@@ -103,7 +103,11 @@ export interface SandboxLifecycleMessage {
 }
 
 export type SandboxHostMessage = SandboxRpcResponse | SandboxLifecycleMessage;
-export type SandboxGuestMessage = SandboxRpcRequest | { readonly kind: "lifecycle:ready" };
+export type SandboxGuestMessage =
+  | SandboxRpcRequest
+  | { readonly kind: "lifecycle:ready" }
+  | { readonly kind: "lifecycle:activate-result"; readonly ok: boolean; readonly error?: string }
+  | { readonly kind: "lifecycle:deactivate-result"; readonly ok: boolean };
 
 /** Minimal bidirectional message transport implemented by Web Workers, iframes, and test harnesses. */
 export interface SandboxTransport {
@@ -137,6 +141,16 @@ function isPrivateOrLocalHostname(hostname: string): boolean {
  * Enforces an external plugin's explicit {@link GeoLibrePluginPermissionManifest}
  * on every RPC crossing the sandbox boundary.
  */
+function normalizeAllowedHost(host: string): string {
+  const trimmed = host.trim().toLowerCase();
+  if (!trimmed) return "";
+  try {
+    return new URL(`https://${trimmed}`).hostname.toLowerCase();
+  } catch {
+    return trimmed;
+  }
+}
+
 export class PluginPermissionEnforcer {
   readonly pluginId: string;
   private readonly capabilities: ReadonlySet<GeoLibreSandboxCapability>;
@@ -147,7 +161,7 @@ export class PluginPermissionEnforcer {
     this.pluginId = pluginId;
     this.capabilities = new Set(manifest?.capabilities ?? []);
     this.allowedHosts = new Set(
-      (manifest?.allowedHosts ?? []).map((host) => host.trim().toLowerCase()).filter(Boolean),
+      (manifest?.allowedHosts ?? []).map(normalizeAllowedHost).filter(Boolean),
     );
     this.maxUiNodes = manifest?.maxUiNodes ?? DEFAULT_MAX_UI_NODES;
   }
@@ -196,6 +210,17 @@ export class PluginPermissionEnforcer {
  * Validate and bound a declarative UI JSON tree emitted by a sandboxed plugin.
  * Ensures no raw HTML, functions, or unbounded node trees cross into the host UI.
  */
+function validateControlId(raw: unknown, nodeKind: string): string {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new Error(`${nodeKind} UI node requires a non-empty string id.`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 120) {
+    throw new Error(`${nodeKind} UI node id exceeds 120 characters.`);
+  }
+  return trimmed;
+}
+
 export function validateDeclarativeUiTree(
   root: unknown,
   maxNodes = DEFAULT_MAX_UI_NODES,
@@ -244,24 +269,24 @@ export function validateDeclarativeUiTree(
       case "divider":
         return { kind: "divider" };
       case "button": {
-        if (typeof rec.id !== "string" || !rec.id.trim() || typeof rec.label !== "string") {
+        if (typeof rec.label !== "string") {
           throw new Error("Button UI node requires string id and label.");
         }
         return {
           kind: "button",
-          id: rec.id.trim().slice(0, 120),
+          id: validateControlId(rec.id, "Button"),
           label: rec.label.slice(0, 200),
           variant: rec.variant === "primary" ? "primary" : "secondary",
           disabled: Boolean(rec.disabled),
         };
       }
       case "input": {
-        if (typeof rec.id !== "string" || !rec.id.trim() || typeof rec.value !== "string") {
+        if (typeof rec.value !== "string") {
           throw new Error("Input UI node requires string id and value.");
         }
         return {
           kind: "input",
-          id: rec.id.trim().slice(0, 120),
+          id: validateControlId(rec.id, "Input"),
           ...(typeof rec.label === "string" ? { label: rec.label.slice(0, 200) } : {}),
           value: rec.value.slice(0, 4000),
           ...(typeof rec.placeholder === "string"
@@ -270,30 +295,21 @@ export function validateDeclarativeUiTree(
         };
       }
       case "toggle": {
-        if (
-          typeof rec.id !== "string" ||
-          !rec.id.trim() ||
-          typeof rec.label !== "string" ||
-          typeof rec.checked !== "boolean"
-        ) {
+        if (typeof rec.label !== "string" || typeof rec.checked !== "boolean") {
           throw new Error("Toggle UI node requires string id, label, and boolean checked.");
         }
         return {
           kind: "toggle",
-          id: rec.id.trim().slice(0, 120),
+          id: validateControlId(rec.id, "Toggle"),
           label: rec.label.slice(0, 200),
           checked: rec.checked,
         };
       }
       case "select": {
-        if (
-          typeof rec.id !== "string" ||
-          !rec.id.trim() ||
-          typeof rec.value !== "string" ||
-          !Array.isArray(rec.options)
-        ) {
+        if (typeof rec.value !== "string" || !Array.isArray(rec.options)) {
           throw new Error("Select UI node requires id, value, and options array.");
         }
+        const selectId = validateControlId(rec.id, "Select");
         const options = rec.options.map((opt) => {
           count += 1;
           if (count > maxNodes) {
@@ -314,7 +330,7 @@ export function validateDeclarativeUiTree(
         });
         return {
           kind: "select",
-          id: rec.id.trim().slice(0, 120),
+          id: selectId,
           ...(typeof rec.label === "string" ? { label: rec.label.slice(0, 200) } : {}),
           value: rec.value.slice(0, 200),
           options,
@@ -358,7 +374,21 @@ function buildSandboxBootstrap(entrySource: string, mode: "worker" | "iframe"): 
   // Strip ambient network/script-loading globals inside the sandboxed realm so
   // plugin code cannot bypass host-enforced `network.fetch` allowlists.
   const lockdownBlock = `
-const __blockedGlobals = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "importScripts", "Worker", "SharedWorker"];
+const __blockedGlobals = [
+  "fetch",
+  "XMLHttpRequest",
+  "WebSocket",
+  "WebSocketStream",
+  "WebTransport",
+  "RTCPeerConnection",
+  "EventSource",
+  "importScripts",
+  "Worker",
+  "SharedWorker",
+  "indexedDB",
+  "caches",
+  "BroadcastChannel",
+];
 for (const __g of __blockedGlobals) {
   try {
     Object.defineProperty(globalThis, __g, { value: undefined, writable: false, configurable: false });
@@ -416,10 +446,28 @@ ${listenTarget}.onmessage = async (ev) => {
     else entry.reject(new Error(msg.error || "Sandbox RPC failed"));
     return;
   }
-  if (msg.kind === "lifecycle:activate" && typeof __pluginModule?.activate === "function") {
-    await __pluginModule.activate(__ctx);
-  } else if (msg.kind === "lifecycle:deactivate" && typeof __pluginModule?.deactivate === "function") {
-    await __pluginModule.deactivate();
+  if (msg.kind === "lifecycle:activate") {
+    try {
+      const outcome = typeof __pluginModule?.activate === "function"
+        ? await __pluginModule.activate(__ctx)
+        : true;
+      __post({ kind: "lifecycle:activate-result", ok: outcome !== false });
+    } catch (err) {
+      __post({
+        kind: "lifecycle:activate-result",
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  } else if (msg.kind === "lifecycle:deactivate") {
+    try {
+      if (typeof __pluginModule?.deactivate === "function") {
+        await __pluginModule.deactivate();
+      }
+      __post({ kind: "lifecycle:deactivate-result", ok: true });
+    } catch {
+      __post({ kind: "lifecycle:deactivate-result", ok: false });
+    }
   } else if (msg.kind === "ui:event" && typeof __uiEventHandler === "function") {
     await __uiEventHandler({ controlId: msg.controlId, value: msg.value });
   }
@@ -451,7 +499,7 @@ export function buildIframeSandboxSrcdoc(entrySource: string): string {
 <html>
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; style-src 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; style-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none';" />
 </head>
 <body>
   <script>${safeScript}</script>
@@ -528,8 +576,13 @@ export interface SandboxedPluginHostOptions {
  * Mediates every RPC call through {@link PluginPermissionEnforcer} and holds
  * scoped plugin storage + latest declarative UI snapshot.
  */
-const MAX_NETWORK_REDIRECTS = 5;
+const MAX_NETWORK_RESPONSE_BYTES = 2 * 1024 * 1024;
+const NETWORK_FETCH_TIMEOUT_MS = 30_000;
+const MAX_GEOJSON_FEATURES_PER_RPC = 50_000;
+const MAX_GEOJSON_BYTES_PER_RPC = 10 * 1024 * 1024;
+const MAX_STORAGE_KEY_BYTES = 256;
 const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
 
 export type SandboxedPluginUiListener = (pluginId: string, tree: DeclarativeUiNode | null) => void;
 
@@ -556,8 +609,52 @@ export function subscribeSandboxedPluginUi(listener: SandboxedPluginUiListener):
 
 function notifySandboxedUiListeners(pluginId: string, tree: DeclarativeUiNode | null): void {
   for (const listener of sandboxUiListeners) {
-    listener(pluginId, tree);
+    try {
+      listener(pluginId, tree);
+    } catch {
+      // Isolate failing UI subscribers so cleanup and sibling listeners still run.
+    }
   }
+}
+
+async function readResponseTextWithCap(response: Response, maxBytes: number): Promise<string> {
+  const declared = Number(response.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error(`Network response exceeds ${maxBytes} bytes.`);
+  }
+  const reader = response.body?.getReader?.();
+  if (!reader) {
+    const text = await response.text();
+    if (UTF8_ENCODER.encode(text).byteLength > maxBytes) {
+      throw new Error(`Network response exceeds ${maxBytes} bytes.`);
+    }
+    return text;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`Network response exceeds ${maxBytes} bytes.`);
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return UTF8_DECODER.decode(merged);
 }
 
 export class SandboxedPluginHost {
@@ -571,17 +668,29 @@ export class SandboxedPluginHost {
   private transport: SandboxTransport | null = null;
   private latestUiTree: DeclarativeUiNode | null = null;
   private appApi: GeoLibreAppAPI | null = null;
+  private abortController: AbortController | null = null;
+  private activationOutcome: { ok: boolean; error?: string } | null = null;
+  private activationResolver: ((ok: boolean) => void) | null = null;
 
   constructor(
     bundle: ExternalPluginBundle,
     runtimeMode: "worker" | "iframe",
     options: SandboxedPluginHostOptions = {},
   ) {
+    if (bundle.manifest.entry.endsWith(".mjs")) {
+      throw new Error(
+        `Sandboxed plugin "${bundle.manifest.id}" must use a classic ".js" entry script (".mjs" ES modules are not supported inside sandbox bootstrap).`,
+      );
+    }
     this.manifest = bundle.manifest;
     this.entrySource = bundle.entrySource;
     this.runtimeMode = runtimeMode;
     this.options = options;
     this.enforcer = new PluginPermissionEnforcer(bundle.manifest.id, bundle.manifest.permissions);
+  }
+
+  getActivationOutcome(): { ok: boolean; error?: string } | null {
+    return this.activationOutcome;
   }
 
   getLatestUiTree(): DeclarativeUiNode | null {
@@ -655,10 +764,22 @@ export class SandboxedPluginHost {
       }
       case "layers.addGeoJson": {
         this.enforcer.assertCapability("layersWrite", "layers.addGeoJson");
-        const name = typeof params.name === "string" && params.name.trim() ? params.name : "Layer";
+        const name =
+          typeof params.name === "string" && params.name.trim()
+            ? params.name.trim().slice(0, 200)
+            : "Layer";
         const geojson = params.geojson as FeatureCollection | undefined;
         if (!geojson || geojson.type !== "FeatureCollection" || !Array.isArray(geojson.features)) {
           throw new Error("layers.addGeoJson requires a valid GeoJSON FeatureCollection.");
+        }
+        if (geojson.features.length > MAX_GEOJSON_FEATURES_PER_RPC) {
+          throw new Error(
+            `layers.addGeoJson exceeds maximum feature limit (${MAX_GEOJSON_FEATURES_PER_RPC}).`,
+          );
+        }
+        const serializedBytes = UTF8_ENCODER.encode(JSON.stringify(geojson)).byteLength;
+        if (serializedBytes > MAX_GEOJSON_BYTES_PER_RPC) {
+          throw new Error(`layers.addGeoJson payload exceeds ${MAX_GEOJSON_BYTES_PER_RPC} bytes.`);
         }
         const layerId = this.appApi?.addGeoJsonLayer(name, geojson) ?? null;
         if (layerId) this.ownedLayerIds.add(layerId);
@@ -673,7 +794,10 @@ export class SandboxedPluginHost {
             `Permission denied for plugin "${this.manifest.id}": layers.remove can only remove layers created by this plugin.`,
           );
         }
-        this.appApi?.removeLayer?.(layerId);
+        if (!this.appApi?.removeLayer) {
+          throw new Error(`Host app API does not support removing layer "${layerId}".`);
+        }
+        this.appApi.removeLayer(layerId);
         this.ownedLayerIds.delete(layerId);
         return { ok: true };
       }
@@ -687,33 +811,29 @@ export class SandboxedPluginHost {
       }
       case "network.fetch": {
         const rawUrl = typeof params.url === "string" ? params.url : "";
-        let currentUrl = this.enforcer.assertNetworkUrlAllowed(rawUrl);
+        const parsed = this.enforcer.assertNetworkUrlAllowed(rawUrl);
         const fetchFn = this.options.fetchImpl ?? fetch;
-        let response: Response | null = null;
-        for (let hop = 0; hop <= MAX_NETWORK_REDIRECTS; hop++) {
-          response = await fetchFn(currentUrl.toString(), {
+        const reqController = new AbortController();
+        const hostSignal = this.abortController?.signal;
+        const onHostAbort = () => reqController.abort();
+        hostSignal?.addEventListener("abort", onHostAbort, { once: true });
+        const timeoutId = setTimeout(() => reqController.abort(), NETWORK_FETCH_TIMEOUT_MS);
+        try {
+          // Use `redirect: "error"` so browser fetch rejects any cross-host or
+          // SSRF redirect cleanly without opaque-redirect status 0 failures.
+          const response = await fetchFn(parsed.toString(), {
             method: "GET",
-            redirect: "manual",
+            redirect: "error",
+            signal: reqController.signal,
           });
-          const status = response.status;
-          if (status >= 300 && status < 400) {
-            const location = response.headers?.get?.("location");
-            if (!location) {
-              throw new Error(`Redirect response (HTTP ${status}) missing Location header.`);
-            }
-            if (hop === MAX_NETWORK_REDIRECTS) {
-              throw new Error(`Too many redirects fetching ${currentUrl.hostname}.`);
-            }
-            const nextRaw = new URL(location, currentUrl).toString();
-            currentUrl = this.enforcer.assertNetworkUrlAllowed(nextRaw);
-            continue;
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status} fetching ${parsed.hostname}`);
           }
-          break;
+          return await readResponseTextWithCap(response, MAX_NETWORK_RESPONSE_BYTES);
+        } finally {
+          clearTimeout(timeoutId);
+          hostSignal?.removeEventListener("abort", onHostAbort);
         }
-        if (!response || !response.ok) {
-          throw new Error(`HTTP ${response?.status ?? 0} fetching ${currentUrl.hostname}`);
-        }
-        return await response.text();
       }
       case "storage.get": {
         this.enforcer.assertCapability("storage", "storage.get");
@@ -726,6 +846,9 @@ export class SandboxedPluginHost {
         const key = typeof params.key === "string" ? params.key : "";
         const value = typeof params.value === "string" ? params.value : "";
         if (!key) throw new Error("storage.set requires a key.");
+        if (UTF8_ENCODER.encode(key).byteLength > MAX_STORAGE_KEY_BYTES) {
+          throw new Error(`storage.set key exceeds ${MAX_STORAGE_KEY_BYTES} bytes.`);
+        }
         if (UTF8_ENCODER.encode(value).byteLength > MAX_STORAGE_VALUE_BYTES) {
           throw new Error(`storage.set value exceeds ${MAX_STORAGE_VALUE_BYTES} bytes.`);
         }
@@ -746,6 +869,8 @@ export class SandboxedPluginHost {
   start(app: GeoLibreAppAPI): void {
     this.stop();
     this.appApi = app;
+    this.abortController = new AbortController();
+    this.activationOutcome = null;
     const factory =
       this.options.transportFactory ??
       ((mode: "worker" | "iframe", src: string) =>
@@ -754,8 +879,19 @@ export class SandboxedPluginHost {
     this.transport = transport;
     activeSandboxedHosts.set(this.manifest.id, this);
     transport.onMessage((msg) => {
+      if (this.transport !== transport) return;
       if (msg.kind === "lifecycle:ready") {
         transport.postMessage({ kind: "lifecycle:activate", pluginId: this.manifest.id });
+        return;
+      }
+      if (msg.kind === "lifecycle:activate-result") {
+        this.activationOutcome = { ok: msg.ok, ...(msg.error ? { error: msg.error } : {}) };
+        if (!msg.ok) {
+          this.stop();
+        }
+        const resolver = this.activationResolver;
+        this.activationResolver = null;
+        resolver?.(msg.ok);
         return;
       }
       if (msg.kind === "rpc:request") {
@@ -768,27 +904,45 @@ export class SandboxedPluginHost {
     });
   }
 
+  /** Wait for the guest sandbox to report its `activate()` outcome. */
+  waitForActivation(): Promise<boolean> {
+    if (this.activationOutcome !== null) {
+      return Promise.resolve(this.activationOutcome.ok);
+    }
+    return new Promise((resolve) => {
+      this.activationResolver = resolve;
+    });
+  }
+
   dispatchUiEvent(controlId: string, value?: unknown): void {
     this.transport?.postMessage({ kind: "ui:event", controlId, value });
   }
 
   stop(): void {
+    if (this.abortController) {
+      this.abortController.abort();
+      this.abortController = null;
+    }
     if (this.transport) {
+      const activeTransport = this.transport;
+      this.transport = null;
       try {
-        this.transport.postMessage({ kind: "lifecycle:deactivate", pluginId: this.manifest.id });
+        activeTransport.postMessage({ kind: "lifecycle:deactivate", pluginId: this.manifest.id });
       } catch {
         // Ignore post-termination errors.
       }
-      this.transport.terminate();
-      this.transport = null;
+      activeTransport.terminate();
     }
+    const resolver = this.activationResolver;
+    this.activationResolver = null;
+    resolver?.(false);
+    this.latestUiTree = null;
+    this.ownedLayerIds.clear();
+    this.appApi = null;
     if (activeSandboxedHosts.get(this.manifest.id) === this) {
       activeSandboxedHosts.delete(this.manifest.id);
       notifySandboxedUiListeners(this.manifest.id, null);
     }
-    this.latestUiTree = null;
-    this.ownedLayerIds.clear();
-    this.appApi = null;
   }
 }
 
