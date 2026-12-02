@@ -1,0 +1,310 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { GeoLibreAppAPI, GeoLibreExternalPluginManifest } from "@geolibre/plugins";
+import {
+  isExternalPluginManifest,
+  isPluginPermissionManifest,
+  type ExternalPluginBundle,
+} from "../apps/geolibre-desktop/src/lib/plugin-archive-unpack";
+import {
+  PluginPermissionEnforcer,
+  SandboxedPluginHost,
+  buildIframeSandboxSrcdoc,
+  buildWorkerSandboxBootstrap,
+  createSandboxedExternalPlugin,
+  resolvePluginRuntimeMode,
+  validateDeclarativeUiTree,
+  type DeclarativeUiNode,
+  type SandboxGuestMessage,
+  type SandboxHostMessage,
+  type SandboxTransport,
+} from "../apps/geolibre-desktop/src/lib/sandboxed-plugin-runtime";
+
+function createMockTransport() {
+  const hostSent: SandboxHostMessage[] = [];
+  let guestHandler: ((msg: SandboxGuestMessage) => void) | null = null;
+  let terminated = false;
+  const transport: SandboxTransport = {
+    postMessage(msg) {
+      hostSent.push(msg);
+    },
+    onMessage(handler) {
+      guestHandler = handler;
+    },
+    terminate() {
+      terminated = true;
+    },
+  };
+  return {
+    transport,
+    hostSent,
+    isTerminated: () => terminated,
+    emitFromGuest: (msg: SandboxGuestMessage) => guestHandler?.(msg),
+  };
+}
+
+function createFakeAppApi(): GeoLibreAppAPI & {
+  addedLayers: string[];
+  removedLayers: string[];
+  views: unknown[];
+} {
+  const addedLayers: string[] = [];
+  const removedLayers: string[] = [];
+  const views: unknown[] = [];
+  return {
+    addedLayers,
+    removedLayers,
+    views,
+    getMap: () => ({
+      getCenter: () => ({ lng: -122.4, lat: 37.78 }),
+      getZoom: () => 10,
+      getBearing: () => 0,
+      getPitch: () => 0,
+      jumpTo: (view: unknown) => {
+        views.push(view);
+      },
+    }),
+    listLayers: () => [
+      {
+        id: "layer-1",
+        name: "Parks",
+        type: "geojson",
+        visible: true,
+      },
+    ],
+    addGeoJsonLayer: (name) => {
+      addedLayers.push(name);
+      return `added-${addedLayers.length}`;
+    },
+    removeLayer: (id) => {
+      removedLayers.push(id);
+    },
+  } as unknown as GeoLibreAppAPI & {
+    addedLayers: string[];
+    removedLayers: string[];
+    views: unknown[];
+  };
+}
+
+describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
+  it("validates runtime mode and explicit permission manifests", () => {
+    const validManifest: GeoLibreExternalPluginManifest = {
+      id: "community-weather",
+      name: "Community Weather",
+      version: "1.0.0",
+      entry: "index.js",
+      runtime: "worker",
+      permissions: {
+        capabilities: ["mapRead", "layersWrite", "ui", "network"],
+        allowedHosts: ["api.weather.gov"],
+        maxUiNodes: 100,
+      },
+    };
+    assert.equal(isExternalPluginManifest(validManifest), true);
+    assert.equal(resolvePluginRuntimeMode(validManifest), "worker");
+
+    // Reject unknown capabilities, wildcard hosts, and invalid maxUiNodes
+    assert.equal(isPluginPermissionManifest({ capabilities: ["rootAccess"] }), false);
+    assert.equal(
+      isPluginPermissionManifest({ capabilities: ["network"], allowedHosts: ["*.example.com"] }),
+      false,
+    );
+    assert.equal(isPluginPermissionManifest({ capabilities: ["ui"], maxUiNodes: 0 }), false);
+    assert.equal(isExternalPluginManifest({ ...validManifest, runtime: "eval" }), false);
+    // Manifest with permissions but omitted runtime defaults to worker isolation
+    assert.equal(resolvePluginRuntimeMode({ permissions: { capabilities: ["ui"] } }), "worker");
+    // Untrusted policy forces worker isolation even on legacy manifests
+    assert.equal(resolvePluginRuntimeMode({}, { requireSandboxForUntrusted: true }), "worker");
+  });
+
+  it("enforces capabilities and blocks non-HTTPS, private-IP, and non-allowlisted network hosts", () => {
+    const enforcer = new PluginPermissionEnforcer("test-plugin", {
+      capabilities: ["mapRead", "network"],
+      allowedHosts: ["api.open-meteo.com"],
+    });
+
+    assert.equal(enforcer.has("mapRead"), true);
+    assert.equal(enforcer.has("mapWrite"), false);
+    assert.throws(() => enforcer.assertCapability("mapWrite", "map.setView"), /Permission denied/);
+
+    // Allowed public HTTPS host succeeds
+    const ok = enforcer.assertNetworkUrlAllowed("https://api.open-meteo.com/v1/forecast");
+    assert.equal(ok.hostname, "api.open-meteo.com");
+
+    // Non-HTTPS, localhost/SSRF, and non-allowlisted hosts are blocked
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("http://api.open-meteo.com/v1/forecast"),
+      /only HTTPS/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://127.0.0.1/secret"),
+      /private\/local host/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://169.254.169.254/latest/meta-data"),
+      /private\/local host/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://evil.example.org/exfil"),
+      /allowedHosts/,
+    );
+  });
+
+  it("validates and bounds declarative JSON UI trees without allowing raw HTML", () => {
+    const tree = validateDeclarativeUiTree({
+      kind: "stack",
+      direction: "column",
+      gap: 12,
+      children: [
+        { kind: "text", text: "Weather Overlay", tone: "default" },
+        { kind: "badge", label: "Live" },
+        { kind: "toggle", id: "show-radar", label: "Show radar", checked: true },
+        { kind: "button", id: "refresh", label: "Refresh", variant: "primary" },
+      ],
+    });
+    assert.equal(tree.kind, "stack");
+    assert.equal(tree.children.length, 4);
+
+    // Reject unknown node kinds (e.g. raw html/script) and node count overflow
+    assert.throws(
+      () => validateDeclarativeUiTree({ kind: "html", content: "<script>alert(1)</script>" }),
+      /Unsupported declarative UI node kind/,
+    );
+    assert.throws(
+      () =>
+        validateDeclarativeUiTree(
+          {
+            kind: "stack",
+            children: [{ kind: "divider" }, { kind: "divider" }, { kind: "divider" }],
+          },
+          3,
+        ),
+      /exceeds maximum node limit/,
+    );
+  });
+
+  it("generates isolated worker bootstrap and CSP-hardened iframe sandbox srcdoc", () => {
+    const workerSrc = buildWorkerSandboxBootstrap("module.exports = { activate() {} };");
+    assert.ok(workerSrc.includes('kind: "rpc:request"'));
+    assert.ok(workerSrc.includes('kind: "lifecycle:ready"'));
+
+    const iframeDoc = buildIframeSandboxSrcdoc("module.exports = { activate() {} };</script>");
+    assert.ok(iframeDoc.includes("Content-Security-Policy"));
+    assert.ok(iframeDoc.includes("connect-src 'none'"));
+    assert.ok(iframeDoc.includes("<\\/script"));
+    assert.ok(iframeDoc.includes("window.parent.postMessage"));
+  });
+
+  it("mediates full lifecycle, capability-gated RPCs, declarative UI, storage, and network proxying", async () => {
+    const mock = createMockTransport();
+    const renderedUis: DeclarativeUiNode[] = [];
+    const bundle: ExternalPluginBundle = {
+      archiveName: "weather.zip",
+      manifest: {
+        id: "sandbox-weather",
+        name: "Sandbox Weather",
+        version: "1.0.0",
+        entry: "index.js",
+        runtime: "worker",
+        permissions: {
+          capabilities: ["mapRead", "layersRead", "layersWrite", "ui", "network", "storage"],
+          allowedHosts: ["api.open-meteo.com"],
+        },
+      },
+      entrySource: "module.exports = { activate() {} };",
+    };
+
+    const { plugin, host } = createSandboxedExternalPlugin(bundle, "worker", {
+      transportFactory: () => mock.transport,
+      fetchImpl: (async () => ({
+        ok: true,
+        status: 200,
+        text: async () => '{"temp":21}',
+      })) as unknown as typeof fetch,
+      onUiRender: (_id, tree) => renderedUis.push(tree),
+    });
+
+    const app = createFakeAppApi();
+    plugin.activate(app);
+
+    // Guest signals ready -> host dispatches lifecycle:activate
+    mock.emitFromGuest({ kind: "lifecycle:ready" });
+    assert.equal(mock.hostSent.at(-1)?.kind, "lifecycle:activate");
+
+    // Allowed RPCs succeed
+    const viewResp = await host.handleRpc({ kind: "rpc:request", id: "1", method: "map.getView" });
+    assert.equal(viewResp.ok, true);
+    assert.equal((viewResp.result as { zoom: number }).zoom, 10);
+
+    // Denied RPC (mapWrite was NOT granted) fails cleanly
+    const deniedResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "2",
+      method: "map.setView",
+      params: { view: { center: [0, 0], zoom: 2, bearing: 0, pitch: 0 } },
+    });
+    assert.equal(deniedResp.ok, false);
+    assert.match(deniedResp.error ?? "", /mapWrite/);
+    assert.equal(app.views.length, 0);
+
+    // Declarative UI render + UI event back to guest
+    const uiResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "3",
+      method: "ui.render",
+      params: { tree: { kind: "button", id: "go", label: "Run" } },
+    });
+    assert.equal(uiResp.ok, true);
+    assert.equal(renderedUis.length, 1);
+    host.dispatchUiEvent("go", true);
+    assert.deepEqual(mock.hostSent.at(-1), { kind: "ui:event", controlId: "go", value: true });
+
+    // Scoped storage + allowlisted HTTPS fetch + GeoJSON layer addition
+    assert.equal(
+      (
+        await host.handleRpc({
+          kind: "rpc:request",
+          id: "4",
+          method: "storage.set",
+          params: { key: "unit", value: "metric" },
+        })
+      ).ok,
+      true,
+    );
+    assert.equal(
+      (
+        await host.handleRpc({
+          kind: "rpc:request",
+          id: "5",
+          method: "storage.get",
+          params: { key: "unit" },
+        })
+      ).result,
+      "metric",
+    );
+    const fetchResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "6",
+      method: "network.fetch",
+      params: { url: "https://api.open-meteo.com/v1/forecast" },
+    });
+    assert.equal(fetchResp.ok, true);
+    assert.equal(fetchResp.result, '{"temp":21}');
+
+    const addResp = await host.handleRpc({
+      kind: "rpc:request",
+      id: "7",
+      method: "layers.addGeoJson",
+      params: {
+        name: "Stations",
+        geojson: { type: "FeatureCollection", features: [] },
+      },
+    });
+    assert.equal(addResp.ok, true);
+    assert.deepEqual(app.addedLayers, ["Stations"]);
+
+    // Deactivation terminates the worker cleanly
+    plugin.deactivate();
+    assert.equal(mock.isTerminated(), true);
+  });
+});

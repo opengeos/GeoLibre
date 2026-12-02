@@ -42,6 +42,10 @@ import {
   getBlocklistedBundle,
   hasPluginBlocklistEntries,
 } from "./plugin-blocklist";
+import {
+  createSandboxedExternalPlugin,
+  resolvePluginRuntimeMode,
+} from "./sandboxed-plugin-runtime";
 import { isTauri } from "./tauri-io";
 import type { DeploymentPolicy } from "./deployment-policy";
 import { getDeploymentPolicy } from "./deployment-env";
@@ -619,8 +623,15 @@ async function fetchPluginText(url: string, label: string, signal?: AbortSignal)
  * @returns A promise resolving to the validated {@link GeoLibrePlugin}.
  */
 async function importExternalPlugin(bundle: ExternalPluginBundle): Promise<GeoLibrePlugin> {
-  // Plugin code can call any Tauri command; saved credentials must be unreadable first (#2858).
+  // Plugin code running in the host context can call any Tauri command; saved
+  // credentials must be unreadable first (#2858). Sandboxed worker/iframe
+  // plugins execute in isolation with explicit manifest capability enforcement.
   await sealSecureCredentialReads();
+  const runtimeMode = resolvePluginRuntimeMode(bundle.manifest);
+  if (runtimeMode === "worker" || runtimeMode === "iframe") {
+    return createSandboxedExternalPlugin(bundle, runtimeMode).plugin;
+  }
+
   const moduleUrl = URL.createObjectURL(
     new Blob([bundle.entrySource], { type: "text/javascript" }),
   );
