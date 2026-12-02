@@ -136,8 +136,8 @@ import { type ActivatablePlugin, waitForPluginTools } from "../lib/assistant/plu
 import {
   listAssistantToolEntries,
   listPluginAssistantTools,
-  type PluginAssistantToolInfo,
 } from "@geolibre/plugins/assistant-tool-registry";
+import type { AgentPluginHost } from "../lib/agent-plugins";
 import { createSettleGate } from "../lib/settle-gate";
 import { ensurePluginStylesLoaded } from "../lib/lazy-plugin-styles";
 
@@ -1485,85 +1485,45 @@ export async function activatePluginForAssistant(
   return true;
 }
 
-/** An installed plugin as Live MCP clients see it (`live_list_plugins`). */
-export interface AgentPluginSummary {
-  id: string;
-  name: string;
-  active: boolean;
-  /** Whether the current renderer can run it; an unsupported plugin cannot be turned on. */
-  supported: boolean;
-  /** The plugin's `assistant.description`, when it declares assistant tools. */
-  assistantDescription?: string;
-  /** The assistant tools an active plugin has registered. */
-  tools: PluginAssistantToolInfo[];
-}
-
 /**
- * The installed plugins an external agent may see and drive: those the UI
- * profile shows, as in the Plugins menu, each with its active state and, once
- * active, the assistant tools it registered.
+ * The plugin manager as the Live MCP plugin commands reach it (#3797).
  *
- * @returns One summary per visible plugin, in registration order.
+ * @param mapControllerRef - The primary map engine.
+ * @returns The host for {@link listAgentPlugins} and {@link setAgentPluginActive}.
  */
-export function listPluginsForAgents(): AgentPluginSummary[] {
-  const renderer = useAppStore.getState().primaryRenderer;
-  const { uiProfile } = useDesktopSettingsStore.getState().desktopSettings;
-  return manager.list().flatMap((plugin) => {
-    if (!isPluginVisible(uiProfile, plugin.id)) return [];
-    const active = manager.isActive(plugin.id);
-    const description = plugin.assistant?.description.trim();
-    return [
-      {
+export function agentPluginHost(mapControllerRef: RefObject<MapEngine | null>): AgentPluginHost {
+  return {
+    plugins: () => {
+      const renderer = useAppStore.getState().primaryRenderer;
+      const { uiProfile } = useDesktopSettingsStore.getState().desktopSettings;
+      return manager.list().map((plugin) => ({
         id: plugin.id,
         name: plugin.name,
-        active,
+        assistantDescription: plugin.assistant?.description.trim() || undefined,
+        active: manager.isActive(plugin.id),
         supported: isPluginEngineSupported(plugin, renderer),
-        ...(description ? { assistantDescription: description } : {}),
-        tools: active ? listPluginAssistantTools(plugin.id) : [],
-      },
-    ];
-  });
-}
-
-/**
- * Turn a plugin on or off for an external agent, as the Plugins menu does, and
- * record the change in the project. Turning one on waits for the tools it
- * registers from a deferred mount.
- *
- * @param pluginId - A plugin id from {@link listPluginsForAgents}.
- * @param active - Whether the plugin should be on.
- * @param mapControllerRef - The primary map engine.
- * @returns The plugin's summary afterwards.
- * @throws When the plugin is not visible, the renderer cannot run it, or it
- *   refused to turn on.
- */
-export async function setPluginActiveForAgent(
-  pluginId: string,
-  active: boolean,
-  mapControllerRef: RefObject<MapEngine | null>,
-): Promise<AgentPluginSummary> {
-  const find = () => listPluginsForAgents().find((plugin) => plugin.id === pluginId);
-  const plugin = find();
-  if (!plugin) throw new Error(`No installed plugin with id ${pluginId}.`);
-  if (active && !plugin.active) {
-    if (!plugin.supported) {
-      throw new Error(`Plugin ${pluginId} does not support the current map renderer.`);
-    }
-    if (!(await activatePluginForAssistant(pluginId, mapControllerRef))) {
-      throw new Error(`Plugin ${pluginId} could not be turned on.`);
-    }
-    await waitForPluginTools(pluginId, listAssistantToolEntries);
-  } else if (!active && plugin.active) {
-    const before = JSON.stringify(projectPluginStateSnapshot());
-    try {
-      manager.deactivate(pluginId, createAppAPI(mapControllerRef));
-    } catch (error) {
-      reportPluginError(pluginId, "deactivate", error);
-      throw new Error(`Plugin ${pluginId} failed while turning off.`);
-    }
-    persistProjectPluginState(before);
-  }
-  return find() ?? { ...plugin, active, tools: [] };
+        visible: isPluginVisible(uiProfile, plugin.id),
+      }));
+    },
+    pendingActivation: (pluginId) => manager.pendingActivation(pluginId),
+    activate: (pluginId) => activatePluginForAssistant(pluginId, mapControllerRef),
+    deactivate: (pluginId) => {
+      const before = JSON.stringify(projectPluginStateSnapshot());
+      try {
+        manager.deactivate(pluginId, createAppAPI(mapControllerRef));
+      } catch (error) {
+        reportPluginError(pluginId, "deactivate", error);
+        throw error;
+      } finally {
+        // The manager drops the plugin from the active set even when its
+        // teardown throws, so record what it now reports. (The menu toggle
+        // skips this because a toggle failure may also be a failed activation.)
+        persistProjectPluginState(before);
+      }
+    },
+    waitForTools: (pluginId) => waitForPluginTools(pluginId, listAssistantToolEntries),
+    listTools: listPluginAssistantTools,
+  };
 }
 
 function persistProjectPluginState(previousJson: string): void {

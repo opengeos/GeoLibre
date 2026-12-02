@@ -6,6 +6,8 @@ interface Entry {
   ownerPluginId?: string;
   /** The name the plugin registered, before owner scoping. */
   localName: string;
+  /** The tool the plugin registered, before owner scoping. */
+  original: Tool;
   /** The plain spec, when registered through {@link registerAssistantToolSpec}. */
   spec?: AssistantToolSpec;
 }
@@ -85,6 +87,7 @@ function registerEntry(
     tool: new ScopedTool(),
     ownerPluginId,
     localName: original.name,
+    original,
     ...(spec ? { spec } : {}),
   };
   registry.set(name, entry);
@@ -172,12 +175,16 @@ export function listPluginAssistantTools(pluginId: string): PluginAssistantToolI
     }));
 }
 
+/** Distinct `toolUseId`s for direct calls, even within one millisecond. */
+let directCallSeq = 0;
+
 /**
- * Turn a tool result block back into the value the tool returned: the SDK wraps
- * objects in a JSON block, arrays in `{ $value }`, and primitives in text.
+ * Turn a tool result block back into a value, for a tool with no `invoke`.
+ * The SDK wraps objects in a JSON block, arrays in `{ $value }`, and
+ * primitives (and `null`) in text, so text stays text here.
  *
  * @param content The result block's content.
- * @returns The unwrapped value.
+ * @returns The unwrapped value, `null` for empty content.
  */
 function unwrapToolResultContent(content: readonly unknown[]): unknown {
   const values = content.map((block) => {
@@ -188,17 +195,19 @@ function unwrapToolResultContent(content: readonly unknown[]): unknown {
         ? json.$value
         : json;
     }
-    if (typeof item.text === "string") return item.text === "null" ? null : item.text;
+    if (typeof item.text === "string") return item.text;
     return typeof item.toJSON === "function" ? item.toJSON() : block;
   });
+  if (values.length === 0) return null;
   return values.length === 1 ? values[0] : values;
 }
 
 /**
  * Run one of a plugin's registered tools outside the agent loop, as Live MCP
- * does. A spec tool's callback is called directly, so its JSON result comes
- * back unchanged; an SDK tool runs through its own streaming protocol, with the
- * same input validation the agent applies.
+ * does. A spec tool's callback is called directly, and an SDK tool through its
+ * `invoke` (which applies its input validation), so either result comes back
+ * exactly as the tool returned it. A tool without `invoke` runs through its
+ * streaming protocol and its result block is unwrapped.
  *
  * @param pluginId The owning plugin.
  * @param name The name the plugin registered the tool under.
@@ -228,10 +237,16 @@ export async function callPluginAssistantTool(
     const result = await entry.spec.callback(input, { signal });
     return result === undefined ? null : result;
   }
-  const stream = entry.tool.stream({
-    toolUse: { name: entry.tool.name, toolUseId: `live-${Date.now()}`, input },
-    cancelSignal: signal,
-  } as unknown as ToolContext);
+  const toolUse = { name: entry.localName, toolUseId: `live-${++directCallSeq}`, input };
+  const context = { toolUse, cancelSignal: signal } as unknown as ToolContext;
+  const invokable = entry.original as Tool & {
+    invoke?: (input: unknown, context?: ToolContext) => Promise<unknown>;
+  };
+  if (typeof invokable.invoke === "function") {
+    const result = await invokable.invoke(input, context);
+    return result === undefined ? null : result;
+  }
+  const stream = entry.original.stream(context);
   let next = await stream.next();
   while (!next.done) next = await stream.next();
   const result = next.value;

@@ -35,11 +35,13 @@ import {
 } from "./raster-params";
 import { parameterKind } from "../whitebox-param-kind";
 import { canUseLayerForParameter, fetchLayerBytes } from "../whitebox-layer-inputs";
+import { agentPluginHost, createAppAPI } from "../../hooks/usePlugins";
 import {
-  createAppAPI,
-  listPluginsForAgents,
-  setPluginActiveForAgent,
-} from "../../hooks/usePlugins";
+  listAgentPlugins,
+  requirePluginId,
+  runPluginToolCommand,
+  setAgentPluginActive,
+} from "../agent-plugins";
 import { callPluginAssistantTool } from "@geolibre/plugins/assistant-tool-registry";
 import { buildModelToolCatalog } from "../model-tool-catalog";
 import {
@@ -871,46 +873,17 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
     // What the AI Assistant can do with installed plugins (#3156), for Live
     // MCP clients: list them, turn one on or off, and call the assistant tools
     // an active plugin registered.
-    listPlugins: () => listPluginsForAgents(),
+    listPlugins: () => listAgentPlugins(agentPluginHost(controllerRefFrom(getController))),
     setPluginActive: async (params) => {
       const pluginId = requirePluginId(params);
       if (typeof params.active !== "boolean") throw new Error("active must be true or false");
-      return setPluginActiveForAgent(pluginId, params.active, controllerRefFrom(getController));
+      return setAgentPluginActive(
+        agentPluginHost(controllerRefFrom(getController)),
+        pluginId,
+        params.active,
+      );
     },
-    callPluginTool: async (params) => {
-      const pluginId = requirePluginId(params);
-      const name = params.tool;
-      if (typeof name !== "string" || !name) throw new Error("tool must be a non-empty string");
-      const input =
-        params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
-          ? params.arguments
-          : {};
-      // The relay has no cancel message, so abort when the caller stops
-      // waiting: a plugin tool honoring the signal (#3155) then stops too.
-      const controller = new AbortController();
-      const seconds = Number(params.timeoutSeconds);
-      const timer =
-        Number.isFinite(seconds) && seconds > 0
-          ? setTimeout(
-              () => controller.abort(new Error("The Live MCP call timed out.")),
-              seconds * 1000,
-            )
-          : null;
-      try {
-        return await callPluginAssistantTool(pluginId, name, input, controller.signal);
-      } finally {
-        if (timer !== null) clearTimeout(timer);
-      }
-    },
+    callPluginTool: (params) => runPluginToolCommand(params, callPluginAssistantTool),
   };
   return handlers;
-}
-
-/** Validate a required string `pluginId` param, with a clear error if missing. */
-function requirePluginId(params: Record<string, unknown>): string {
-  const id = params.pluginId;
-  if (typeof id !== "string" || !id) {
-    throw new Error("pluginId must be a non-empty string");
-  }
-  return id;
 }

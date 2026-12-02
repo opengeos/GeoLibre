@@ -473,7 +473,10 @@ Installed plugins reach Live MCP through the same assistant tools they give the
 in-app AI Assistant (`registerAssistantToolSpec`). A plugin's tools exist only
 while it is on, so call `live_list_plugins`, turn the plugin on with
 `live_set_plugin_active`, then call one of the tools it returns with
-`live_call_plugin_tool(plugin_id, tool, arguments)`. A plugin tool call waits
+`live_call_plugin_tool(plugin_id, tool, arguments)`. Activation waits about
+three seconds for the plugin to register its tools; one that registers later
+comes back with an empty `tools` list, so call `live_list_plugins` again to
+get them. A plugin tool call waits
 up to five minutes by default (`timeout_seconds` changes that); when the wait
 runs out the app aborts the call's signal, so a tool that honors it stops too.
 Like every `live_*` tool, these work only while "Allow AI agents to drive the

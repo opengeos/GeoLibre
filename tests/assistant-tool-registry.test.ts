@@ -381,6 +381,25 @@ test("Live MCP lists a plugin's tools by their own names and calls them directly
   await assert.rejects(callPluginAssistantTool("a", "echo", {}, signal), /Turn it on first/);
 });
 
+test("Live MCP returns an SDK tool's result exactly, strings and arrays included", async () => {
+  const results: unknown[] = ["null", [1, 2], { $value: "kept" }, 7];
+  for (const [index, value] of results.entries()) {
+    registerAssistantTool(
+      tool({
+        name: `t${index}`,
+        description: "Returns a fixed value",
+        inputSchema: z.object({}),
+        callback: () => value as never,
+      }),
+      "test",
+    );
+  }
+  const signal = new AbortController().signal;
+  for (const [index, value] of results.entries()) {
+    assert.deepEqual(await callPluginAssistantTool("test", `t${index}`, {}, signal), value);
+  }
+});
+
 test("Live MCP calls return null for a tool that returns nothing", async () => {
   registerAssistantToolSpec(
     spec(() => undefined),

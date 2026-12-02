@@ -4077,8 +4077,10 @@ def build_server(workspace: Workspace) -> MCPServer:
         """Turn an installed plugin on or off in the open GeoLibre Desktop.
 
         This is the Plugins menu toggle: turning a plugin on may open its
-        panel, and the project records the change. Turning one on waits for
-        the assistant tools it registers.
+        panel, and the project records the change. Turning one on waits a few
+        seconds for the assistant tools it registers; a plugin that registers
+        later comes back with an empty ``tools`` list, so call
+        ``live_list_plugins`` again to get them.
 
         Args:
             plugin_id: A plugin id from ``live_list_plugins``.
