@@ -179,9 +179,12 @@ export function listPluginAssistantTools(pluginId: string): PluginAssistantToolI
 let directCallSeq = 0;
 
 /**
- * Turn a tool result block back into a value, for a tool with no `invoke`.
- * The SDK wraps objects in a JSON block, arrays in `{ $value }`, and
- * primitives (and `null`) in text, so text stays text here.
+ * Turn a tool result block back into a value, for a tool with no `invoke`
+ * (the SDK's `tool()` factory always provides one, so only a hand-written
+ * `Tool` subclass lands here). The SDK wraps objects in a JSON block, arrays in
+ * `{ $value }`, and primitives (and `null`) in text, so text stays text. The
+ * block cannot tell the array wrapper from an object of the tool's own with a
+ * `$value` key, so such an object comes back as its `$value`.
  *
  * @param content The result block's content.
  * @returns The unwrapped value, `null` for empty content.
@@ -207,7 +210,8 @@ function unwrapToolResultContent(content: readonly unknown[]): unknown {
  * does. A spec tool's callback is called directly, and an SDK tool through its
  * `invoke` (which applies its input validation), so either result comes back
  * exactly as the tool returned it. A tool without `invoke` runs through its
- * streaming protocol and its result block is unwrapped.
+ * streaming protocol and its result block is unwrapped, with the limits
+ * {@link unwrapToolResultContent} describes.
  *
  * @param pluginId The owning plugin.
  * @param name The name the plugin registered the tool under.

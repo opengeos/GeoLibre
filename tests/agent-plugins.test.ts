@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS,
   listAgentPlugins,
   runPluginToolCommand,
   setAgentPluginActive,
@@ -90,6 +91,12 @@ test("a plugin still mounting is awaited rather than reported without tools", as
   await assert.rejects(setAgentPluginActive(failed.host, "rndt", true), /could not be turned on/);
 });
 
+test("a plugin already on is returned without waiting for tools", async () => {
+  const { host, calls } = fakeHost([{ ...rndt, active: true }]);
+  assert.deepEqual((await setAgentPluginActive(host, "rndt", true)).tools, [TOOL]);
+  assert.deepEqual(calls, []);
+});
+
 test("refuses hidden, unknown and unsupported plugins, and failed activation", async () => {
   const { host, calls } = fakeHost([
     { ...rndt, id: "hidden", visible: false },
@@ -148,6 +155,20 @@ test("callPluginTool validates its params and aborts the tool when the wait runs
       ),
   );
   assert.equal(aborted, "The Live MCP call timed out.");
+
+  // With no timeoutSeconds the relays' default wait still bounds the tool.
+  const timers: number[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms: number) => {
+    timers.push(ms);
+    return realSetTimeout(fn, ms);
+  }) as typeof setTimeout;
+  try {
+    await runPluginToolCommand({ pluginId: "rndt", tool: "search" }, async () => null);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.deepEqual(timers, [DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS * 1000]);
 
   const never = async () => null;
   await assert.rejects(runPluginToolCommand({ tool: "search" }, never), /pluginId/);

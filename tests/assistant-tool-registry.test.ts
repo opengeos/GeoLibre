@@ -400,6 +400,32 @@ test("Live MCP returns an SDK tool's result exactly, strings and arrays included
   }
 });
 
+test("Live MCP unwraps the result block of a tool without invoke", async () => {
+  // A hand-written Tool subclass has only stream(); its result goes through the
+  // SDK's result block, so the array wrapper and text come back unwrapped.
+  const streamOnly = (name: string, value: unknown): Tool => {
+    const base = tool({
+      name,
+      description: "Stream only",
+      inputSchema: z.object({}),
+      callback: () => value as never,
+    });
+    return {
+      name: base.name,
+      description: base.description,
+      toolSpec: base.toolSpec,
+      stream: (context: ToolContext) => base.stream(context),
+    } as unknown as Tool;
+  };
+  registerAssistantTool(streamOnly("arr", [1, 2]), "test");
+  registerAssistantTool(streamOnly("obj", { a: 1 }), "test");
+  registerAssistantTool(streamOnly("txt", "hello"), "test");
+  const signal = new AbortController().signal;
+  assert.deepEqual(await callPluginAssistantTool("test", "arr", {}, signal), [1, 2]);
+  assert.deepEqual(await callPluginAssistantTool("test", "obj", {}, signal), { a: 1 });
+  assert.equal(await callPluginAssistantTool("test", "txt", {}, signal), "hello");
+});
+
 test("Live MCP calls return null for a tool that returns nothing", async () => {
   registerAssistantToolSpec(
     spec(() => undefined),

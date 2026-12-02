@@ -96,9 +96,13 @@ export async function setAgentPluginActive(
   if (active) {
     // The manager marks a plugin active before an asynchronous mount settles,
     // so an "active" plugin may still be coming up: wait for it either way.
+    // Only a plugin that is coming up now needs the tool wait: one already on
+    // has registered its tools, and the wait would run to its timeout for a
+    // plugin that has none.
     const pending = host.pendingActivation(pluginId);
     if (pending) {
       if (!(await pending)) throw new Error(`Plugin ${pluginId} could not be turned on.`);
+      await host.waitForTools(pluginId);
     } else if (!plugin.active) {
       if (!plugin.supported) {
         throw new Error(`Plugin ${pluginId} does not support the current map renderer.`);
@@ -106,8 +110,8 @@ export async function setAgentPluginActive(
       if (!(await host.activate(pluginId))) {
         throw new Error(`Plugin ${pluginId} could not be turned on.`);
       }
+      await host.waitForTools(pluginId);
     }
-    await host.waitForTools(pluginId);
   } else if (plugin.active) {
     try {
       host.deactivate(pluginId);
@@ -117,6 +121,13 @@ export async function setAgentPluginActive(
   }
   return find() ?? { ...plugin, active, tools: [] };
 }
+
+/**
+ * How long a plugin tool may run when the command names no wait: the relays'
+ * default result wait for `callPluginTool` (`METHOD_TIMEOUT_SECONDS` in the
+ * MCP client's `live.py`).
+ */
+export const DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS = 5 * 60;
 
 /** Runs one plugin tool: plugin id, tool name, input, cancel signal. */
 export type PluginToolCaller = (
@@ -148,19 +159,21 @@ export async function runPluginToolCommand(
     params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
       ? params.arguments
       : {};
+  // Callers other than the MCP tool (the notebook client, a raw relay POST)
+  // send their wait only in the envelope, so fall back to the relays' default
+  // wait for this command rather than letting the tool outlive the caller.
   const controller = new AbortController();
-  const seconds = Number(params.timeoutSeconds);
-  const timer =
-    Number.isFinite(seconds) && seconds > 0
-      ? setTimeout(
-          () => controller.abort(new Error("The Live MCP call timed out.")),
-          seconds * 1000,
-        )
-      : null;
+  const requested = Number(params.timeoutSeconds);
+  const seconds =
+    Number.isFinite(requested) && requested > 0 ? requested : DEFAULT_PLUGIN_TOOL_TIMEOUT_SECONDS;
+  const timer = setTimeout(
+    () => controller.abort(new Error("The Live MCP call timed out.")),
+    seconds * 1000,
+  );
   try {
     return await call(pluginId, name, input, controller.signal);
   } finally {
-    if (timer !== null) clearTimeout(timer);
+    clearTimeout(timer);
   }
 }
 
