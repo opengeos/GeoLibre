@@ -3033,6 +3033,18 @@ test("Iceberg table assets are recognized by media type or metadata file", () =>
   assert.equal(assetDisplayFormat({ href: `${href}#snapshot` }), "iceberg");
 });
 
+test("an Iceberg metadata path wins over another format named in its query", () => {
+  assert.equal(
+    assetDisplayFormat({ href: "https://example.com/t/v1.metadata.json?filename=data.parquet" }),
+    "iceberg",
+  );
+  // Other formats keep reading the whole href, as before.
+  assert.equal(
+    assetDisplayFormat({ href: "https://example.com/get?file=data.parquet" }),
+    "parquet",
+  );
+});
+
 test("the Iceberg extension fallback reads the path, not the query", () => {
   assert.equal(
     assetDisplayFormat({ href: "https://example.com/download?label=t.metadata.json" }),

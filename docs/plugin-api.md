@@ -1395,6 +1395,8 @@ const id = await app.addIcebergLayer?.("https://example.com/warehouse/t/metadata
 });
 ```
 
+The table is read **unsigned**: the host does not sign the metadata URL or the data files it points to. A catalog that protects its tables with a token (for example a signed-URL catalog such as Planetary Computer) is not supported yet.
+
 It resolves with the new layer's id, and rejects when the URL is not `http(s)`, the table cannot be read, it has no geometry column, or `signal` aborts. The layer is a snapshot capped at `rowLimit`, is saved with the project, and is never refreshed on a timer; reloading it is a manual action. The method is typed optional for forward-compatibility; call it with optional chaining.
 
 ## Driving a layer's own time dimension from the Time Slider

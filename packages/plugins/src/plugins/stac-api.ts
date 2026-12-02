@@ -1314,10 +1314,13 @@ export function assetDisplayFormat(asset: StacAsset): StacAssetDisplayFormat | n
   if (declared) return declared.format;
 
   const path = asset.href.split(/[?#]/)[0];
-  return (
-    ASSET_FORMATS.find((rule) => rule.extension.test(rule.pathOnly ? path : asset.href))?.format ??
-    null
-  );
+  // A rule that reads the path alone is certain of what it found, while the others test the whole
+  // href and can be fooled by a query string: `t.metadata.json?filename=data.parquet` is a table,
+  // not a Parquet file. So the path-only rules go first.
+  const byPath = ASSET_FORMATS.find((rule) => rule.pathOnly && rule.extension.test(path));
+  if (byPath) return byPath.format;
+  const byHref = ASSET_FORMATS.find((rule) => !rule.pathOnly && rule.extension.test(asset.href));
+  return byHref?.format ?? null;
 }
 
 /**
