@@ -313,6 +313,7 @@ export interface StacLabels {
   add: string;
   download: string;
   addUnsupported: string;
+  addIcebergUnsupported: string;
   addFailed: string;
   addNoSourceLayers: string;
   cogUnsupported: string;
@@ -457,6 +458,7 @@ let labels: StacLabels = {
   download: "Download",
   addUnsupported:
     "Only GeoTIFF/COG, GeoJSON, GeoParquet, Iceberg, PMTiles, Zarr, and COPC/LAZ/EPT point cloud assets can be added to the map",
+  addIcebergUnsupported: "This GeoLibre host cannot add Iceberg tables",
   addFailed: "Could not add asset",
   addNoSourceLayers: "This archive lists no layers to draw",
   cogUnsupported: "This GeoLibre host cannot visualize remote GeoTIFF assets",
@@ -1030,7 +1032,8 @@ function canAdd(item: StacItem, key: string, asset: StacAsset): boolean {
 /** The Add button's tooltip: what it would add, or why it will not. */
 function addReason(item: StacItem, key: string, asset: StacAsset): string {
   if (canAdd(item, key, asset)) return asset.href;
-  if (!isVisualizableAsset(asset) || assetFormat(asset) === "iceberg") return labels.addUnsupported;
+  if (assetFormat(asset) === "iceberg") return labels.addIcebergUnsupported;
+  if (!isVisualizableAsset(asset)) return labels.addUnsupported;
   if (requiresTarget(asset) && !zarrStoreTakesKeys(zarrStorePath(asset.href).url)) {
     return labels.zarrProblem("unsupported-url");
   }
@@ -1155,7 +1158,7 @@ async function visualizeAsset(
       return;
     }
     case "iceberg": {
-      if (!appRef?.addIcebergLayer) throw new Error(labels.addUnsupported);
+      if (!appRef?.addIcebergLayer) throw new Error(labels.addIcebergUnsupported);
       // Unsigned: DuckDB's iceberg extension resolves the table's data files itself, and a
       // signature on the metadata URL would not carry over to them.
       await appRef.addIcebergLayer(asset.href, { name, signal });

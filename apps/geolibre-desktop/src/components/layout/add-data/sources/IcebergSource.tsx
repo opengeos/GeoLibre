@@ -6,7 +6,6 @@ import {
   clampIcebergRowLimit,
   DEFAULT_ICEBERG_CRS,
   DEFAULT_ICEBERG_ROW_LIMIT,
-  icebergLayerMetadata,
   icebergCrsFromColumnType,
   icebergTableKey,
   icebergTableLabel,
@@ -20,7 +19,7 @@ import {
   type IcebergTableInfo,
   type IcebergTableRef,
 } from "../../../../lib/iceberg";
-import { createBaseLayer, errorMessage } from "../helpers";
+import { createIcebergGeoJsonLayer, errorMessage } from "../helpers";
 import { AddDataSourceForm, useAddDataSource } from "../shared";
 
 /**
@@ -41,7 +40,8 @@ export type IcebergRuntime = Pick<
 >;
 
 /** Load the Iceberg reader on first use, so DuckDB stays out of the dialog chunk. */
-const loadIcebergRuntime = (): Promise<IcebergRuntime> => import("../../../../lib/iceberg-loader");
+const loadIcebergRuntime = (): Promise<IcebergRuntime> =>
+  import("../../../../lib/iceberg-loader");
 
 /**
  * Add Data source for Apache Iceberg tables, read through DuckDB's `iceberg`
@@ -118,14 +118,17 @@ export function IcebergSource({
     setStatus(null);
   };
 
-  const selectedTable = tables.find((table) => icebergTableKey(table) === selectedTableKey) ?? null;
+  const selectedTable =
+    tables.find((table) => icebergTableKey(table) === selectedTableKey) ?? null;
 
   /**
    * The config for a given table under the connection the list came from.
    * Returns null before a successful Connect, or when the chosen mode still has
    * no table, so callers can't build a scan out of half-entered inputs.
    */
-  const configFor = (table: IcebergTableRef | null): IcebergLayerConfig | null => {
+  const configFor = (
+    table: IcebergTableRef | null
+  ): IcebergLayerConfig | null => {
     if (!connected) return null;
     if (connected.mode === "catalog" && !table) return null;
     return {
@@ -161,7 +164,7 @@ export function IcebergSource({
    */
   const generatedSqlFor = (
     connection: IcebergConnection | null,
-    table: IcebergTableRef | null,
+    table: IcebergTableRef | null
   ): string => {
     if (!connection) return "";
     if (connection.mode === "catalog" && !table) return "";
@@ -186,7 +189,7 @@ export function IcebergSource({
     connection: IcebergConnection,
     table: IcebergTableRef | null,
     requestToken: number,
-    customSql = "",
+    customSql = ""
   ) => {
     if (connection.mode === "catalog" && !table) return;
     setStatus(t("addData.iceberg.statusInspecting"));
@@ -204,7 +207,9 @@ export function IcebergSource({
     // Keep a deliberate pick across re-inspection (the SQL box re-inspects on
     // every edit); only fall back to the first column when the previous choice
     // is no longer part of the source.
-    setGeometryColumn((current) => keepOrDefaultGeometryColumn(current, info.geometryColumns));
+    setGeometryColumn((current) =>
+      keepOrDefaultGeometryColumn(current, info.geometryColumns)
+    );
     // Pre-fill the query box with the statement this inspection ran, so the
     // user edits something that already works rather than composing an
     // `iceberg_scan` call by hand. Only when they have not typed their own.
@@ -219,7 +224,7 @@ export function IcebergSource({
         ? null
         : t("addData.iceberg.statusNoGeometry", {
             rows: info.rowCount.toLocaleString(),
-          }),
+          })
     );
   };
 
@@ -267,7 +272,7 @@ export function IcebergSource({
         throw new Error(
           mode === "catalog"
             ? t("addData.iceberg.errorWarehouse")
-            : t("addData.iceberg.errorLocation"),
+            : t("addData.iceberg.errorLocation")
         );
       }
       const normalizedEndpoint = normalizeIcebergLocation(endpoint);
@@ -304,7 +309,9 @@ export function IcebergSource({
         return;
       }
       if (!only) {
-        setStatus(t("addData.iceberg.statusTablesFound", { count: listed.length }));
+        setStatus(
+          t("addData.iceberg.statusTablesFound", { count: listed.length })
+        );
         return;
       }
       await inspectTable(connection, only, requestToken);
@@ -326,7 +333,8 @@ export function IcebergSource({
     // so the pre-fill is regenerated rather than pointing at the previous table.
     setSql("");
     setInspectedSql("");
-    const table = tables.find((candidate) => icebergTableKey(candidate) === key) ?? null;
+    const table =
+      tables.find((candidate) => icebergTableKey(candidate) === key) ?? null;
     if (!connected || !table) return;
     const requestToken = ++requestRef.current;
     source.setError(null);
@@ -350,22 +358,11 @@ export function IcebergSource({
     }
     const { loadIcebergTable } = await loadRuntime();
     const result = await loadIcebergTable(config);
-    const name = source.layerName.trim() || selectedTable?.name || t("addData.iceberg.defaultName");
-    const layer = {
-      ...createBaseLayer(
-        name,
-        "geojson",
-        { type: "geojson", service: "iceberg" },
-        {
-          ...icebergLayerMetadata(config),
-          featureCount: result.featureCount,
-          icebergTotalRows: result.totalRows,
-          icebergTruncated: result.truncated,
-        },
-        { geojson: result.geojson },
-      ),
-      geojson: result.geojson,
-    };
+    const name =
+      source.layerName.trim() ||
+      selectedTable?.name ||
+      t("addData.iceberg.defaultName");
+    const layer = createIcebergGeoJsonLayer(name, config, result);
     source.addAndClose(layer, { fit: true });
   });
 
@@ -375,7 +372,9 @@ export function IcebergSource({
   // changes the CRS being reported without any need to re-read the table. A
   // formatted string set once at inspection time would go stale on switch.
   const selectedGeometry =
-    tableInfo?.geometryColumns.find((column) => column.name === geometryColumn) ?? null;
+    tableInfo?.geometryColumns.find(
+      (column) => column.name === geometryColumn
+    ) ?? null;
   const summary =
     tableInfo && selectedGeometry
       ? t("addData.iceberg.statusInspected", {
@@ -383,7 +382,9 @@ export function IcebergSource({
           column: selectedGeometry.name,
           // A column with no CRS parameter is CRS84 by the Iceberg spec, so name
           // it rather than leaving the reader to guess what "no CRS" means.
-          crs: icebergCrsFromColumnType(selectedGeometry.type) ?? DEFAULT_ICEBERG_CRS,
+          crs:
+            icebergCrsFromColumnType(selectedGeometry.type) ??
+            DEFAULT_ICEBERG_CRS,
         })
       : null;
 
@@ -395,7 +396,9 @@ export function IcebergSource({
       onBeforeLayerIdChange={source.setBeforeLayerId}
       onSubmit={handleSubmit}
       error={source.error}
-      submitDisabled={source.isSubmitting || busy || !connected || !selectedTable}
+      submitDisabled={
+        source.isSubmitting || busy || !connected || !selectedTable
+      }
       useServiceIcon
     >
       <div className="space-y-3">
@@ -418,7 +421,9 @@ export function IcebergSource({
         </div>
         {mode === "catalog" ? (
           <div className="space-y-1.5">
-            <Label htmlFor="iceberg-endpoint">{t("addData.iceberg.endpoint")}</Label>
+            <Label htmlFor="iceberg-endpoint">
+              {t("addData.iceberg.endpoint")}
+            </Label>
             <Input
               id="iceberg-endpoint"
               placeholder={t("addData.iceberg.endpointPlaceholder")}
@@ -433,7 +438,9 @@ export function IcebergSource({
         <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
           <div className="space-y-1.5">
             <Label htmlFor="iceberg-location">
-              {mode === "catalog" ? t("addData.iceberg.warehouse") : t("addData.iceberg.location")}
+              {mode === "catalog"
+                ? t("addData.iceberg.warehouse")
+                : t("addData.iceberg.location")}
             </Label>
             <Input
               id="iceberg-location"
@@ -460,8 +467,12 @@ export function IcebergSource({
             </Button>
           </div>
         </div>
-        {status ? <p className="text-xs text-muted-foreground">{status}</p> : null}
-        {summary ? <p className="text-xs text-muted-foreground">{summary}</p> : null}
+        {status ? (
+          <p className="text-xs text-muted-foreground">{status}</p>
+        ) : null}
+        {summary ? (
+          <p className="text-xs text-muted-foreground">{summary}</p>
+        ) : null}
         {tables.length > 0 ? (
           <div className="space-y-1.5">
             <Label htmlFor="iceberg-table">{t("addData.iceberg.table")}</Label>
@@ -483,7 +494,10 @@ export function IcebergSource({
                 <option value="">{t("addData.iceberg.selectTable")}</option>
               ) : null}
               {tables.map((table) => (
-                <option key={icebergTableKey(table)} value={icebergTableKey(table)}>
+                <option
+                  key={icebergTableKey(table)}
+                  value={icebergTableKey(table)}
+                >
                   {icebergTableLabel(table)}
                 </option>
               ))}
@@ -504,7 +518,9 @@ export function IcebergSource({
                 void handleSqlBlur();
               }}
             />
-            <p className="text-xs text-muted-foreground">{t("addData.iceberg.sqlHint")}</p>
+            <p className="text-xs text-muted-foreground">
+              {t("addData.iceberg.sqlHint")}
+            </p>
           </div>
         ) : null}
         {/* Only GEOMETRY-typed columns are offered: Iceberg v3 has a real
@@ -513,7 +529,9 @@ export function IcebergSource({
             when there is a genuine choice to make. */}
         {tableInfo && tableInfo.geometryColumns.length > 1 ? (
           <div className="space-y-1.5">
-            <Label htmlFor="iceberg-geometry-column">{t("addData.iceberg.geometryColumn")}</Label>
+            <Label htmlFor="iceberg-geometry-column">
+              {t("addData.iceberg.geometryColumn")}
+            </Label>
             <Select
               id="iceberg-geometry-column"
               value={geometryColumn}
@@ -528,7 +546,9 @@ export function IcebergSource({
           </div>
         ) : null}
         <div className="space-y-1.5">
-          <Label htmlFor="iceberg-row-limit">{t("addData.iceberg.rowLimit")}</Label>
+          <Label htmlFor="iceberg-row-limit">
+            {t("addData.iceberg.rowLimit")}
+          </Label>
           <Input
             id="iceberg-row-limit"
             inputMode="numeric"

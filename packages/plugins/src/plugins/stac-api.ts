@@ -1288,6 +1288,10 @@ const ASSET_FORMATS: readonly AssetFormatRule[] = [
   { format: "parquet", mediaType: "parquet", extension: /\.parquet($|\?)/i },
   // An Iceberg table asset points at the table's metadata JSON
   // (`application/vnd.apache.iceberg+json`); the host's Iceberg reader scans it from there.
+  // The `.metadata.json` fallback also catches an asset declared as plain `application/json`,
+  // which is how many catalogs type Iceberg metadata. The cost is that an unrelated JSON file
+  // with that name is offered as Iceberg and fails when added; the filename is specific enough
+  // that this is the better side of the trade.
   {
     format: "iceberg",
     mediaType: "iceberg",

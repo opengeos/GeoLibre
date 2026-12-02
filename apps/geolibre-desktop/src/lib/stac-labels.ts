@@ -128,6 +128,7 @@ export function buildStacLabels(t: TFunction, i18n: Pick<I18n, "t">): Partial<St
     adding: (asset) => t("stacPlugin.adding", { asset }),
     added: (asset) => t("stacPlugin.added", { asset }),
     addUnsupported: t("stacPlugin.addUnsupported"),
+    addIcebergUnsupported: t("stacPlugin.addIcebergUnsupported"),
     addFailed: t("stacPlugin.addFailed"),
     addNoSourceLayers: t("stacPlugin.addNoSourceLayers"),
     cogUnsupported: t("stacPlugin.cogUnsupported"),

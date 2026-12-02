@@ -17,11 +17,19 @@ import {
 } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import type { TFunction } from "i18next";
+import {
+  icebergLayerMetadata,
+  type IcebergLayerConfig,
+} from "../../../lib/iceberg";
+import type { IcebergLoadResult } from "../../../lib/iceberg-loader";
 import { classifyFetchFailure } from "../../../lib/fetch-error";
 import { readLimitedBody } from "../../../lib/bounded-response";
 import { isTauri } from "../../../lib/is-tauri";
 import { GEOGRAPHIC_WMS_CRS } from "../../../lib/wms-geographic";
-import { charsetFromContentType, decodeXmlBytes } from "../../../lib/xml-decode";
+import {
+  charsetFromContentType,
+  decodeXmlBytes,
+} from "../../../lib/xml-decode";
 import {
   DELIMITED_TEXT_DELIMITERS,
   EOX_S2CLOUDLESS_ATTRIBUTION,
@@ -102,7 +110,9 @@ function initialStyleFor(vector: BaseLayerVectorOptions): LayerStyle {
   const projectLayers = useAppStore.getState().layers;
   return initialLayerStyle({
     geojson,
-    layers: pendingLayers?.length ? [...projectLayers, ...pendingLayers] : projectLayers,
+    layers: pendingLayers?.length
+      ? [...projectLayers, ...pendingLayers]
+      : projectLayers,
     overrides: { simpleStyleEnabled: hasSimpleStyleProperties(geojson) },
   });
 }
@@ -124,7 +134,7 @@ export function createBaseLayer(
   type: GeoLibreLayer["type"],
   source: Record<string, unknown>,
   metadata: Record<string, unknown> = {},
-  vector: BaseLayerVectorOptions = {},
+  vector: BaseLayerVectorOptions = {}
 ): GeoLibreLayer {
   return {
     id: createLayerId(),
@@ -135,6 +145,37 @@ export function createBaseLayer(
     opacity: 1,
     style: initialStyleFor(vector),
     metadata,
+  };
+}
+
+/**
+ * The layer an Iceberg load becomes: a GeoJSON snapshot tagged with the table
+ * definition, so Add Data → Iceberg and the plugin `addIcebergLayer` produce the
+ * same layer and it reloads, saves and restores identically from either.
+ *
+ * @param name Layer name.
+ * @param config The table definition the result was read with.
+ * @param result What `loadIcebergTable` returned for `config`.
+ */
+export function createIcebergGeoJsonLayer(
+  name: string,
+  config: IcebergLayerConfig,
+  result: IcebergLoadResult
+): GeoLibreLayer {
+  return {
+    ...createBaseLayer(
+      name,
+      "geojson",
+      { type: "geojson", service: "iceberg" },
+      {
+        ...icebergLayerMetadata(config),
+        featureCount: result.featureCount,
+        icebergTotalRows: result.totalRows,
+        icebergTruncated: result.truncated,
+      },
+      { geojson: result.geojson }
+    ),
+    geojson: result.geojson,
   };
 }
 
@@ -163,7 +204,8 @@ export function attributionForTileUrl(url: string): string | undefined {
     // `evil-gebco.net`. Unlike the EOX branch this matches on host alone (no
     // LAYERS check) because wms.gebco.net serves only the bathymetry grid today;
     // if GEBCO ever hosts a differently-licensed product here, gate on the layer.
-    const isGebcoHost = hostname === "gebco.net" || hostname.endsWith(".gebco.net");
+    const isGebcoHost =
+      hostname === "gebco.net" || hostname.endsWith(".gebco.net");
     if (isGebcoHost) {
       return GEBCO_ATTRIBUTION;
     }
@@ -173,7 +215,10 @@ export function attributionForTileUrl(url: string): string | undefined {
   return undefined;
 }
 
-export function appendQuery(endpoint: string, params: Array<[string, string]>): string {
+export function appendQuery(
+  endpoint: string,
+  params: Array<[string, string]>
+): string {
   const separator = endpoint.includes("?")
     ? endpoint.endsWith("?") || endpoint.endsWith("&")
       ? ""
@@ -181,7 +226,8 @@ export function appendQuery(endpoint: string, params: Array<[string, string]>): 
     : "?";
   const query = params
     .map(([key, value]) => {
-      const encodedValue = value === "{bbox-epsg-3857}" ? value : encodeURIComponent(value);
+      const encodedValue =
+        value === "{bbox-epsg-3857}" ? value : encodeURIComponent(value);
       return `${encodeURIComponent(key)}=${encodedValue}`;
     })
     .join("&");
@@ -195,7 +241,9 @@ export function appendQuery(endpoint: string, params: Array<[string, string]>): 
  * "1.1.1".
  */
 export function normalizeWmsVersion(version: unknown): string {
-  return typeof version === "string" && version.trim().startsWith("1.3") ? "1.3.0" : "1.1.1";
+  return typeof version === "string" && version.trim().startsWith("1.3")
+    ? "1.3.0"
+    : "1.1.1";
 }
 
 /**
@@ -211,13 +259,21 @@ export function normalizeWmsVersion(version: unknown): string {
 export function normalizeWmsCrs(crs: unknown, version: unknown): string {
   if (crs === undefined || crs === null) return "EPSG:3857";
   const code = typeof crs === "string" ? crs.trim().toUpperCase() : "";
-  if (code !== "EPSG:3857" && !GEOGRAPHIC_WMS_CRS.has(code) && !/^EPSG:\d{4,6}$/.test(code)) {
+  if (
+    code !== "EPSG:3857" &&
+    !GEOGRAPHIC_WMS_CRS.has(code) &&
+    !/^EPSG:\d{4,6}$/.test(code)
+  ) {
     throw new Error(
-      `Unsupported WMS CRS "${String(crs)}": use EPSG:3857, CRS:84 or an EPSG code such as "EPSG:25832".`,
+      `Unsupported WMS CRS "${String(
+        crs
+      )}": use EPSG:3857, CRS:84 or an EPSG code such as "EPSG:25832".`
     );
   }
   if (code === "CRS:84" && normalizeWmsVersion(version) !== "1.3.0") {
-    throw new Error('WMS CRS "CRS:84" needs version "1.3.0"; use EPSG:4326 with WMS 1.1.1.');
+    throw new Error(
+      'WMS CRS "CRS:84" needs version "1.3.0"; use EPSG:4326 with WMS 1.1.1.'
+    );
   }
   return code;
 }
@@ -227,7 +283,10 @@ export function normalizeWmsCrs(crs: unknown, version: unknown): string {
  * else undefined (Web Mercator): a saved or hand-edited service may pair
  * CRS:84 with WMS 1.1.1, or carry a code that is not a CRS at all.
  */
-export function usableWmsCrs(crs: string | undefined, version: unknown): string | undefined {
+export function usableWmsCrs(
+  crs: string | undefined,
+  version: unknown
+): string | undefined {
   if (!crs) return undefined;
   try {
     return normalizeWmsCrs(crs, version);
@@ -299,13 +358,19 @@ export function parseRequiredNumber(value: string, label: string): number {
   return parsed;
 }
 
-export function parseOptionalNumber(value: string, label: string): number | undefined {
+export function parseOptionalNumber(
+  value: string,
+  label: string
+): number | undefined {
   if (!value.trim()) return undefined;
   return parseRequiredNumber(value, label);
 }
 
 /** Parse a `"longitude, latitude"` corner string into a [lng, lat] pair. */
-export function parseVideoCorner(value: string, label: string): [number, number] {
+export function parseVideoCorner(
+  value: string,
+  label: string
+): [number, number] {
   const parts = value.split(",").map((part) => part.trim());
   if (parts.length !== 2) {
     throw new Error(`Enter the ${label} corner as "longitude, latitude".`);
@@ -345,7 +410,11 @@ export function errorMessage(error: unknown, fallback: string): string {
  * through. This routes the fetch-error classification through `t()` so the form
  * does not surface an untranslated string next to its localized labels.
  */
-export function serviceRequestErrorMessage(error: unknown, t: TFunction, fallback: string): string {
+export function serviceRequestErrorMessage(
+  error: unknown,
+  t: TFunction,
+  fallback: string
+): string {
   const { kind } = classifyFetchFailure(error);
   if (kind === "network") return t("addData.common.networkFailure");
   if (kind === "timeout") return t("addData.common.requestTimedOut");
@@ -358,7 +427,7 @@ function isViteDevServer(): boolean {
       import.meta as ImportMeta & {
         env?: { DEV?: boolean };
       }
-    ).env?.DEV,
+    ).env?.DEV
   );
 }
 
@@ -387,7 +456,7 @@ export async function fetchCapabilitiesText(
   requestUrl: string,
   devProxyPath: string,
   signal?: AbortSignal,
-  maxBytes?: number,
+  maxBytes?: number
 ): Promise<{ ok: boolean; status: number; text: string }> {
   if (isTauri()) {
     // `fetch_url_bytes` rejects on a non-2xx status, so a resolved value is OK.
@@ -436,7 +505,7 @@ export async function fetchCapabilitiesText(
     // user at the workarounds instead of a cryptic "Failed to fetch".
     if (error instanceof TypeError) {
       throw new Error(
-        "Could not reach the service. It may not allow cross-origin requests from the browser; try the desktop app or enter the layer name manually.",
+        "Could not reach the service. It may not allow cross-origin requests from the browser; try the desktop app or enter the layer name manually."
       );
     }
     throw error;
@@ -507,13 +576,15 @@ export function isServiceFormUrl(value: string): boolean {
 function rewriteEndpointQuery(
   endpoint: string,
   operationParams: ReadonlySet<string>,
-  extra: Array<[string, string]>,
+  extra: Array<[string, string]>
 ): string {
   const hashIndex = endpoint.indexOf("#");
-  const withoutHash = hashIndex === -1 ? endpoint : endpoint.slice(0, hashIndex);
+  const withoutHash =
+    hashIndex === -1 ? endpoint : endpoint.slice(0, hashIndex);
   const hash = hashIndex === -1 ? "" : endpoint.slice(hashIndex);
   const queryIndex = withoutHash.indexOf("?");
-  const path = queryIndex === -1 ? withoutHash : withoutHash.slice(0, queryIndex);
+  const path =
+    queryIndex === -1 ? withoutHash : withoutHash.slice(0, queryIndex);
   const rawQuery = queryIndex === -1 ? "" : withoutHash.slice(queryIndex + 1);
 
   const params = new URLSearchParams(rawQuery);
@@ -534,7 +605,7 @@ function buildCapabilitiesUrl(
   endpoint: string,
   service: "WMS" | "WFS",
   operationParams: ReadonlySet<string>,
-  version?: string,
+  version?: string
 ): string {
   const extra: Array<[string, string]> = [
     ["SERVICE", service],
@@ -561,8 +632,12 @@ function buildCapabilitiesUrl(
  * @param service - Which operation-parameter set to strip.
  * @returns The endpoint with its OGC operation parameters removed.
  */
-export function stripOgcOperationParams(endpoint: string, service: "WMS" | "WFS"): string {
-  const operationParams = service === "WMS" ? WMS_GETMAP_OPERATION_PARAMS : WFS_OPERATION_PARAMS;
+export function stripOgcOperationParams(
+  endpoint: string,
+  service: "WMS" | "WFS"
+): string {
+  const operationParams =
+    service === "WMS" ? WMS_GETMAP_OPERATION_PARAMS : WFS_OPERATION_PARAMS;
   return rewriteEndpointQuery(endpoint, operationParams, []);
 }
 
@@ -690,7 +765,11 @@ export function parseWmsCapabilities(xmlText: string): WmsCapabilities {
  * layers inherit it unless they set their own.
  */
 function layerQueryable(layer: Element): boolean | undefined {
-  for (let node: Element | null = layer; node?.localName === "Layer"; node = node.parentElement) {
+  for (
+    let node: Element | null = layer;
+    node?.localName === "Layer";
+    node = node.parentElement
+  ) {
     const value = node.getAttribute("queryable")?.trim();
     if (value === "1" || value === "true") return true;
     if (value === "0" || value === "false") return false;
@@ -703,14 +782,20 @@ function layerQueryable(layer: Element): boolean | undefined {
  * and marked not queryable: GetFeatureInfo on them cannot succeed. Undefined
  * otherwise, including layers typed by hand, which identify keeps querying.
  */
-export function wmsLayersQueryable(options: WmsLayerOption[], layers: string): false | undefined {
+export function wmsLayersQueryable(
+  options: WmsLayerOption[],
+  layers: string
+): false | undefined {
   const names = layers
     .split(",")
     .map((name) => name.trim())
     .filter(Boolean);
   const notQueryable =
     names.length > 0 &&
-    names.every((name) => options.find((option) => option.name === name)?.queryable === false);
+    names.every(
+      (name) =>
+        options.find((option) => option.name === name)?.queryable === false
+    );
   return notQueryable ? false : undefined;
 }
 
@@ -721,7 +806,11 @@ export function wmsLayersQueryable(options: WmsLayerOption[], layers: string): f
  */
 function layerCrsCodes(layer: Element): string[] {
   const codes = new Set<string>();
-  for (let node: Element | null = layer; node?.localName === "Layer"; node = node.parentElement) {
+  for (
+    let node: Element | null = layer;
+    node?.localName === "Layer";
+    node = node.parentElement
+  ) {
     for (const child of Array.from(node.children)) {
       if (child.localName !== "CRS" && child.localName !== "SRS") continue;
       for (const code of (child.textContent ?? "").trim().split(/\s+/)) {
@@ -742,7 +831,7 @@ function layerCrsCodes(layer: Element): string[] {
 export function wmsCrsChoices(
   options: WmsLayerOption[],
   layers: string,
-  version: string,
+  version: string
 ): string[] {
   const names = layers
     .split(",")
@@ -772,14 +861,20 @@ export function wmsCrsChoices(
  * selection supports, even when {@link wmsCrsChoices} finds none it can use.
  * False for layers typed by hand or a saved service not retrieved again.
  */
-export function wmsLayersAdvertiseCrs(options: WmsLayerOption[], layers: string): boolean {
+export function wmsLayersAdvertiseCrs(
+  options: WmsLayerOption[],
+  layers: string
+): boolean {
   const names = layers
     .split(",")
     .map((name) => name.trim())
     .filter(Boolean);
   return (
     names.length > 0 &&
-    names.every((name) => (options.find((option) => option.name === name)?.crs?.length ?? 0) > 0)
+    names.every(
+      (name) =>
+        (options.find((option) => option.name === name)?.crs?.length ?? 0) > 0
+    )
   );
 }
 
@@ -793,10 +888,11 @@ export function pickWmsCrs(
   choices: string[],
   pick: string,
   version: string,
-  layersAdvertiseCrs: boolean,
+  layersAdvertiseCrs: boolean
 ): string {
   const valid = usableWmsCrs(pick, version) ?? "EPSG:3857";
-  return choices.includes(valid) || (choices.length === 0 && !layersAdvertiseCrs)
+  return choices.includes(valid) ||
+    (choices.length === 0 && !layersAdvertiseCrs)
     ? valid
     : defaultWmsCrs(choices);
 }
@@ -829,7 +925,10 @@ function directChildText(element: Element, localName: string): string {
  * expected element. An OWS/OGC exception root carries a human-readable reason,
  * so surface it; anything else (e.g. an HTML error page) gets a generic note.
  */
-function capabilitiesRootError(root: Element | null, service: "WMS" | "WFS"): string {
+function capabilitiesRootError(
+  root: Element | null,
+  service: "WMS" | "WFS"
+): string {
   const rootName = root?.localName;
   const isException =
     rootName === "ServiceExceptionReport" ||
@@ -838,7 +937,10 @@ function capabilitiesRootError(root: Element | null, service: "WMS" | "WFS"): st
   if (isException) {
     // Cap the length: a service's exception body is rendered straight into the
     // error paragraph, and a misbehaving one could return a huge payload.
-    const message = root?.textContent?.replace(/\s+/g, " ").trim().slice(0, 500);
+    const message = root?.textContent
+      ?.replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 500);
     return message || `The ${service} service returned an error.`;
   }
   return `The response is not a ${service} capabilities document.`;
@@ -856,13 +958,13 @@ function capabilitiesRootError(root: Element | null, service: "WMS" | "WFS"): st
  */
 export async function fetchWmsCapabilities(
   endpoint: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal } = {}
 ): Promise<WmsCapabilities> {
   const requestUrl = createWmsGetCapabilitiesUrl(endpoint.trim());
   const { ok, status, text } = await fetchCapabilitiesText(
     requestUrl,
     WMS_PROXY_PATH,
-    options.signal,
+    options.signal
   );
   // A well-formed error body is still XML, so only treat a non-2xx as fatal
   // when the payload is not XML we can parse for a ServiceException message.
@@ -904,7 +1006,10 @@ const WFS_OPERATION_PARAMS: ReadonlySet<string> = new Set([
   "resulttype",
 ]);
 
-export function createWfsGetCapabilitiesUrl(endpoint: string, version?: string): string {
+export function createWfsGetCapabilitiesUrl(
+  endpoint: string,
+  version?: string
+): string {
   return buildCapabilitiesUrl(endpoint, "WFS", WFS_OPERATION_PARAMS, version);
 }
 
@@ -916,7 +1021,9 @@ export function createWfsGetCapabilitiesUrl(endpoint: string, version?: string):
  * @param xmlText - The raw GetCapabilities XML response body.
  * @returns The feature types in document order, deduplicated by name.
  */
-export function parseWfsCapabilitiesFeatureTypes(xmlText: string): WfsFeatureTypeOption[] {
+export function parseWfsCapabilitiesFeatureTypes(
+  xmlText: string
+): WfsFeatureTypeOption[] {
   const doc = new DOMParser().parseFromString(xmlText, "application/xml");
   if (doc.querySelector("parsererror")) {
     throw new Error("Could not parse the WFS capabilities document.");
@@ -936,7 +1043,10 @@ export function parseWfsCapabilitiesFeatureTypes(xmlText: string): WfsFeatureTyp
     const name = directChildText(element, "Name");
     if (!name || seen.has(name)) continue;
     seen.add(name);
-    featureTypes.push({ name, title: directChildText(element, "Title") || name });
+    featureTypes.push({
+      name,
+      title: directChildText(element, "Title") || name,
+    });
   }
   return featureTypes;
 }
@@ -952,13 +1062,16 @@ export function parseWfsCapabilitiesFeatureTypes(xmlText: string): WfsFeatureTyp
  */
 export async function fetchWfsFeatureTypes(
   endpoint: string,
-  options: { version?: string; signal?: AbortSignal } = {},
+  options: { version?: string; signal?: AbortSignal } = {}
 ): Promise<WfsFeatureTypeOption[]> {
-  const requestUrl = createWfsGetCapabilitiesUrl(endpoint.trim(), options.version);
+  const requestUrl = createWfsGetCapabilitiesUrl(
+    endpoint.trim(),
+    options.version
+  );
   const { ok, status, text } = await fetchCapabilitiesText(
     requestUrl,
     WFS_PROXY_PATH,
-    options.signal,
+    options.signal
   );
   if (!ok && !/^\s*</.test(text)) {
     throw new Error(`Request failed with status ${status}`);
@@ -968,7 +1081,7 @@ export async function fetchWfsFeatureTypes(
 
 export function resolveDelimitedTextDelimiter(
   delimiter: DelimitedTextDelimiter,
-  customDelimiter: string,
+  customDelimiter: string
 ): string {
   if (delimiter !== "custom") return DELIMITED_TEXT_DELIMITERS[delimiter];
   return customDelimiter;
@@ -997,13 +1110,13 @@ function firstCoordinate(coords: unknown): [number, number] | null {
  * @returns One row per feature that has a usable coordinate.
  */
 export function geoJsonToPointRows(
-  geojson: FeatureCollection | undefined,
+  geojson: FeatureCollection | undefined
 ): Record<string, unknown>[] {
   if (!geojson) return [];
   const rows: Record<string, unknown>[] = [];
   for (const feature of geojson.features) {
     const coord = firstCoordinate(
-      (feature.geometry as { coordinates?: unknown } | null)?.coordinates,
+      (feature.geometry as { coordinates?: unknown } | null)?.coordinates
     );
     if (!coord) continue;
     rows.push({

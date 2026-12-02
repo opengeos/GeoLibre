@@ -1385,7 +1385,7 @@ Both members are typed optional for forward-compatibility; call them with option
 export interface GeoLibreIcebergLayerOptions {
   name?: string; // Layers panel name (default: the table name derived from the URL)
   rowLimit?: number; // maximum rows read (default 5,000, clamped by the host)
-  zoomTo?: boolean; // fly to the layer once it loads (default true)
+  zoomTo?: boolean; // fly to the layer once it loads (default: the project's zoom-to-new-layers preference)
   signal?: AbortSignal; // abandon the load; no layer is added once it aborts
 }
 

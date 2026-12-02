@@ -396,7 +396,10 @@ export interface GeoLibreIcebergLayerOptions {
   name?: string;
   /** Maximum rows to read (default 5,000; clamped by the host). */
   rowLimit?: number;
-  /** Fly the map to the layer once it loads (default `true`). */
+  /**
+   * Fly the map to the layer once it loads. Defaults to the project's "Zoom to newly added
+   * layers" preference; an explicit value overrides it.
+   */
   zoomTo?: boolean;
   /** Abandon the load: no layer is added once this aborts, and the call rejects. */
   signal?: AbortSignal;
