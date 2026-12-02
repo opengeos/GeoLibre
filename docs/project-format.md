@@ -440,12 +440,16 @@ their own, embed the downloaded features. When a layer has both an inline
 A layer can carry an optional `beforeId`: the id of a basemap style layer to
 draw it below, for example `"highway_minor"` to keep a basemap's roads and
 labels above your data. GeoLibre keeps its own layers together in project
-order, so `beforeId` is read on the topmost GeoLibre layer only: that layer
-goes below the named basemap layer, and every layer under it in the project is
-stacked directly beneath it. A `beforeId` set on a lower layer is ignored.
-To slide the whole stack under a basemap layer, set `beforeId` on the topmost
-layer (setting the same value on every layer also works). The id must exist in
-the current basemap style; otherwise the layer is drawn on top as if
+order, so `beforeId` takes effect on a layer only when no GeoLibre layer above
+it already has a rendered style layer in the map. In practice that is usually
+the topmost layer: it goes below the named basemap layer, and every layer under
+it in the project is stacked directly beneath it. A `beforeId` set on a lower
+layer is ignored while a layer above it is drawn in the style, though if the
+layer above has no MapLibre style layers (for example an empty GeoJSON layer or
+a deck.gl-only layer), GeoLibre falls back to the lower layer's `beforeId`. To
+slide the whole stack under a basemap layer reliably, set `beforeId` on the
+topmost rendered layer (or set the same value on every layer). The id must exist
+in the current basemap style; otherwise the layer is drawn on top as if
 `beforeId` were absent.
 
 A layer can define an optional `capabilities` set (`query`, `create`, `update`,
