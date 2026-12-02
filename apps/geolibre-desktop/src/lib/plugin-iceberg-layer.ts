@@ -19,8 +19,7 @@ export interface IcebergLayerHost {
 }
 
 /** DuckDB-WASM stays out of the initial chunk until a table is actually added. */
-const loadDefaultHost = (): Promise<IcebergLayerHost> =>
-  import("./iceberg-loader");
+const loadDefaultHost = (): Promise<IcebergLayerHost> => import("./iceberg-loader");
 
 /**
  * Add an Iceberg table, addressed by its metadata JSON URL, as a GeoJSON snapshot layer through
@@ -39,13 +38,11 @@ export async function addPluginIcebergLayer(
   mapControllerRef: RefObject<MapEngine | null> | undefined,
   url: string,
   options: GeoLibreIcebergLayerOptions = {},
-  loadHost: () => Promise<IcebergLayerHost> = loadDefaultHost
+  loadHost: () => Promise<IcebergLayerHost> = loadDefaultHost,
 ): Promise<string> {
   const location = normalizeIcebergLocation(typeof url === "string" ? url : "");
   if (!/^https?:\/\//i.test(location)) {
-    throw new Error(
-      "addIcebergLayer: the table location must be an http(s) URL."
-    );
+    throw new Error("addIcebergLayer: the table location must be an http(s) URL.");
   }
   // Nothing to load for a caller that has already given up.
   if (options.signal?.aborted) throw abortReason(options.signal);
@@ -54,9 +51,7 @@ export async function addPluginIcebergLayer(
     mode: "table",
     location,
     table: { name: tableName },
-    rowLimit: clampIcebergRowLimit(
-      options.rowLimit ?? DEFAULT_ICEBERG_ROW_LIMIT
-    ),
+    rowLimit: clampIcebergRowLimit(options.rowLimit ?? DEFAULT_ICEBERG_ROW_LIMIT),
   };
   const { loadIcebergTable } = await loadHost();
   // The first call waits on a lazy import, long enough for the caller to give up. Starting the
@@ -66,11 +61,7 @@ export async function addPluginIcebergLayer(
   // load that finishes afterwards is dropped below instead of adding a layer nobody waits for.
   const result = await untilAborted(loadIcebergTable(config), options.signal);
   if (options.signal?.aborted) throw abortReason(options.signal);
-  const layer = createIcebergGeoJsonLayer(
-    options.name?.trim() || tableName,
-    config,
-    result
-  );
+  const layer = createIcebergGeoJsonLayer(options.name?.trim() || tableName, config, result);
   useAppStore.getState().addLayer(layer);
   // An explicit `zoomTo` wins over the project preference; the preference only fills the gap.
   if (options.zoomTo ?? shouldZoomToNewLayers()) {

@@ -51,17 +51,12 @@ function fakeMap() {
 }
 
 const layerCount = () => useAppStore.getState().layers.length;
-const findLayer = (id: string) =>
-  useAppStore.getState().layers.find((layer) => layer.id === id);
+const findLayer = (id: string) => useAppStore.getState().layers.find((layer) => layer.id === id);
 
 test("addIcebergLayer rejects a non-http location", async () => {
   await assert.rejects(
-    () =>
-      addPluginIcebergLayer(
-        undefined,
-        "s3://bucket/t/metadata/v1.metadata.json"
-      ),
-    /http\(s\) URL/
+    () => addPluginIcebergLayer(undefined, "s3://bucket/t/metadata/v1.metadata.json"),
+    /http\(s\) URL/,
   );
 });
 
@@ -84,7 +79,7 @@ test("addIcebergLayer adds the table as a reloadable Iceberg layer and fits it",
   assert.equal(configs[0].location, URL_);
   assert.deepEqual(
     fitted.map((fittedLayer) => fittedLayer.id),
-    [id]
+    [id],
   );
   useAppStore.getState().removeLayer(id);
 });
@@ -96,7 +91,7 @@ test("addIcebergLayer honours name, rowLimit and zoomTo", async () => {
     ref,
     URL_,
     { name: " Parcels ", rowLimit: 123, zoomTo: false },
-    loadHost
+    loadHost,
   );
   assert.equal(findLayer(id)?.name, "Parcels");
   assert.equal(configs[0].rowLimit, 123);
@@ -110,14 +105,8 @@ test("addIcebergLayer fails with an AbortError and loads nothing when already ab
   controller.abort();
   const before = layerCount();
   await assert.rejects(
-    () =>
-      addPluginIcebergLayer(
-        undefined,
-        URL_,
-        { signal: controller.signal },
-        loadHost
-      ),
-    (error: Error) => error.name === "AbortError"
+    () => addPluginIcebergLayer(undefined, URL_, { signal: controller.signal }, loadHost),
+    (error: Error) => error.name === "AbortError",
   );
   assert.equal(configs.length, 0);
   assert.equal(layerCount(), before);
@@ -130,16 +119,11 @@ test("addIcebergLayer adds no layer and does not zoom when aborted during the lo
     () =>
       new Promise<IcebergLoadResult>((resolve) => {
         finish = resolve;
-      })
+      }),
   );
   const { fitted, ref } = fakeMap();
   const before = layerCount();
-  const pending = addPluginIcebergLayer(
-    ref,
-    URL_,
-    { signal: controller.signal },
-    loadHost
-  );
+  const pending = addPluginIcebergLayer(ref, URL_, { signal: controller.signal }, loadHost);
   // Let the call reach the load, then close the panel and only afterwards let the read finish.
   await new Promise((resolve) => setTimeout(resolve, 0));
   controller.abort();
@@ -165,14 +149,8 @@ test("addIcebergLayer does not start the scan when aborted while the reader load
   };
   const before = layerCount();
   await assert.rejects(
-    () =>
-      addPluginIcebergLayer(
-        undefined,
-        URL_,
-        { signal: controller.signal },
-        loadHost
-      ),
-    (error: Error) => error.name === "AbortError"
+    () => addPluginIcebergLayer(undefined, URL_, { signal: controller.signal }, loadHost),
+    (error: Error) => error.name === "AbortError",
   );
   assert.equal(configs.length, 0);
   assert.equal(layerCount(), before);
@@ -188,24 +166,11 @@ test("an explicit zoomTo overrides the project's zoom preference", async () => {
   try {
     const off = fakeMap();
     const unset = await addPluginIcebergLayer(off.ref, URL_, {}, loadHost);
-    assert.equal(
-      off.fitted.length,
-      0,
-      "the preference applies when zoomTo is unset"
-    );
+    assert.equal(off.fitted.length, 0, "the preference applies when zoomTo is unset");
 
     const on = fakeMap();
-    const forced = await addPluginIcebergLayer(
-      on.ref,
-      URL_,
-      { zoomTo: true },
-      loadHost
-    );
-    assert.equal(
-      on.fitted.length,
-      1,
-      "zoomTo: true wins over a disabled preference"
-    );
+    const forced = await addPluginIcebergLayer(on.ref, URL_, { zoomTo: true }, loadHost);
+    assert.equal(on.fitted.length, 1, "zoomTo: true wins over a disabled preference");
     useAppStore.getState().removeLayer(unset);
     useAppStore.getState().removeLayer(forced);
   } finally {
@@ -217,13 +182,8 @@ test("an explicit zoomTo overrides the project's zoom preference", async () => {
 });
 
 test("addIcebergLayer surfaces a failed load and adds no layer", async () => {
-  const { loadHost } = fakeHost(() =>
-    Promise.reject(new Error("no geometry column"))
-  );
+  const { loadHost } = fakeHost(() => Promise.reject(new Error("no geometry column")));
   const before = layerCount();
-  await assert.rejects(
-    () => addPluginIcebergLayer(undefined, URL_, {}, loadHost),
-    /no geometry/
-  );
+  await assert.rejects(() => addPluginIcebergLayer(undefined, URL_, {}, loadHost), /no geometry/);
   assert.equal(layerCount(), before);
 });
