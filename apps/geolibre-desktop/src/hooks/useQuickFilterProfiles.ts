@@ -1,4 +1,9 @@
-import { getLayerFeatureCount, getLayerSampleFeatures, type GeoLibreLayer } from "@geolibre/core";
+import {
+  getLayerFeatureCount,
+  resolveLayerGeoArrow,
+  sampleGeoArrowFeatures,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { Feature } from "geojson";
 import {
@@ -123,11 +128,20 @@ export function useQuickFilterProfiles(
   const localTotalCount = getLayerFeatureCount(layer ?? undefined);
   const hasLocalFeatures = localTotalCount > 0;
   const needsProfileScan = listFields || (layer?.quickFilters?.length ?? 0) > 0;
+  const layerGeojson = layer?.geojson;
+  const geoArrowBatch = useMemo(
+    () =>
+      !layerGeojson
+        ? resolveLayerGeoArrow({ datasetId: layer?.datasetId, geoarrow: layer?.geoarrow })
+        : undefined,
+    [layerGeojson, layer?.datasetId, layer?.geoarrow],
+  );
   const features = useMemo(() => {
-    if (!layer || !needsProfileScan) return undefined;
-    if (layer.geojson) return layer.geojson.features;
-    return getLayerSampleFeatures(layer, QUICK_FILTER_PROFILE_LIMIT);
-  }, [layer, needsProfileScan]);
+    if (!needsProfileScan) return undefined;
+    if (layerGeojson) return layerGeojson.features;
+    if (!geoArrowBatch) return undefined;
+    return sampleGeoArrowFeatures(geoArrowBatch, QUICK_FILTER_PROFILE_LIMIT).features as Feature[];
+  }, [layerGeojson, geoArrowBatch, needsProfileScan]);
   const tileBacked = !hasLocalFeatures && !!layer && isVectorTileLayer(layer);
 
   const [tileRecords, setTileRecords] = useState<Record<string, unknown>[]>([]);

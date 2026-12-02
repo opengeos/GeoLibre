@@ -170,7 +170,9 @@ async function loadLayerGeojsonFromSource(
   const materialized = materializeLayerGeoJson(layer);
   if (materialized) {
     withoutHistory(() => {
-      useAppStore.getState().updateLayer(layerId, { geojson: materialized });
+      useAppStore
+        .getState()
+        .updateLayer(layerId, { geojson: materialized, datasetId: undefined, geoarrow: undefined });
     });
     return;
   }

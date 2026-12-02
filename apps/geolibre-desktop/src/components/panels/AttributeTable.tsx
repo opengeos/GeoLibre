@@ -21,7 +21,6 @@ import {
   getGeoArrowFeatureProperties,
   hasLayerVectorData,
   isDuckDBQueryLayer,
-  materializeLayerGeoJson,
   resolveLayerGeoArrow,
   useAppStore,
   resolveLayerCapabilities,
@@ -341,8 +340,11 @@ export function AttributeTable({
     [derivedColumns, trackingColumns],
   );
   const geoArrowBatch = useMemo(
-    () => (!layer?.geojson ? resolveLayerGeoArrow(layer) : undefined),
-    [layer],
+    () =>
+      !layer?.geojson
+        ? resolveLayerGeoArrow({ datasetId: layer?.datasetId, geoarrow: layer?.geoarrow })
+        : undefined,
+    [layer?.geojson, layer?.datasetId, layer?.geoarrow],
   );
   const features = useMemo(() => layer?.geojson?.features ?? [], [layer?.geojson]);
   const isDuckDBLayer = isDuckDBQueryLayer(layer);
@@ -579,14 +581,24 @@ export function AttributeTable({
   // draft keystroke) changes; null when no form config is active.
   const formFeatureIndex = useMemo(() => {
     if (!hasRowForms) return null;
-    const geojsonFeatures = materializeLayerGeoJson(layer)?.features ?? [];
-    return new Map(
-      geojsonFeatures.map((feature, index): [string, Feature] => [
-        String(feature.id ?? index),
-        feature,
-      ]),
-    );
-  }, [hasRowForms, layer]);
+    if (layer?.geojson) {
+      return new Map(
+        layer.geojson.features.map((feature, index): [string, Feature] => [
+          String(feature.id ?? index),
+          feature,
+        ]),
+      );
+    }
+    if (!geoArrowBatch) return new Map<string, Feature>();
+    const map = new Map<string, Feature>();
+    for (let index = 0; index < geoArrowBatch.featureCount; index++) {
+      const feature = getGeoArrowFeature(geoArrowBatch, index);
+      if (feature) {
+        map.set(String(feature.id ?? index), feature as Feature);
+      }
+    }
+    return map;
+  }, [hasRowForms, layer?.geojson, geoArrowBatch]);
   const contingencyContext = useMemo((): ContingencyContext | undefined => {
     if (!serviceConstraints) return undefined;
     return {

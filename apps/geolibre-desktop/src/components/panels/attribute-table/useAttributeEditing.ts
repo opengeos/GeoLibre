@@ -3,6 +3,7 @@ import {
   currentEditorIdentity,
   editorTrackingFieldNames,
   excludeHiddenFieldsFromGeojson,
+  hasLayerVectorData,
   materializeLayerGeoJson,
   type AttributeFormFieldError,
 } from "@geolibre/core";
@@ -243,7 +244,7 @@ export function useAttributeEditing({
     };
   };
   const exportLayer = async (format: VectorExportFormat, precision?: number) => {
-    if (!layer || !materializeLayerGeoJson(layer)) return;
+    if (!layer || !hasLayerVectorData(layer)) return;
     if (hasUnsafeDraftTargets) {
       setExportError(t("layers.pendingTableDraftsBlocked"));
       return;

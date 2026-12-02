@@ -8,11 +8,15 @@
  * tested in isolation, mirroring `coordinates.ts` and `h3-search.ts`.
  */
 
+import type { Feature } from "geojson";
 import {
   effectiveLayerRenderState,
   featureSelectionId,
+  getGeoArrowFeature,
+  getLayerFeatureCount,
   isInternalPopupField,
   PHOTO_PROPERTY,
+  resolveLayerGeoArrow,
   type GeoLibreLayer,
   type LayerGroup,
 } from "@geolibre/core";
@@ -147,7 +151,7 @@ export function isSearchableLayer(
   layer: GeoLibreLayer,
   groups: LayerGroup[] | ReadonlyMap<string, LayerGroup> = [],
 ): boolean {
-  if ((layer.geojson?.features?.length ?? 0) === 0) return false;
+  if (getLayerFeatureCount(layer) === 0) return false;
   return effectiveLayerRenderState(layer, groups).visible;
 }
 
@@ -193,7 +197,9 @@ function searchLayer(
   },
 ): FeatureSearchGroup | null {
   const { maxPerLayer, maxFeaturesPerLayer, layerBudgetMs, now } = options;
-  const features = layer.geojson?.features ?? [];
+  const inlineFeatures = layer.geojson?.features;
+  const geoArrowBatch = inlineFeatures ? undefined : resolveLayerGeoArrow(layer);
+  const featureCount = inlineFeatures ? inlineFeatures.length : (geoArrowBatch?.featureCount ?? 0);
   const skip = skippedFields(layer);
   const best = new Map<string, FeatureSearchMatch>();
   const started = now();
@@ -201,7 +207,7 @@ function searchLayer(
   let scanned = 0;
   let truncated = false;
 
-  for (let index = 0; index < features.length; index += 1) {
+  for (let index = 0; index < featureCount; index += 1) {
     if (scanned >= maxFeaturesPerLayer) {
       truncated = true;
       break;
@@ -219,7 +225,10 @@ function searchLayer(
     }
     scanned += 1;
 
-    const feature = features[index];
+    const feature = inlineFeatures
+      ? inlineFeatures[index]
+      : (getGeoArrowFeature(geoArrowBatch!, index) as Feature | null);
+    if (!feature) continue;
     const properties = feature.properties;
     if (!properties) continue;
     const featureId = featureSelectionId(feature, index);
@@ -250,7 +259,7 @@ function searchLayer(
     }
     // Enough exact matches to fill the group: no later feature can outrank them.
     if (exactCount >= maxPerLayer) {
-      truncated = index < features.length - 1;
+      truncated = index < featureCount - 1;
       break;
     }
   }

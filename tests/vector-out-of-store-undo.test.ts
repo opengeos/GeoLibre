@@ -25,10 +25,12 @@ import {
   getVectorDataset,
   hasLayerVectorData,
   hasMixedCoordinateDimensions,
+  layerHasZCoordinates,
   materializeLayerGeoJson,
   projectFromStore,
   redo,
   registerVectorDataset,
+  resolveLevelLinks,
   sampleGeoArrowFeatures,
   serializeProject,
   undo,
@@ -49,6 +51,10 @@ import {
 } from "../apps/geolibre-desktop/src/lib/attribute-columns";
 import { canEditAttributeValues } from "../apps/geolibre-desktop/src/lib/attribute-table-source";
 import { markAttributeEdit } from "../apps/geolibre-desktop/src/lib/edited-geometry-save";
+import {
+  isSearchableLayer,
+  searchLayerFeatures,
+} from "../apps/geolibre-desktop/src/lib/feature-search";
 import { layerSwatch } from "../apps/geolibre-desktop/src/lib/layer-swatch";
 import {
   exportSelectionAsLayer,
@@ -405,17 +411,22 @@ describe("out-of-store GeoArrow layers and lazy GeoJSON consumers", () => {
     assert.equal(canEditAttributeValues(layer, null), true);
     assert.equal(assignSqlTableNames([layer]).length, 1);
 
-    // Lazy materialization caches by immutable GeoArrowBatch reference
-    const mat1 = materializeLayerGeoJson(layer);
-    const mat2 = materializeLayerGeoJson(layer);
+    // Default one-shot materialization does not pin a permanent cache copy;
+    // opt-in { cache: true } caches by immutable GeoArrowBatch reference.
+    const matOneShot = materializeLayerGeoJson(layer);
+    assert.ok(matOneShot);
+    assert.equal(matOneShot.features.length, 300);
+    const mat1 = materializeLayerGeoJson(layer, { cache: true });
+    const mat2 = materializeLayerGeoJson(layer, { cache: true });
     assert.ok(mat1);
     assert.strictEqual(mat1, mat2);
+    assert.notStrictEqual(matOneShot, mat1);
     assert.equal(mat1.features.length, 300);
     assert.equal(layer.geojson, undefined, "materialization must not mutate the store layer");
 
     // Export resolution uses lazy materialization
     const resolved = await resolveLayerGeojson(layer, undefined);
-    assert.strictEqual(resolved, mat1);
+    assert.equal(resolved?.features.length, 300);
 
     // Polyline export support works from GeoArrow geometryType in O(1)
     const lineBatch = featureCollectionToGeoArrow(makeLines(5), { columnar: true })!;
@@ -660,5 +671,74 @@ describe("out-of-store GeoArrow layers and lazy GeoJSON consumers", () => {
     assert.ok(exportedId);
     const exportedLayer = useAppStore.getState().layers.find((l) => l.id === exportedId)!;
     assert.equal(exportedLayer.geojson?.features.length, 4);
+  });
+
+  it("handles UTF-8 estimates, foreign member retention, 3D Z detection, feature search, and level links on dataset-backed layers", () => {
+    // Multi-byte UTF-8 Chinese strings reflect real UTF-8 serialized size (>70 MB for 100k * 256 chars)
+    const chineseText = "地".repeat(256); // 3 UTF-8 bytes per char = 768 bytes
+    const utf8Fc: FeatureCollection<Point> = {
+      type: "FeatureCollection",
+      features: Array.from({ length: 1000 }, (_, i) => ({
+        type: "Feature",
+        id: `cn-${i}`,
+        geometry: { type: "Point", coordinates: [0, 0] },
+        properties: { text: chineseText },
+      })),
+    };
+    const utf8Batch = featureCollectionToGeoArrow(utf8Fc, { columnar: true })!;
+    const utf8Bytes = estimateGeoArrowSerializedGeoJsonBytes(utf8Batch);
+    assert.ok(utf8Bytes > 750_000, `expected >750KB UTF-8 estimate, got ${utf8Bytes}`);
+
+    // Feature foreign member prevents deferGeojson from discarding inline geojson
+    const foreignBig = makePoints(LARGE_VECTOR_FEATURE_THRESHOLD + 2);
+    (foreignBig.features[0] as Feature & { title?: string }).title = "Preserved";
+    const foreignId = useAppStore
+      .getState()
+      .addGeoJsonLayer("Foreign", foreignBig, undefined, null, { deferGeojson: true });
+    const foreignLayer = useAppStore.getState().layers.find((l) => l.id === foreignId)!;
+    assert.ok(foreignLayer.geojson, "inline geojson must be kept when foreign members exist");
+    assert.equal(
+      (foreignLayer.geojson.features[0] as Feature & { title?: string }).title,
+      "Preserved",
+    );
+
+    // Dataset-backed 3D Z detection without materialization
+    const pts3d: FeatureCollection<Point> = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          id: "z-1",
+          geometry: { type: "Point", coordinates: [10, 20, 150] },
+          properties: { level: "1", name: "FloorOne" },
+        },
+        {
+          type: "Feature",
+          id: "z-2",
+          geometry: { type: "Point", coordinates: [10, 21, 200] },
+          properties: { level: "2", name: "SkyDeck" },
+        },
+      ],
+    };
+    const batch3d = featureCollectionToGeoArrow(pts3d, { columnar: true })!;
+    const ds3d = registerVectorDataset(batch3d);
+    const layer3dId = useAppStore.getState().addGeoArrowLayer("Tower", ds3d);
+    const layer3d = useAppStore.getState().layers.find((l) => l.id === layer3dId)!;
+    assert.equal(layer3d.geojson, undefined);
+    assert.equal(layerHasZCoordinates(layer3d), true);
+
+    // Feature search finds matches directly in dataset-backed layer
+    assert.equal(isSearchableLayer(layer3d), true);
+    const searchResult = searchLayerFeatures([layer3d], "SkyDeck");
+    assert.equal(searchResult.length, 1);
+    assert.equal(searchResult[0].matches[0].featureId, "z-2");
+
+    // Level links resolve floor values directly from dataset-backed layer
+    const levelUpdates = resolveLevelLinks(
+      [{ ...layer3d, levelFilter: { field: "level", mode: "only", level: "2", values: [] } }],
+      { level: "2", mode: "only" },
+    );
+    assert.equal(levelUpdates.length, 1);
+    assert.deepEqual(levelUpdates[0].levelFilter.values, ["2"]);
   });
 });

@@ -959,13 +959,77 @@ export function sampleGeoArrowFeatures(
   };
 }
 
+const geoArrowHasZCache = new WeakMap<GeoArrowBatch, boolean>();
+const geoArrowHasFiniteZCache = new WeakMap<GeoArrowBatch, boolean>();
+
+/**
+ * Returns true when any coordinate in a {@link GeoArrowBatch} carries a finite,
+ * non-zero Z value (or any finite Z when `includeZero` is true). Cached per
+ * immutable batch.
+ */
+export function geoArrowHasZCoordinates(
+  batch: GeoArrowBatch | null | undefined,
+  includeZero = false,
+): boolean {
+  if (!batch || batch.coordDimensions < 3) return false;
+  const cache = includeZero ? geoArrowHasFiniteZCache : geoArrowHasZCache;
+  const cached = cache.get(batch);
+  if (cached !== undefined) return cached;
+  const stride = batch.coordDimensions;
+  const coordinates = batch.coordinates;
+  let result = false;
+  for (let i = 2; i < coordinates.length; i += stride) {
+    const z = coordinates[i];
+    if (Number.isFinite(z) && (includeZero || z !== 0)) {
+      result = true;
+      break;
+    }
+  }
+  cache.set(batch, result);
+  return result;
+}
+
+/**
+ * Estimate the UTF-8 byte length of a JSON-serialized string literal (including
+ * surrounding quotes, multi-byte UTF-8 sequences, and JSON escape sequences).
+ */
+function estimateJsonStringUtf8Bytes(value: string): number {
+  let bytes = 2; // opening and closing quotes
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x22 || code === 0x5c || (code >= 0x08 && code <= 0x0d)) {
+      // \", \\, \b, \t, \n, \f, \r
+      bytes += 2;
+    } else if (code < 0x20) {
+      // \u00XX
+      bytes += 6;
+    } else if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 /**
  * Estimate the serialized UTF-8 GeoJSON byte length of a {@link GeoArrowBatch}
  * without materializing or stringifying the collection. Unlike
  * {@link estimateGeoArrowByteLength} (which measures resident typed-array bytes
- * and counts dictionary strings once), this accounts for repeated dictionary
- * string occurrences and per-feature JSON framing so save-time embed warnings
- * reflect actual serialized file size.
+ * and counts dictionary strings once), this accounts for multi-byte UTF-8
+ * encoding, JSON string escaping, repeated dictionary string occurrences, and
+ * per-feature JSON framing so save-time embed warnings reflect actual
+ * serialized file size.
  */
 export function estimateGeoArrowSerializedGeoJsonBytes(batch: GeoArrowBatch): number {
   const { featureCount, coordinates, coordDimensions, columns, properties } = batch;
@@ -979,9 +1043,11 @@ export function estimateGeoArrowSerializedGeoJsonBytes(batch: GeoArrowBatch): nu
     const sampleStep = Math.max(1, Math.floor(featureCount / 2000));
     const sampledCount = Math.ceil(featureCount / sampleStep);
     const scale = featureCount / sampledCount;
+    const encoder = new TextEncoder();
 
     for (let c = 0; c < columns.names.length; c++) {
-      const keyOverhead = columns.names[c].length + 5; // "key":...,
+      // "key": + comma separator
+      const keyOverhead = estimateJsonStringUtf8Bytes(columns.names[c]) + 2;
       const col = columns.columns[c];
       let sampleValueBytes = 0;
       switch (col.kind) {
@@ -996,26 +1062,39 @@ export function estimateGeoArrowSerializedGeoJsonBytes(batch: GeoArrowBatch): nu
           break;
         case "dict-string": {
           const dict = col.dictionary;
+          const dictByteLengths = new Uint32Array(dict.length);
+          for (let d = 0; d < dict.length; d++) {
+            const entry = dict[d];
+            dictByteLengths[d] = entry !== undefined ? estimateJsonStringUtf8Bytes(entry) : 4;
+          }
           const codes = col.codes;
           for (let i = 0; i < featureCount; i += sampleStep) {
-            const s = dict[codes[i]];
-            sampleValueBytes += s !== undefined ? s.length + 2 : 4;
+            const code = codes[i];
+            sampleValueBytes += code < dictByteLengths.length ? dictByteLengths[code] : 4;
           }
           break;
         }
         case "string": {
           for (let i = 0; i < featureCount; i += sampleStep) {
             const s = col.values[i];
-            sampleValueBytes += typeof s === "string" ? s.length + 2 : 4;
+            sampleValueBytes += typeof s === "string" ? estimateJsonStringUtf8Bytes(s) : 4;
           }
           break;
         }
         case "json": {
           for (let i = 0; i < featureCount; i += sampleStep) {
             const v = col.values[i];
-            if (typeof v === "string") sampleValueBytes += v.length + 2;
-            else if (v == null) sampleValueBytes += 4;
-            else sampleValueBytes += 24;
+            if (typeof v === "string") {
+              sampleValueBytes += estimateJsonStringUtf8Bytes(v);
+            } else if (v == null) {
+              sampleValueBytes += 4;
+            } else {
+              try {
+                sampleValueBytes += encoder.encode(JSON.stringify(v)).byteLength;
+              } catch {
+                sampleValueBytes += 24;
+              }
+            }
           }
           break;
         }
@@ -1023,13 +1102,14 @@ export function estimateGeoArrowSerializedGeoJsonBytes(batch: GeoArrowBatch): nu
       bytes += Math.round(featureCount * keyOverhead + sampleValueBytes * scale);
     }
   } else if (properties && properties.length > 0) {
+    const encoder = new TextEncoder();
     const sampleStep = Math.max(1, Math.floor(properties.length / 500));
     let sampled = 0;
     let propBytes = 0;
     for (let i = 0; i < properties.length; i += sampleStep) {
       sampled++;
       try {
-        propBytes += JSON.stringify(properties[i]).length;
+        propBytes += encoder.encode(JSON.stringify(properties[i])).byteLength;
       } catch {
         propBytes += 32;
       }

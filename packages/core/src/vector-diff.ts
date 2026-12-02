@@ -96,6 +96,24 @@ const COLLECTION_STANDARD_KEYS = new Set(["type", "features", "bbox"]);
 const FEATURE_STANDARD_KEYS = new Set(["type", "id", "geometry", "properties", "bbox"]);
 
 /**
+ * True when a GeoJSON FeatureCollection or any of its features carries
+ * non-standard RFC 7946 foreign members (such as `title`) that a pure GeoArrow
+ * columnar batch cannot retain without dropping them.
+ */
+export function hasGeoJsonForeignMembers(geojson: FeatureCollection): boolean {
+  for (const key of Object.keys(geojson)) {
+    if (!COLLECTION_STANDARD_KEYS.has(key)) return true;
+  }
+  for (const feature of geojson.features) {
+    if (!feature || typeof feature !== "object") continue;
+    for (const key of Object.keys(feature)) {
+      if (!FEATURE_STANDARD_KEYS.has(key)) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * True when two GeoJSON objects carry identical foreign (non-standard) own keys
  * and values (by Object.is). Ensures RFC 7946 foreign members such as `title`
  * are never dropped by a property/geometry-only op or an empty collection patch.
@@ -284,38 +302,57 @@ export function applyVectorFeaturePatch(
     return base;
   }
 
-  let features = base.features.slice();
-  const orderedOps = direction === "forward" ? patch.ops : [...patch.ops].reverse();
+  let features: Feature[];
+  if (patch.ops.length === 1 && patch.ops[0].kind === "splice") {
+    const op = patch.ops[0];
+    features =
+      direction === "forward"
+        ? spliceFeaturesNonVariadic(base.features, op.index, op.removed.length, op.inserted)
+        : spliceFeaturesNonVariadic(base.features, op.index, op.inserted.length, op.removed);
+  } else {
+    features = base.features.slice();
+    const orderedOps = direction === "forward" ? patch.ops : [...patch.ops].reverse();
 
-  for (const op of orderedOps) {
-    switch (op.kind) {
-      case "properties": {
-        const current = features[op.index];
-        features[op.index] = {
-          ...current,
-          properties: direction === "forward" ? op.after : op.before,
-        };
-        break;
-      }
-      case "geometry": {
-        const current = features[op.index];
-        features[op.index] = {
-          ...current,
-          geometry: direction === "forward" ? op.after : op.before,
-        };
-        break;
-      }
-      case "replace": {
-        features[op.index] = direction === "forward" ? op.after : op.before;
-        break;
-      }
-      case "splice": {
-        if (direction === "forward") {
-          features = spliceFeaturesNonVariadic(features, op.index, op.removed.length, op.inserted);
-        } else {
-          features = spliceFeaturesNonVariadic(features, op.index, op.inserted.length, op.removed);
+    for (const op of orderedOps) {
+      switch (op.kind) {
+        case "properties": {
+          const current = features[op.index];
+          features[op.index] = {
+            ...current,
+            properties: direction === "forward" ? op.after : op.before,
+          };
+          break;
         }
-        break;
+        case "geometry": {
+          const current = features[op.index];
+          features[op.index] = {
+            ...current,
+            geometry: direction === "forward" ? op.after : op.before,
+          };
+          break;
+        }
+        case "replace": {
+          features[op.index] = direction === "forward" ? op.after : op.before;
+          break;
+        }
+        case "splice": {
+          if (direction === "forward") {
+            features = spliceFeaturesNonVariadic(
+              features,
+              op.index,
+              op.removed.length,
+              op.inserted,
+            );
+          } else {
+            features = spliceFeaturesNonVariadic(
+              features,
+              op.index,
+              op.inserted.length,
+              op.removed,
+            );
+          }
+          break;
+        }
       }
     }
   }

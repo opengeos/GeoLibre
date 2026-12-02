@@ -42,6 +42,10 @@ export function excludeHiddenFieldsFromProject(project: GeoLibreProject): GeoLib
   let changed = false;
   const layers = project.layers.map((layer) => {
     if (!layer.fieldVisibility) return layer;
+    const hasExcludedFields = Object.values(layer.fieldVisibility).some(
+      (visibility) => visibility === "excluded",
+    );
+    if (!hasExcludedFields) return layer;
 
     let updatedLayer = layer;
 

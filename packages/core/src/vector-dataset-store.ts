@@ -10,12 +10,14 @@
 import type { Feature, FeatureCollection, Geometry } from "geojson";
 import {
   estimateGeoArrowByteLength,
+  geoArrowHasZCoordinates,
   geoArrowToFeatureCollection,
   getGeoArrowColumnNames,
   sampleGeoArrowFeatures,
   type GeoArrowBatch,
   type GeoArrowGeometryType,
 } from "./geoarrow";
+import { geojsonHasZCoordinates } from "./geojson-z";
 
 const datasets = new Map<string, GeoArrowBatch>();
 const pinnedCounts = new Map<string, number>();
@@ -91,24 +93,46 @@ export interface VectorDataLayerLike {
 
 /**
  * Return the layer's {@link FeatureCollection}, lazily materializing from its
- * out-of-store {@link GeoArrowBatch} (cached per immutable batch) when
- * `layer.geojson` has been omitted to keep bulk payloads out of Zustand.
+ * out-of-store {@link GeoArrowBatch} when `layer.geojson` has been omitted to
+ * keep bulk payloads out of Zustand.
+ *
+ * By default (`cache: false`), one-shot consumers (export, save, SQL
+ * registration, attribute mutations) receive a fresh collection without pinning
+ * a permanent duplicate copy in {@link materializedGeoJsonCache}. Repeated
+ * render paths (map sync, 3D elevation overlay) can pass `{ cache: true }` to
+ * reuse the cached instance across frames.
  *
  * Returns `undefined` when the layer carries neither GeoJSON nor GeoArrow data.
  */
 export function materializeLayerGeoJson(
   layer: VectorDataLayerLike | undefined,
+  options?: { cache?: boolean },
 ): FeatureCollection | undefined {
   if (!layer) return undefined;
   if (layer.geojson) return layer.geojson;
   const batch = resolveLayerGeoArrow(layer);
   if (!batch) return undefined;
-  let cached = materializedGeoJsonCache.get(batch);
-  if (!cached) {
-    cached = geoArrowToFeatureCollection(batch) as FeatureCollection;
-    materializedGeoJsonCache.set(batch, cached);
+  const cached = materializedGeoJsonCache.get(batch);
+  if (cached) return cached;
+  const materialized = geoArrowToFeatureCollection(batch) as FeatureCollection;
+  if (options?.cache) {
+    materializedGeoJsonCache.set(batch, materialized);
   }
-  return cached;
+  return materialized;
+}
+
+/**
+ * True when the layer's inline GeoJSON or out-of-store GeoArrow batch carries
+ * finite, non-zero Z coordinates (or any finite Z when `includeZero` is true).
+ * Avoids materializing GeoJSON for dataset-backed layers.
+ */
+export function layerHasZCoordinates(
+  layer: VectorDataLayerLike | undefined,
+  includeZero = false,
+): boolean {
+  if (!layer) return false;
+  if (layer.geojson) return geojsonHasZCoordinates(layer.geojson, includeZero);
+  return geoArrowHasZCoordinates(resolveLayerGeoArrow(layer), includeZero);
 }
 
 /**

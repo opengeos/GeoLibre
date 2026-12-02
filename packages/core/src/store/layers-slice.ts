@@ -51,6 +51,7 @@ import {
   hasMixedCoordinateDimensions,
   type GeoArrowBatch,
 } from "../geoarrow";
+import { hasGeoJsonForeignMembers } from "../vector-diff";
 import {
   geoArrowGeometryFamily,
   getVectorDataset,
@@ -673,7 +674,11 @@ export const createLayersSlice: SliceCreator<LayersSlice> = (set, get) => ({
       }
     }
     const deferGeojson = Boolean(
-      extra?.deferGeojson && datasetId && !geoarrow && !hasMixedCoordinateDimensions(geojson),
+      extra?.deferGeojson &&
+      datasetId &&
+      !geoarrow &&
+      !hasMixedCoordinateDimensions(geojson) &&
+      !hasGeoJsonForeignMembers(geojson),
     );
     const layer: GeoLibreLayer = {
       id,

@@ -332,11 +332,18 @@ function reconcileCoalescedPastSnapshot(
  * the applied patches keyed by layer ID so the opposite stack entry can be
  * re-compacted right after `temporal.undo()` / `temporal.redo()`.
  */
+/**
+ * Hydrate any delta-compacted layers on the top entry of `stack` right before
+ * zundo pops it. Returns the patches that were applied so the inverse stack
+ * can immediately re-compact the previous live snapshot, or `null` if a patch
+ * failed to apply (in which case the corrupted top entry is dropped so undo or
+ * redo never silently applies metadata while leaving stale features intact).
+ */
 function hydrateTopHistoryEntry(
   stack: "pastStates" | "futureStates",
   direction: "inverse" | "forward",
   liveLayers: readonly GeoLibreLayer[],
-): Map<string, VectorFeaturePatch> {
+): Map<string, VectorFeaturePatch> | null {
   const applied = new Map<string, VectorFeaturePatch>();
   const temporalStore = boundStore().temporal;
   const entries = temporalStore.getState()[stack];
@@ -348,6 +355,7 @@ function hydrateTopHistoryEntry(
 
   const liveById = new Map(liveLayers.map((layer) => [layer.id, layer]));
   let changed = false;
+  let failed = false;
 
   const hydratedLayers = topSnap.layers.map((layer) => {
     const patch = getHistoryLayerPatch(layer);
@@ -361,13 +369,18 @@ function hydrateTopHistoryEntry(
       return { ...layer, geojson: restoredGeojson };
     } catch (error) {
       console.warn(
-        `[GeoLibre] Could not apply ${direction} history patch for layer "${layer.id}"; preserving live features.`,
+        `[GeoLibre] Could not apply ${direction} history patch for layer "${layer.id}"; dropping stale history entry to avoid partial state restore.`,
         error,
       );
-      changed = true;
-      return { ...layer, geojson: liveLayer.geojson };
+      failed = true;
+      return layer;
     }
   });
+
+  if (failed) {
+    temporalStore.setState({ [stack]: entries.slice(0, topIndex) });
+    return null;
+  }
 
   if (changed) {
     const nextEntries = entries.slice();
@@ -761,6 +774,7 @@ export function undo(): void {
   cancelHistoryCoalesce(); // break any in-flight burst so the next edit records
   const previousBasemapStyleUrl = boundStore().getState().basemapStyleUrl;
   const patches = hydrateTopHistoryEntry("pastStates", "inverse", boundStore().getState().layers);
+  if (patches === null) return;
   temporal.undo();
   compactTopStackWithPatches("futureStates", patches);
   finishHistoryStep(previousBasemapStyleUrl);
@@ -800,6 +814,7 @@ export function redo(): void {
   cancelHistoryCoalesce(); // break any in-flight burst so the next edit records
   const previousBasemapStyleUrl = boundStore().getState().basemapStyleUrl;
   const patches = hydrateTopHistoryEntry("futureStates", "forward", boundStore().getState().layers);
+  if (patches === null) return;
   temporal.redo();
   compactTopStackWithPatches("pastStates", patches);
   finishHistoryStep(previousBasemapStyleUrl);
