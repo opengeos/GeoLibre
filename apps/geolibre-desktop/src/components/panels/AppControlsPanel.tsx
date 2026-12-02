@@ -1,5 +1,6 @@
 import {
   buildReactiveDependencyGraph,
+  compareDateEndpoints,
   isValidAppParameterId,
   useAppStore,
   type AppParameter,
@@ -103,10 +104,15 @@ export function AppControlsPanel({
     const errs: string[] = [];
     for (const id of reactiveGraph.derivedLayerIds) {
       const st = statuses.get(id);
-      if (st?.status === "error" && st.error) errs.push(st.error);
+      if (st?.status === "error") {
+        const localized = st.errorKey
+          ? t(st.errorKey, { defaultValue: st.error ?? "", ...(st.errorParams ?? {}) })
+          : st.error;
+        if (localized) errs.push(localized);
+      }
     }
     return errs;
-  }, [reactiveGraph.derivedLayerIds, statuses]);
+  }, [reactiveGraph.derivedLayerIds, statuses, t]);
 
   const [expanded, setExpanded] = useState(true);
   const [adding, setAdding] = useState(false);
@@ -204,7 +210,7 @@ export function AppControlsPanel({
         setFormError(t("appControls.errorDatesRequired"));
         return;
       }
-      if (start > end) {
+      if (compareDateEndpoints(start, end) > 0) {
         setFormError(t("appControls.errorDateOrder"));
         return;
       }
@@ -416,37 +422,46 @@ export function AppControlsPanel({
                 </label>
               )}
 
-              {param.type === "date-range" && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  <input
-                    id={`app-param-${param.id}`}
-                    type="date"
-                    value={param.value[0]}
-                    min={param.minDate}
-                    max={param.value[1]}
-                    aria-label={t("appControls.dateStartLabel", { label: param.label })}
-                    onChange={(event) => {
-                      if (event.target.value) {
-                        setAppParameterValue(param.id, [event.target.value, param.value[1]]);
-                      }
-                    }}
-                    className="h-7 rounded border bg-background px-1.5 text-[11px] text-foreground"
-                  />
-                  <input
-                    type="date"
-                    value={param.value[1]}
-                    min={param.value[0]}
-                    max={param.maxDate}
-                    aria-label={t("appControls.dateEndLabel", { label: param.label })}
-                    onChange={(event) => {
-                      if (event.target.value) {
-                        setAppParameterValue(param.id, [param.value[0], event.target.value]);
-                      }
-                    }}
-                    className="h-7 rounded border bg-background px-1.5 text-[11px] text-foreground"
-                  />
-                </div>
-              )}
+              {param.type === "date-range" &&
+                (() => {
+                  // Full ISO timestamps (e.g. `2025-01-01T12:00:00Z`) cannot be
+                  // rendered by `<input type="date">` without displaying blank or
+                  // dropping the time/offset, so use text inputs for timestamps
+                  // and native date pickers for date-only `YYYY-MM-DD` values.
+                  const isDateOnly = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+                  const useDatePicker = isDateOnly(param.value[0]) && isDateOnly(param.value[1]);
+                  return (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        id={`app-param-${param.id}`}
+                        type={useDatePicker ? "date" : "text"}
+                        value={param.value[0]}
+                        min={useDatePicker ? param.minDate : undefined}
+                        max={useDatePicker ? param.value[1] : undefined}
+                        aria-label={t("appControls.dateStartLabel", { label: param.label })}
+                        onChange={(event) => {
+                          if (event.target.value) {
+                            setAppParameterValue(param.id, [event.target.value, param.value[1]]);
+                          }
+                        }}
+                        className="h-7 rounded border bg-background px-1.5 text-[11px] text-foreground"
+                      />
+                      <input
+                        type={useDatePicker ? "date" : "text"}
+                        value={param.value[1]}
+                        min={useDatePicker ? param.value[0] : undefined}
+                        max={useDatePicker ? param.maxDate : undefined}
+                        aria-label={t("appControls.dateEndLabel", { label: param.label })}
+                        onChange={(event) => {
+                          if (event.target.value) {
+                            setAppParameterValue(param.id, [param.value[0], event.target.value]);
+                          }
+                        }}
+                        className="h-7 rounded border bg-background px-1.5 text-[11px] text-foreground"
+                      />
+                    </div>
+                  );
+                })()}
 
               {param.type === "aoi" && (
                 <div className="flex items-center gap-1.5">

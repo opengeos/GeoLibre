@@ -545,7 +545,14 @@ export function rowsToFeatureCollection(
  * @returns Columns, rows, row count, geometry column name, and GeoJSON result.
  * @throws Whatever DuckDB throws for invalid SQL (surfaced to the caller).
  */
-export async function runSqlQuery(sql: string, layers: GeoLibreLayer[]): Promise<SqlQueryResult> {
+export async function runSqlQuery(
+  sql: string,
+  layers: GeoLibreLayer[],
+  signal?: AbortSignal,
+): Promise<SqlQueryResult> {
+  if (signal?.aborted) {
+    throw new DOMException("Query aborted", "AbortError");
+  }
   // Strip a trailing semicolon and any trailing comment (literal-aware) so the
   // statement can be wrapped in the geometry-detection subquery `... FROM
   // (<sql>) AS ...` without the terminator or a line comment breaking it.
@@ -558,6 +565,9 @@ export async function runSqlQuery(sql: string, layers: GeoLibreLayer[]): Promise
   // Translate cloud object-store URLs (s3://, gs://, az://) to their public
   // HTTPS equivalents so they flow through the HTTP range reader pipeline.
   const withCloudUrls = await resolveCloudUrls(cleaned);
+  if (signal?.aborted) {
+    throw new DOMException("Query aborted", "AbortError");
+  }
   // Wrap bare URLs/paths after FROM/JOIN in the matching reader so the
   // convenient `SELECT * FROM https://…/x.parquet` form runs.
   const rewritten = rewriteBareSources(withCloudUrls);
@@ -570,6 +580,9 @@ export async function runSqlQuery(sql: string, layers: GeoLibreLayer[]): Promise
   // Run one attempt, ref-counting the instance so a poison recovery can defer
   // terminating it until no query is still using it.
   const attempt = async (db: AsyncDuckDB): Promise<SqlQueryResult> => {
+    if (signal?.aborted) {
+      throw new DOMException("Query aborted", "AbortError");
+    }
     acquireSqlDatabase(db);
     try {
       return await runSqlStatementOnce(rewritten, layers, db);
@@ -579,6 +592,9 @@ export async function runSqlQuery(sql: string, layers: GeoLibreLayer[]): Promise
   };
 
   const db = await getSqlDatabase();
+  if (signal?.aborted) {
+    throw new DOMException("Query aborted", "AbortError");
+  }
   try {
     return await attempt(db);
   } catch (error) {

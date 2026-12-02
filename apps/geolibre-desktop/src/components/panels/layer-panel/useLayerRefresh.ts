@@ -1,7 +1,14 @@
 import { arcGISLayerHasPendingEdits } from "@geolibre/plugins/arcgis-layer";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { createLayerSliceSelector, useAppStore, useLayerIds, useLayerSlices } from "@geolibre/core";
+import {
+  createLayerSliceSelector,
+  getEffectiveLayerDerivation,
+  interpolateSqlParameters,
+  useAppStore,
+  useLayerIds,
+  useLayerSlices,
+} from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import {
   reloadVectorControlLayer,
@@ -191,6 +198,28 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         },
       }));
 
+      let sqlTemplateAtStart: string | null = null;
+      let sqlResolvedAtStart: string | null = null;
+      const clearLayerRefreshStatus = () => {
+        setRefreshStatuses((current) => {
+          if (!(layer.id in current)) return current;
+          const next = { ...current };
+          delete next[layer.id];
+          return next;
+        });
+      };
+      const isSqlRefreshSuperseded = (): boolean => {
+        if (!sqlTemplateAtStart || sqlResolvedAtStart === null) return false;
+        const currentParams = new Map(
+          useAppStore.getState().appParameters.map((p) => [p.id, p] as const),
+        );
+        try {
+          return interpolateSqlParameters(sqlTemplateAtStart, currentParams) !== sqlResolvedAtStart;
+        } catch {
+          return true;
+        }
+      };
+
       try {
         if (mssqlRecoveryRefresh) {
           const connectionId =
@@ -253,9 +282,14 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           // statement against the current layers (the query layer itself is
           // excluded so it cannot shadow a source table name).
           const state = useAppStore.getState();
-          const paramsSnapshotAtStart = JSON.stringify(
-            state.appParameters.map((p) => [p.id, p.value]),
-          );
+          const derivation = getEffectiveLayerDerivation(layer);
+          if (derivation?.kind === "sql-query") {
+            sqlTemplateAtStart = derivation.sql;
+            sqlResolvedAtStart = interpolateSqlParameters(
+              derivation.sql,
+              new Map(state.appParameters.map((p) => [p.id, p] as const)),
+            );
+          }
           const { geojson, featureCount } = await refreshSqlQueryLayer(
             layer,
             state.layers,
@@ -264,13 +298,13 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           const latest = getCurrentRequestLayer();
           if (!latest) return;
 
-          // Discard stale SQL refresh results if app parameters changed while
-          // the query was in flight so an interval refresh cannot overwrite a
-          // newer reactive recompute.
-          const currentParamsSnapshot = JSON.stringify(
-            useAppStore.getState().appParameters.map((p) => [p.id, p.value]),
-          );
-          if (currentParamsSnapshot !== paramsSnapshotAtStart) return;
+          // Discard stale SQL refresh results only when the query's own
+          // resolved SQL inputs changed while in flight, and clear the
+          // in-progress status so "Refreshing..." never stays stuck.
+          if (isSqlRefreshSuperseded()) {
+            clearLayerRefreshStatus();
+            return;
+          }
 
           updateLayer(layer.id, {
             geojson,
@@ -460,6 +494,10 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       } catch (error) {
         const latest = getCurrentRequestLayer();
         if (!latest) return;
+        if (isSqlRefreshSuperseded()) {
+          clearLayerRefreshStatus();
+          return;
+        }
         const message =
           error instanceof MssqlReconnectRequiredError
             ? t("layers.saveEditsMssqlNoConnection")

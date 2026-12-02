@@ -34,7 +34,36 @@ export interface ReactiveLayerStatus {
   status: ReactiveRunStatus;
   durationMs?: number;
   error?: string;
+  /** Optional i18n key under `appControls.errors.*` for user-facing localization. */
+  errorKey?: string;
+  /** Interpolation params for `errorKey`. */
+  errorParams?: Record<string, string | number>;
   updatedAt?: number;
+}
+
+class ReactiveExecutionError extends Error {
+  readonly errorKey: string;
+  readonly errorParams?: Record<string, string | number>;
+
+  constructor(
+    errorKey: string,
+    fallbackMessage: string,
+    errorParams?: Record<string, string | number>,
+  ) {
+    super(fallbackMessage);
+    this.name = "ReactiveExecutionError";
+    this.errorKey = errorKey;
+    this.errorParams = errorParams;
+  }
+}
+
+/** Return the set of layer-typed parameter IDs for a registered vector tool. */
+export function getVectorToolLayerParamKeys(toolId: string): ReadonlySet<string> | undefined {
+  const tool = getVectorTool(toolId);
+  if (!tool) return undefined;
+  return new Set(
+    tool.parameters.filter((p) => p.type === "layer" || p.type === "layers").map((p) => p.id),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -86,7 +115,11 @@ export function subscribeReactiveStatus(listener: () => void): () => void {
 // ---------------------------------------------------------------------------
 
 export interface ReactiveSqlRunner {
-  (sql: string, layers: GeoLibreLayer[]): Promise<{ geojson: FeatureCollection | null }>;
+  (
+    sql: string,
+    layers: GeoLibreLayer[],
+    signal?: AbortSignal,
+  ): Promise<{ geojson: FeatureCollection | null }>;
 }
 
 export interface ReactiveExecutorOptions {
@@ -130,9 +163,25 @@ function applyModelParameterBindings(
   nodes: readonly ModelGraphNode[],
   bindings: Record<string, string> | undefined,
   paramsById: ReadonlyMap<string, AppParameter>,
-): { nodes: ModelGraphNode[]; syntheticLayers: GeoLibreLayer[] } {
+): {
+  nodes: ModelGraphNode[];
+  syntheticLayers: GeoLibreLayer[];
+  boundPortsByNode: Map<string, Set<string>>;
+  clearedAoiPortsByNode: Map<string, Array<{ portId: string; paramId: string }>>;
+} {
   const syntheticLayers: GeoLibreLayer[] = [];
   const syntheticByParamId = new Map<string, string>();
+  const boundPortsByNode = new Map<string, Set<string>>();
+  const clearedAoiPortsByNode = new Map<string, Array<{ portId: string; paramId: string }>>();
+
+  const markBoundPort = (nodeId: string, portId: string) => {
+    let set = boundPortsByNode.get(nodeId);
+    if (!set) {
+      set = new Set();
+      boundPortsByNode.set(nodeId, set);
+    }
+    set.add(portId);
+  };
 
   const transformNodes = (list: readonly ModelGraphNode[]): ModelGraphNode[] =>
     list.map((node) => {
@@ -160,6 +209,8 @@ function applyModelParameterBindings(
         const param = paramsById.get(appParamId);
         if (!param) continue;
 
+        markBoundPort(node.id, paramKey);
+
         if (param.type === "aoi") {
           if (param.value) {
             let synId = syntheticByParamId.get(appParamId);
@@ -182,6 +233,12 @@ function applyModelParameterBindings(
             nextParams[paramKey] = synId;
           } else {
             delete nextParams[paramKey];
+            const paramDef = tool?.parameters.find((p) => p.id === paramKey);
+            if (paramDef?.type === "layer" && paramKey !== "layer") {
+              const listForNode = clearedAoiPortsByNode.get(node.id) ?? [];
+              listForNode.push({ portId: paramKey, paramId: param.id });
+              clearedAoiPortsByNode.set(node.id, listForNode);
+            }
           }
           changed = true;
         } else if (param.type === "date-range") {
@@ -206,7 +263,20 @@ function applyModelParameterBindings(
       return { ...node };
     });
 
-  return { nodes: transformNodes(nodes), syntheticLayers };
+  return {
+    nodes: transformNodes(nodes),
+    syntheticLayers,
+    boundPortsByNode,
+    clearedAoiPortsByNode,
+  };
+}
+
+function hasOutputNodeWithId(nodes: readonly ModelGraphNode[], targetId: string): boolean {
+  for (const node of nodes) {
+    if (node.kind === "output" && node.id === targetId) return true;
+    if (node.body && hasOutputNodeWithId(node.body.nodes, targetId)) return true;
+  }
+  return false;
 }
 
 function resolveVectorModelDescriptor(
@@ -249,15 +319,24 @@ export async function executeDerivedLayer(
 ): Promise<FeatureCollection> {
   const derivation = getEffectiveLayerDerivation(layer);
   if (!derivation) {
-    throw new Error(`Layer "${layer.name}" has no reactive derivation.`);
+    throw new ReactiveExecutionError(
+      "appControls.errors.noDerivation",
+      `Layer "${layer.name}" has no reactive derivation.`,
+      { layer: layer.name },
+    );
   }
+
   const paramsById = new Map(options.appParameters.map((p) => [p.id, p] as const));
-  const log = options.log ?? (() => undefined);
+  const log = options.log ?? (() => {});
 
   if (derivation.kind === "vector-tool") {
     const tool = getVectorTool(derivation.toolId);
     if (!tool) {
-      throw new Error(`Unknown vector tool "${derivation.toolId}".`);
+      throw new ReactiveExecutionError(
+        "appControls.errors.unknownTool",
+        `Unknown vector tool "${derivation.toolId}".`,
+        { tool: derivation.toolId },
+      );
     }
     // When a cleared AOI control (value === null) is bound to a secondary
     // layer-typed overlay parameter (e.g. `clip.overlay` or `select-by-location.overlay`),
@@ -314,17 +393,24 @@ export async function executeDerivedLayer(
   }
 
   if (derivation.kind === "sql-query") {
+    if (options.signal?.aborted) {
+      throw new DOMException("Query aborted", "AbortError");
+    }
     const interpolatedSql = interpolateSqlParameters(derivation.sql, paramsById);
     const sourceLayers = options.layers.filter((candidate) => candidate.id !== layer.id);
     const runSql: ReactiveSqlRunner =
       options.runSql ??
-      (async (sql, layers) => {
+      (async (sql, layers, signal) => {
         const { runSqlQuery } = await import("./sql-workspace");
-        return runSqlQuery(sql, layers);
+        return runSqlQuery(sql, layers, signal);
       });
-    const result = await runSql(interpolatedSql, sourceLayers);
+    const result = await runSql(interpolatedSql, sourceLayers, options.signal);
     if (!result.geojson) {
-      throw new Error(`SQL derivation for "${layer.name}" did not return a geometry column.`);
+      throw new ReactiveExecutionError(
+        "appControls.errors.sqlNoGeometry",
+        `SQL derivation for "${layer.name}" did not return a geometry column.`,
+        { layer: layer.name },
+      );
     }
     return result.geojson;
   }
@@ -332,8 +418,10 @@ export async function executeDerivedLayer(
   if (derivation.kind === "model-graph") {
     const model = options.models?.find((m) => m.id === derivation.modelId);
     if (!model?.graph) {
-      throw new Error(
+      throw new ReactiveExecutionError(
+        "appControls.errors.modelNotFound",
         `Model "${derivation.modelId}" not found for reactive layer "${layer.name}".`,
+        { model: derivation.modelId, layer: layer.name },
       );
     }
     const bound = applyModelParameterBindings(
@@ -356,15 +444,46 @@ export async function executeDerivedLayer(
       },
       executeTool: async ({ node, descriptor, inputs, signal }) => {
         if (descriptor.provider !== "vector") {
-          throw new Error(
+          throw new ReactiveExecutionError(
+            "appControls.errors.modelUnsupportedProvider",
             `Reactive model execution only supports vector tools (got ${descriptor.provider}).`,
+            { provider: descriptor.provider },
           );
         }
         const tool = getVectorTool(descriptor.toolId);
-        if (!tool) throw new Error(`Unknown tool "${descriptor.toolId}".`);
+        if (!tool) {
+          throw new ReactiveExecutionError(
+            "appControls.errors.unknownTool",
+            `Unknown vector tool "${descriptor.toolId}".`,
+            { tool: descriptor.toolId },
+          );
+        }
+
+        // Apply cleared-AOI pass-through consistently with vector-tool derivations
+        // when a secondary layer-typed input is bound to a cleared AOI parameter.
+        const clearedAois = bound.clearedAoiPortsByNode.get(node.id);
+        if (clearedAois && clearedAois.length > 0 && inputs.layer?.kind === "vector") {
+          log(
+            `AOI parameter "${clearedAois[0].paramId}" is cleared; passing primary input through "${tool.name}" unchanged.`,
+          );
+          return {
+            out: {
+              kind: "vector",
+              geojson: {
+                type: "FeatureCollection",
+                features: inputs.layer.geojson.features.slice(),
+              },
+            } as ModelValue,
+          };
+        }
+
         const synthetic: GeoLibreLayer[] = [...bound.syntheticLayers];
         const parameters: Record<string, unknown> = { ...(node.parameters ?? {}) };
+        const explicitlyBoundPorts = bound.boundPortsByNode.get(node.id);
         for (const [portId, val] of Object.entries(inputs)) {
+          // Explicit parameter bindings take precedence over wired graph edges
+          // so a bound control is never silently overwritten at runtime.
+          if (explicitlyBoundPorts?.has(portId)) continue;
           if (val.kind === "vector") {
             const synId = `__geolibre_reactive_model_${node.id}_${portId}`;
             synthetic.push(makeSyntheticGeoJsonLayer(synId, portId, val.geojson));
@@ -397,19 +516,31 @@ export async function executeDerivedLayer(
       signal: options.signal,
     });
 
-    const target =
-      capturedOutputsById.get(derivation.outputNodeId) ??
-      capturedOutputsByName.get(derivation.outputNodeId);
+    // If outputNodeId matches a declared output node in the model graph, only
+    // resolve by node ID so a skipped branch can never silently fall back to
+    // another branch whose display name happens to match.
+    const declaredById = hasOutputNodeWithId(model.graph.nodes, derivation.outputNodeId);
+    const target = declaredById
+      ? capturedOutputsById.get(derivation.outputNodeId)
+      : (capturedOutputsById.get(derivation.outputNodeId) ??
+        capturedOutputsByName.get(derivation.outputNodeId));
     if (!target) {
       if (graphResult.error?.message) {
         throw new Error(graphResult.error.message);
       }
-      throw new Error(`Model "${model.name}" did not emit output "${derivation.outputNodeId}".`);
+      throw new ReactiveExecutionError(
+        "appControls.errors.modelMissingOutput",
+        `Model "${model.name}" did not emit output "${derivation.outputNodeId}".`,
+        { model: model.name, output: derivation.outputNodeId },
+      );
     }
     return target;
   }
 
-  throw new Error(`Unsupported layer derivation kind.`);
+  throw new ReactiveExecutionError(
+    "appControls.errors.unsupportedDerivation",
+    "Unsupported layer derivation kind.",
+  );
 }
 
 export interface ReactivePlanExecutionResult {
@@ -457,8 +588,11 @@ export async function executeReactivePlan(
     if (idx === undefined) continue;
     const layer = workingLayers[idx];
 
-    // Do not compute or publish downstream layers whose upstream failed in this pass.
-    const deps = extractDerivationDependencies(layer, workingLayers, options.models ?? []);
+    // Do not compute or publish downstream layers whose effective upstream failed in this pass.
+    const deps = extractDerivationDependencies(layer, workingLayers, options.models ?? [], {
+      appParameters: options.appParameters,
+      getToolLayerParamKeys: getVectorToolLayerParamKeys,
+    });
     const blockedByUpstream = deps.upstreamLayerIds.find((upId) => failedOrBlockedIds.has(upId));
     if (blockedByUpstream !== undefined) {
       const upstreamName =
@@ -470,6 +604,8 @@ export async function executeReactivePlan(
         setReactiveLayerStatus(layerId, {
           status: "error",
           error: reason,
+          errorKey: "appControls.errors.upstreamFailed",
+          errorParams: { upstream: upstreamName },
           updatedAt: Date.now(),
         });
       }
@@ -508,11 +644,14 @@ export async function executeReactivePlan(
         return { updated, errors, blocked, cancelled: true };
       }
       const message = err instanceof Error ? err.message : String(err);
+      const errorKey = err instanceof ReactiveExecutionError ? err.errorKey : undefined;
+      const errorParams = err instanceof ReactiveExecutionError ? err.errorParams : undefined;
       failedOrBlockedIds.add(layerId);
       if (canWriteStatus()) {
         setReactiveLayerStatus(layerId, {
           status: "error",
           error: message,
+          ...(errorKey ? { errorKey, errorParams } : {}),
           updatedAt: Date.now(),
         });
       }

@@ -1117,7 +1117,132 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
           appParameters: [],
           models: [brokenModel],
         }),
-      (err: unknown) => err instanceof Error && !err.message.includes("did not emit output"),
+      (err: unknown) =>
+        err instanceof Error &&
+        /missing|no usable|not found|input/i.test(err.message) &&
+        !err.message.includes("did not emit output"),
     );
+  });
+
+  it("handles reserved SQL table names, dollar-quoted strings, nested FROM scopes, ISO timestamp order, literal tool values, overridden AOI overlays, and upstream cycles outside affected set", () => {
+    const emptyFc: FeatureCollection = { type: "FeatureCollection", features: [] };
+
+    // 1. Reserved keyword layer name ("Group") maps to `t_group` matching SQL Workspace
+    const groupLayer = makeLayer("l_group", "Group", emptyFc);
+    const regionsLayer = makeLayer("l_regions", "Regions", emptyFc);
+    const airportsLayer = makeLayer("l_airports", "Airports", emptyFc);
+    const sqlSubquery = makeLayer("l_sub", "Subquery", emptyFc, {
+      derivation: {
+        kind: "sql-query",
+        engine: "duckdb",
+        sql: 'SELECT a.geom FROM (SELECT geom FROM "airports") AS a, "regions" JOIN t_group ON 1=1',
+      },
+    });
+    const subDeps = extractDerivationDependencies(sqlSubquery, [
+      groupLayer,
+      regionsLayer,
+      airportsLayer,
+      sqlSubquery,
+    ]);
+    assert.deepEqual(subDeps.upstreamLayerIds.slice().sort(), [
+      "l_airports",
+      "l_group",
+      "l_regions",
+    ]);
+
+    // 2. DuckDB dollar-quoted strings preserve {{param}} literals untouched
+    const pMap = new Map<string, AppParameter>([
+      [
+        "mode",
+        {
+          id: "mode",
+          label: "Mode",
+          type: "select",
+          options: [{ value: "fast" }],
+          value: "fast",
+          defaultValue: "fast",
+        },
+      ],
+    ]);
+    assert.equal(
+      interpolateSqlParameters("SELECT $$keep {{mode}}$$, $tag$also {{mode}}$tag$, {{mode}}", pMap),
+      "SELECT $$keep {{mode}}$$, $tag$also {{mode}}$tag$, 'fast'",
+    );
+
+    // 3. Timezone-offset ISO timestamps compare by instant (not lexically)
+    const tzDates = normalizeAppParameters([
+      {
+        id: "ts",
+        label: "TS",
+        type: "date-range",
+        value: ["2025-01-01T10:00:00+02:00", "2025-01-01T09:00:00Z"],
+        defaultValue: ["2025-01-01T10:00:00+02:00", "2025-01-01T09:00:00Z"],
+      },
+    ]);
+    assert.ok(tzDates);
+    assert.deepEqual(tzDates[0].value, ["2025-01-01T10:00:00+02:00", "2025-01-01T09:00:00Z"]);
+
+    // 4. Literal tool value matching own layer ID does not create a false self-cycle
+    const src = makeLayer("source", "Source", emptyFc);
+    const selectLayer = makeLayer("result", "Result", emptyFc, {
+      derivation: {
+        kind: "vector-tool",
+        toolId: "select-by-value",
+        parameters: { layer: "source", field: "status", operator: "eq", value: "result" },
+      },
+    });
+    const selDeps = extractDerivationDependencies(selectLayer, [src, selectLayer]);
+    assert.deepEqual(selDeps.upstreamLayerIds, ["source"]);
+
+    // 5. Overridden AOI overlay binding excludes fixed raw overlay layer from dependencies
+    const mask = makeLayer("mask", "Mask", emptyFc);
+    const aoiParam: AppParameter = {
+      id: "study_area",
+      label: "Study Area",
+      type: "aoi",
+      value: SAMPLE_AOI,
+      defaultValue: null,
+    };
+    const clipped = makeLayer("clipped", "Clipped", emptyFc, {
+      derivation: {
+        kind: "vector-tool",
+        toolId: "clip",
+        parameters: { layer: "source", overlay: "mask" },
+        parameterBindings: { overlay: "study_area" },
+      },
+    });
+    const clipDeps = extractDerivationDependencies(clipped, [src, mask, clipped], [], {
+      appParameters: [aoiParam],
+    });
+    assert.deepEqual(clipDeps.upstreamLayerIds, ["source"]);
+
+    // 6. Affected layer C with cyclic ancestor A <-> B outside affected set is blocked
+    const cycA = makeLayer("cycA", "A", emptyFc, {
+      derivation: {
+        kind: "vector-tool",
+        toolId: "buffer",
+        parameters: { layer: "cycB", distance: 1 },
+      },
+    });
+    const cycB = makeLayer("cycB", "B", emptyFc, {
+      derivation: {
+        kind: "vector-tool",
+        toolId: "buffer",
+        parameters: { layer: "cycA", distance: 1 },
+      },
+    });
+    const downC = makeLayer("downC", "C", emptyFc, {
+      derivation: {
+        kind: "vector-tool",
+        toolId: "buffer",
+        parameters: { layer: "cycB", distance: 5 },
+        parameterBindings: { distance: "p" },
+      },
+    });
+    const g = buildReactiveDependencyGraph([cycA, cycB, downC], [{ id: "p" }]);
+    const pPlan = planReactiveRecompute(g, [], ["p"]);
+    assert.deepEqual(pPlan.orderedLayerIds, []);
+    assert.deepEqual(pPlan.cycleLayerIds, []);
+    assert.deepEqual(pPlan.blockedByCycleLayerIds, ["downC"]);
   });
 });

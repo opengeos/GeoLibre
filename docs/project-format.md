@@ -498,9 +498,11 @@ synchronization status shown in the Layers panel. `metadata.refresh` is kept as
 a legacy fallback for projects saved before `connection` existed.
 
 Reactive derived layers may also persist a `derivation` record (`vector-tool`,
-`sql-query`, or `model-graph`, with optional `parameterBindings` and
-`autoUpdate`) so upstream layer edits or `appParameters` control changes
-recompute downstream layers automatically:
+`sql-query`, or `model-graph`, with optional `autoUpdate`). `vector-tool` and
+`model-graph` derivations use `parameterBindings` to bind tool inputs to
+`appParameters` controls, while `sql-query` derivations interpolate `{{id}}`
+placeholders directly in `sql` (with optional `parameterIds` for dependency
+tracking):
 
 ```json
 {

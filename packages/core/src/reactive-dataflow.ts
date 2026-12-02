@@ -216,6 +216,21 @@ function normalizeStringList(raw: unknown): string[] | undefined {
  * validated {@link AppParameter} entries. Drops malformed or duplicate-id
  * entries; returns `null` when none survive.
  */
+/**
+ * Compare two date or ISO-8601 timestamp endpoints chronologically.
+ * Parses timestamps via `Date.parse` so timezone offsets (e.g. `+02:00` vs `Z`)
+ * compare by true instant; falls back to lexical order if either side is not
+ * parseable as a date/timestamp.
+ */
+export function compareDateEndpoints(a: string, b: string): number {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) {
+    return ta - tb;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function normalizeAppParameters(raw: unknown): AppParameter[] | null {
   if (!Array.isArray(raw)) return null;
   const result: AppParameter[] = [];
@@ -344,7 +359,7 @@ export function normalizeAppParameters(raw: unknown): AppParameter[] | null {
           ) {
             const start = pair[0].trim();
             const end = pair[1].trim();
-            return start <= end ? [start, end] : [end, start];
+            return compareDateEndpoints(start, end) <= 0 ? [start, end] : [end, start];
           }
           return null;
         };
@@ -564,6 +579,22 @@ function splitSqlSegments(sql: string): SqlSegment[] {
       continue;
     }
 
+    // DuckDB dollar-quoted string literal ($$ ... $$ or $tag$ ... $tag$)
+    if (ch === "$") {
+      const tagMatch = /^\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$/.exec(sql.slice(i));
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        flushCode(i);
+        const start = i;
+        i += tag.length;
+        const closeIdx = sql.indexOf(tag, i);
+        i = closeIdx >= 0 ? closeIdx + tag.length : n;
+        segments.push({ text: sql.slice(start, i), isCode: false });
+        codeStart = i;
+        continue;
+      }
+    }
+
     i++;
   }
 
@@ -723,15 +754,137 @@ export function resolveToolParametersWithBindings(
 // Dependency graph extraction & incremental topological planner
 // ---------------------------------------------------------------------------
 
-/** Convert a layer name to its SQL Workspace table identifier (matches `sql-table-names.ts`). */
-function sanitizeSqlTableIdentifier(name: string): string {
-  const base = name
+// DuckDB reserved keywords cannot be used as unquoted identifiers, so a layer
+// named e.g. "Group" is prefixed with `t_` to stay valid in SQL queries.
+const RESERVED_SQL_TABLE_NAMES = new Set([
+  "all",
+  "analyse",
+  "analyze",
+  "and",
+  "any",
+  "array",
+  "as",
+  "asc",
+  "asymmetric",
+  "both",
+  "case",
+  "cast",
+  "check",
+  "collate",
+  "column",
+  "constraint",
+  "create",
+  "default",
+  "deferrable",
+  "desc",
+  "describe",
+  "distinct",
+  "do",
+  "else",
+  "end",
+  "except",
+  "false",
+  "fetch",
+  "for",
+  "foreign",
+  "from",
+  "grant",
+  "group",
+  "having",
+  "in",
+  "initially",
+  "intersect",
+  "into",
+  "lateral",
+  "leading",
+  "limit",
+  "not",
+  "null",
+  "offset",
+  "on",
+  "only",
+  "or",
+  "order",
+  "pivot",
+  "placing",
+  "primary",
+  "qualify",
+  "references",
+  "returning",
+  "select",
+  "show",
+  "some",
+  "symmetric",
+  "table",
+  "then",
+  "to",
+  "trailing",
+  "true",
+  "union",
+  "unique",
+  "using",
+  "variadic",
+  "when",
+  "where",
+  "window",
+  "with",
+  "anti",
+  "asof",
+  "by",
+  "glob",
+  "ilike",
+  "like",
+  "macro",
+  "map",
+  "positional",
+  "semi",
+  "struct",
+  "summarize",
+  "try_cast",
+  "unpivot",
+  "values",
+  "virtual",
+]);
+
+function sanitizeSqlTableIdentifier(layerName: string, layerId: string): string {
+  const base = layerName
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  if (!base) return "layer";
-  return /^[0-9]/.test(base) ? `layer_${base}` : base;
+    .replace(/^_/, "")
+    .replace(/_$/, "");
+  if (!base) {
+    return `layer_${layerId.replace(/[^a-z0-9]+/gi, "_")}`;
+  }
+  if (!/^[a-z_]/.test(base) || RESERVED_SQL_TABLE_NAMES.has(base)) {
+    return `t_${base}`;
+  }
+  return base;
+}
+
+/**
+ * Assign a unique SQL Workspace table name to each layer that carries an
+ * in-memory GeoJSON FeatureCollection. Shared by the SQL Workspace registration,
+ * UI preview, and reactive SQL dependency graph so table names cannot drift.
+ */
+export function assignSqlTableNames<L extends Pick<GeoLibreLayer, "id" | "name" | "geojson">>(
+  layers: readonly L[],
+): Array<{ layer: L; tableName: string }> {
+  const assigned: Array<{ layer: L; tableName: string }> = [];
+  const usedNames = new Set<string>();
+  for (const layer of layers) {
+    if (!layer.geojson) continue;
+    const baseName = sanitizeSqlTableIdentifier(layer.name, layer.id);
+    let tableName = baseName;
+    let suffix = 2;
+    while (usedNames.has(tableName)) {
+      tableName = `${baseName}_${suffix}`;
+      suffix += 1;
+    }
+    usedNames.add(tableName);
+    assigned.push({ layer, tableName });
+  }
+  return assigned;
 }
 
 /** Extract table-name -> layerId mapping matching SQL Workspace registration order. */
@@ -739,15 +892,10 @@ function buildSqlTableNameMap(
   layers: readonly Pick<GeoLibreLayer, "id" | "name" | "geojson" | "datasetId">[],
   excludeLayerId?: string,
 ): Map<string, string> {
-  const used = new Map<string, number>();
+  const eligible =
+    excludeLayerId !== undefined ? layers.filter((layer) => layer.id !== excludeLayerId) : layers;
   const map = new Map<string, string>();
-  for (const layer of layers) {
-    if (layer.id === excludeLayerId) continue;
-    if (!layer.geojson && !layer.datasetId) continue;
-    const base = sanitizeSqlTableIdentifier(layer.name);
-    const seen = used.get(base) ?? 0;
-    used.set(base, seen + 1);
-    const tableName = seen === 0 ? base : `${base}_${seen + 1}`;
+  for (const { layer, tableName } of assignSqlTableNames(eligible)) {
     map.set(tableName, layer.id);
   }
   return map;
@@ -820,63 +968,66 @@ function extractSqlRelationIdentifiers(sql: string): Set<string> {
   }
 
   const relations = new Set<string>();
-  let expectingRelation = false;
-  let inFromList = false;
-  let fromParenDepth = 0;
-  let parenDepth = 0;
+  const scopeStack: Array<{ inFromList: boolean; expectingRelation: boolean }> = [
+    { inFromList: false, expectingRelation: false },
+  ];
+  const topScope = () => scopeStack[scopeStack.length - 1];
 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.kind === "punct") {
       if (tok.value === "(") {
-        parenDepth++;
-        if (expectingRelation) expectingRelation = false;
+        // Parentheses open a nested query/expression scope; the outer scope's
+        // expectingRelation is satisfied by the parenthesized item (e.g. a
+        // subquery in FROM), while its inFromList state is preserved for any
+        // comma-separated relations that follow the closing parenthesis.
+        topScope().expectingRelation = false;
+        scopeStack.push({ inFromList: false, expectingRelation: false });
       } else if (tok.value === ")") {
-        if (inFromList && parenDepth === fromParenDepth) {
-          inFromList = false;
+        if (scopeStack.length > 1) {
+          scopeStack.pop();
+        } else {
+          topScope().inFromList = false;
+          topScope().expectingRelation = false;
         }
-        parenDepth = Math.max(0, parenDepth - 1);
-        expectingRelation = false;
       } else if (tok.value === ",") {
-        if (inFromList && parenDepth === fromParenDepth) {
-          expectingRelation = true;
+        if (topScope().inFromList) {
+          topScope().expectingRelation = true;
         }
       } else if (tok.value === ";") {
-        inFromList = false;
-        expectingRelation = false;
+        topScope().inFromList = false;
+        topScope().expectingRelation = false;
       }
       continue;
     }
 
+    const scope = topScope();
     const prevPunct = i > 0 && tokens[i - 1].kind === "punct" ? tokens[i - 1].value : null;
 
     if (tok.kind === "word" && prevPunct !== ".") {
       if (tok.value === "from") {
         // Track relation identifiers immediately after FROM (and comma-separated
         // tables in the same FROM list) so column references in WHERE/SELECT are ignored.
-        expectingRelation = true;
-        inFromList = true;
-        fromParenDepth = parenDepth;
+        scope.expectingRelation = true;
+        scope.inFromList = true;
         continue;
       }
       if (tok.value === "join") {
-        expectingRelation = true;
-        if (inFromList && parenDepth === fromParenDepth) {
-          inFromList = false;
-        }
+        scope.expectingRelation = true;
+        scope.inFromList = false;
         continue;
       }
-      if (expectingRelation && SQL_RELATION_MODIFIERS.has(tok.value)) {
+      if (scope.expectingRelation && SQL_RELATION_MODIFIERS.has(tok.value)) {
         continue;
       }
-      if (inFromList && parenDepth === fromParenDepth && SQL_FROM_TERMINATORS.has(tok.value)) {
-        inFromList = false;
-        expectingRelation = false;
+      if (scope.inFromList && SQL_FROM_TERMINATORS.has(tok.value)) {
+        scope.inFromList = false;
+        scope.expectingRelation = false;
         continue;
       }
     }
 
-    if (expectingRelation) {
+    if (scope.expectingRelation) {
       // Handle optional schema qualification: schema.table
       let relName = tok.value;
       if (
@@ -893,7 +1044,7 @@ function extractSqlRelationIdentifiers(sql: string): Set<string> {
       if (!(nextTok?.kind === "punct" && nextTok.value === "(")) {
         relations.add(relName);
       }
-      expectingRelation = false;
+      scope.expectingRelation = false;
     }
   }
 
@@ -942,6 +1093,28 @@ export interface LayerDependencies {
   parameterIds: string[];
 }
 
+/** Default set of vector-tool parameter IDs that reference project layers. */
+const DEFAULT_VECTOR_TOOL_LAYER_PARAM_KEYS = new Set([
+  "layer",
+  "layers",
+  "overlay",
+  "routes",
+  "network",
+  "turnTable",
+  "stops",
+  "incidents",
+  "facilities",
+  "origins",
+  "destinations",
+]);
+
+export interface DependencyExtractionOptions {
+  /** Current project app parameters (used to skip layer inputs overridden by active bindings). */
+  appParameters?: readonly AppParameter[];
+  /** Optional lookup returning the layer-valued parameter IDs for a vector tool. */
+  getToolLayerParamKeys?: (toolId: string) => ReadonlySet<string> | undefined;
+}
+
 /**
  * Extract upstream layer IDs and bound {@link AppParameter} IDs for a derived
  * layer. Non-derived layers (or layers with `autoUpdate === false`) return empty lists.
@@ -950,6 +1123,7 @@ export function extractDerivationDependencies(
   layer: Pick<GeoLibreLayer, "id" | "derivation" | "metadata" | "type">,
   allLayers: readonly Pick<GeoLibreLayer, "id" | "name" | "geojson" | "datasetId">[],
   models: readonly ProcessingModel[] = [],
+  options?: DependencyExtractionOptions,
 ): LayerDependencies {
   const derivation = getEffectiveLayerDerivation(layer);
   if (!derivation || derivation.autoUpdate === false) {
@@ -961,9 +1135,25 @@ export function extractDerivationDependencies(
   const validLayerIds = new Set(allLayers.map((l) => l.id));
   const upstream = new Set<string>();
   const params = new Set<string>();
+  const paramsById = options?.appParameters
+    ? new Map(options.appParameters.map((p) => [p.id, p] as const))
+    : null;
 
   if (derivation.kind === "vector-tool") {
-    for (const value of Object.values(derivation.parameters)) {
+    const layerParamKeys =
+      options?.getToolLayerParamKeys?.(derivation.toolId) ?? DEFAULT_VECTOR_TOOL_LAYER_PARAM_KEYS;
+    for (const [paramKey, value] of Object.entries(derivation.parameters)) {
+      if (!layerParamKeys.has(paramKey)) continue;
+      // If this layer-valued input is bound to an active app parameter (for
+      // example an AOI control overriding `overlay`), the raw fixed layer ID is
+      // not consumed by the tool and must not create a stale upstream edge.
+      const boundParamId = derivation.parameterBindings?.[paramKey];
+      if (boundParamId) {
+        const boundParam = paramsById?.get(boundParamId);
+        if (!paramsById || boundParam?.type === "aoi") {
+          continue;
+        }
+      }
       if (typeof value === "string" && validLayerIds.has(value)) {
         upstream.add(value);
       } else if (Array.isArray(value)) {
@@ -1039,8 +1229,9 @@ export function buildReactiveDependencyGraph(
     GeoLibreLayer,
     "id" | "name" | "geojson" | "datasetId" | "derivation" | "metadata" | "type"
   >[],
-  appParameters: readonly Pick<AppParameter, "id">[] = [],
+  appParameters: readonly (Pick<AppParameter, "id"> & Partial<AppParameter>)[] = [],
   models: readonly ProcessingModel[] = [],
+  options?: Pick<DependencyExtractionOptions, "getToolLayerParamKeys">,
 ): ReactiveDependencyGraph {
   const dependenciesByLayer = new Map<string, LayerDependencies>();
   const dependentsByLayer = new Map<string, string[]>();
@@ -1051,10 +1242,23 @@ export function buildReactiveDependencyGraph(
     dependentsByParameter.set(param.id, []);
   }
 
+  const fullParams = appParameters.filter(
+    (p): p is AppParameter => "type" in p && p.type !== undefined,
+  );
+  const extractionOptions: DependencyExtractionOptions | undefined =
+    fullParams.length > 0 || options?.getToolLayerParamKeys
+      ? {
+          ...(fullParams.length > 0 ? { appParameters: fullParams } : {}),
+          ...(options?.getToolLayerParamKeys
+            ? { getToolLayerParamKeys: options.getToolLayerParamKeys }
+            : {}),
+        }
+      : undefined;
+
   for (const layer of layers) {
     const derivation = getEffectiveLayerDerivation(layer);
     if (!derivation || derivation.autoUpdate === false) continue;
-    const deps = extractDerivationDependencies(layer, layers, models);
+    const deps = extractDerivationDependencies(layer, layers, models, extractionOptions);
     derivedLayerIds.push(layer.id);
     dependenciesByLayer.set(layer.id, deps);
 
@@ -1129,12 +1333,61 @@ export function partitionCycleNodes(
 }
 
 /**
+ * Identify all derived layers in the full graph that either directly belong to
+ * a cycle (`cycleIds`) or are downstream of any cycle (`blockedByCycleIds`).
+ */
+export function findGraphCycleSets(graph: ReactiveDependencyGraph): {
+  cycleIds: Set<string>;
+  blockedByCycleIds: Set<string>;
+} {
+  const allDerived = new Set(graph.derivedLayerIds);
+  const indegree = new Map<string, number>();
+  for (const id of allDerived) {
+    const deps = graph.dependenciesByLayer.get(id);
+    let deg = 0;
+    if (deps) {
+      for (const upId of deps.upstreamLayerIds) {
+        if (allDerived.has(upId)) deg++;
+      }
+    }
+    indegree.set(id, deg);
+  }
+  const ready: string[] = [];
+  for (const [id, deg] of indegree.entries()) {
+    if (deg === 0) ready.push(id);
+  }
+  const emitted = new Set<string>();
+  for (let head = 0; head < ready.length; head++) {
+    const id = ready[head];
+    emitted.add(id);
+    for (const next of graph.dependentsByLayer.get(id) ?? []) {
+      if (!allDerived.has(next)) continue;
+      const nextDeg = (indegree.get(next) ?? 1) - 1;
+      indegree.set(next, nextDeg);
+      if (nextDeg === 0) ready.push(next);
+    }
+  }
+  if (emitted.size === allDerived.size) {
+    return { cycleIds: new Set(), blockedByCycleIds: new Set() };
+  }
+  const unprocessed = new Set<string>();
+  for (const id of allDerived) {
+    if (!emitted.has(id)) unprocessed.add(id);
+  }
+  const { cycleLayerIds, blockedByCycleLayerIds } = partitionCycleNodes(graph, unprocessed);
+  return {
+    cycleIds: new Set(cycleLayerIds),
+    blockedByCycleIds: new Set(blockedByCycleLayerIds),
+  };
+}
+
+/**
  * Compute the minimal topological execution plan for all derived layers affected
  * by `changedLayerIds` and/or `changedParameterIds`.
  *
- * Uses BFS reachability to find the affected subgraph, followed by Kahn's
- * algorithm restricted to that subgraph so unrelated layers are never touched
- * and cycles never loop infinitely.
+ * Uses BFS reachability to find the affected subgraph, excludes any layers that
+ * belong to or depend on a cycle anywhere in the graph, and runs Kahn's
+ * algorithm on the remaining acyclic affected subgraph.
  */
 export function planReactiveRecompute(
   graph: ReactiveDependencyGraph,
@@ -1173,14 +1426,30 @@ export function planReactiveRecompute(
     return { orderedLayerIds: [], cycleLayerIds: [], blockedByCycleLayerIds: [] };
   }
 
-  // Kahn topological sort restricted to the affected subgraph.
-  const indegree = new Map<string, number>();
+  // Classify cycles across the full graph so an affected layer with a cyclic
+  // ancestor outside `affected` is still blocked instead of running on stale output.
+  const { cycleIds, blockedByCycleIds } = findGraphCycleSets(graph);
+  const cycleLayerIds: string[] = [];
+  const blockedByCycleLayerIds: string[] = [];
+  const schedulable = new Set<string>();
   for (const id of affected) {
+    if (cycleIds.has(id)) cycleLayerIds.push(id);
+    else if (blockedByCycleIds.has(id)) blockedByCycleLayerIds.push(id);
+    else schedulable.add(id);
+  }
+
+  if (schedulable.size === 0) {
+    return { orderedLayerIds: [], cycleLayerIds, blockedByCycleLayerIds };
+  }
+
+  // Kahn topological sort restricted to the acyclic affected subgraph.
+  const indegree = new Map<string, number>();
+  for (const id of schedulable) {
     const deps = graph.dependenciesByLayer.get(id);
     let deg = 0;
     if (deps) {
       for (const upId of deps.upstreamLayerIds) {
-        if (affected.has(upId)) deg++;
+        if (schedulable.has(upId)) deg++;
       }
     }
     indegree.set(id, deg);
@@ -1196,24 +1465,14 @@ export function planReactiveRecompute(
     const id = ready[head];
     orderedLayerIds.push(id);
     for (const next of graph.dependentsByLayer.get(id) ?? []) {
-      if (!affected.has(next)) continue;
+      if (!schedulable.has(next)) continue;
       const nextDeg = (indegree.get(next) ?? 1) - 1;
       indegree.set(next, nextDeg);
       if (nextDeg === 0) ready.push(next);
     }
   }
 
-  if (orderedLayerIds.length < affected.size) {
-    const emitted = new Set(orderedLayerIds);
-    const unprocessed = new Set<string>();
-    for (const id of affected) {
-      if (!emitted.has(id)) unprocessed.add(id);
-    }
-    const { cycleLayerIds, blockedByCycleLayerIds } = partitionCycleNodes(graph, unprocessed);
-    return { orderedLayerIds, cycleLayerIds, blockedByCycleLayerIds };
-  }
-
-  return { orderedLayerIds, cycleLayerIds: [], blockedByCycleLayerIds: [] };
+  return { orderedLayerIds, cycleLayerIds, blockedByCycleLayerIds };
 }
 
 // ---------------------------------------------------------------------------

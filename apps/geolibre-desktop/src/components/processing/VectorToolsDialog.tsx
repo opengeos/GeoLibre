@@ -165,6 +165,10 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       return;
     }
     setParams({ ...resolved.parameters });
+    // Clear live parameter linking on Processing History replay so the replay
+    // uses the recorded parameters instead of live app control values.
+    setKeepLinked(false);
+    setParamBindings({});
     if (rerun.engine === "client" || rerun.engine === "sidecar" || rerun.engine === "pyodide") {
       // A history entry recorded on a sidecar run re-runs on Pyodide in the
       // Mac App Store build, where the sidecar engine does not exist.
@@ -501,6 +505,36 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             unsubscribe();
           }
         }
+        // Apply cleared-AOI pass-through consistently with reactive-executor
+        // when a secondary layer-typed overlay parameter is bound to a cleared AOI.
+        if (keepLinked && activeBindings) {
+          for (const [toolParamKey, appParamId] of Object.entries(activeBindings)) {
+            const boundParam = paramsById.get(appParamId);
+            const paramDef = tool.parameters.find((p) => p.id === toolParamKey);
+            if (
+              boundParam?.type === "aoi" &&
+              boundParam.value === null &&
+              paramDef?.type === "layer" &&
+              toolParamKey !== "layer"
+            ) {
+              const primaryLayerId = params.layer;
+              if (typeof primaryLayerId === "string") {
+                const primary = layers.find((l) => l.id === primaryLayerId);
+                if (primary?.geojson) {
+                  sink.appendLog(
+                    `AOI parameter "${boundParam.id}" is cleared; passing "${primary.name}" through "${tool.name}" unchanged.`,
+                  );
+                  sink.addResultLayer(tool.name, {
+                    type: "FeatureCollection",
+                    features: primary.geojson.features.slice(),
+                  });
+                  return null;
+                }
+              }
+            }
+          }
+        }
+
         const runLayers =
           resolvedRun.syntheticLayers.length > 0
             ? [
@@ -710,36 +744,51 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
                             p.type === "string" ||
                             (p.type === "layer" && p.id !== "layer")),
                       )
-                      .map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-center justify-between gap-2 text-[11px]"
-                        >
-                          <span className="truncate text-muted-foreground">
-                            {t("processing.vectorTools.bindParameter", { name: p.label })}
-                          </span>
-                          <select
-                            value={paramBindings[p.id] ?? ""}
-                            onChange={(e) =>
-                              setParamBindings((prev) => ({
-                                ...prev,
-                                [p.id]: e.target.value,
-                              }))
-                            }
-                            aria-label={t("processing.vectorTools.bindParameter", {
-                              name: p.label,
-                            })}
-                            className="h-6 max-w-[11rem] rounded border bg-background px-1.5 text-[11px]"
+                      .map((p) => {
+                        const compatibleParams = appParameters.filter((ap) => {
+                          if (p.type === "layer") return ap.type === "aoi";
+                          if (p.type === "number") {
+                            return ap.type === "number" || ap.type === "select";
+                          }
+                          if (p.type === "boolean") {
+                            return ap.type === "boolean" || ap.type === "select";
+                          }
+                          return (
+                            ap.type === "select" || ap.type === "number" || ap.type === "boolean"
+                          );
+                        });
+                        if (compatibleParams.length === 0) return null;
+                        return (
+                          <div
+                            key={p.id}
+                            className="flex items-center justify-between gap-2 text-[11px]"
                           >
-                            <option value="">{t("processing.vectorTools.bindNone")}</option>
-                            {appParameters.map((ap) => (
-                              <option key={ap.id} value={ap.id}>
-                                {ap.label} ({ap.id})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      ))}
+                            <span className="truncate text-muted-foreground">
+                              {t("processing.vectorTools.bindParameter", { name: p.label })}
+                            </span>
+                            <select
+                              value={paramBindings[p.id] ?? ""}
+                              onChange={(e) =>
+                                setParamBindings((prev) => ({
+                                  ...prev,
+                                  [p.id]: e.target.value,
+                                }))
+                              }
+                              aria-label={t("processing.vectorTools.bindParameter", {
+                                name: p.label,
+                              })}
+                              className="h-6 max-w-[11rem] rounded border bg-background px-1.5 text-[11px]"
+                            >
+                              <option value="">{t("processing.vectorTools.bindNone")}</option>
+                              {compatibleParams.map((ap) => (
+                                <option key={ap.id} value={ap.id}>
+                                  {ap.label} ({ap.id})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
                   </div>
                 )}
               </div>
