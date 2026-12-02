@@ -73,9 +73,12 @@ def _detect_format(path: Path) -> str:
 def _parse_coord_seq(body: str) -> list[list[float]]:
     coords: list[list[float]] = []
     for seg in body.split(","):
-        toks = seg.strip().split()
+        stripped = seg.strip()
+        if not stripped:
+            raise ValueError(f"Empty coordinate segment in WKT: '{body}'")
+        toks = stripped.split()
         if len(toks) < 2:
-            continue
+            raise ValueError(f"Invalid coordinate in WKT (expected at least X Y): '{seg}'")
         vals = [float(t) for t in toks[:3]]
         if not all(math.isfinite(v) for v in vals):
             raise ValueError(f"Non-finite coordinate in WKT: '{seg}'")
@@ -182,13 +185,25 @@ def _read_tabular_geojson(
         fieldnames = reader.fieldnames or []
         lower_map = {name.lower(): name for name in fieldnames}
 
+        if lon_field and lon_field not in fieldnames:
+            raise ValueError(
+                f"Specified --lon-field '{lon_field}' not found in {path.name} "
+                f"headers: {fieldnames}"
+            )
+        if lat_field and lat_field not in fieldnames:
+            raise ValueError(
+                f"Specified --lat-field '{lat_field}' not found in {path.name} "
+                f"headers: {fieldnames}"
+            )
+
         lon_col = lon_field or next((lower_map[c] for c in _LON_CANDIDATES if c in lower_map), None)
         lat_col = lat_field or next((lower_map[c] for c in _LAT_CANDIDATES if c in lower_map), None)
         wkt_col = next((lower_map[c] for c in _WKT_CANDIDATES if c in lower_map), None)
 
         if not wkt_col and (not lon_col or not lat_col):
             raise ValueError(
-                f"Could not detect geometry columns in {path.name}; specify --lon-field and --lat-field."
+                f"Could not detect geometry columns in {path.name}; "
+                "specify --lon-field and --lat-field."
             )
 
         for row_idx, row in enumerate(reader, start=2):
@@ -197,7 +212,8 @@ def _read_tabular_geojson(
                 geom = _parse_wkt_geometry(row[wkt_col])
                 if geom is None:
                     raise ValueError(
-                        f"Unsupported or invalid WKT geometry at row {row_idx} in {path.name}: {row[wkt_col]!r}"
+                        f"Unsupported or invalid WKT geometry at row {row_idx} "
+                        f"in {path.name}: {row[wkt_col]!r}"
                     )
             elif lon_col and lat_col:
                 try:
@@ -290,7 +306,8 @@ def _read_feature_collection(
         import geopandas as gpd  # type: ignore[import-untyped]
     except ImportError as exc:
         raise RuntimeError(
-            f"Reading {fmt} files requires the optional vector extra: pip install 'geolibre[vector]'"
+            f"Reading {fmt} files requires the optional vector extra: "
+            "pip install 'geolibre[vector]'"
         ) from exc
 
     if fmt == "geoparquet":
@@ -337,7 +354,8 @@ def convert_dataset(
             import geopandas as gpd  # type: ignore[import-untyped]
         except ImportError as exc:
             raise RuntimeError(
-                f"Writing {out_fmt} files requires the optional vector extra: pip install 'geolibre[vector]'"
+                f"Writing {out_fmt} files requires the optional vector extra: "
+                "pip install 'geolibre[vector]'"
             ) from exc
         gdf = gpd.GeoDataFrame.from_features(features, crs="EPSG:4326")
         if out_fmt == "geoparquet":

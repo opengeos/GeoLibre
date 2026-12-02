@@ -217,7 +217,8 @@ def _execute_step(
         units = str(params.get("units", "kilometers")).strip().lower()
         if units not in _BUFFER_UNIT_TO_KM:
             raise ValueError(
-                f"Unsupported buffer units: '{units}' (expected meters, kilometers, miles, or feet)."
+                f"Unsupported buffer units: '{units}' "
+                "(expected meters, kilometers, miles, or feet)."
             )
         km = distance * _BUFFER_UNIT_TO_KM[units]
         radius_deg = max(1e-5, km / 111.32)

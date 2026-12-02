@@ -31,7 +31,9 @@ def build_parser() -> argparse.ArgumentParser:
     """Create the top-level ``geolibre`` CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="geolibre",
-        description="Headless GeoLibre CLI for CI/CD pipelines (run, render, convert, validate, diff).",
+        description=(
+            "Headless GeoLibre CLI for CI/CD pipelines (run, render, convert, validate, diff)."
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -72,7 +74,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_convert = sub.add_parser(
         "convert",
-        help="Convert between GeoJSON, NDJSON, CSV/TSV, GeoParquet, FlatGeobuf, GeoPackage, and Shapefile.",
+        help=(
+            "Convert between GeoJSON, NDJSON, CSV/TSV, GeoParquet, FlatGeobuf, "
+            "GeoPackage, and Shapefile."
+        ),
     )
     p_convert.add_argument("input", type=Path, help="Input dataset path.")
     p_convert.add_argument("output", type=Path, help="Output dataset path.")
@@ -148,9 +153,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.as_json:
                 print(json.dumps(report.to_dict(), indent=2))
             else:
-                print(
-                    f"Rendered {report.format} ({len(report.outputs)} file(s)): {', '.join(report.outputs)}"
-                )
+                outputs_list = ", ".join(report.outputs)
+                print(f"Rendered {report.format} ({len(report.outputs)} file(s)): {outputs_list}")
             return 0
 
         if args.command == "convert":
@@ -199,7 +203,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 print(
                     f"Diff {report.before_path} -> {report.after_path}: "
-                    f"+{len(report.added_layers)} / -{len(report.removed_layers)} / ~{len(report.modified_layers)} layers"
+                    f"+{len(report.added_layers)} / -{len(report.removed_layers)} / "
+                    f"~{len(report.modified_layers)} layers"
                 )
                 if report.visual is not None:
                     print(

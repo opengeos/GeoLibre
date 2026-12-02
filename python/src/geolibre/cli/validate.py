@@ -301,13 +301,15 @@ def validate_project(
                         continue
                     _inspect_geometry(feat.get("geometry"), stats)
                 if stats["invalid_geoms"] > 0 or stats["invalid_coords"] > 0:
+                    inv_g = stats["invalid_geoms"]
+                    inv_c = stats["invalid_coords"]
                     errors.append(
                         ValidationIssue(
                             "error",
                             "invalid_geometry",
                             (
-                                f"Layer '{layer_id}' has {stats['invalid_geoms']} invalid geometries "
-                                f"and {stats['invalid_coords']} non-finite coordinates."
+                                f"Layer '{layer_id}' has {inv_g} invalid geometries "
+                                f"and {inv_c} non-finite coordinates."
                             ),
                             layer_id,
                         )
@@ -326,7 +328,10 @@ def validate_project(
                         ValidationIssue(
                             "error",
                             "non_wgs84_coords",
-                            f"Layer '{layer_id}' has coordinates outside WGS84 bounds (possible unprojected CRS).",
+                            (
+                                f"Layer '{layer_id}' has coordinates outside WGS84 bounds "
+                                "(possible unprojected CRS)."
+                            ),
                             layer_id,
                         )
                     )
@@ -355,16 +360,14 @@ def validate_project(
     # Scan for credential leaks (token regexes + project egress redaction rules)
     secret_hits: list[str] = []
     _scan_secrets(data, secret_hits)
-    try:
-        from ..project.credentials import redact_credentials
+    from ..project.credentials import redact_credentials
 
-        redacted = redact_credentials(data, strip_non_exportable=False)
-        if redacted != data and not secret_hits:
-            secret_hits.append(
-                "Project contains credential fields or secret URL parameters flagged by redact_credentials()."
-            )
-    except Exception:
-        pass
+    redacted = redact_credentials(data, strip_non_exportable=False)
+    if redacted != data and not secret_hits:
+        secret_hits.append(
+            "Project contains credential fields or secret URL parameters "
+            "flagged by redact_credentials()."
+        )
     for hit in secret_hits:
         errors.append(ValidationIssue("error", "credential_leak", hit))
 

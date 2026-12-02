@@ -453,22 +453,19 @@ def _render_svg_text(
             feature_count += 1
             pts, lines, polys = _iter_primitives(feat["geometry"])
             for ring in polys:
-                coords_str = " ".join(
-                    f"{_project(lon, lat, bbox, width, height)[0]:.2f},{_project(lon, lat, bbox, width, height)[1]:.2f}"
-                    for lon, lat in ring
-                )
+                pts_ring = [_project(lon, lat, bbox, width, height) for lon, lat in ring]
+                coords_str = " ".join(f"{px:.2f},{py:.2f}" for px, py in pts_ring)
                 parts.append(
                     f'  <polygon points="{coords_str}" fill="{_escape_attr(fill)}" '
                     f'fill-opacity="{opacity * 0.65:.2f}" stroke="{_escape_attr(stroke)}" '
                     f'stroke-width="{stroke_w:.2f}" stroke-opacity="{opacity:.2f}" />'
                 )
             for line in lines:
-                coords_str = " ".join(
-                    f"{_project(lon, lat, bbox, width, height)[0]:.2f},{_project(lon, lat, bbox, width, height)[1]:.2f}"
-                    for lon, lat in line
-                )
+                pts_line = [_project(lon, lat, bbox, width, height) for lon, lat in line]
+                coords_str = " ".join(f"{px:.2f},{py:.2f}" for px, py in pts_line)
+                esc_stroke = _escape_attr(stroke)
                 parts.append(
-                    f'  <polyline points="{coords_str}" fill="none" stroke="{_escape_attr(stroke)}" '
+                    f'  <polyline points="{coords_str}" fill="none" stroke="{esc_stroke}" '
                     f'stroke-width="{stroke_w:.2f}" stroke-opacity="{opacity:.2f}" />'
                 )
             for lon, lat in pts:
@@ -488,7 +485,7 @@ def _render_geopdf_bytes(
     width: int,
     height: int,
 ) -> tuple[bytes, int]:
-    """Emit a PDF 1.7 document containing vector map graphics and ISO 32000-1 GeoPDF /VP metadata."""
+    """Emit a PDF 1.7 document with vector map graphics and ISO 32000-1 GeoPDF /VP metadata."""
     west, south, east, north = bbox
     margin = 32
     stream_lines = [
@@ -568,7 +565,8 @@ def _render_geopdf_bytes(
         (
             f"<< /Type /Measure /Subtype /GEO /Bounds [0 0 0 1 1 1 1 0] "
             f"/LPTS [0 0 0 1 1 1 1 0] "
-            f"/GPTS [{south:.6f} {west:.6f} {north:.6f} {west:.6f} {north:.6f} {east:.6f} {south:.6f} {east:.6f}] "
+            f"/GPTS [{south:.6f} {west:.6f} {north:.6f} {west:.6f} "
+            f"{north:.6f} {east:.6f} {south:.6f} {east:.6f}] "
             f"/GCS 7 0 R >>"
         ).encode("ascii"),
         f"<< /Type /GEOGCS /WKT ({wgs84_wkt}) /EPSG 4326 >>".encode("ascii"),
@@ -625,7 +623,8 @@ def render_project(
             resolved_fmt = "atlas"
         else:
             raise ValueError(
-                f"Unsupported output extension '{ext}'; expected .png, .svg, .pdf, or an atlas directory."
+                f"Unsupported output extension '{ext}'; "
+                "expected .png, .svg, .pdf, or an atlas directory."
             )
     else:
         resolved_fmt = fmt.lower()
@@ -651,7 +650,8 @@ def render_project(
         pages_meta: list[dict[str, Any]] = []
         for idx, feat in enumerate(coverage_features, start=1):
             props = feat.get("properties") if isinstance(feat.get("properties"), dict) else {}
-            label = str(props.get(atlas_field) if atlas_field else feat.get("id") or f"page-{idx}")
+            raw_label = props.get(atlas_field) if atlas_field else feat.get("id")
+            label = str(raw_label if raw_label not in (None, "") else f"page-{idx}")
             safe_label = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in label)
             pts: list[tuple[float, float]] = []
             if isinstance(feat.get("geometry"), dict):
