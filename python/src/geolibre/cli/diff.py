@@ -95,10 +95,15 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
         )
     if interlace != 0:
         raise ValueError(f"Interlaced PNGs (interlace={interlace}) are not supported.")
+    if width <= 0 or height <= 0 or width * height > 25_000_000:
+        raise ValueError(f"Invalid or oversized PNG dimensions: {width}x{height}.")
 
     bpp = 4 if color_type == 6 else 3
     raw = zlib.decompress(b"".join(idat_chunks))
     stride = width * bpp
+    expected_bytes = height * (1 + stride)
+    if len(raw) < expected_bytes:
+        raise ValueError("Truncated PNG image data.")
     rgba = bytearray(width * height * 4)
     prev_row = bytearray(stride)
     offset = 0
@@ -107,6 +112,8 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
         filt = raw[offset]
         offset += 1
         row = bytearray(raw[offset : offset + stride])
+        if len(row) != stride:
+            raise ValueError("Truncated PNG image data.")
         offset += stride
         if filt == 1:
             for i in range(bpp, stride):

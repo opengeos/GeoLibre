@@ -214,6 +214,10 @@ def _read_tabular_geojson(
                 raise ValueError(f"Missing geometry value at row {row_idx} in {path.name}.")
             props: dict[str, Any] = {}
             for k, v in row.items():
+                if k is None:
+                    raise ValueError(
+                        f"Row {row_idx} in {path.name} has more fields than the header."
+                    )
                 if k in (wkt_col,):
                     continue
                 props[k] = _coerce_csv_value(v)

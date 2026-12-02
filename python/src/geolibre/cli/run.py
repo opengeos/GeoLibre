@@ -135,6 +135,8 @@ def _execute_step(
 
     if normalized in ("filter", "select_by_value"):
         field_name = str(params.get("field") or params.get("property") or "")
+        if not field_name:
+            raise ValueError("filter requires a 'field' parameter.")
         op = str(params.get("operator") or "==").lower()
         if op not in _FILTER_OPERATORS:
             raise ValueError(f"Unsupported filter operator: '{op}'")
@@ -219,19 +221,27 @@ def _execute_step(
             )
         km = distance * _BUFFER_UNIT_TO_KM[units]
         radius_deg = max(1e-5, km / 111.32)
-        shapely_geom = None
+        shapely_helpers = None
         try:
+            from shapely import affinity  # type: ignore[import-untyped]
             from shapely.geometry import mapping, shape  # type: ignore[import-untyped]
 
-            shapely_geom = (shape, mapping)
+            shapely_helpers = (shape, mapping, affinity)
         except ImportError:
-            shapely_geom = None
+            shapely_helpers = None
         out = []
         for feat in features:
             geom = feat.get("geometry")
-            if shapely_geom is not None and isinstance(geom, dict):
-                shape_fn, mapping_fn = shapely_geom
-                buffered = shape_fn(geom).buffer(radius_deg)
+            if shapely_helpers is not None and isinstance(geom, dict):
+                shape_fn, mapping_fn, affinity_mod = shapely_helpers
+                shp = shape_fn(geom)
+                cy = shp.centroid.y
+                cos_lat = max(0.05, math.cos(math.radians(cy)))
+                scaled = affinity_mod.scale(shp, xfact=cos_lat, yfact=1.0, origin="centroid")
+                buffered_scaled = scaled.buffer(radius_deg)
+                buffered = affinity_mod.scale(
+                    buffered_scaled, xfact=1.0 / cos_lat, yfact=1.0, origin=(shp.centroid.x, cy)
+                )
                 out_geom = mapping_fn(buffered)
             else:
                 c = _feature_centroid(feat)
@@ -254,8 +264,37 @@ def _execute_step(
         for feat in features:
             key = (feat.get("properties") or {}).get(group_field) if group_field else "__all__"
             buckets.setdefault(key, []).append(feat)
+        shapely_union = None
+        try:
+            from shapely.geometry import mapping, shape  # type: ignore[import-untyped]
+            from shapely.ops import unary_union  # type: ignore[import-untyped]
+
+            shapely_union = (shape, mapping, unary_union)
+        except ImportError:
+            shapely_union = None
         out = []
         for key, group in buckets.items():
+            props: dict[str, Any] = {"feature_count": len(group)}
+            if group_field:
+                props[str(group_field)] = key
+            if shapely_union is not None:
+                shape_fn, mapping_fn, union_fn = shapely_union
+                shapes = [
+                    shape_fn(feat["geometry"])
+                    for feat in group
+                    if isinstance(feat.get("geometry"), dict)
+                ]
+                if not shapes:
+                    continue
+                dissolved = union_fn(shapes)
+                out.append(
+                    {
+                        "type": "Feature",
+                        "geometry": mapping_fn(dissolved),
+                        "properties": props,
+                    }
+                )
+                continue
             xs: list[float] = []
             ys: list[float] = []
             for feat in group:
@@ -266,9 +305,6 @@ def _execute_step(
             if not xs:
                 continue
             minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
-            props: dict[str, Any] = {"feature_count": len(group)}
-            if group_field:
-                props[str(group_field)] = key
             out.append(
                 {
                     "type": "Feature",

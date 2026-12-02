@@ -95,7 +95,11 @@ def _inspect_geometry(geom: Any, stats: dict[str, Any]) -> None:
             for child in children:
                 _inspect_geometry(child, stats)
         return
-    _walk_coordinates(geom.get("coordinates"), stats)
+    coords = geom.get("coordinates")
+    if not isinstance(coords, list) or len(coords) == 0:
+        stats["invalid_geoms"] += 1
+        return
+    _walk_coordinates(coords, stats)
 
 
 def _detect_dag_cycles(edges: dict[str, list[str]]) -> list[list[str]]:
@@ -348,9 +352,19 @@ def validate_project(
             )
         )
 
-    # Scan for credential leaks
+    # Scan for credential leaks (token regexes + project egress redaction rules)
     secret_hits: list[str] = []
     _scan_secrets(data, secret_hits)
+    try:
+        from ..project.credentials import redact_credentials
+
+        redacted = redact_credentials(data, strip_non_exportable=False)
+        if redacted != data and not secret_hits:
+            secret_hits.append(
+                "Project contains credential fields or secret URL parameters flagged by redact_credentials()."
+            )
+    except Exception:
+        pass
     for hit in secret_hits:
         errors.append(ValidationIssue("error", "credential_leak", hit))
 
