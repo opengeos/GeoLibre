@@ -113,10 +113,13 @@ def _layers_emptied_by_export(project: dict[str, Any]) -> list[str]:
         )
         source = layer.get("source")
         tiles = source.get("tiles") if isinstance(source, dict) else None
-        has_url = isinstance(source, dict) and (
-            any(_is_http_url(source.get(key)) for key in ("url", "data"))
-            or (isinstance(tiles, list) and any(_is_http_url(tile) for tile in tiles))
-        )
+        has_url = (
+            isinstance(source, dict)
+            and (
+                any(_is_http_url(source.get(key)) for key in ("url", "data"))
+                or (isinstance(tiles, list) and any(_is_http_url(tile) for tile in tiles))
+            )
+        ) or (isinstance(metadata, dict) and _is_http_url(metadata.get("originalUrl")))
         if inline and not has_url:
             names.append(str(layer.get("name") or layer.get("id") or "?"))
     return names
