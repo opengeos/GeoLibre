@@ -163,6 +163,20 @@ import {
   VERTICAL_SCROLLBAR_GUTTER,
 } from "./attribute-table/table-layout";
 import { AttributeTableGrid } from "./attribute-table/AttributeTableGrid";
+import { useFieldCalculator } from "./attribute-table/useFieldCalculator";
+import { useColumnManagement } from "./attribute-table/useColumnManagement";
+import { useAttributeEditing } from "./attribute-table/useAttributeEditing";
+import {
+  type ColumnWidths,
+  DEFAULT_FEATURE_ID_COLUMN_WIDTH,
+  DEFAULT_ATTRIBUTE_COLUMN_WIDTH,
+  ESTIMATED_ROW_HEIGHT,
+  ATTRIBUTE_TABLE_CHROME_HEIGHT,
+  DEFAULT_TABLE_HEIGHT,
+} from "./attribute-table/table-sizes";
+import { useTableResize } from "./attribute-table/useTableResize";
+
+const EMPTY_DRAFTS: AttributeDrafts = {};
 
 /**
  * Lazy `ReadonlyMap` over a columnar {@link GeoArrowBatch} that materializes a
@@ -223,20 +237,6 @@ function createLazyGeoArrowFeatureMap(
     },
   };
 }
-import { useFieldCalculator } from "./attribute-table/useFieldCalculator";
-import { useColumnManagement } from "./attribute-table/useColumnManagement";
-import { useAttributeEditing } from "./attribute-table/useAttributeEditing";
-import {
-  type ColumnWidths,
-  DEFAULT_FEATURE_ID_COLUMN_WIDTH,
-  DEFAULT_ATTRIBUTE_COLUMN_WIDTH,
-  ESTIMATED_ROW_HEIGHT,
-  ATTRIBUTE_TABLE_CHROME_HEIGHT,
-  DEFAULT_TABLE_HEIGHT,
-} from "./attribute-table/table-sizes";
-import { useTableResize } from "./attribute-table/useTableResize";
-
-const EMPTY_DRAFTS: AttributeDrafts = {};
 
 /** Reserved inline-image property keys (photo thumbnail + full-resolution) that
  * hold data URLs, so they are hidden from the attribute table's columns. */

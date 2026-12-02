@@ -23,7 +23,7 @@
  * MapLibre code; the live session is injected by the registration module.
  */
 
-import { materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
+import { hasLayerVectorData, materializeLayerGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import {
   describeArcGISEditError,
   planArcGISEdits,
@@ -524,7 +524,7 @@ export async function reconcileArcGISLayerAfterSync(
 ): Promise<boolean> {
   const layer = deps.getLayer(entry.layerId);
   const target = entry.target as ArcGISOutboxTarget;
-  if (!layer || !materializeLayerGeoJson(layer) || !deps.session) return false;
+  if (!layer || !hasLayerVectorData(layer) || !deps.session) return false;
   const current = arcgisOutboxTarget(layer);
   if (!current || arcgisOutboxId(current, entry.layerId) !== entry.id) return false;
   const field = target.objectIdField;

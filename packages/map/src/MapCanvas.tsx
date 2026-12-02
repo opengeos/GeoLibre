@@ -8,7 +8,7 @@ import {
   createPointerElevationResolver,
   effectiveLayerRenderState,
   getActiveEllipsoid,
-  getGeoArrowFeatureProperties,
+  getGeoArrowColumnValue,
   IDENTIFY_ALL_LAYERS_ID,
   identifyAllIncludes,
   isDuckDBQueryLayer,
@@ -145,11 +145,39 @@ function findFeatureId(layer: GeoLibreLayer, feature: maplibregl.MapGeoJSONFeatu
 
   const batch = resolveLayerGeoArrow(layer);
   if (!batch) return null;
-  for (let index = 0; index < batch.featureCount; index++) {
-    const candidateProperties = getGeoArrowFeatureProperties(batch, index);
-    if (propertyKeys.every((key) => candidateProperties[key] === properties[key])) {
-      const rawId = batch.featureIds ? batch.featureIds[index] : undefined;
-      return String(rawId ?? index);
+  if (batch.columns) {
+    const colIndex = new Map<string, number>();
+    for (let i = 0; i < batch.columns.names.length; i++) {
+      colIndex.set(batch.columns.names[i], i);
+    }
+    const matchedCols = propertyKeys.map((key) => {
+      const idx = colIndex.get(key);
+      return [key, idx !== undefined ? batch.columns!.columns[idx] : undefined] as const;
+    });
+    for (let index = 0; index < batch.featureCount; index++) {
+      let matched = true;
+      for (let c = 0; c < matchedCols.length; c++) {
+        const [key, column] = matchedCols[c];
+        const value = column ? getGeoArrowColumnValue(column, index) : undefined;
+        if (value !== properties[key]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        const rawId = batch.featureIds ? batch.featureIds[index] : undefined;
+        return String(rawId ?? index);
+      }
+    }
+    return null;
+  }
+  if (batch.properties) {
+    for (let index = 0; index < batch.featureCount; index++) {
+      const candidateProperties = batch.properties[index] ?? {};
+      if (propertyKeys.every((key) => candidateProperties[key] === properties[key])) {
+        const rawId = batch.featureIds ? batch.featureIds[index] : undefined;
+        return String(rawId ?? index);
+      }
     }
   }
   return null;

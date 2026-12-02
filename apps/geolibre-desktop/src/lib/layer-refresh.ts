@@ -824,7 +824,11 @@ export function getRefreshFailureLayerPatch(
   return {
     ...setLayerConnectionResult(layer, { error }),
     ...(shouldClearGeoJsonOnRefreshFailure(layer, mssqlRecoveryRefresh, hasPendingEdits)
-      ? { geojson: { type: "FeatureCollection" as const, features: [] } }
+      ? {
+          geojson: { type: "FeatureCollection" as const, features: [] },
+          ...(layer.datasetId !== undefined ? { datasetId: undefined } : {}),
+          ...(layer.geoarrow !== undefined ? { geoarrow: undefined } : {}),
+        }
       : {}),
   };
 }
