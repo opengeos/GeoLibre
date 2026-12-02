@@ -88,7 +88,9 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
             break
 
     if bit_depth != 8 or color_type not in (2, 6):
-        raise ValueError(f"Unsupported PNG format (bit_depth={bit_depth}, color_type={color_type}).")
+        raise ValueError(
+            f"Unsupported PNG format (bit_depth={bit_depth}, color_type={color_type})."
+        )
 
     bpp = 4 if color_type == 6 else 3
     raw = zlib.decompress(b"".join(idat_chunks))
@@ -247,9 +249,7 @@ def diff_projects(
             )
 
     project_changes = [
-        k
-        for k in sorted((set(before) | set(after)) - {"layers"})
-        if before.get(k) != after.get(k)
+        k for k in sorted((set(before) | set(after)) - {"layers"}) if before.get(k) != after.get(k)
     ]
 
     visual: VisualDiffResult | None = None

@@ -13,7 +13,9 @@ _LON_CANDIDATES = ("lon", "lng", "longitude", "x")
 _LAT_CANDIDATES = ("lat", "latitude", "y")
 _WKT_CANDIDATES = ("wkt", "geometry", "geom")
 
-_POINT_WKT_RE = re.compile(r"^\s*POINT\s*\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)\s*\)\s*$", re.IGNORECASE)
+_POINT_WKT_RE = re.compile(
+    r"^\s*POINT\s*\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)\s*\)\s*$", re.IGNORECASE
+)
 
 
 @dataclass
@@ -59,11 +61,19 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
     upper = wkt.strip().upper()
     if upper.startswith("LINESTRING") and "(" in wkt and ")" in wkt:
         body = wkt[wkt.index("(") + 1 : wkt.rindex(")")]
-        coords = [[float(tok) for tok in seg.strip().split()[:2]] for seg in body.split(",") if seg.strip()]
+        coords = [
+            [float(tok) for tok in seg.strip().split()[:2]]
+            for seg in body.split(",")
+            if seg.strip()
+        ]
         return {"type": "LineString", "coordinates": coords}
     if upper.startswith("POLYGON") and "((" in wkt and "))" in wkt:
         body = wkt[wkt.index("((") + 2 : wkt.rindex("))")]
-        ring = [[float(tok) for tok in seg.strip().split()[:2]] for seg in body.split(",") if seg.strip()]
+        ring = [
+            [float(tok) for tok in seg.strip().split()[:2]]
+            for seg in body.split(",")
+            if seg.strip()
+        ]
         return {"type": "Polygon", "coordinates": [ring]}
     return None
 
@@ -111,7 +121,10 @@ def _read_tabular_geojson(
                 geom = _parse_wkt_geometry(row[wkt_col])
             elif lon_col and lat_col:
                 try:
-                    geom = {"type": "Point", "coordinates": [float(row[lon_col]), float(row[lat_col])]}
+                    geom = {
+                        "type": "Point",
+                        "coordinates": [float(row[lon_col]), float(row[lat_col])],
+                    }
                 except (TypeError, ValueError):
                     geom = None
             if geom is None:

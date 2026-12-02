@@ -37,7 +37,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Run a GeoLibre project or model pipeline headlessly.")
     p_run.add_argument("target", type=Path, help="Path to a .geolibre.json project or model JSON.")
-    p_run.add_argument("-o", "--output", type=Path, default=None, help="Output GeoJSON or project JSON path.")
+    p_run.add_argument(
+        "-o", "--output", type=Path, default=None, help="Output GeoJSON or project JSON path."
+    )
     p_run.add_argument(
         "--param",
         action="append",
@@ -51,7 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Render a project headlessly to PNG, SVG, GeoPDF, or a multi-page atlas.",
     )
     p_render.add_argument("project", type=Path, help="Path to a .geolibre.json project.")
-    p_render.add_argument("-o", "--output", type=Path, required=True, help="Output file or atlas directory.")
+    p_render.add_argument(
+        "-o", "--output", type=Path, required=True, help="Output file or atlas directory."
+    )
     p_render.add_argument(
         "--format",
         choices=("png", "svg", "geopdf", "atlas"),
@@ -61,7 +65,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--width", type=int, default=800, help="Canvas width in pixels/points.")
     p_render.add_argument("--height", type=int, default=600, help="Canvas height in pixels/points.")
     p_render.add_argument("--bbox", default=None, help="Optional WGS84 extent as W,S,E,N.")
-    p_render.add_argument("--atlas-field", default=None, help="Feature property used for atlas page names.")
+    p_render.add_argument(
+        "--atlas-field", default=None, help="Feature property used for atlas page names."
+    )
     p_render.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
 
     p_convert = sub.add_parser(
@@ -70,15 +76,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_convert.add_argument("input", type=Path, help="Input dataset path.")
     p_convert.add_argument("output", type=Path, help="Output dataset path.")
-    p_convert.add_argument("--lon-field", default=None, help="Longitude column name for CSV/TSV inputs.")
-    p_convert.add_argument("--lat-field", default=None, help="Latitude column name for CSV/TSV inputs.")
-    p_convert.add_argument("--layer", default=None, help="Layer name for GeoPackage inputs/outputs.")
+    p_convert.add_argument(
+        "--lon-field", default=None, help="Longitude column name for CSV/TSV inputs."
+    )
+    p_convert.add_argument(
+        "--lat-field", default=None, help="Latitude column name for CSV/TSV inputs."
+    )
+    p_convert.add_argument(
+        "--layer", default=None, help="Layer name for GeoPackage inputs/outputs."
+    )
     p_convert.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
 
     p_val = sub.add_parser("validate", help="Validate a .geolibre.json project for CI checks.")
     p_val.add_argument("project", type=Path, help="Path to a .geolibre.json project.")
     p_val.add_argument("--strict", action="store_true", help="Fail on warnings as well as errors.")
-    p_val.add_argument("--check-files", action="store_true", help="Verify local sourcePath files exist.")
+    p_val.add_argument(
+        "--check-files", action="store_true", help="Verify local sourcePath files exist."
+    )
     p_val.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
 
     p_diff = sub.add_parser(
@@ -89,7 +103,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("after", type=Path, help="Updated .geolibre.json project.")
     p_diff.add_argument("--image-before", type=Path, default=None, help="Baseline rendered PNG.")
     p_diff.add_argument("--image-after", type=Path, default=None, help="Updated rendered PNG.")
-    p_diff.add_argument("--diff-image", type=Path, default=None, help="Optional highlighted PNG diff output.")
+    p_diff.add_argument(
+        "--diff-image", type=Path, default=None, help="Optional highlighted PNG diff output."
+    )
     p_diff.add_argument(
         "--tolerance",
         type=float,
@@ -132,7 +148,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.as_json:
                 print(json.dumps(report.to_dict(), indent=2))
             else:
-                print(f"Rendered {report.format} ({len(report.outputs)} file(s)): {', '.join(report.outputs)}")
+                print(
+                    f"Rendered {report.format} ({len(report.outputs)} file(s)): {', '.join(report.outputs)}"
+                )
             return 0
 
         if args.command == "convert":
@@ -153,7 +171,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "validate":
-            report = validate_project(args.project, strict=args.strict, check_files=args.check_files)
+            report = validate_project(
+                args.project, strict=args.strict, check_files=args.check_files
+            )
             if args.as_json:
                 print(json.dumps(report.to_dict(), indent=2))
             else:

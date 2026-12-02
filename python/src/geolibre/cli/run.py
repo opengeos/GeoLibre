@@ -92,12 +92,16 @@ def _feature_centroid(feature: dict[str, Any]) -> tuple[float, float] | None:
     return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
 
 
-def _buffer_point_polygon(lon: float, lat: float, radius_deg: float, segments: int = 16) -> dict[str, Any]:
+def _buffer_point_polygon(
+    lon: float, lat: float, radius_deg: float, segments: int = 16
+) -> dict[str, Any]:
     ring: list[list[float]] = []
     cos_lat = max(0.15, math.cos(math.radians(lat)))
     for i in range(segments):
         angle = (2.0 * math.pi * i) / segments
-        ring.append([lon + (radius_deg / cos_lat) * math.cos(angle), lat + radius_deg * math.sin(angle)])
+        ring.append(
+            [lon + (radius_deg / cos_lat) * math.cos(angle), lat + radius_deg * math.sin(angle)]
+        )
     ring.append(ring[0])
     return {"type": "Polygon", "coordinates": [ring]}
 
@@ -122,13 +126,29 @@ def _execute_step(
                 keep = val == target
             elif op in ("!=", "ne"):
                 keep = val != target
-            elif op in (">", "gt") and isinstance(val, (int, float)) and isinstance(target, (int, float)):
+            elif (
+                op in (">", "gt")
+                and isinstance(val, (int, float))
+                and isinstance(target, (int, float))
+            ):
                 keep = val > target
-            elif op in (">=", "gte") and isinstance(val, (int, float)) and isinstance(target, (int, float)):
+            elif (
+                op in (">=", "gte")
+                and isinstance(val, (int, float))
+                and isinstance(target, (int, float))
+            ):
                 keep = val >= target
-            elif op in ("<", "lt") and isinstance(val, (int, float)) and isinstance(target, (int, float)):
+            elif (
+                op in ("<", "lt")
+                and isinstance(val, (int, float))
+                and isinstance(target, (int, float))
+            ):
                 keep = val < target
-            elif op in ("<=", "lte") and isinstance(val, (int, float)) and isinstance(target, (int, float)):
+            elif (
+                op in ("<=", "lte")
+                and isinstance(val, (int, float))
+                and isinstance(target, (int, float))
+            ):
                 keep = val <= target
             elif op == "contains" and val is not None and target is not None:
                 keep = str(target) in str(val)
@@ -268,7 +288,9 @@ def run_workflow(
     effective_params: dict[str, Any] = {}
     for param_def in payload.get("appParameters") or ():
         if isinstance(param_def, dict) and isinstance(param_def.get("id"), str):
-            effective_params[param_def["id"]] = param_def.get("value", param_def.get("defaultValue"))
+            effective_params[param_def["id"]] = param_def.get(
+                "value", param_def.get("defaultValue")
+            )
     effective_params.update(overrides)
 
     # Determine whether this is a project (with layers + processingModels) or standalone model
