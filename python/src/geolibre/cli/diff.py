@@ -73,7 +73,7 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("Invalid PNG signature.")
     pos = 8
-    width = height = bit_depth = color_type = 0
+    width = height = bit_depth = color_type = interlace = 0
     idat_chunks: list[bytes] = []
     while pos + 8 <= len(data):
         length = struct.unpack(">I", data[pos : pos + 4])[0]
@@ -81,7 +81,7 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
         payload = data[pos + 8 : pos + 8 + length]
         pos += 12 + length
         if ctype == b"IHDR":
-            width, height, bit_depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", payload)
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", payload)
         elif ctype == b"IDAT":
             idat_chunks.append(payload)
         elif ctype == b"IEND":
@@ -89,6 +89,8 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
 
     if bit_depth != 8 or color_type not in (2, 6):
         raise ValueError(f"Unsupported PNG format (bit_depth={bit_depth}, color_type={color_type}).")
+    if interlace != 0:
+        raise ValueError(f"Interlaced PNGs (interlace={interlace}) are not supported.")
 
     bpp = 4 if color_type == 6 else 3
     raw = zlib.decompress(b"".join(idat_chunks))
@@ -262,7 +264,7 @@ def diff_projects(
         )
 
     has_structural = bool(added or removed or modified or project_changes)
-    passed = visual.passed if visual is not None else True
+    passed = visual.passed if visual is not None else not has_structural
 
     return DiffReport(
         before_path=str(before_path),

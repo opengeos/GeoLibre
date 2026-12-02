@@ -192,6 +192,46 @@ def _blend_pixel(
     buf[idx + 3] = 255
 
 
+def _escape_attr(value: str) -> str:
+    return saxutils.escape(value, {'"': "&quot;", "'": "&#39;"})
+
+
+def _clip_line_to_rect(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    max_x: float,
+    max_y: float,
+) -> tuple[int, int, int, int] | None:
+    """Clip a line segment to ``[0, max_x] x [0, max_y]`` using Liang-Barsky."""
+    dx = x1 - x0
+    dy = y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0), (dx, max_x - x0), (-dy, y0), (dy, max_y - y0)):
+        if p == 0.0:
+            if q < 0.0:
+                return None
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return None
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return None
+                if r < t1:
+                    t1 = r
+    return (
+        int(round(x0 + t0 * dx)),
+        int(round(y0 + t0 * dy)),
+        int(round(x0 + t1 * dx)),
+        int(round(y0 + t1 * dy)),
+    )
+
+
 def _draw_line(
     buf: bytearray,
     width: int,
@@ -203,6 +243,10 @@ def _draw_line(
     rgb: tuple[int, int, int],
     alpha: float,
 ) -> None:
+    clipped = _clip_line_to_rect(float(x0), float(y0), float(x1), float(y1), float(width - 1), float(height - 1))
+    if clipped is None:
+        return
+    x0, y0, x1, y1 = clipped
     dx = abs(x1 - x0)
     dy = -abs(y1 - y0)
     sx = 1 if x0 < x1 else -1
@@ -396,8 +440,8 @@ def _render_svg_text(
                     for lon, lat in ring
                 )
                 parts.append(
-                    f'  <polygon points="{coords_str}" fill="{saxutils.escape(fill)}" '
-                    f'fill-opacity="{opacity * 0.65:.2f}" stroke="{saxutils.escape(stroke)}" '
+                    f'  <polygon points="{coords_str}" fill="{_escape_attr(fill)}" '
+                    f'fill-opacity="{opacity * 0.65:.2f}" stroke="{_escape_attr(stroke)}" '
                     f'stroke-width="{stroke_w:.2f}" stroke-opacity="{opacity:.2f}" />'
                 )
             for line in lines:
@@ -406,15 +450,15 @@ def _render_svg_text(
                     for lon, lat in line
                 )
                 parts.append(
-                    f'  <polyline points="{coords_str}" fill="none" stroke="{saxutils.escape(stroke)}" '
+                    f'  <polyline points="{coords_str}" fill="none" stroke="{_escape_attr(stroke)}" '
                     f'stroke-width="{stroke_w:.2f}" stroke-opacity="{opacity:.2f}" />'
                 )
             for lon, lat in pts:
                 px, py = _project(lon, lat, bbox, width, height)
                 parts.append(
                     f'  <circle cx="{px:.2f}" cy="{py:.2f}" r="{radius:.2f}" '
-                    f'fill="{saxutils.escape(fill)}" fill-opacity="{opacity:.2f}" '
-                    f'stroke="{saxutils.escape(stroke)}" stroke-width="1" />'
+                    f'fill="{_escape_attr(fill)}" fill-opacity="{opacity:.2f}" '
+                    f'stroke="{_escape_attr(stroke)}" stroke-width="1" />'
                 )
     parts.append("</svg>\n")
     return "\n".join(parts), feature_count
@@ -476,6 +520,12 @@ def _render_geopdf_bytes(
                 stream_lines.append(f"{px - r:.2f} {pdf_y - r:.2f} {2 * r:.2f} {2 * r:.2f} re B")
 
     content_bytes = ("\n".join(stream_lines) + "\n").encode("ascii")
+    # Compute the exact letterboxed pixel/point rectangle where the bbox is drawn
+    # so ISO 32000-1 GeoPDF /Viewport /BBox matches the drawn geometry 1:1.
+    vp_x0, vp_y_top = _project(west, north, bbox, width, height, margin)
+    vp_x1, vp_y_bot = _project(east, south, bbox, width, height, margin)
+    pdf_vp_y0 = height - vp_y_bot
+    pdf_vp_y1 = height - vp_y_top
     wgs84_wkt = (
         'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],'
         'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]'
@@ -494,7 +544,7 @@ def _render_geopdf_bytes(
         ),
         (
             f"<< /Type /Viewport /Name (GeoLibre Map Frame) "
-            f"/BBox [{margin} {margin} {width - margin} {height - margin}] "
+            f"/BBox [{vp_x0:.4f} {pdf_vp_y0:.4f} {vp_x1:.4f} {pdf_vp_y1:.4f}] "
             f"/Measure 6 0 R >>"
         ).encode("ascii"),
         (
@@ -554,8 +604,12 @@ def render_project(
             resolved_fmt = "geopdf"
         elif ext == ".png":
             resolved_fmt = "png"
-        else:
+        elif ext == "" or output_path.is_dir():
             resolved_fmt = "atlas"
+        else:
+            raise ValueError(
+                f"Unsupported output extension '{ext}'; expected .png, .svg, .pdf, or an atlas directory."
+            )
     else:
         resolved_fmt = fmt.lower()
 

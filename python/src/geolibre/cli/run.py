@@ -102,6 +102,24 @@ def _buffer_point_polygon(lon: float, lat: float, radius_deg: float, segments: i
     return {"type": "Polygon", "coordinates": [ring]}
 
 
+_FILTER_OPERATORS = frozenset({"==", "eq", "=", "!=", "ne", ">", "gt", ">=", "gte", "<", "lt", "<=", "lte", "contains"})
+_ORDERED_OPERATORS = frozenset({">", "gt", ">=", "gte", "<", "lt", "<=", "lte"})
+_BUFFER_UNIT_TO_KM: dict[str, float] = {
+    "m": 0.001,
+    "meter": 0.001,
+    "meters": 0.001,
+    "km": 1.0,
+    "kilometer": 1.0,
+    "kilometers": 1.0,
+    "mi": 1.609344,
+    "mile": 1.609344,
+    "miles": 1.609344,
+    "ft": 0.0003048,
+    "foot": 0.0003048,
+    "feet": 0.0003048,
+}
+
+
 def _execute_step(
     tool_id: str,
     features: list[dict[str, Any]],
@@ -112,7 +130,11 @@ def _execute_step(
     if normalized in ("filter", "select_by_value"):
         field_name = str(params.get("field") or params.get("property") or "")
         op = str(params.get("operator") or "==").lower()
+        if op not in _FILTER_OPERATORS:
+            raise ValueError(f"Unsupported filter operator: '{op}'")
         target = params.get("value")
+        if op in _ORDERED_OPERATORS and (isinstance(target, bool) or not isinstance(target, (int, float))):
+            raise ValueError(f"Filter operator '{op}' requires a numeric target value, got {target!r}.")
         out: list[dict[str, Any]] = []
         for feat in features:
             props = feat.get("properties") or {}
@@ -122,13 +144,13 @@ def _execute_step(
                 keep = val == target
             elif op in ("!=", "ne"):
                 keep = val != target
-            elif op in (">", "gt") and isinstance(val, (int, float)) and isinstance(target, (int, float)):
+            elif op in (">", "gt") and not isinstance(val, bool) and isinstance(val, (int, float)):
                 keep = val > target
-            elif op in (">=", "gte") and isinstance(val, (int, float)) and isinstance(target, (int, float)):
+            elif op in (">=", "gte") and not isinstance(val, bool) and isinstance(val, (int, float)):
                 keep = val >= target
-            elif op in ("<", "lt") and isinstance(val, (int, float)) and isinstance(target, (int, float)):
+            elif op in ("<", "lt") and not isinstance(val, bool) and isinstance(val, (int, float)):
                 keep = val < target
-            elif op in ("<=", "lte") and isinstance(val, (int, float)) and isinstance(target, (int, float)):
+            elif op in ("<=", "lte") and not isinstance(val, bool) and isinstance(val, (int, float)):
                 keep = val <= target
             elif op == "contains" and val is not None and target is not None:
                 keep = str(target) in str(val)
@@ -176,19 +198,37 @@ def _execute_step(
 
     if normalized == "buffer":
         distance = float(params.get("distance", 1.0))
-        units = str(params.get("units", "kilometers")).lower()
-        km = distance / 1000.0 if units in ("m", "meter", "meters") else distance
+        units = str(params.get("units", "kilometers")).strip().lower()
+        if units not in _BUFFER_UNIT_TO_KM:
+            raise ValueError(
+                f"Unsupported buffer units: '{units}' (expected meters, kilometers, miles, or feet)."
+            )
+        km = distance * _BUFFER_UNIT_TO_KM[units]
         radius_deg = max(1e-5, km / 111.32)
+        shapely_geom = None
+        try:
+            from shapely.geometry import mapping, shape  # type: ignore[import-untyped]
+
+            shapely_geom = (shape, mapping)
+        except ImportError:
+            shapely_geom = None
         out = []
         for feat in features:
-            c = _feature_centroid(feat)
-            if c is None:
-                continue
+            geom = feat.get("geometry")
+            if shapely_geom is not None and isinstance(geom, dict):
+                shape_fn, mapping_fn = shapely_geom
+                buffered = shape_fn(geom).buffer(radius_deg)
+                out_geom = mapping_fn(buffered)
+            else:
+                c = _feature_centroid(feat)
+                if c is None:
+                    continue
+                out_geom = _buffer_point_polygon(c[0], c[1], radius_deg)
             out.append(
                 {
                     "type": "Feature",
                     "id": feat.get("id"),
-                    "geometry": _buffer_point_polygon(c[0], c[1], radius_deg),
+                    "geometry": out_geom,
                     "properties": copy.deepcopy(feat.get("properties") or {}),
                 }
             )
@@ -240,7 +280,9 @@ def _resolve_param_refs(
     for k, v in step_params.items():
         if isinstance(v, str) and v.startswith("$param:"):
             param_name = v[len("$param:") :]
-            resolved[k] = overrides.get(param_name, v)
+            if param_name not in overrides:
+                raise ValueError(f"Unbound parameter reference: '$param:{param_name}'")
+            resolved[k] = overrides[param_name]
         else:
             resolved[k] = v
     return resolved
@@ -294,16 +336,27 @@ def run_workflow(
             if isinstance(param_def, dict) and param_def.get("id") in effective_params:
                 param_def["value"] = effective_params[param_def["id"]]
     else:
-        raw_input = payload.get("input") or payload.get("geojson")
-        if isinstance(raw_input, dict) and isinstance(raw_input.get("features"), list):
+        raw_input = payload.get("input") if "input" in payload else payload.get("geojson")
+        if isinstance(raw_input, dict):
+            if raw_input.get("type") != "FeatureCollection" or not isinstance(
+                raw_input.get("features"), list
+            ):
+                raise ValueError("Model inline input must be a GeoJSON FeatureCollection.")
             current_features = copy.deepcopy(raw_input["features"])
         elif isinstance(raw_input, str):
             in_path = Path(raw_input)
             if not in_path.is_absolute():
                 in_path = target_path.parent / in_path
+            if not in_path.exists():
+                raise ValueError(f"Model input file not found: {in_path}")
             loaded = json.loads(in_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("features"), list):
-                current_features = loaded["features"]
+            if not isinstance(loaded, dict) or loaded.get("type") != "FeatureCollection" or not isinstance(
+                loaded.get("features"), list
+            ):
+                raise ValueError(f"Model input file '{in_path}' must be a GeoJSON FeatureCollection.")
+            current_features = loaded["features"]
+        elif raw_input is not None:
+            raise ValueError("Model 'input' must be a GeoJSON FeatureCollection or file path.")
         raw_steps = payload.get("steps") or []
         steps = [s for s in raw_steps if isinstance(s, dict)]
 
@@ -341,9 +394,17 @@ def run_workflow(
         if output_path.name.endswith(".geolibre.json") and is_project:
             out_project = copy.deepcopy(payload)
             if summaries:
+                existing_ids = {
+                    layer.get("id") for layer in out_project["layers"] if isinstance(layer, dict)
+                }
+                output_layer_id = "cli-run-output"
+                suffix = 2
+                while output_layer_id in existing_ids:
+                    output_layer_id = f"cli-run-output-{suffix}"
+                    suffix += 1
                 out_project["layers"].append(
                     {
-                        "id": "cli-run-output",
+                        "id": output_layer_id,
                         "name": "CLI Output",
                         "type": "geojson",
                         "visible": True,

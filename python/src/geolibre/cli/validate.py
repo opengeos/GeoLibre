@@ -160,7 +160,7 @@ def validate_project(
     try:
         raw_text = project_path.read_text(encoding="utf-8")
         data = json.loads(raw_text)
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         errors.append(ValidationIssue("error", "invalid_json", f"Failed to parse JSON: {exc}"))
         return ValidationReport(str(project_path), False, 0, 0, errors, warnings)
 

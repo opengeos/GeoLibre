@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -13,7 +14,24 @@ _LON_CANDIDATES = ("lon", "lng", "longitude", "x")
 _LAT_CANDIDATES = ("lat", "latitude", "y")
 _WKT_CANDIDATES = ("wkt", "geometry", "geom")
 
-_POINT_WKT_RE = re.compile(r"^\s*POINT\s*\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)\s*\)\s*$", re.IGNORECASE)
+_INT_RE = re.compile(r"^-?(?:0|[1-9]\d*)$")
+_FLOAT_RE = re.compile(r"^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$")
+_POINT_WKT_RE = re.compile(
+    r"^\s*POINT(?:\s+Z|\s+M|\s+ZM)?\s*\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)(?:\s+([-+0-9.eE]+))?.*\)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _coerce_csv_value(raw: str | None) -> Any:
+    if raw is None:
+        return None
+    if _INT_RE.match(raw):
+        return int(raw)
+    if _FLOAT_RE.match(raw):
+        parsed = float(raw)
+        if math.isfinite(parsed):
+            return parsed
+    return raw
 
 
 @dataclass
@@ -52,20 +70,75 @@ def _detect_format(path: Path) -> str:
     raise ValueError(f"Unsupported geospatial file format: '{path.suffix}'")
 
 
+def _parse_coord_seq(body: str) -> list[list[float]]:
+    coords: list[list[float]] = []
+    for seg in body.split(","):
+        toks = seg.strip().split()
+        if len(toks) < 2:
+            continue
+        vals = [float(t) for t in toks[:3]]
+        if not all(math.isfinite(v) for v in vals):
+            raise ValueError(f"Non-finite coordinate in WKT: '{seg}'")
+        coords.append(vals)
+    return coords
+
+
+def _split_top_level_groups(body: str) -> list[str]:
+    groups: list[str] = []
+    depth = 0
+    start: int | None = None
+    for i, ch in enumerate(body):
+        if ch == "(":
+            if depth == 0:
+                start = i + 1
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0 and start is not None:
+                groups.append(body[start:i])
+                start = None
+    return groups
+
+
 def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
     m = _POINT_WKT_RE.match(wkt)
     if m:
-        return {"type": "Point", "coordinates": [float(m.group(1)), float(m.group(2))]}
+        coords = [float(m.group(1)), float(m.group(2))]
+        if m.group(3) is not None:
+            coords.append(float(m.group(3)))
+        return {"type": "Point", "coordinates": coords}
     upper = wkt.strip().upper()
-    if upper.startswith("LINESTRING") and "(" in wkt and ")" in wkt:
-        body = wkt[wkt.index("(") + 1 : wkt.rindex(")")]
-        coords = [[float(tok) for tok in seg.strip().split()[:2]] for seg in body.split(",") if seg.strip()]
-        return {"type": "LineString", "coordinates": coords}
-    if upper.startswith("POLYGON") and "((" in wkt and "))" in wkt:
-        body = wkt[wkt.index("((") + 2 : wkt.rindex("))")]
-        ring = [[float(tok) for tok in seg.strip().split()[:2]] for seg in body.split(",") if seg.strip()]
-        return {"type": "Polygon", "coordinates": [ring]}
+    if "(" not in wkt or ")" not in wkt:
+        return None
+    inner = wkt[wkt.index("(") + 1 : wkt.rindex(")")]
+    if upper.startswith("MULTIPOINT"):
+        pts = _split_top_level_groups(inner)
+        if pts:
+            coords = [c[0] for grp in pts if (c := _parse_coord_seq(grp))]
+        else:
+            coords = _parse_coord_seq(inner)
+        return {"type": "MultiPoint", "coordinates": coords}
+    if upper.startswith("MULTILINESTRING"):
+        return {
+            "type": "MultiLineString",
+            "coordinates": [_parse_coord_seq(g) for g in _split_top_level_groups(inner)],
+        }
+    if upper.startswith("LINESTRING"):
+        return {"type": "LineString", "coordinates": _parse_coord_seq(inner)}
+    if upper.startswith("MULTIPOLYGON"):
+        polys = [
+            [_parse_coord_seq(r) for r in _split_top_level_groups(poly_body)]
+            for poly_body in _split_top_level_groups(inner)
+        ]
+        return {"type": "MultiPolygon", "coordinates": polys}
+    if upper.startswith("POLYGON"):
+        rings = [_parse_coord_seq(r) for r in _split_top_level_groups(inner)]
+        return {"type": "Polygon", "coordinates": rings}
     return None
+
+
+def _format_coord(c: list[float]) -> str:
+    return " ".join(str(v) for v in c[:3])
 
 
 def _geometry_to_wkt(geom: dict[str, Any] | None) -> str:
@@ -74,13 +147,24 @@ def _geometry_to_wkt(geom: dict[str, Any] | None) -> str:
     gtype = geom.get("type")
     coords = geom.get("coordinates")
     if gtype == "Point" and isinstance(coords, list) and len(coords) >= 2:
-        return f"POINT ({coords[0]} {coords[1]})"
+        return f"POINT ({_format_coord(coords)})"
+    if gtype == "MultiPoint" and isinstance(coords, list):
+        return "MULTIPOINT (" + ", ".join(f"({_format_coord(c)})" for c in coords) + ")"
     if gtype == "LineString" and isinstance(coords, list):
-        return "LINESTRING (" + ", ".join(f"{c[0]} {c[1]}" for c in coords) + ")"
+        return "LINESTRING (" + ", ".join(_format_coord(c) for c in coords) + ")"
+    if gtype == "MultiLineString" and isinstance(coords, list):
+        parts = ["(" + ", ".join(_format_coord(c) for c in line) + ")" for line in coords]
+        return "MULTILINESTRING (" + ", ".join(parts) + ")"
     if gtype == "Polygon" and isinstance(coords, list) and coords:
-        ring = ", ".join(f"{c[0]} {c[1]}" for c in coords[0])
-        return f"POLYGON (({ring}))"
-    return ""
+        rings = ["(" + ", ".join(_format_coord(c) for c in ring) + ")" for ring in coords]
+        return "POLYGON (" + ", ".join(rings) + ")"
+    if gtype == "MultiPolygon" and isinstance(coords, list):
+        polys = [
+            "(" + ", ".join("(" + ", ".join(_format_coord(c) for c in ring) + ")" for ring in poly) + ")"
+            for poly in coords
+        ]
+        return "MULTIPOLYGON (" + ", ".join(polys) + ")"
+    raise ValueError(f"Unsupported GeoJSON geometry type for WKT export: {gtype!r}")
 
 
 def _read_tabular_geojson(
@@ -105,31 +189,32 @@ def _read_tabular_geojson(
                 f"Could not detect geometry columns in {path.name}; specify --lon-field and --lat-field."
             )
 
-        for row in reader:
+        for row_idx, row in enumerate(reader, start=2):
             geom: dict[str, Any] | None = None
             if wkt_col and row.get(wkt_col):
                 geom = _parse_wkt_geometry(row[wkt_col])
+                if geom is None:
+                    raise ValueError(
+                        f"Unsupported or invalid WKT geometry at row {row_idx} in {path.name}: {row[wkt_col]!r}"
+                    )
             elif lon_col and lat_col:
                 try:
-                    geom = {"type": "Point", "coordinates": [float(row[lon_col]), float(row[lat_col])]}
-                except (TypeError, ValueError):
-                    geom = None
-            if geom is None:
-                continue
+                    lon_val = float(row[lon_col])
+                    lat_val = float(row[lat_col])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"Invalid numeric coordinates at row {row_idx} in {path.name}."
+                    ) from exc
+                if not (math.isfinite(lon_val) and math.isfinite(lat_val)):
+                    raise ValueError(f"Non-finite coordinates at row {row_idx} in {path.name}.")
+                geom = {"type": "Point", "coordinates": [lon_val, lat_val]}
+            else:
+                raise ValueError(f"Missing geometry value at row {row_idx} in {path.name}.")
             props: dict[str, Any] = {}
             for k, v in row.items():
                 if k in (wkt_col,):
                     continue
-                if v is None:
-                    props[k] = None
-                    continue
-                try:
-                    props[k] = int(v)
-                except ValueError:
-                    try:
-                        props[k] = float(v)
-                    except ValueError:
-                        props[k] = v
+                props[k] = _coerce_csv_value(v)
             features.append({"type": "Feature", "geometry": geom, "properties": props})
     return {"type": "FeatureCollection", "features": features}
 
