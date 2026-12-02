@@ -296,9 +296,9 @@ def test_live_set_plugin_active_waits_for_activation(relay_server, monkeypatch, 
     """Activation gets its own wait: the 5 s default is too short for a lazy plugin."""
     import asyncio
 
+    server = _live_server(tmp_path)
     from geolibre.mcp.server import PLUGIN_ACTIVATION_TIMEOUT_SECONDS
 
-    server = _live_server(tmp_path)
     monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
     relay_server.response = {"delivered": 1, "ok": True, "value": True}
     result = asyncio.run(
@@ -313,9 +313,9 @@ def test_live_set_plugin_active_waits_for_activation(relay_server, monkeypatch, 
 def test_live_call_plugin_tool_sends_the_call(relay_server, monkeypatch, tmp_path):
     import asyncio
 
+    server = _live_server(tmp_path)
     from geolibre.mcp.server import PLUGIN_TOOL_TIMEOUT_SECONDS
 
-    server = _live_server(tmp_path)
     monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
     relay_server.response = {"delivered": 1, "ok": True, "value": [{"type": "json"}]}
     result = asyncio.run(
@@ -340,9 +340,9 @@ def test_live_call_plugin_tool_cancels_in_the_app_on_a_relay_error(
     """A timed-out call may still be running in the app, so its token is cancelled."""
     import asyncio
 
+    server = _live_server(tmp_path)
     from mcp.server.mcpserver.exceptions import ToolError
 
-    server = _live_server(tmp_path)
     monkeypatch.setenv("GEOLIBRE_RELAY_URL", f"http://127.0.0.1:{relay_server.port}")
     relay_server.status_code = 504
     relay_server.response = {"message": "GeoLibre did not return a result in time."}

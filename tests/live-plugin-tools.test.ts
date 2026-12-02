@@ -17,7 +17,7 @@ function fakeHost(active: Set<string> = new Set()) {
   const calls: string[] = [];
   const host: LivePluginHost = {
     list: () => [
-      { id: "rndt", name: "RNDT catalogue" },
+      { id: "rndt", name: "RNDT catalogue", assistant: { description: "Search RNDT" } },
       { id: "other", name: "Other" },
     ],
     isActive: (pluginId) => active.has(pluginId),
@@ -99,6 +99,17 @@ test("setPluginActive refuses a plugin the assistant may not turn on", async () 
     async () => handlers.setPluginActive({ pluginId: "missing", active: true }),
     /Invalid plugin/,
   );
+  assert.deepEqual(calls, []);
+});
+
+test("setPluginActive will not turn off a plugin without assistant tools", async () => {
+  const { host, calls, active } = fakeHost(new Set(["other"]));
+  const handlers = createLivePluginCommands(host).handlers;
+  await assert.rejects(
+    async () => handlers.setPluginActive({ pluginId: "other", active: false }),
+    /does not declare assistant tools/,
+  );
+  assert.ok(active.has("other"));
   assert.deepEqual(calls, []);
 });
 
@@ -201,4 +212,48 @@ test("abortAll cancels a running call when consent is withdrawn", async () => {
   abortAll();
   await call;
   assert.equal(signal?.aborted, true);
+});
+
+test("setPluginActive waits for the tools of a plugin that is already on", async () => {
+  const { host, calls } = fakeHost(new Set(["rndt"]));
+  const handlers = createLivePluginCommands(host).handlers;
+  assert.equal(await handlers.setPluginActive({ pluginId: "rndt", active: true }), true);
+  assert.deepEqual(calls, ["wait:rndt"]);
+});
+
+test("setPluginActive reports the state after the wait, not the request", async () => {
+  const { host, active } = fakeHost();
+  // Something else turns the plugin off while its tools are awaited.
+  host.waitForTools = async (pluginId) => {
+    active.delete(pluginId);
+  };
+  const handlers = createLivePluginCommands(host).handlers;
+  assert.equal(await handlers.setPluginActive({ pluginId: "rndt", active: true }), false);
+});
+
+test("turning a plugin off cancels its running calls", async () => {
+  let signal: AbortSignal | undefined;
+  let started!: () => void;
+  const running = new Promise<void>((resolve) => (started = resolve));
+  const name = registerSearch(
+    (_input, context) =>
+      new Promise((resolve) => {
+        signal = context?.signal;
+        started();
+        context?.signal.addEventListener("abort", () => resolve("stopped"));
+      }),
+  );
+  const { host, calls } = fakeHost(new Set(["rndt"]));
+  const handlers = createLivePluginCommands(host).handlers;
+  const call = handlers.callPluginTool({
+    pluginId: "rndt",
+    tool: name,
+    arguments: {},
+    token: "t4",
+  });
+  await running;
+  assert.equal(await handlers.setPluginActive({ pluginId: "rndt", active: false }), false);
+  await call;
+  assert.equal(signal?.aborted, true);
+  assert.deepEqual(calls, ["deactivate:rndt"]);
 });

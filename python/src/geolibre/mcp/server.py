@@ -3210,7 +3210,8 @@ def build_server(workspace: Workspace) -> MCPServer:
     def live_set_plugin_active(plugin_id: str, active: bool) -> bool:
         """Turn an installed plugin on or off, as the Plugins menu does.
 
-        Only plugins that declare assistant tools can be turned on this way.
+        Only plugins that declare assistant tools can be turned on or off this
+        way. The change is saved with the project, as from the Plugins menu.
         Turning one on waits for it to register its tools.
 
         Returns:

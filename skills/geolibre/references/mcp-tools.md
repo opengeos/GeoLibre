@@ -524,7 +524,9 @@ or writes a `.png` inside the workspace.
 
 `live_list_plugins` lists installed plugins, whether each is on, and the
 assistant tools of the active ones (name, description, input schema).
-`live_set_plugin_active` turns a plugin on or off, as the Plugins menu does.
+`live_set_plugin_active` turns a plugin on or off, as the Plugins menu does;
+only plugins that declare assistant tools, and the change is saved with the
+project.
 `live_call_plugin_tool` runs one of an active plugin's tools with arguments that
 match its input schema and returns its result. Cancelling the call asks the app
 to stop the tool; this is best effort, since the request must reach the app
