@@ -500,6 +500,9 @@ live_list_whitebox_tools(query=None)
 live_run_whitebox_tool(tool_id, parameters=None, timeout_seconds=None)
 live_run_model_builder(graph, timeout_seconds=None)
 live_to_image(out_path=None, overwrite=False)
+live_list_plugins()
+live_set_plugin_active(plugin_id, active)
+live_call_plugin_tool(plugin_id, tool, arguments)
 ```
 
 Processing runs in the app, so it is live-only: there is no file tool for it.
@@ -518,6 +521,13 @@ the app and the call reports that it did not finish, so check
 user sketches in the Geo Editor); `live_identify` queries rendered features at
 `(lng, lat)`. `live_to_image` captures the current viewport as a PNG data URL
 or writes a `.png` inside the workspace.
+
+`live_list_plugins` lists installed plugins, whether each is on, and the
+assistant tools of the active ones (name, description, input schema).
+`live_set_plugin_active` turns a plugin on or off, as the Plugins menu does.
+`live_call_plugin_tool` runs one of an active plugin's tools with arguments that
+match its input schema and returns its result; cancelling the call cancels the
+tool in the app.
 
 `live_set_basemap` takes a catalog name (`liberty`, `bright`, `positron`,
 `dark`, `fiord`) or an `http(s)` style URL. `live_add_geojson` confines a
