@@ -592,6 +592,8 @@ export class MapControllerLayers extends MapControllerStyle {
     if (!map || !this.isStyleReady()) return;
     for (const layer of this.getBasemapStyleLayers()) {
       if (layer.type !== "symbol") continue;
+      let original: unknown;
+      let current: unknown;
       try {
         if (!this.basemapOriginalTextFields.has(layer.id)) {
           this.basemapOriginalTextFields.set(
@@ -599,16 +601,21 @@ export class MapControllerLayers extends MapControllerStyle {
             map.getLayoutProperty(layer.id, "text-field"),
           );
         }
-        const original = this.basemapOriginalTextFields.get(layer.id);
-        const next =
-          (this.basemapLabelLanguage
-            ? localizeBasemapTextField(original, this.basemapLabelLanguage)
-            : undefined) ?? original;
-        const current = map.getLayoutProperty(layer.id, "text-field");
-        if (styleValuesEqual(current, next)) continue;
-        map.setLayoutProperty(layer.id, "text-field", next as never);
+        original = this.basemapOriginalTextFields.get(layer.id);
+        current = map.getLayoutProperty(layer.id, "text-field");
       } catch {
         // Some third-party custom style layers may not expose layout properties.
+        continue;
+      }
+      const next =
+        (this.basemapLabelLanguage
+          ? localizeBasemapTextField(original, this.basemapLabelLanguage)
+          : undefined) ?? original;
+      if (styleValuesEqual(current, next)) continue;
+      try {
+        map.setLayoutProperty(layer.id, "text-field", next as never);
+      } catch (error) {
+        console.debug(`Could not localize the labels of basemap layer ${layer.id}`, error);
       }
     }
   }

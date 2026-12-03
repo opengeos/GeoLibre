@@ -164,14 +164,53 @@ function readsOtherField(value: unknown): boolean {
   if (value[0] === "get" && typeof value[1] === "string" && value.length === 2) {
     return !DEFAULT_NAME_FIELDS.has(value[1]);
   }
+  // `["get", key, object]` reads from an explicit object such as `["properties"]`.
+  if (value[0] === "get" && value.length === 3) return true;
   return value.some(readsOtherField);
 }
 
-/** `value` with every read of a default name field replaced by `translation`. */
+/** Operators whose name reads test the feature rather than display it. */
+const PREDICATE_OPERATORS = new Set([
+  "==",
+  "!=",
+  "<",
+  "<=",
+  ">",
+  ">=",
+  "!",
+  "all",
+  "any",
+  "has",
+  "in",
+  "index-of",
+  "length",
+]);
+
+/**
+ * `value` with every displayed read of a default name field replaced by
+ * `translation`. Reads that only select a branch (a `case` condition, a
+ * `match` input, a comparison) keep the style's own name, so the label takes
+ * the same branch it did before.
+ */
 function substituteNames(value: unknown, translation: unknown): unknown {
   if (!Array.isArray(value)) return value;
-  if (value[0] === "get" && typeof value[1] === "string" && value.length === 2) {
+  const [operator] = value;
+  if (operator === "get" && typeof value[1] === "string" && value.length === 2) {
     return DEFAULT_NAME_FIELDS.has(value[1]) ? translation : value;
+  }
+  if (typeof operator === "string" && PREDICATE_OPERATORS.has(operator)) return value;
+  if (operator === "case") {
+    // ["case", cond, out, cond, out, ..., fallback]: conditions sit at odd
+    // indexes, except the last item, which is the fallback output.
+    return value.map((item, i) =>
+      i > 0 && (i % 2 === 0 || i === value.length - 1) ? substituteNames(item, translation) : item,
+    );
+  }
+  if (operator === "match") {
+    // ["match", input, labels, out, ..., fallback]: only the outputs display.
+    return value.map((item, i) =>
+      i > 2 && (i % 2 === 1 || i === value.length - 1) ? substituteNames(item, translation) : item,
+    );
   }
   return value.map((item) => substituteNames(item, translation));
 }

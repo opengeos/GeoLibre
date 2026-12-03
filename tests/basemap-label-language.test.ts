@@ -98,6 +98,42 @@ describe("localizeBasemapTextField", () => {
     ]);
   });
 
+  it("counts explicit-object reads as other fields", () => {
+    const label = ["concat", ["get", "name"], " (", ["get", "ref", ["properties"]], ")"];
+    const translation = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];
+    assert.deepEqual(localizeBasemapTextField(label, "it")?.[2], [
+      "concat",
+      translation,
+      " (",
+      ["get", "ref", ["properties"]],
+      ")",
+    ]);
+  });
+
+  it("keeps name reads that select a branch", () => {
+    const translation = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];
+    const label = [
+      "case",
+      ["==", ["get", "name"], "Padua"],
+      ["concat", ["get", "name"], " ", ["get", "ref"]],
+      ["get", "name"],
+    ];
+    assert.deepEqual(localizeBasemapTextField(label, "it")?.[2], [
+      "case",
+      ["==", ["get", "name"], "Padua"],
+      ["concat", translation, " ", ["get", "ref"]],
+      translation,
+    ]);
+    const matched = ["match", ["get", "name"], "Padua", ["get", "ref"], ["get", "name"]];
+    assert.deepEqual(localizeBasemapTextField(matched, "it")?.[2], [
+      "match",
+      ["get", "name"],
+      "Padua",
+      ["get", "ref"],
+      translation,
+    ]);
+  });
+
   it("keeps formatted labels as the fallback", () => {
     const original = [
       "format",
