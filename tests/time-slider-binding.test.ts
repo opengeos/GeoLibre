@@ -246,6 +246,12 @@ describe("addGranularityUnits", () => {
     assert.equal(addGranularityUnits(base, "day", -1).toISOString(), "2015-06-14T00:00:00.000Z");
   });
 
+  it("advances by minutes and seconds, the units time-slider 1.9 added", () => {
+    const base = new Date("2015-06-15T00:00:00Z");
+    assert.equal(addGranularityUnits(base, "minute", 90).toISOString(), "2015-06-15T01:30:00.000Z");
+    assert.equal(addGranularityUnits(base, "second", -5).toISOString(), "2015-06-14T23:59:55.000Z");
+  });
+
   it("clamps the day at month-end boundaries instead of rolling over", () => {
     assert.equal(
       addGranularityUnits(new Date("2015-01-31T00:00:00Z"), "month", 1).toISOString(),

@@ -350,6 +350,8 @@ describe("time window geometry (clamp, translate, resize, drag)", () => {
     assert.ok(formatWindowDateLabel(Date.UTC(2022, 5, 15), "month", "en").includes("2022"));
     assert.ok(formatWindowDateLabel(Date.UTC(2022, 5, 15), "day", "en").includes("15"));
     assert.ok(formatWindowDateLabel(Date.UTC(2022, 5, 15, 14, 30), "hour", "en").includes("2022"));
+    assert.match(formatWindowDateLabel(Date.UTC(2022, 5, 15, 14, 30), "minute", "en"), /30/);
+    assert.match(formatWindowDateLabel(Date.UTC(2022, 5, 15, 14, 30, 45), "second", "en"), /45/);
   });
 });
 

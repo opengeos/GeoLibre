@@ -5,7 +5,7 @@ import type { FeatureCollection } from "geojson";
  * `maplibre-gl-time-slider` `Granularity` union so a binding's window and the
  * control's stepping speak the same vocabulary.
  */
-export type TimeGranularity = "hour" | "day" | "month" | "year";
+export type TimeGranularity = "second" | "minute" | "hour" | "day" | "month" | "year";
 
 /**
  * How the chosen time property stores its values, decided once when a layer is
@@ -393,11 +393,11 @@ export function formatTimeExtentInput(
 }
 
 /**
- * Advance a date by `amount` units of `unit`. Hour/day use millisecond math;
- * month/year use UTC calendar components so month lengths and leap years are
- * respected and the result aligns with `toISOString` bounds. The day of month
- * is clamped to the target month's length so a shift from a month-end date does
- * not roll over (e.g. Jan 31 + 1 month is Feb 28, not Mar 3).
+ * Advance a date by `amount` units of `unit`. Second/minute/hour/day use
+ * millisecond math; month/year use UTC calendar components so month lengths and
+ * leap years are respected and the result aligns with `toISOString` bounds.
+ * The day of month is clamped to the target month's length so a shift from a
+ * month-end date does not roll over (e.g. Jan 31 + 1 month is Feb 28, not Mar 3).
  *
  * @param date - The base date.
  * @param unit - The granularity unit.
@@ -405,6 +405,8 @@ export function formatTimeExtentInput(
  * @returns A new shifted date.
  */
 export function addGranularityUnits(date: Date, unit: TimeGranularity, amount: number): Date {
+  if (unit === "second") return new Date(date.getTime() + amount * 1_000);
+  if (unit === "minute") return new Date(date.getTime() + amount * 60_000);
   if (unit === "hour") return new Date(date.getTime() + amount * 3_600_000);
   if (unit === "day") return new Date(date.getTime() + amount * 86_400_000);
   const y = date.getUTCFullYear();
