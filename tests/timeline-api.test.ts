@@ -79,6 +79,7 @@ afterEach(() => {
 beforeEach(() => {
   provideTimeSliderRuntime({
     getActiveTimeSliderControl: () => control as never,
+    getMountedTimeSliderControl: () => control as never,
     applyTimeSliderConfig: async () => true,
   });
   open(null);

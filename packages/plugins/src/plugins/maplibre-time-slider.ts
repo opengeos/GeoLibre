@@ -233,10 +233,10 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       syncTimelineControl();
       return false;
     }
-    // Announce the dock only once it is mounted, so a failed mount never
-    // reaches plugin listeners (which could start playback on it).
-    syncTimelineControl();
     mountHistogramOverlay(control);
+    // Announce the dock only once it and its overlay are mounted, so a failed
+    // mount never reaches plugin listeners (which could start playback on it).
+    syncTimelineControl();
     // Layers (especially the async COG) only exist a tick after the control is
     // added, so reconcile the store once they have been created. Capture the
     // control locally so a later reassignment cannot redirect this callback.
