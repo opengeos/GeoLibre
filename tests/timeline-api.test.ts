@@ -172,6 +172,23 @@ describe("timeline API", () => {
     assert.deepEqual(seen, ["2026-01-01T07:00:00.000Z", "2026-01-01T08:00:00.000Z"]);
   });
 
+  it("does not deliver changes queued before a listener subscribed mid-pass", () => {
+    open(new FakeControl());
+    const late: string[] = [];
+    let moved = false;
+    follow(() => {
+      if (moved) return;
+      moved = true;
+      setTimelineTime(new Date("2026-01-01T08:00:00Z"));
+      setTimelineTime(new Date("2026-01-01T09:00:00Z"));
+      follow((state) => late.push(state.time.toISOString()));
+    });
+    setTimelineTime(new Date("2026-01-01T07:00:00Z"));
+    assert.deepEqual(late, [], "08:00 and 09:00 happened before the late listener subscribed");
+    setTimelineTime(new Date("2026-01-01T10:00:00Z"));
+    assert.deepEqual(late, ["2026-01-01T10:00:00.000Z"]);
+  });
+
   it("keeps a failing listener from blocking the others", () => {
     open(new FakeControl());
     const warn = console.warn;

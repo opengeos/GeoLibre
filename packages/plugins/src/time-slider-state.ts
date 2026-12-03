@@ -91,23 +91,31 @@ const cloneTimelineState = (state: GeoLibreTimelineState): GeoLibreTimelineState
   end: new Date(state.end),
 });
 
-// States waiting for delivery, and whether a delivery pass is running. A
-// listener that moves the slider re-enters the handler mid-pass; queueing keeps
-// every listener seeing the states in the order they happened.
-const pendingTimelineStates: GeoLibreTimelineState[] = [];
+// States waiting for delivery, each with the subscriptions that existed when it
+// happened, and whether a delivery pass is running. A listener that moves the
+// slider re-enters the handler mid-pass; queueing keeps every listener seeing
+// the states in the order they happened, and the recipient snapshot keeps a
+// listener added mid-pass from receiving changes that preceded it.
+interface PendingTimelineState {
+  state: GeoLibreTimelineState;
+  recipients: TimelineSubscription[];
+}
+const pendingTimelineStates: PendingTimelineState[] = [];
 let emittingTimeline = false;
 
 function emitTimelineState(): void {
   const state = getTimelineState();
   if (!state) return;
-  pendingTimelineStates.push(state);
+  pendingTimelineStates.push({ state, recipients: [...timelineSubscriptions] });
   if (emittingTimeline) return;
   emittingTimeline = true;
   try {
     for (let next = pendingTimelineStates.shift(); next; next = pendingTimelineStates.shift()) {
-      for (const subscription of [...timelineSubscriptions]) {
+      for (const subscription of next.recipients) {
+        // Skip a subscription dropped since this state was queued.
+        if (!timelineSubscriptions.has(subscription)) continue;
         try {
-          subscription.listener(cloneTimelineState(next));
+          subscription.listener(cloneTimelineState(next.state));
         } catch (error) {
           console.warn("[GeoLibre] timeline listener", error);
         }
