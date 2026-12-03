@@ -602,13 +602,14 @@ function getWindowDateFormatter(
       ? { year: "numeric", timeZone: "UTC" }
       : granularity === "month"
         ? { year: "numeric", month: "short", timeZone: "UTC" }
-        : granularity === "hour"
+        : granularity === "hour" || granularity === "minute" || granularity === "second"
           ? {
               year: "numeric",
               month: "short",
               day: "numeric",
               hour: "2-digit",
               minute: "2-digit",
+              ...(granularity === "second" ? { second: "2-digit" as const } : {}),
               timeZone: "UTC",
             }
           : { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" };
@@ -635,7 +636,16 @@ export function formatWindowDateLabel(
   try {
     return getWindowDateFormatter(granularity, locale).format(date);
   } catch {
-    return date.toISOString().slice(0, granularity === "hour" ? 16 : 10);
+    return date
+      .toISOString()
+      .slice(
+        0,
+        granularity === "second"
+          ? 19
+          : granularity === "hour" || granularity === "minute"
+            ? 16
+            : 10,
+      );
   }
 }
 
