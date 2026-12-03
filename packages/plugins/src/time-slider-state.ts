@@ -1,14 +1,16 @@
 import { useAppStore } from "@geolibre/core";
-import type { SourceSpec, TimeSliderConfig } from "maplibre-gl-time-slider";
-import type { GeoLibreAppAPI } from "./types";
+import type { SourceSpec, TimeSliderConfig, TimeSliderState } from "maplibre-gl-time-slider";
+import type { GeoLibreAppAPI, GeoLibreTimelineState } from "./types";
 import { TIME_SLIDER_PLUGIN_ID } from "./plugin-ids";
 import type { TimeBinding } from "./time-slider-binding";
 import { isSelectorTimeBinding, type SelectorTimeBinding } from "./temporal-layers";
 
+type TimeSliderModule = typeof import("./plugins/maplibre-time-slider");
 type TimeSliderRuntime = Pick<
-  typeof import("./plugins/maplibre-time-slider"),
+  TimeSliderModule,
   "getActiveTimeSliderControl" | "applyTimeSliderConfig"
->;
+> &
+  Partial<Pick<TimeSliderModule, "getMountedTimeSliderControl">>;
 let runtime: TimeSliderRuntime | undefined;
 
 /** Publish the live dock helpers after either a catalog or SDK import. */
@@ -21,6 +23,201 @@ export function getActiveTimeSliderControl(): ReturnType<
   TimeSliderRuntime["getActiveTimeSliderControl"]
 > {
   return runtime?.getActiveTimeSliderControl() ?? null;
+}
+
+// The control the plugin timeline API works on: the active one while it is
+// still on the map (see getMountedTimeSliderControl).
+function getTimelineControl(): ReturnType<TimeSliderRuntime["getActiveTimeSliderControl"]> {
+  return runtime?.getMountedTimeSliderControl
+    ? runtime.getMountedTimeSliderControl()
+    : getActiveTimeSliderControl();
+}
+
+function toTimelineState(state: TimeSliderState): GeoLibreTimelineState {
+  return {
+    time: new Date(state.currentDate),
+    start: new Date(state.startDate),
+    end: new Date(state.endDate),
+    playing: state.isPlaying,
+    granularity: state.granularity,
+  };
+}
+
+/**
+ * The Time Slider's position as plain values, for plugins.
+ *
+ * @returns The state, or null when the dock is not open.
+ */
+export function getTimelineState(): GeoLibreTimelineState | null {
+  const control = getTimelineControl();
+  return control ? toTimelineState(control.getState()) : null;
+}
+
+/**
+ * Moves the Time Slider marker, clamped to the range (the control then snaps it
+ * to the nearest step). Never opens the dock.
+ *
+ * @param time - The target time.
+ * @returns False when the dock is not open or `time` is not a valid date.
+ */
+export function setTimelineTime(time: Date): boolean {
+  const control = getTimelineControl();
+  // Not `instanceof`, which rejects a Date from another realm (an iframe).
+  if (
+    !control ||
+    Object.prototype.toString.call(time) !== "[object Date]" ||
+    Number.isNaN(time.getTime())
+  )
+    return false;
+  const { startDate, endDate } = control.getState();
+  control.goTo(
+    new Date(Math.min(Math.max(time.getTime(), startDate.getTime()), endDate.getTime())),
+  );
+  return true;
+}
+
+/**
+ * Starts or pauses Time Slider playback. Never opens the dock.
+ *
+ * @param playing - True to play, false to pause.
+ * @returns False when the dock is not open.
+ */
+export function setTimelinePlaying(playing: boolean): boolean {
+  const control = getTimelineControl();
+  if (!control) return false;
+  if (control.getState().isPlaying !== Boolean(playing)) {
+    if (playing) control.play();
+    else control.pause();
+  }
+  return true;
+}
+
+interface TimelineSubscription {
+  listener: (state: GeoLibreTimelineState) => void;
+  ownerPluginId?: string;
+}
+const timelineSubscriptions = new Set<TimelineSubscription>();
+// The control the shared `statechange` handler is attached to, if any.
+let watchedControl: ReturnType<typeof getActiveTimeSliderControl> = null;
+
+const cloneTimelineState = (state: GeoLibreTimelineState): GeoLibreTimelineState => ({
+  ...state,
+  time: new Date(state.time),
+  start: new Date(state.start),
+  end: new Date(state.end),
+});
+
+// States waiting for delivery, each with the subscriptions that existed when it
+// happened, and whether a delivery pass is running. A listener that moves the
+// slider re-enters the handler mid-pass; queueing keeps every listener seeing
+// the states in the order they happened, and the recipient snapshot keeps a
+// listener added mid-pass from receiving changes that preceded it.
+interface PendingTimelineState {
+  state: GeoLibreTimelineState;
+  recipients: TimelineSubscription[];
+}
+const pendingTimelineStates: PendingTimelineState[] = [];
+let emittingTimeline = false;
+// States one delivery pass may deliver before it gives up, so a listener that
+// moves the timeline on every call cannot freeze the page.
+const MAX_TIMELINE_STATES_PER_PASS = 1000;
+
+// The last state queued for delivery while a control is watched. The dock's
+// `statechange` also fires for edits that leave the timeline alone (collapse,
+// speed, loop, theme, source properties), so states equal to it are skipped.
+let lastTimelineState: GeoLibreTimelineState | null = null;
+
+const sameTimelineState = (a: GeoLibreTimelineState, b: GeoLibreTimelineState): boolean =>
+  a.time.getTime() === b.time.getTime() &&
+  a.start.getTime() === b.start.getTime() &&
+  a.end.getTime() === b.end.getTime() &&
+  a.playing === b.playing &&
+  a.granularity === b.granularity;
+
+function emitTimelineState(force = false): void {
+  const state = getTimelineState();
+  if (!state) return;
+  if (!force && lastTimelineState && sameTimelineState(lastTimelineState, state)) return;
+  lastTimelineState = state;
+  pendingTimelineStates.push({ state, recipients: [...timelineSubscriptions] });
+  if (emittingTimeline) return;
+  emittingTimeline = true;
+  try {
+    let delivered = 0;
+    for (let next = pendingTimelineStates.shift(); next; next = pendingTimelineStates.shift()) {
+      if (++delivered > MAX_TIMELINE_STATES_PER_PASS) {
+        pendingTimelineStates.length = 0;
+        console.warn(
+          "[GeoLibre] timeline listeners kept moving the Time Slider; dropped the remaining notifications",
+        );
+        break;
+      }
+      for (const subscription of next.recipients) {
+        // Skip a subscription dropped since this state was queued.
+        if (!timelineSubscriptions.has(subscription)) continue;
+        try {
+          subscription.listener(cloneTimelineState(next.state));
+        } catch (error) {
+          console.warn("[GeoLibre] timeline listener", error);
+        }
+      }
+    }
+  } finally {
+    emittingTimeline = false;
+  }
+}
+
+// The control's `statechange` handler; it ignores any event arguments.
+const onTimelineStateChange = (): void => emitTimelineState();
+
+function watchTimelineControl(announce: boolean): void {
+  const wanted = timelineSubscriptions.size > 0 ? getTimelineControl() : null;
+  if (wanted === watchedControl) return;
+  watchedControl?.off("statechange", onTimelineStateChange);
+  watchedControl = wanted;
+  watchedControl?.on("statechange", onTimelineStateChange);
+  // Changes made while unwatched never reached the handler, so start the
+  // comparison from the control's current state.
+  lastTimelineState = getTimelineState();
+  if (announce && wanted) emitTimelineState(true);
+}
+
+/**
+ * Follows the Time Slider: `listener` runs after every change while the dock is
+ * open, and moves to a replacement dock (a project load) by itself.
+ *
+ * @param listener - Called with the new state.
+ * @param ownerPluginId - The plugin the subscription belongs to, injected by the
+ *   plugin manager so it can be dropped on deactivation.
+ * @returns An unsubscribe function.
+ */
+export function subscribeTimeline(
+  listener: (state: GeoLibreTimelineState) => void,
+  ownerPluginId?: string,
+): () => void {
+  const subscription: TimelineSubscription = { listener, ownerPluginId };
+  timelineSubscriptions.add(subscription);
+  watchTimelineControl(false);
+  return () => {
+    timelineSubscriptions.delete(subscription);
+    watchTimelineControl(false);
+  };
+}
+
+/** Drops every timeline subscription a plugin owns (on deactivation). */
+export function unsubscribeTimelineByOwner(ownerPluginId: string): void {
+  for (const subscription of [...timelineSubscriptions]) {
+    if (subscription.ownerPluginId === ownerPluginId) timelineSubscriptions.delete(subscription);
+  }
+  watchTimelineControl(false);
+}
+
+/**
+ * Re-points timeline subscriptions after the dock's control was created,
+ * replaced or removed. Called by the Time Slider plugin.
+ */
+export function syncTimelineControl(): void {
+  watchTimelineControl(true);
 }
 
 /** Activate through the host so lazy setup, policy, and saved state precede edits. */

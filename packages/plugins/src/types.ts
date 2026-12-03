@@ -510,6 +510,20 @@ export interface GeoLibreFileDialogOptions {
   promptName?: boolean;
 }
 
+/** The Time Slider's position, as plain values (see {@link GeoLibreAppAPI.getTimelineState}). */
+export interface GeoLibreTimelineState {
+  /** The marker position. */
+  time: Date;
+  /** Inclusive start of the range. */
+  start: Date;
+  /** Inclusive end of the range. */
+  end: Date;
+  /** Whether playback is running. */
+  playing: boolean;
+  /** The active step unit: "second", "minute", "hour", "day", "month" or "year". */
+  granularity: string;
+}
+
 /**
  * GeoLibre's own deck.gl modules, handed to a plugin via
  * {@link GeoLibreAppAPI.getDeckGL}. Lets an external plugin render deck.gl
@@ -1012,6 +1026,38 @@ export interface GeoLibreAppAPI {
    * {@link registerTemporalLayer}. Removing the layer does this too.
    */
   unregisterTemporalLayer?: (layerId: string) => void;
+  /**
+   * The Time Slider's current position, range, granularity and play state, or
+   * null while the Time Slider dock is not open. Values are plain copies; mutate
+   * the timeline with {@link setTimelineTime} and {@link setTimelinePlaying}.
+   * Typed optional for forward-compatibility, so call it with optional chaining.
+   */
+  getTimelineState?: () => GeoLibreTimelineState | null;
+  /**
+   * Follow the Time Slider: `listener` is called after every change of marker,
+   * range, granularity or play state (once per change, including each playback
+   * step) while the dock is open, and again with the new state whenever the
+   * dock opens or is replaced (for example on a project load). Dock edits that
+   * leave those values alone (speed, theme, panel layout) do not call it.
+   * Returns an unsubscribe function; the host also drops the subscription when
+   * the plugin deactivates. Subscribing does not open the dock and does not
+   * call the listener; read {@link getTimelineState} for the initial value.
+   * Typed optional for forward-compatibility.
+   */
+  onTimelineChange?: (listener: (state: GeoLibreTimelineState) => void) => () => void;
+  /**
+   * Move the Time Slider marker to `time`, clamped to the range and snapped to
+   * the nearest step. Returns false, changing nothing, when the dock is not open
+   * or `time` is not a valid date. Does not open the dock. Typed optional for
+   * forward-compatibility.
+   */
+  setTimelineTime?: (time: Date) => boolean;
+  /**
+   * Start (`true`) or pause (`false`) Time Slider playback. Returns false when
+   * the dock is not open. Does not open the dock. Typed optional for
+   * forward-compatibility.
+   */
+  setTimelinePlaying?: (playing: boolean) => boolean;
   getActiveBasemap: () => string;
   /**
    * The style layer ids the active basemap contributes, in paint order.

@@ -8,6 +8,7 @@ import {
   getAssistantToolOwnerScope,
   unregisterAssistantToolsByOwner,
 } from "./assistant-tool-registry";
+import { unsubscribeTimelineByOwner } from "./time-slider-state";
 import { unregisterFileHandlersByOwner } from "./file-handler-registry";
 import { releasePluginDeckLayers } from "./plugin-deck-layer-release";
 import { unregisterFloatingPanelsByOwner } from "./floating-panel-registry";
@@ -25,6 +26,7 @@ import type {
   GeoLibrePlugin,
   GeoLibreMenuContribution,
   GeoLibreRightPanelRegistration,
+  GeoLibreTimelineState,
   GeoLibreToolbarMenu,
 } from "./types";
 
@@ -41,6 +43,7 @@ function releaseOwnedRegistrations(id: string): void {
   unregisterToolbarMenusByOwner(id);
   unregisterRightPanelsByOwner(id);
   unregisterFloatingPanelsByOwner(id);
+  unsubscribeTimelineByOwner(id);
   releasePluginDeckLayers(id);
 }
 
@@ -1047,6 +1050,9 @@ function scopeAppToPlugin(
     !deactivatePlugin &&
     !app.credentials &&
     !app.readAllowedFile &&
+    !app.onTimelineChange &&
+    !app.setTimelineTime &&
+    !app.setTimelinePlaying &&
     !app.setDeckLayers
   )
     return app;
@@ -1075,6 +1081,30 @@ function scopeAppToPlugin(
       scoped.registerAssistantGuidance = (text) =>
         toolScope.active ? registerGuidance(text, pluginId) : () => {};
     }
+  }
+
+  // A plugin that is no longer live (say a timer it never cleared) cannot move
+  // the shared timeline.
+  if (app.setTimelineTime) {
+    const moveTimeline = app.setTimelineTime;
+    scoped.setTimelineTime = (time) => (isLive?.() === false ? false : moveTimeline(time));
+  }
+  if (app.setTimelinePlaying) {
+    const setPlaying = app.setTimelinePlaying;
+    scoped.setTimelinePlaying = (playing) => (isLive?.() === false ? false : setPlaying(playing));
+  }
+  if (app.onTimelineChange) {
+    // Same host-side owner injection as registerToolbarMenu, so the host can
+    // drop a plugin's timeline listeners when it deactivates. A plugin that is
+    // not live gets a no-op unsubscribe instead of a stale subscription. The
+    // timeline is renderer-independent, so like the timeline writes this gates
+    // on liveness only, not on canAddControl's engine check.
+    const subscribe = app.onTimelineChange as (
+      listener: (state: GeoLibreTimelineState) => void,
+      ownerPluginId: string,
+    ) => () => void;
+    scoped.onTimelineChange = (listener) =>
+      isLive?.() === false ? () => {} : subscribe(listener, pluginId);
   }
 
   if (app.setDeckLayers) {

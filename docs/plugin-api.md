@@ -1457,6 +1457,30 @@ A bound cube shares the timeline with any vector bindings and dated overlays: th
 
 **Closing the dock again.** A dock that a binding opened closes itself once the last temporal layer is gone, so it never lingers over a map with no timeline. Removing the bound layer is enough; if your plugin keeps the layer and only drops its binding, clear `layer.metadata.timeBinding` as well as unregistering the adapter. A dock the _user_ opened from the Plugins menu is left alone, and so is one that still has raster sources of its own or a KML `<TimeSpan>` overlay to drive.
 
+## Reading, following and setting the Time Slider
+
+A plugin that renders its own time-dependent content (a deck.gl animation, a chart) can share the Time Slider's clock instead of shipping a second time bar. The calls below work while the Time Slider dock is open; none of them opens it (use `app.activatePlugin?.("maplibre-gl-time-slider")` for that).
+
+```typescript
+// Where is the timeline? null while the dock is not open.
+const state = app.getTimelineState?.();
+// { time: Date, start: Date, end: Date, playing: boolean, granularity: "hour" | "day" | ... }
+
+// Follow it. Called once per change (marker, range, granularity or play state),
+// including every playback step; dock edits that leave those values alone do not
+// fire it. Does not fire for the current state, so read it first.
+const unsubscribe = app.onTimelineChange?.((s) => render(s.time));
+
+// Move it. Clamped to the range and snapped to the nearest step; returns false
+// when the dock is not open or the date is invalid.
+app.setTimelineTime?.(new Date("2026-03-01T08:30:00Z"));
+
+// Play or pause. Returns false when the dock is not open.
+app.setTimelinePlaying?.(true);
+```
+
+All dates are plain `Date` copies, and `granularity` is a string, so the dock control's own types are not part of the API. A subscription follows the dock across a project load, which replaces the control; whenever the dock opens or is replaced while you are subscribed, your listener is called once with its state. Closing the dock does not call it. A listener may move the timeline, but must not keep moving it on every call: after 1000 nested changes in one pass the rest are dropped with a warning. The subscription is dropped when your plugin deactivates (call the returned function earlier if you are done). After deactivation, `setTimelineTime` and `setTimelinePlaying` return false and change nothing. Typed optional for forward-compatibility; call everything with optional chaining. With a regular range, the Time Slider steps by second, minute, hour, day, month or year, so the marker lands on those steps. With an explicit date list, it steps between those dates, and the gaps can be irregular. Each step keeps its exact timestamp.
+
 ## Activating and deactivating other plugins
 
 ```typescript

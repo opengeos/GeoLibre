@@ -172,6 +172,12 @@ export interface AppApiHost extends Pick<
   | "addLidarLayerFromUrl"
   | "addLidarLayerFromBytes"
 > {
+  /** The Time Slider calls behind the plugin API's timeline methods. */
+  getTimelineState: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["getTimelineState"]>;
+  /** Takes the owner plugin id as a trailing argument, which the plugin manager's scope injects. */
+  onTimelineChange: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["onTimelineChange"]>;
+  setTimelineTime: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["setTimelineTime"]>;
+  setTimelinePlaying: NonNullable<GeoLibrePlugins.GeoLibreAppAPI["setTimelinePlaying"]>;
   /**
    * Sets one plugin's layers on the shared interleaved deck.gl overlay (see
    * `plugins/shared-deck-overlay`), creating the overlay through `app` on first use.
@@ -667,6 +673,10 @@ export function createAppAPI(
       host.persistProjectPluginState(before);
       return !manager.isActive(pluginId);
     },
+    getTimelineState: host.getTimelineState,
+    onTimelineChange: host.onTimelineChange,
+    setTimelineTime: host.setTimelineTime,
+    setTimelinePlaying: host.setTimelinePlaying,
     // The host's concrete impl takes the owner id as a trailing argument, which
     // the plugin manager's per-plugin scope injects (see scopeAppToPlugin).
     setDeckLayers: ((layers, ownerPluginId?: string) => {

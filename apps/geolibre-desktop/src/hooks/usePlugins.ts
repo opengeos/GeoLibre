@@ -56,7 +56,13 @@ import {
   registerTemporalLayer,
   unregisterTemporalLayer,
 } from "@geolibre/plugins/temporal-layers";
-import { isTimeSliderIdle } from "@geolibre/plugins/time-slider-state";
+import {
+  getTimelineState,
+  isTimeSliderIdle,
+  setTimelinePlaying,
+  setTimelineTime,
+  subscribeTimeline,
+} from "@geolibre/plugins/time-slider-state";
 import { setPluginDeckLayers } from "@geolibre/plugins/shared-deck-overlay";
 import {
   TIME_SLIDER_PLUGIN_ID,
@@ -1342,6 +1348,10 @@ const appApiHost: AppApiHost = {
   setZarrLayerSelector,
   registerTemporalLayer,
   unregisterTemporalLayer,
+  getTimelineState,
+  onTimelineChange: subscribeTimeline,
+  setTimelineTime,
+  setTimelinePlaying,
   setPluginDeckLayers,
   queryOvertureFeatures,
   registerRightPanel,

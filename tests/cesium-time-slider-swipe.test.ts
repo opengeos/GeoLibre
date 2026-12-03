@@ -24,6 +24,7 @@ import {
 } from "../packages/plugins/src/plugins/cesium-swipe";
 import { maplibreSwipePlugin } from "../packages/plugins/src/plugins/maplibre-swipe";
 import type { GeoLibreAppAPI, GeoLibreRightPanelRegistration } from "../packages/plugins/src/types";
+import { subscribeTimeline } from "../packages/plugins/src/time-slider-state";
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -175,6 +176,35 @@ describe("Cesium Time Slider (#3745)", () => {
     }
     maplibreTimeSliderPlugin.applyProjectState?.({} as GeoLibreAppAPI, null);
     useAppStore.setState({ layers: originalLayers });
+  });
+
+  it("announces the dock to timeline listeners only after it mounted", () => {
+    const facade = createFakeCesiumFacade();
+    const { handle: globe } = createFakeCesiumScene();
+    let mount = false;
+    const host = {
+      getMap: () => null,
+      getMapboxMap: () => null,
+      getCesiumScene: () => globe,
+      getCesiumControlMap: () => facade,
+      addMapControl: () => {
+        assert.equal(calls, 0, "listeners are not told before the mount");
+        return mount;
+      },
+      removeMapControl: () => {},
+    } as unknown as GeoLibreAppAPI;
+    let calls = 0;
+    const unsubscribe = subscribeTimeline(() => void calls++);
+    try {
+      assert.equal(maplibreTimeSliderPlugin.activate(host), false);
+      assert.equal(calls, 0, "a failed mount is never announced");
+      mount = true;
+      assert.notEqual(maplibreTimeSliderPlugin.activate(host), false);
+      assert.equal(calls, 1, "the mounted dock is announced once");
+    } finally {
+      unsubscribe();
+      maplibreTimeSliderPlugin.deactivate(host);
+    }
   });
 
   it("enforces TiTiler-only COG and drops mosaic manifests on Cesium", () => {
