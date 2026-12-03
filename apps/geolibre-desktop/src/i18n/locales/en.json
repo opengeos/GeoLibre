@@ -13586,6 +13586,7 @@
       "modelFailed": "{{message}}",
       "unsupportedDerivation": "Unsupported layer derivation kind.",
       "upstreamFailed": "Skipped because upstream layer \"{{upstream}}\" failed.",
+      "missingInputLayer": "An input layer of \"{{layer}}\" is no longer in the project.",
       "circularDependency": "Circular reactive dependency detected.",
       "blockedByCycle": "Blocked by an upstream circular reactive dependency."
     }

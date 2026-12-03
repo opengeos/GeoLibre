@@ -606,6 +606,54 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
     clearReactiveStatuses();
   });
 
+  it("errors instead of publishing an empty result when a vector-tool input layer was removed", async () => {
+    clearReactiveStatuses();
+    const filtered = makeLayer(
+      "big",
+      "Big Cities",
+      { type: "FeatureCollection", features: [pointsFc.features[0]] },
+      {
+        derivation: {
+          kind: "vector-tool",
+          toolId: "select-by-value",
+          parameters: { layer: "src", field: "pop", operator: "gte", value: "500" },
+          parameterBindings: { value: "min_pop" },
+        },
+      },
+    );
+    const minPop: AppParameter = {
+      id: "min_pop",
+      label: "Min population",
+      type: "number",
+      min: 0,
+      max: 1000,
+      value: 300,
+      defaultValue: 500,
+    };
+
+    // The source layer "src" has been deleted; only the derived layer remains.
+    const layers = [filtered];
+    await assert.rejects(
+      () => executeDerivedLayer(filtered, { layers, appParameters: [minPop] }),
+      (err: unknown) => err instanceof Error && /no longer in the project/.test(err.message),
+    );
+
+    const plan = planReactiveRecompute(
+      buildReactiveDependencyGraph(layers, [minPop]),
+      [],
+      ["min_pop"],
+    );
+    assert.deepEqual(plan.orderedLayerIds, ["big"]);
+    const run = await executeReactivePlan(plan, { layers, appParameters: [minPop] });
+    assert.equal(run.updated.length, 0, "an empty result must not replace the last good one");
+    assert.equal(run.errors.length, 1);
+    const status = getReactiveLayerStatus("big");
+    assert.equal(status?.status, "error");
+    assert.equal(status?.errorKey, "appControls.errors.missingInputLayer");
+    assert.deepEqual(status?.errorParams, { layer: "Big Cities" });
+    clearReactiveStatuses();
+  });
+
   it("handles AOI pass-through when unset and executes parameterized SQL and model-graph derivations", async () => {
     const src = makeLayer("src", "Cities", pointsFc);
 

@@ -385,6 +385,26 @@ export async function executeDerivedLayer(
           ]
         : options.layers;
 
+    // A deleted input layer must fail loudly: the tool would only log and add
+    // no result, and the `?? empty` fallback below would publish that as a
+    // successful zero-feature recompute, wiping the derived layer's last good
+    // result with no error status.
+    const knownLayerIds = new Set(effectiveLayers.map((l) => l.id));
+    for (const paramDef of tool.parameters) {
+      if (paramDef.type !== "layer" && paramDef.type !== "layers") continue;
+      const value = parameters[paramDef.id];
+      const ids = (Array.isArray(value) ? value : [value]).filter(
+        (id): id is string => typeof id === "string" && id !== "",
+      );
+      if (ids.some((id) => !knownLayerIds.has(id))) {
+        throw new ReactiveExecutionError(
+          "appControls.errors.missingInputLayer",
+          `An input layer of "${layer.name}" is no longer in the project.`,
+          { layer: layer.name },
+        );
+      }
+    }
+
     const captured = await runAlgorithmCapture(tool, parameters, {
       layers: effectiveLayers,
       log,
