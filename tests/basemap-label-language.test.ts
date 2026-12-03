@@ -18,6 +18,7 @@ describe("basemap label language setting", () => {
     assert.equal(normalizeBasemapLabelLanguage("style"), "style");
     assert.equal(normalizeBasemapLabelLanguage(" it "), "it");
     assert.equal(normalizeBasemapLabelLanguage("zh-TW"), "zh-TW");
+    assert.equal(normalizeBasemapLabelLanguage("de-DE-u-co-phonebk"), "de-DE-u-co-phonebk");
     assert.equal(normalizeBasemapLabelLanguage("not a language"), "auto");
     assert.equal(normalizeBasemapLabelLanguage(42), "auto");
   });
@@ -34,12 +35,17 @@ describe("basemap label language setting", () => {
     assert.deepEqual(basemapLabelNameKeys("pt-BR"), ["name:pt-BR", "name:pt", "name_pt"]);
     assert.deepEqual(basemapLabelNameKeys("zh"), ["name:zh-Hans", "name:zh", "name_zh"]);
     assert.deepEqual(basemapLabelNameKeys("zh-TW"), ["name:zh-Hant", "name:zh", "name_zh"]);
+    assert.deepEqual(basemapLabelNameKeys("de-DE-u-co-phonebk"), [
+      "name:de-DE",
+      "name:de",
+      "name_de",
+    ]);
   });
 });
 
 describe("localizeBasemapTextField", () => {
   const translated = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];
-  const hasTranslation = ["any", ["has", "name:it"], ["has", "name_it"]];
+  const hasTranslation = ["!=", translated, ""];
 
   it("rewrites a name expression, keeping it as the fallback", () => {
     const original = ["coalesce", ["get", "name_en"], ["get", "name"]];
@@ -77,6 +83,36 @@ describe("localizeBasemapTextField", () => {
     ];
     const localized = localizeBasemapTextField(original, "it");
     assert.deepEqual(localized?.[3], original);
+  });
+
+  it("keeps a top-level zoom step on top and rewrites each output", () => {
+    const original = [
+      "step",
+      ["zoom"],
+      ["get", "name"],
+      10,
+      ["get", "name_en"],
+      14,
+      ["get", "ref"],
+    ];
+    assert.deepEqual(localizeBasemapTextField(original, "it"), [
+      "step",
+      ["zoom"],
+      ["case", hasTranslation, translated, ["get", "name"]],
+      10,
+      ["case", hasTranslation, translated, ["get", "name_en"]],
+      14,
+      ["get", "ref"],
+    ]);
+  });
+
+  it("leaves a label that uses zoom anywhere else alone", () => {
+    const nested = ["case", [">", ["zoom"], 10], ["get", "name"], ["get", "name_en"]];
+    assert.equal(localizeBasemapTextField(nested, "it"), undefined);
+  });
+
+  it("reads braces as tokens only in a whole legacy string", () => {
+    assert.equal(localizeBasemapTextField(["concat", "{name}", " station"], "it"), undefined);
   });
 
   it("leaves labels that do not read a name alone", () => {

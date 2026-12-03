@@ -19,6 +19,8 @@ export function useBasemapLabelLanguage(): string | null {
       attributes: true,
       attributeFilter: ["lang"],
     });
+    // Catch a switch that landed between the first render and the observer.
+    setInterfaceLanguage(documentLocale());
     return () => observer.disconnect();
   }, []);
 

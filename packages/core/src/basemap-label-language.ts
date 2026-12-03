@@ -18,7 +18,9 @@ export const BASEMAP_LABEL_LANGUAGE_AUTO = "auto";
 export const BASEMAP_LABEL_LANGUAGE_STYLE = "style";
 export const DEFAULT_BASEMAP_LABEL_LANGUAGE = BASEMAP_LABEL_LANGUAGE_AUTO;
 
-const LANGUAGE_TAG = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
+// Language, then subtags of 1–8 characters (a one-letter subtag opens an
+// extension or private-use section, such as `de-DE-u-co-phonebk`).
+const LANGUAGE_TAG = /^[a-z]{2,3}(-[a-z0-9]{1,8})*$/i;
 
 /**
  * Name fields a basemap style reads to label a feature in its "default"
@@ -69,9 +71,13 @@ export function resolveBasemapLabelLanguage(
  * Macau, Simplified otherwise.
  */
 export function basemapLabelNameKeys(language: string): string[] {
-  const [base = "", ...subtags] = language.trim().split(/[-_]/);
+  const [base = "", ...allSubtags] = language.trim().split(/[-_]/);
   const lang = base.toLowerCase();
   if (!lang) return [];
+  // Extension and private-use sections (after a one-letter subtag) never
+  // appear in OpenStreetMap name keys.
+  const singleton = allSubtags.findIndex((tag) => tag.length === 1);
+  const subtags = singleton === -1 ? allSubtags : allSubtags.slice(0, singleton);
   const keys: string[] = [];
   if (lang === "zh") {
     const lower = subtags.map((tag) => tag.toLowerCase());
@@ -105,9 +111,14 @@ function tokenStringToExpression(text: string): unknown {
   return parts.length === 1 ? parts[0] : ["concat", ...parts];
 }
 
-/** Whether a text-field (token string or expression) reads a default name field. */
-function readsDefaultName(value: unknown): boolean {
+/**
+ * Whether a text-field reads a default name field. `{token}` strings count only
+ * as a whole text-field (the legacy syntax); inside an expression a string is a
+ * literal, so only `["get", field]` counts there.
+ */
+function readsDefaultName(value: unknown, allowTokens: boolean): boolean {
   if (typeof value === "string") {
+    if (!allowTokens) return false;
     for (const match of value.matchAll(/\{([^{}]+)\}/g)) {
       if (DEFAULT_NAME_FIELDS.has(match[1])) return true;
     }
@@ -117,15 +128,24 @@ function readsDefaultName(value: unknown): boolean {
   if (value[0] === "get" && typeof value[1] === "string" && value.length === 2) {
     return DEFAULT_NAME_FIELDS.has(value[1]);
   }
-  return value.some(readsDefaultName);
+  return value.some((item) => readsDefaultName(item, false));
+}
+
+function isZoom(value: unknown): boolean {
+  return Array.isArray(value) && value.length === 1 && value[0] === "zoom";
+}
+
+function usesZoom(value: unknown): boolean {
+  return Array.isArray(value) && (isZoom(value) || value.some(usesZoom));
 }
 
 /**
  * Rewrite a symbol layer's `text-field` to show names in `language`.
  *
- * Features that carry a name in that language show it alone; the rest keep
- * exactly what the style showed. Returns `undefined` when the text-field does
- * not read a name (so the layer is left untouched).
+ * Features that carry a non-empty name in that language show it alone; the
+ * rest keep exactly what the style showed. A top-level zoom `step` keeps its
+ * stops and has each output rewritten. Returns `undefined` when the text-field
+ * does not read a name, or uses zoom elsewhere (the layer is left untouched).
  *
  * Args:
  *   textField: The layer's current `text-field` (token string or expression).
@@ -135,13 +155,32 @@ export function localizeBasemapTextField(
   textField: unknown,
   language: string,
 ): Expression | undefined {
-  if (textField === undefined || textField === null || !readsDefaultName(textField)) {
-    return undefined;
-  }
+  if (textField === undefined || textField === null) return undefined;
   const keys = basemapLabelNameKeys(language);
   if (keys.length === 0) return undefined;
-  const original = typeof textField === "string" ? tokenStringToExpression(textField) : textField;
-  const hasTranslation = ["any", ...keys.map((key) => ["has", key])];
+  return localizeLabel(textField, keys, true);
+}
+
+function localizeLabel(label: unknown, keys: string[], topLevel: boolean): Expression | undefined {
+  // MapLibre allows `["zoom"]` only as the input of a top-level `step` (text
+  // cannot be interpolated), so rewrite each of its outputs and keep the step
+  // on top. Any other use of zoom is left alone.
+  if (topLevel && Array.isArray(label) && label[0] === "step" && isZoom(label[1])) {
+    const next = [...label];
+    let changed = false;
+    for (let i = 2; i < next.length; i += 2) {
+      const output = localizeLabel(next[i], keys, false);
+      if (output) {
+        next[i] = output;
+        changed = true;
+      }
+    }
+    return changed ? next : undefined;
+  }
+  if (usesZoom(label) || !readsDefaultName(label, topLevel)) return undefined;
+  const original = typeof label === "string" ? tokenStringToExpression(label) : label;
+  // `to-string` turns a missing name into "", so an absent or empty translated
+  // name both fall back to the style's own label.
   const translation = ["to-string", ["coalesce", ...keys.map((key) => ["get", key])]];
-  return ["case", hasTranslation, translation, original];
+  return ["case", ["!=", translation, ""], translation, original];
 }

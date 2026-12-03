@@ -363,6 +363,9 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     this.removeLogoControl();
     this.removeMaptoolkitLogoControl();
     this.layerControlHost.destroy();
+    // A later init() loads a new style; labels cached from this one must not
+    // be restored onto it.
+    this.basemapOriginalTextFields.clear();
     this.abortPendingMapboxStyle();
     this.removeClusterZoomListener();
     this.removePendingNativeFilterListener();
