@@ -1559,6 +1559,25 @@ export interface GeoLibreAppAPI {
    */
   getDeckGL?: () => Promise<GeoLibreDeckGL>;
   /**
+   * Set (or clear, with `[]`) this plugin's deck.gl layers on the host's single
+   * shared interleaved overlay, so they draw in the map's depth buffer together
+   * with Google 3D Tiles, COG rasters and the Deck.gl layers GeoLibre renders
+   * itself. Build the layers from the modules {@link getDeckGL} returns.
+   *
+   * Each call replaces the plugin's previous list, so animate by calling it
+   * again with updated layers. The layers draw after the built-in producers, in
+   * the order given, and are removed when the plugin deactivates. The host
+   * injects the owner: a plugin can only change its own layers, and calls from a
+   * plugin that is not active are ignored. Where the renderer cannot host an
+   * interleaved overlay the layers are kept but nothing is drawn.
+   *
+   * Do not create your own
+   * `mapbox.MapboxOverlay` with `interleaved: true`: deck.gl keeps one
+   * interleaved Deck per map, so a second one makes other layers vanish. Typed
+   * optional for forward-compatibility, so call it with optional chaining.
+   */
+  setDeckLayers?: (layers: import("@deck.gl/core").Layer[]) => void;
+  /**
    * Resolve GeoLibre's own `maplibre-gl-raster` module so an external plugin can
    * render Cloud-Optimized GeoTIFFs through the host's instance instead of
    * bundling its own. maplibre-gl-raster pulls in deck.gl and luma.gl, which

@@ -63,6 +63,7 @@ import {
   setTimelineTime,
   subscribeTimeline,
 } from "@geolibre/plugins/time-slider-state";
+import { setPluginDeckLayers } from "@geolibre/plugins/shared-deck-overlay";
 import {
   TIME_SLIDER_PLUGIN_ID,
   SWIPE_PLUGIN_ID,
@@ -1351,6 +1352,7 @@ const appApiHost: AppApiHost = {
   onTimelineChange: subscribeTimeline,
   setTimelineTime,
   setTimelinePlaying,
+  setPluginDeckLayers,
   queryOvertureFeatures,
   registerRightPanel,
   unregisterRightPanel,

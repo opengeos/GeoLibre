@@ -10,6 +10,7 @@ import {
 } from "./assistant-tool-registry";
 import { unsubscribeTimelineByOwner } from "./time-slider-state";
 import { unregisterFileHandlersByOwner } from "./file-handler-registry";
+import { releasePluginDeckLayers } from "./plugin-deck-layer-release";
 import { unregisterFloatingPanelsByOwner } from "./floating-panel-registry";
 import { unregisterMenuContributionsByOwner } from "./menu-contribution-registry";
 import { unregisterRightPanelsByOwner } from "./right-panel-registry";
@@ -43,6 +44,7 @@ function releaseOwnedRegistrations(id: string): void {
   unregisterRightPanelsByOwner(id);
   unregisterFloatingPanelsByOwner(id);
   unsubscribeTimelineByOwner(id);
+  releasePluginDeckLayers(id);
 }
 
 export class PluginManager {
@@ -1048,7 +1050,8 @@ function scopeAppToPlugin(
     !deactivatePlugin &&
     !app.credentials &&
     !app.readAllowedFile &&
-    !app.onTimelineChange
+    !app.onTimelineChange &&
+    !app.setDeckLayers
   )
     return app;
 
@@ -1090,6 +1093,21 @@ function scopeAppToPlugin(
       canAddControl?.() === false || isLive?.() === false
         ? () => {}
         : subscribe(listener, pluginId);
+  }
+
+  if (app.setDeckLayers) {
+    // Plugin deck layers go on the host's single shared interleaved overlay,
+    // keyed by plugin id so one plugin's list never replaces another's. Same
+    // host-side owner injection and liveness gate as menu contributions;
+    // releaseOwnedRegistrations clears a plugin's layers when it stops.
+    const setLayersWithOwner = app.setDeckLayers as (
+      layers: Parameters<NonNullable<GeoLibreAppAPI["setDeckLayers"]>>[0],
+      ownerPluginId: string,
+    ) => void;
+    scoped.setDeckLayers = (layers) => {
+      if (canAddControl?.() === false || isLive?.() === false) return;
+      setLayersWithOwner(layers, pluginId);
+    };
   }
 
   if (app.credentials) {

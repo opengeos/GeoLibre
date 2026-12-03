@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
+import { ScatterplotLayer } from "@deck.gl/layers";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../packages/plugins/src/types";
 import {
   ensureSharedDeckOverlay,
   getSharedDeckLoadState,
+  clearPluginDeckLayers,
   onSharedDeckDevice,
+  setPluginDeckLayers,
   setSharedDeckLayers,
 } from "../packages/plugins/src/plugins/shared-deck-overlay";
 
@@ -223,5 +226,190 @@ describe("shared-deck-overlay", () => {
     );
 
     setSharedDeckLayers("google-3d-tiles", [] as never);
+  });
+});
+
+describe("shared-deck-overlay plugin layers", () => {
+  // Earlier tests leave the overlay on another map, and a plugin write now
+  // rebinds to the host's current one; start each test bound to `app`'s map.
+  beforeEach(async () => {
+    await ensureSharedDeckOverlay(app);
+  });
+
+  it("draws plugin layers after the built-in sources, in the order plugins first set them", () => {
+    const overlay = FakeMapboxOverlay.instances.at(-1);
+    setPluginDeckLayers(app, "plugin-a", [layer("a1"), layer("a2")] as never);
+    setSharedDeckLayers("deckviz", [layer("d1")] as never);
+    setSharedDeckLayers("route-anim", [layer("anim")] as never);
+    setPluginDeckLayers(app, "plugin-b", [layer("b1")] as never);
+    assert.deepEqual(overlay?.layerIds(), ["d1", "anim", "a1", "a2", "b1"]);
+
+    // A plugin replaces only its own list.
+    setPluginDeckLayers(app, "plugin-a", [layer("a3")] as never);
+    assert.deepEqual(overlay?.layerIds(), ["d1", "anim", "a3", "b1"]);
+
+    // An empty list clears that plugin and leaves the others.
+    setPluginDeckLayers(app, "plugin-a", [] as never);
+    assert.deepEqual(overlay?.layerIds(), ["d1", "anim", "b1"]);
+
+    clearPluginDeckLayers("plugin-b");
+    assert.deepEqual(overlay?.layerIds(), ["d1", "anim"]);
+    setSharedDeckLayers("deckviz", [] as never);
+    setSharedDeckLayers("route-anim", [] as never);
+  });
+
+  it("clearing a plugin that set nothing leaves the overlay untouched", () => {
+    const overlay = FakeMapboxOverlay.instances.at(-1);
+    setSharedDeckLayers("deckviz", [layer("d1")] as never);
+    const before = overlay?.props.layers;
+    clearPluginDeckLayers("never-set");
+    assert.equal(overlay?.props.layers, before, "no re-render for an unknown plugin");
+    setSharedDeckLayers("deckviz", [] as never);
+  });
+
+  it("keeps plugin layers across a map rebind", async () => {
+    setPluginDeckLayers(app, "plugin-a", [layer("a1")] as never);
+    const { app: app3 } = makeApp({ id: "map3" });
+    await ensureSharedDeckOverlay(app3);
+    assert.deepEqual(FakeMapboxOverlay.instances.at(-1)?.layerIds(), ["a1"]);
+    clearPluginDeckLayers("plugin-a");
+  });
+
+  it("drops a recorded load error when the plugin removes the layer", () => {
+    const overlay = FakeMapboxOverlay.instances.at(-1);
+    const plugged = { id: "p1", isLoaded: true };
+    setPluginDeckLayers(app, "plugin-a", [plugged] as never);
+    overlay?.onError?.(new Error("boom"), plugged);
+    assert.equal(getSharedDeckLoadState("p1").error, "boom");
+    clearPluginDeckLayers("plugin-a");
+    assert.equal(getSharedDeckLoadState("p1").error, null);
+  });
+
+  it("hands a rebound overlay fresh copies of retained plugin layers", async () => {
+    let clones = 0;
+    const original = {
+      id: "fresh-1",
+      clone: () => {
+        clones++;
+        return { id: "fresh-1", cloned: true };
+      },
+    };
+    setPluginDeckLayers(app, "plugin-fresh", [original] as never);
+    const { app: appFresh } = makeApp({ id: "map-fresh" });
+    await ensureSharedDeckOverlay(appFresh);
+    assert.equal(clones, 1, "the retained layer is re-instantiated for the new overlay");
+    const rendered = FakeMapboxOverlay.instances.at(-1)?.props.layers as unknown[];
+    assert.notEqual(rendered[0], original);
+    assert.deepEqual(ids(rendered), ["fresh-1"]);
+    clearPluginDeckLayers("plugin-fresh");
+  });
+
+  it("rebinds when the map was replaced, without re-ensuring on every frame", async () => {
+    const { app: appA, state } = makeApp({ id: "map-a" });
+    await ensureSharedDeckOverlay(appA);
+    const bound = FakeMapboxOverlay.instances.length;
+    setPluginDeckLayers(appA, "plugin-a", [layer("a1")] as never);
+    setPluginDeckLayers(appA, "plugin-a", [layer("a2")] as never);
+    await Promise.resolve();
+    assert.equal(FakeMapboxOverlay.instances.length, bound, "same map: no new overlay");
+
+    state.map = { id: "map-b" };
+    setPluginDeckLayers(appA, "plugin-a", [layer("a3")] as never);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(FakeMapboxOverlay.instances.length, bound + 1, "new map: overlay rebound");
+    assert.deepEqual(FakeMapboxOverlay.instances.at(-1)?.layerIds(), ["a3"]);
+    clearPluginDeckLayers("plugin-a");
+  });
+
+  it("skips a layer id another plugin already draws and keeps the owner's load error", (context) => {
+    const warn = context.mock.method(console, "warn", () => {});
+    const overlay = FakeMapboxOverlay.instances.at(-1);
+    const first = { id: "shared-id", isLoaded: true };
+    setPluginDeckLayers(app, "plugin-a", [first] as never);
+    setPluginDeckLayers(app, "plugin-b", [layer("shared-id"), layer("b-own")] as never);
+    assert.deepEqual(overlay?.layerIds(), ["shared-id", "b-own"]);
+    assert.equal(overlay?.props.layers?.[0], first, "the first owner keeps the id");
+    assert.equal(warn.mock.callCount(), 1);
+
+    overlay?.onError?.(new Error("boom"), first);
+    setPluginDeckLayers(app, "plugin-b", [] as never);
+    assert.equal(getSharedDeckLoadState("shared-id").error, "boom");
+    clearPluginDeckLayers("plugin-a");
+  });
+  it("does not re-ensure or clone layers per frame where no overlay can exist", async () => {
+    let clones = 0;
+    const counted = {
+      id: "global-1",
+      clone: () => {
+        clones++;
+        return { ...counted };
+      },
+    };
+    let viewLookups = 0;
+    const globalView = { type: "3d", viewingMode: "global" };
+    const globalApp = {
+      getDeckGL: () => Promise.resolve(fakeDeckGL),
+      getArcgisView: () => {
+        viewLookups++;
+        return globalView;
+      },
+      addMapControl: () => true,
+      removeMapControl: () => {},
+    } as unknown as GeoLibreAppAPI;
+    const overlays = FakeMapboxOverlay.instances.length;
+    setPluginDeckLayers(globalApp, "plugin-global", [counted] as never);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(FakeMapboxOverlay.instances.length, overlays, "no overlay on the global view");
+    viewLookups = 0;
+    for (let frame = 0; frame < 5; frame++) {
+      setPluginDeckLayers(globalApp, "plugin-global", [counted] as never);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(viewLookups, 5, "one map lookup per call, no ensure re-run");
+    assert.equal(clones, 0, "nothing is cloned for an overlay that does not exist");
+    clearPluginDeckLayers("plugin-global");
+  });
+
+  it("lets a built-in that registers a plugin's id later keep it and its load error", (context) => {
+    context.mock.method(console, "warn", () => {});
+    const overlay = FakeMapboxOverlay.instances.at(-1);
+    setPluginDeckLayers(app, "plugin-a", [layer("clash"), layer("a-own")] as never);
+    const builtIn = { id: "clash", isLoaded: true };
+    setSharedDeckLayers("deckviz", [builtIn] as never);
+    assert.deepEqual(overlay?.layerIds(), ["clash", "a-own"]);
+    assert.equal(overlay?.props.layers?.[0], builtIn, "the built-in keeps the id");
+
+    overlay?.onError?.(new Error("tile failed"), builtIn);
+    clearPluginDeckLayers("plugin-a");
+    assert.equal(getSharedDeckLoadState("clash").error, "tile failed");
+    setSharedDeckLayers("deckviz", [] as never);
+  });
+
+  it("drops a repeated id within one plugin's own list", (context) => {
+    const warn = context.mock.method(console, "warn", () => {});
+    const overlay = FakeMapboxOverlay.instances.at(-1);
+    const first = layer("dup");
+    setPluginDeckLayers(app, "plugin-dup", [first, layer("dup")] as never);
+    assert.deepEqual(overlay?.layerIds(), ["dup"]);
+    assert.equal(overlay?.props.layers?.[0], first);
+    assert.equal(warn.mock.callCount(), 1);
+    clearPluginDeckLayers("plugin-dup");
+  });
+
+  it("re-instantiates a real deck.gl layer with the same id and props on rebind", async () => {
+    const original = new ScatterplotLayer({ id: "real-1", data: [], radiusScale: 7 });
+    setPluginDeckLayers(app, "plugin-real", [original] as never);
+    const { app: appReal } = makeApp({ id: "map-real" });
+    await ensureSharedDeckOverlay(appReal);
+    const rendered = FakeMapboxOverlay.instances.at(-1)?.props.layers as unknown as Array<
+      ScatterplotLayer<unknown>
+    >;
+    assert.equal(rendered.length, 1);
+    assert.notEqual(rendered[0], original, "a new instance, not the finalized one");
+    assert.ok(rendered[0] instanceof ScatterplotLayer);
+    assert.equal(rendered[0].id, "real-1");
+    assert.equal(rendered[0].props.radiusScale, 7);
+    assert.equal(rendered[0].internalState, null, "no layer state carried over");
+    clearPluginDeckLayers("plugin-real");
   });
 });

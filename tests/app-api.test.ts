@@ -190,6 +190,7 @@ function fakeHost(overrides: Partial<AppApiHost> = {}): { host: AppApiHost; call
     onTimelineChange: () => () => undefined,
     setTimelineTime: () => false,
     setTimelinePlaying: () => false,
+    setPluginDeckLayers: () => undefined,
     queryOvertureFeatures: unused("queryOvertureFeatures"),
     registerRightPanel,
     unregisterRightPanel,
