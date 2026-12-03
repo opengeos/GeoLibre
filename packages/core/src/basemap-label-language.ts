@@ -169,13 +169,29 @@ function readsOtherField(value: unknown): boolean {
   return value.some(readsOtherField);
 }
 
-/** How many times an expression reads a default name field. */
+/**
+ * How many times an expression shows a default name field. Reads that only
+ * select a branch are skipped, as in {@link substituteNames}.
+ */
 function countNameReads(value: unknown): number {
   if (!Array.isArray(value)) return 0;
-  if (value[0] === "get" && typeof value[1] === "string" && value.length === 2) {
+  const [operator] = value;
+  if (operator === "get" && typeof value[1] === "string" && value.length === 2) {
     return DEFAULT_NAME_FIELDS.has(value[1]) ? 1 : 0;
   }
-  return value.reduce((total: number, item) => total + countNameReads(item), 0);
+  if (typeof operator === "string" && PREDICATE_OPERATORS.has(operator)) return 0;
+  return value.reduce(
+    (total: number, item, i) =>
+      isSelector(operator, i, value.length) ? total : total + countNameReads(item),
+    0,
+  );
+}
+
+/** Whether item `i` of a `case` or `match` only selects a branch. */
+function isSelector(operator: unknown, i: number, length: number): boolean {
+  if (operator === "case") return i > 0 && i % 2 === 1 && i !== length - 1;
+  if (operator === "match") return i === 1 || (i > 1 && i % 2 === 0 && i !== length - 1);
+  return false;
 }
 
 /** Operators whose name reads test the feature rather than display it. */
@@ -208,11 +224,11 @@ function substituteNames(value: unknown, translation: unknown): unknown {
     return DEFAULT_NAME_FIELDS.has(value[1]) ? translation : value;
   }
   if (typeof operator === "string" && PREDICATE_OPERATORS.has(operator)) return value;
-  if (operator === "case") {
-    // ["case", cond, out, cond, out, ..., fallback]: conditions sit at odd
-    // indexes, except the last item, which is the fallback output.
+  if (operator === "case" || operator === "match") {
+    // ["case", cond, out, ..., fallback] and ["match", input, labels, out, ...,
+    // fallback]: only the outputs display.
     return value.map((item, i) =>
-      i > 0 && (i % 2 === 0 || i === value.length - 1) ? substituteNames(item, translation) : item,
+      i === 0 || isSelector(operator, i, value.length) ? item : substituteNames(item, translation),
     );
   }
   if (operator === "concat" || operator === "format") {
@@ -224,12 +240,6 @@ function substituteNames(value: unknown, translation: unknown): unknown {
       translated = true;
       return substituteNames(item, translation);
     });
-  }
-  if (operator === "match") {
-    // ["match", input, labels, out, ..., fallback]: only the outputs display.
-    return value.map((item, i) =>
-      i > 2 && (i % 2 === 1 || i === value.length - 1) ? substituteNames(item, translation) : item,
-    );
   }
   return value.map((item) => substituteNames(item, translation));
 }

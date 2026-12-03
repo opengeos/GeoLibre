@@ -116,6 +116,17 @@ describe("localizeBasemapTextField", () => {
     ]);
   });
 
+  it("does not count branch-selecting name reads as shown names", () => {
+    const translation = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];
+    const label = ["case", ["==", ["get", "name"], "Padua"], "Padova (città)", ["get", "name"]];
+    assert.deepEqual(localizeBasemapTextField(label, "it")?.[2], [
+      "case",
+      ["==", ["get", "name"], "Padua"],
+      "Padova (città)",
+      translation,
+    ]);
+  });
+
   it("counts explicit-object reads as other fields", () => {
     const label = ["concat", ["get", "name"], " (", ["get", "ref", ["properties"]], ")"];
     const translation = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];

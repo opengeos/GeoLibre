@@ -504,7 +504,7 @@ function BasemapLabelLanguageField() {
   const isKnown =
     value === BASEMAP_LABEL_LANGUAGE_AUTO ||
     value === BASEMAP_LABEL_LANGUAGE_STYLE ||
-    value in LANGUAGE_NAMES;
+    Object.prototype.hasOwnProperty.call(LANGUAGE_NAMES, value);
 
   return (
     <div className="space-y-1">
