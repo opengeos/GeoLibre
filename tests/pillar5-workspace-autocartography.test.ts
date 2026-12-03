@@ -24,6 +24,11 @@ import {
   smartDropModeOptions,
 } from "../apps/geolibre-desktop/src/lib/smart-auto-cartography";
 import { useSmartDropCardStore } from "../apps/geolibre-desktop/src/lib/smart-drop-card-store";
+import {
+  chooseGraduatedProperty,
+  isCategoricalProperty,
+  isNumericProperty,
+} from "../apps/geolibre-desktop/src/lib/vector-style-classification";
 import { isDataSourceVisible, isMenuVisible } from "../apps/geolibre-desktop/src/lib/ui-profile";
 
 function makeLayer(overrides: Partial<GeoLibreLayer> = {}): GeoLibreLayer {
@@ -380,21 +385,48 @@ describe("Pillar 5.2: Smart Auto-Cartography on Drop & Direct Canvas Handles", (
       );
     });
 
-    it("keeps a current field whose categories differ only by type", () => {
+    it("counts categories the way the renderer labels them", () => {
       const { layer } = styled(
-        makeLayer({ geojson: lots((i) => ({ zone: zones[i % 4], code: i % 2 ? 1 : "1" })) }),
+        makeLayer({
+          geojson: lots((i) => ({
+            zone: zones[i % 4],
+            // One `match` label ("1") however it is typed: two stops would
+            // collide in the renderer's expression.
+            code: i % 2 ? 1 : "1",
+            // Booleans are no categorized stop value at all.
+            is_listed: i % 2 === 0,
+          })),
+        }),
       );
-      const restyled = {
-        ...layer,
-        style: { ...layer.style, vectorStyleMode: "single" as const, vectorStyleProperty: "code" },
-      };
-      const patch = buildDirectCanvasStylePatch(restyled, {
-        kind: "mode",
-        mode: "categorized",
-        property: null,
+      for (const field of ["code", "is_listed"]) {
+        const restyled = {
+          ...layer,
+          style: { ...layer.style, vectorStyleMode: "single" as const, vectorStyleProperty: field },
+        };
+        const patch = buildDirectCanvasStylePatch(restyled, {
+          kind: "mode",
+          mode: "categorized",
+          property: null,
+        });
+        assert.notEqual(patch.style?.vectorStyleProperty, field);
+      }
+      assert.equal(isCategoricalProperty(layer, "code"), false);
+      assert.equal(isCategoricalProperty(layer, "is_listed"), false);
+      assert.equal(isCategoricalProperty(layer, "zone"), true);
+    });
+
+    it("never offers a boolean or blank column as graduated in the Style panel either", () => {
+      const layer = makeLayer({
+        geojson: lots((i) => ({
+          is_listed: i % 2 === 0,
+          blank: i % 2 ? "" : " ",
+          area_m2: i * 10,
+        })),
       });
-      assert.equal(patch.style?.vectorStyleProperty, "code");
-      assert.equal(patch.style?.vectorStyleStops?.length, 2);
+      assert.equal(isNumericProperty(layer, "is_listed"), false);
+      assert.equal(isNumericProperty(layer, "blank"), false);
+      assert.equal(chooseGraduatedProperty(layer, ["is_listed", "blank"]), "");
+      assert.equal(chooseGraduatedProperty(layer, ["is_listed", "area_m2"]), "area_m2");
     });
 
     it("falls back to another categorical column when the sampled suggestion has too many values", () => {

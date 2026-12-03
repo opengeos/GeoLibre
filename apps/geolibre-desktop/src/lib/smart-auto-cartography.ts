@@ -641,14 +641,18 @@ export function smartDropModeOptions(
   layer?: GeoLibreLayer,
 ): SmartDropModeOption[] {
   const currentProperty = layer?.style?.vectorStyleProperty;
-  const fc = layer && currentProperty ? resolveFeatureCollection(layer) : null;
+  // The card re-renders on every handle change, so resolve the features only
+  // when a mode has no suggestion and the layer's own field must be checked.
+  let fc: FeatureCollection | null | undefined;
+  const currentFeatures = () =>
+    (fc ??= layer && currentProperty ? resolveFeatureCollection(layer) : null);
   const thematic = (
     mode: "graduated" | "categorized",
     suggested: string | null,
   ): SmartDropModeOption => ({
     mode,
     property: suggested,
-    disabled: suggested === null && !propertySuitsMode(fc, currentProperty, mode),
+    disabled: suggested === null && !propertySuitsMode(currentFeatures(), currentProperty, mode),
   });
   const options: SmartDropModeOption[] = [
     { mode: "single", property: null, disabled: false },

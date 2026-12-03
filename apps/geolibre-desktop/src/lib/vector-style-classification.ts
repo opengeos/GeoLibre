@@ -258,9 +258,14 @@ export const MAX_CATEGORICAL_VALUES = 12;
  * distinct values — enough to distinguish, few enough to read as a legend.
  */
 export function isCategoricalProperty(layer: ClassifiableLayer, property: string): boolean {
-  // Count categories the way createCategorizedStops keys them, so `1` and `"1"`
-  // stay distinct and values it cannot use as a stop (booleans, objects) do not
-  // count toward the classes.
-  const uniqueCount = countCategorizedValues(getPropertyValues(layer, property));
+  // Count only values createCategorizedStops can use as a stop (strings and
+  // finite numbers, not booleans or objects), keyed the way the renderer's
+  // `match` expression labels them (trimmed strings), so `1` and `"1"` are one
+  // category: two stops with the same label would make an invalid expression.
+  const uniqueCount = new Set(
+    getPropertyValues(layer, property)
+      .filter((value) => typeof value === "string" || Number.isFinite(value))
+      .map((value) => String(value).trim()),
+  ).size;
   return uniqueCount > 1 && uniqueCount <= MAX_CATEGORICAL_VALUES;
 }
