@@ -1,7 +1,12 @@
 // MapController layer: layer sync, basemap visibility/opacity and story opacity.
 // The MapController layer chain is documented in map-controller.ts.
 
-import { mapZoomStepOutputs, styleValue, type GeoLibreLayer } from "@geolibre/core";
+import {
+  localizeBasemapTextField,
+  mapZoomStepOutputs,
+  styleValue,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import * as maplibregl from "maplibre-gl";
 import {
@@ -572,6 +577,51 @@ export class MapControllerLayers extends MapControllerStyle {
       const properties = OPACITY_PAINT_PROPERTIES[layer.type] ?? [];
       for (const property of properties) {
         this.setBasemapPaintOpacity(layer.id, property);
+      }
+    }
+  }
+
+  /**
+   * Show the basemap's place labels in `basemapLabelLanguage`, or restore the
+   * style's own labels when it is null. Only symbol layers whose text-field
+   * reads a name are rewritten (see localizeBasemapTextField); the original
+   * text-field is kept per layer so switching language never compounds.
+   */
+  protected applyBasemapLabelLanguage(): void {
+    const map = this.map;
+    if (!map || !this.isStyleReady()) return;
+    for (const layer of this.getBasemapStyleLayers()) {
+      if (layer.type !== "symbol") continue;
+      let original: unknown;
+      let current: unknown;
+      try {
+        if (!this.basemapOriginalTextFields.has(layer.id)) {
+          this.basemapOriginalTextFields.set(
+            layer.id,
+            map.getLayoutProperty(layer.id, "text-field"),
+          );
+        }
+        original = this.basemapOriginalTextFields.get(layer.id);
+        current = map.getLayoutProperty(layer.id, "text-field");
+      } catch {
+        // Some third-party custom style layers may not expose layout properties.
+        continue;
+      }
+      const next =
+        (this.basemapLabelLanguage
+          ? localizeBasemapTextField(original, this.basemapLabelLanguage)
+          : undefined) ?? original;
+      if (styleValuesEqual(current, next)) continue;
+      try {
+        map.setLayoutProperty(layer.id, "text-field", next as never);
+      } catch (error) {
+        console.warn(`Could not localize the labels of basemap layer ${layer.id}`, error);
+        // Do not leave a previous language's labels on the layer.
+        try {
+          if (next !== original) map.setLayoutProperty(layer.id, "text-field", original as never);
+        } catch {
+          // The layer rejects layout changes altogether; nothing to restore.
+        }
       }
     }
   }

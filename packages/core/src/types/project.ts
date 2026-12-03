@@ -251,6 +251,12 @@ export interface GeoLibreProject {
   basemapOpacity: number;
   /** Custom colour for the Blank background. Null uses the current theme default. */
   blankBackgroundColor?: string | null;
+  /**
+   * Language of the basemap's place labels: `"auto"` (the interface
+   * language, the default when omitted), `"style"` (as the style defines
+   * them) or a BCP-47 tag such as `"it"`.
+   */
+  basemapLabelLanguage?: string;
   layers: GeoLibreLayer[];
   /**
    * Layer selected in the Layers panel when the project was saved. Omitted by

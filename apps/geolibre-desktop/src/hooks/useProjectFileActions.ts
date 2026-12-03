@@ -741,6 +741,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       basemapVisible: state.basemapVisible,
       basemapOpacity: state.basemapOpacity,
       blankBackgroundColor: state.blankBackgroundColor,
+      basemapLabelLanguage: state.basemapLabelLanguage,
       layers: layersOverride ?? state.layers,
       selectedLayerId: state.selectedLayerId,
       layerGroups: state.layerGroups,

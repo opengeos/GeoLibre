@@ -76,6 +76,7 @@ import {
 } from "./map-identify-lifecycle";
 import { applySelectionHighlight, resolveHighlightIds, selectionFitKey } from "./map-selection";
 import { createMapResizeScheduler } from "./map-resize";
+import { useBasemapLabelLanguage } from "./use-basemap-label-language";
 import { type MapDiagnosticEvent, summarizeDiagnosticTile } from "./map-diagnostic";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "maplibre-gl-layer-control/style.css";
@@ -280,6 +281,7 @@ export const MapCanvas = memo(function MapCanvas({
   const basemapVisible = useAppStore((s) => s.basemapVisible);
   const basemapOpacity = useAppStore((s) => s.basemapOpacity);
   const blankBackgroundColor = useAppStore((s) => s.blankBackgroundColor);
+  const basemapLabelLanguage = useBasemapLabelLanguage();
   const mapPreferences = useAppStore((s) => s.preferences.map);
   const mapView = useAppStore((s) => s.mapView);
   const layers = useAppStore((s) => s.layers);
@@ -520,6 +522,10 @@ export const MapCanvas = memo(function MapCanvas({
   useEffect(() => {
     controller.current?.setBasemapOpacity(basemapOpacity);
   }, [basemapOpacity]);
+
+  useEffect(() => {
+    controller.current?.setBasemapLabelLanguage(basemapLabelLanguage);
+  }, [basemapLabelLanguage]);
 
   useEffect(() => {
     controller.current?.setBlankBackgroundColor(blankBackgroundColor);

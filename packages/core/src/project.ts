@@ -89,6 +89,10 @@ import { getEllipsoid } from "./ellipsoids";
 import { scrubSecondaryPaneLayerVisibility, scrubStorymapLayerRefs } from "./store/layer-removal";
 import { normalizeGeocodingLocator } from "./geocoding";
 import {
+  DEFAULT_BASEMAP_LABEL_LANGUAGE,
+  normalizeBasemapLabelLanguage,
+} from "./basemap-label-language";
+import {
   scrubWidgetsForRemovedLayers,
   scrubCommentsForRemovedLayers,
   scrubLegendForRemovedLayers,
@@ -470,6 +474,7 @@ export function parseProject(json: string): GeoLibreProject {
   const basemapVisible = data.basemapVisible ?? true;
   const basemapOpacity = clampOpacity(data.basemapOpacity, 1);
   const blankBackgroundColor = normalizeBlankBackgroundColor(data.blankBackgroundColor);
+  const basemapLabelLanguage = normalizeBasemapLabelLanguage(data.basemapLabelLanguage);
   // Secondary panes already go through normalizeMapViewState; the primary
   // camera must too so a hand-edited project cannot store an out-of-range
   // view that MapLibre would silently clamp, leaving saved state wrong.
@@ -490,6 +495,7 @@ export function parseProject(json: string): GeoLibreProject {
     basemapVisible,
     basemapOpacity,
     blankBackgroundColor,
+    ...(basemapLabelLanguage !== DEFAULT_BASEMAP_LABEL_LANGUAGE ? { basemapLabelLanguage } : {}),
     layers,
     ...(selectedLayerId !== undefined ? { selectedLayerId } : {}),
     ...(layerGroups.length > 0 ? { layerGroups } : {}),
@@ -2240,6 +2246,7 @@ export function projectFromStore(state: {
   basemapVisible: boolean;
   basemapOpacity: number;
   blankBackgroundColor?: string | null;
+  basemapLabelLanguage?: string;
   layers: GeoLibreLayer[];
   selectedLayerId?: string | null;
   layerGroups?: LayerGroup[];
@@ -2320,6 +2327,9 @@ export function projectFromStore(state: {
     basemapVisible: state.basemapVisible,
     basemapOpacity: state.basemapOpacity,
     ...(state.blankBackgroundColor ? { blankBackgroundColor: state.blankBackgroundColor } : {}),
+    ...(state.basemapLabelLanguage && state.basemapLabelLanguage !== DEFAULT_BASEMAP_LABEL_LANGUAGE
+      ? { basemapLabelLanguage: state.basemapLabelLanguage }
+      : {}),
     layers: layers.map(prepareLayerForSave),
     ...(selectedLayerId !== undefined ? { selectedLayerId } : {}),
     ...(layerGroups.length > 0 ? { layerGroups } : {}),
@@ -2671,6 +2681,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
   basemapVisible: boolean;
   basemapOpacity: number;
   blankBackgroundColor: string | null;
+  basemapLabelLanguage: string;
   layers: GeoLibreLayer[];
   layerGroups: LayerGroup[];
   preferences: ProjectPreferences;
@@ -2715,6 +2726,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
   const basemapVisible = project.basemapVisible ?? true;
   const basemapOpacity = clampOpacity(project.basemapOpacity, 1);
   const blankBackgroundColor = normalizeBlankBackgroundColor(project.blankBackgroundColor);
+  const basemapLabelLanguage = normalizeBasemapLabelLanguage(project.basemapLabelLanguage);
   // Reconcile the (possibly hand-edited or programmatic) grid so the store's
   // invariant `secondaryMapViews.length === rows * cols - 1` always holds.
   const mapView = normalizeMapViewState(project.mapView);
@@ -2790,6 +2802,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
     basemapVisible,
     basemapOpacity,
     blankBackgroundColor,
+    basemapLabelLanguage,
     layers: normalizedLayers,
     layerGroups,
     preferences: normalizeProjectPreferences(project.preferences),

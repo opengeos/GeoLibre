@@ -5,6 +5,10 @@
  */
 import { v4 as uuidv4 } from "uuid";
 import { createDefaultMapView, normalizeBlankBackgroundColor } from "../project";
+import {
+  DEFAULT_BASEMAP_LABEL_LANGUAGE,
+  normalizeBasemapLabelLanguage,
+} from "../basemap-label-language";
 import { DEFAULT_ELLIPSOID_ID } from "../ellipsoids";
 import type { PlanetaryBasemap } from "../ellipsoids";
 import {
@@ -172,6 +176,8 @@ export interface MapViewSlice {
   basemapVisible: boolean;
   basemapOpacity: number;
   blankBackgroundColor: string | null;
+  /** Basemap label language: `"auto"`, `"style"` or a BCP-47 tag. */
+  basemapLabelLanguage: string;
   preferences: ProjectPreferences;
   /**
    * Multi-map grid layout (issue: split/grid view). A 1x1 grid is the normal
@@ -245,6 +251,7 @@ export interface MapViewSlice {
   setBasemapVisible: (visible: boolean) => void;
   setBasemapOpacity: (opacity: number) => void;
   setBlankBackgroundColor: (color: string | null) => void;
+  setBasemapLabelLanguage: (language: string) => void;
   setPreferences: (preferences: ProjectPreferences) => void;
   /**
    * How a regional basemap (served from mainland China) that a loaded project
@@ -293,6 +300,7 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
   basemapVisible: true,
   basemapOpacity: 1,
   blankBackgroundColor: null,
+  basemapLabelLanguage: DEFAULT_BASEMAP_LABEL_LANGUAGE,
   preferences: DEFAULT_PROJECT_PREFERENCES,
   mapLayout: { ...DEFAULT_MAP_GRID_LAYOUT },
   secondaryMapViews: [],
@@ -445,6 +453,8 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
   setBasemapOpacity: (opacity) => set({ basemapOpacity: opacity, isDirty: true }),
   setBlankBackgroundColor: (color) =>
     set({ blankBackgroundColor: normalizeBlankBackgroundColor(color), isDirty: true }),
+  setBasemapLabelLanguage: (language) =>
+    set({ basemapLabelLanguage: normalizeBasemapLabelLanguage(language), isDirty: true }),
   setPreferences: (preferences) => set({ preferences, isDirty: true }),
   setRegionalBasemapPolicy: (policy) => {
     const state = get();

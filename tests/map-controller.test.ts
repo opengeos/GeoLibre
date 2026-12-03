@@ -3382,3 +3382,83 @@ describe("MapController edge length labels", () => {
     );
   });
 });
+
+describe("MapController basemap label language", () => {
+  const nameField = ["coalesce", ["get", "name_en"], ["get", "name"]];
+
+  function labelledMap() {
+    const { map, fake } = makeFakeMap();
+    fake.layers.set("place-city", {
+      id: "place-city",
+      type: "symbol",
+      layout: { "text-field": nameField },
+    });
+    fake.layers.set("road-shield", {
+      id: "road-shield",
+      type: "symbol",
+      layout: { "text-field": "{ref}" },
+    });
+    fake.order.push("place-city", "road-shield");
+    return { map, fake };
+  }
+
+  const textField = (fake: FakeMap, id: string) =>
+    (fake.layers.get(id)?.layout as Record<string, unknown>)["text-field"];
+
+  type LabelInternals = MapControllerInternals & {
+    basemapOriginalTextFields: Map<string, unknown>;
+    applyBasemapLabelLanguage(): void;
+    beginStyleSwap(): void;
+  };
+
+  it("rewrites only the name labels and keeps the style's label as the fallback", () => {
+    const { map, fake } = labelledMap();
+    const controller = controllerWith(map);
+
+    controller.setBasemapLabelLanguage("it");
+
+    const city = textField(fake, "place-city") as unknown[];
+    assert.equal(city[0], "case");
+    assert.deepEqual(city[3], nameField);
+    assert.equal(textField(fake, "road-shield"), "{ref}");
+  });
+
+  it("switches language from the original label and restores it on null", () => {
+    const { map, fake } = labelledMap();
+    const controller = controllerWith(map);
+
+    controller.setBasemapLabelLanguage("it");
+    controller.setBasemapLabelLanguage("de");
+    const city = textField(fake, "place-city") as unknown[];
+    assert.ok(JSON.stringify(city[1]).includes("name:de"));
+    assert.deepEqual(city[3], nameField, "a second language never wraps the first");
+
+    controller.setBasemapLabelLanguage(null);
+    assert.deepEqual(textField(fake, "place-city"), nameField);
+  });
+
+  it("applies a language set before the style was ready once it is", () => {
+    const { map, fake } = labelledMap();
+    const controller = controllerWith(map);
+    const internal = controller as unknown as LabelInternals;
+    internal.styleReady = false;
+
+    controller.setBasemapLabelLanguage("it");
+    assert.deepEqual(textField(fake, "place-city"), nameField);
+
+    internal.styleReady = true;
+    internal.applyBasemapLabelLanguage();
+    assert.equal((textField(fake, "place-city") as unknown[])[0], "case");
+  });
+
+  it("forgets the cached labels when the style is swapped", () => {
+    const { map } = labelledMap();
+    const controller = controllerWith(map);
+    const internal = controller as unknown as LabelInternals;
+
+    controller.setBasemapLabelLanguage("it");
+    assert.equal(internal.basemapOriginalTextFields.size, 2);
+    internal.beginStyleSwap();
+    assert.equal(internal.basemapOriginalTextFields.size, 0);
+  });
+});

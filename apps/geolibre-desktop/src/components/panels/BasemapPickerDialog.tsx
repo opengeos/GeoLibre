@@ -1,5 +1,7 @@
 import {
   availableCesiumBasemap,
+  BASEMAP_LABEL_LANGUAGE_AUTO,
+  BASEMAP_LABEL_LANGUAGE_STYLE,
   BLANK_BASEMAP,
   CESIUM_BASEMAPS,
   REGIONAL_BASEMAPS,
@@ -43,6 +45,7 @@ import { useCesiumIonToken } from "../../hooks/useCesiumIonToken";
 import { useMapboxAccessToken } from "../../hooks/useMapboxAccessToken";
 import { planetaryBasemapLabel, planetaryBasemapSectionKey } from "../../lib/planetary-sections";
 import { buildRemotePmtilesBasemap, isPmtilesStyleUrl } from "../../lib/pmtiles-basemap-url";
+import { LANGUAGE_NAMES } from "../../i18n/languages";
 import { CollapsibleSection } from "../CollapsibleSection";
 import { RegionalBasemapSection } from "./RegionalBasemapSection";
 
@@ -476,8 +479,53 @@ export function BasemapPickerDialog({ open, onOpenChange }: BasemapPickerDialogP
               <p className="text-xs text-destructive">{t("basemapPicker.invalidUrl")}</p>
             ) : null}
           </div>
+          {!isArcgis && !isCesium && !isMapbox ? <BasemapLabelLanguageField /> : null}
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * Language of the basemap's place labels: the interface language (default),
+ * the style's own labels, or a fixed language.
+ */
+function BasemapLabelLanguageField() {
+  const { t } = useTranslation();
+  const value = useAppStore((s) => s.basemapLabelLanguage);
+  const setBasemapLabelLanguage = useAppStore((s) => s.setBasemapLabelLanguage);
+  const languages = useMemo(
+    () =>
+      Object.entries(LANGUAGE_NAMES).sort(([, a], [, b]) =>
+        a.englishName.localeCompare(b.englishName),
+      ),
+    [],
+  );
+  const isKnown =
+    value === BASEMAP_LABEL_LANGUAGE_AUTO ||
+    value === BASEMAP_LABEL_LANGUAGE_STYLE ||
+    Object.prototype.hasOwnProperty.call(LANGUAGE_NAMES, value);
+
+  return (
+    <div className="space-y-1">
+      <Label htmlFor="basemap-picker-label-language">{t("basemapPicker.labelLanguage")}</Label>
+      <Select
+        id="basemap-picker-label-language"
+        value={value}
+        onChange={(event) => setBasemapLabelLanguage(event.target.value)}
+      >
+        <option value={BASEMAP_LABEL_LANGUAGE_AUTO}>{t("basemapPicker.labelLanguageAuto")}</option>
+        <option value={BASEMAP_LABEL_LANGUAGE_STYLE}>
+          {t("basemapPicker.labelLanguageStyle")}
+        </option>
+        {isKnown ? null : <option value={value}>{value}</option>}
+        {languages.map(([code, names]) => (
+          <option key={code} value={code}>
+            {names.nativeName}
+          </option>
+        ))}
+      </Select>
+      <p className="text-xs text-muted-foreground">{t("basemapPicker.labelLanguageHint")}</p>
+    </div>
   );
 }
