@@ -38,6 +38,12 @@ describe("basemap label language setting", () => {
     assert.deepEqual(basemapLabelNameKeys("pt-BR"), ["name:pt-BR", "name:pt", "name_pt"]);
     assert.deepEqual(basemapLabelNameKeys("zh"), ["name:zh-Hans", "name:zh", "name_zh"]);
     assert.deepEqual(basemapLabelNameKeys("zh-TW"), ["name:zh-Hant", "name:zh", "name_zh"]);
+    assert.deepEqual(basemapLabelNameKeys("sr-Latn-RS"), [
+      "name:sr-Latn-RS",
+      "name:sr-Latn",
+      "name:sr",
+      "name_sr",
+    ]);
     assert.deepEqual(basemapLabelNameKeys("de-DE-u-co-phonebk"), [
       "name:de-DE",
       "name:de",
@@ -71,6 +77,24 @@ describe("localizeBasemapTextField", () => {
         "\n",
         ["to-string", ["get", "name:nonlatin"]],
       ],
+    ]);
+  });
+
+  it("keeps the other fields of a compound label in the translated branch", () => {
+    const translation = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];
+    assert.deepEqual(localizeBasemapTextField("{name}\n{ele}", "it"), [
+      "case",
+      ["!=", translation, ""],
+      ["concat", ["to-string", translation], "\n", ["to-string", ["get", "ele"]]],
+      ["concat", ["to-string", ["get", "name"]], "\n", ["to-string", ["get", "ele"]]],
+    ]);
+    const withRef = ["concat", ["get", "name"], " (", ["get", "ref"], ")"];
+    assert.deepEqual(localizeBasemapTextField(withRef, "it")?.[2], [
+      "concat",
+      translation,
+      " (",
+      ["get", "ref"],
+      ")",
     ]);
   });
 

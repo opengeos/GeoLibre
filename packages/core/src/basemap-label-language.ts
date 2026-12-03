@@ -107,8 +107,12 @@ export function basemapLabelNameKeys(language: string): string[] {
     const traditional =
       lower.includes("hant") || lower.some((tag) => ["tw", "hk", "mo"].includes(tag));
     keys.push(`name:zh-${traditional ? "Hant" : "Hans"}`);
-  } else if (subtags.length > 0) {
-    keys.push(`name:${lang}-${subtags.join("-")}`);
+  } else {
+    // Most specific first, then each shorter prefix, so `sr-Latn-RS` still
+    // finds `name:sr-Latn` before the base-language `name:sr`.
+    for (let end = subtags.length; end > 0; end -= 1) {
+      keys.push(`name:${lang}-${subtags.slice(0, end).join("-")}`);
+    }
   }
   keys.push(`name:${lang}`, `name_${lang}`);
   return keys;
@@ -154,6 +158,24 @@ function readsDefaultName(value: unknown, allowTokens: boolean): boolean {
   return value.some((item) => readsDefaultName(item, false));
 }
 
+/** Whether an expression reads a feature property other than a name field. */
+function readsOtherField(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  if (value[0] === "get" && typeof value[1] === "string" && value.length === 2) {
+    return !DEFAULT_NAME_FIELDS.has(value[1]);
+  }
+  return value.some(readsOtherField);
+}
+
+/** `value` with every read of a default name field replaced by `translation`. */
+function substituteNames(value: unknown, translation: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  if (value[0] === "get" && typeof value[1] === "string" && value.length === 2) {
+    return DEFAULT_NAME_FIELDS.has(value[1]) ? translation : value;
+  }
+  return value.map((item) => substituteNames(item, translation));
+}
+
 function isZoom(value: unknown): boolean {
   return Array.isArray(value) && value.length === 1 && value[0] === "zoom";
 }
@@ -165,8 +187,9 @@ function usesZoom(value: unknown): boolean {
 /**
  * Rewrite a symbol layer's `text-field` to show names in `language`.
  *
- * Features that carry a non-empty name in that language show it alone; the
- * rest keep exactly what the style showed. A top-level zoom `step` keeps its
+ * Features that carry a non-empty name in that language show it in place of
+ * the style's name (other fields in the label, such as an elevation, are
+ * kept); the rest keep exactly what the style showed. A top-level zoom `step` keeps its
  * stops and has each output rewritten. Returns `undefined` when the text-field
  * does not read a name, or uses zoom elsewhere (the layer is left untouched).
  *
@@ -205,5 +228,12 @@ function localizeLabel(label: unknown, keys: string[], topLevel: boolean): Expre
   // `to-string` turns a missing name into "", so an absent or empty translated
   // name both fall back to the style's own label.
   const translation = ["to-string", ["coalesce", ...keys.map((key) => ["get", key])]];
-  return ["case", ["!=", translation, ""], translation, original];
+  // A label made only of names (often a bilingual `name:latin` + `name:nonlatin`
+  // pair) becomes the translated name alone, so it is not shown twice. A label
+  // that also reads other fields (`{name}\n{ele}`, a name plus a `ref`) keeps
+  // them, with each name read swapped for the translation.
+  const translated = readsOtherField(original)
+    ? substituteNames(original, translation)
+    : translation;
+  return ["case", ["!=", translation, ""], translated, original];
 }
