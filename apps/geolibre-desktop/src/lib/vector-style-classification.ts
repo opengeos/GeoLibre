@@ -209,8 +209,12 @@ export function proportionalSizeBounds(
  * the Style panel then refuses to apply the renderer it was offered.
  */
 export function isNumericProperty(layer: ClassifiableLayer, property: string): boolean {
-  const values = getPropertyValues(layer, property);
-  const numericValues = values.map((value) => Number(value)).filter(Number.isFinite);
+  // Read values the way createGraduatedStops does, so a boolean or blank-string
+  // column (which `Number()` would coerce to 0/1) is not offered as numeric and
+  // then classified into placeholder stops.
+  const numericValues = getPropertyValues(layer, property)
+    .map(finitePropertyNumber)
+    .filter((value): value is number => value !== null);
   return new Set(numericValues).size > 1;
 }
 
@@ -227,8 +231,8 @@ export function chooseGraduatedProperty(layer: ClassifiableLayer, properties: st
 
   for (const property of properties) {
     const values = getPropertyValues(layer, property)
-      .map((value) => Number(value))
-      .filter(Number.isFinite);
+      .map(finitePropertyNumber)
+      .filter((value): value is number => value !== null);
     // Distinct values, not just value count: a constant column cannot be split
     // into the two stops a graduated renderer needs.
     const distinct = new Set(values).size;
@@ -254,7 +258,9 @@ export const MAX_CATEGORICAL_VALUES = 12;
  * distinct values — enough to distinguish, few enough to read as a legend.
  */
 export function isCategoricalProperty(layer: ClassifiableLayer, property: string): boolean {
-  const values = getPropertyValues(layer, property).map((value) => String(value));
-  const uniqueCount = new Set(values).size;
+  // Count categories the way createCategorizedStops keys them, so `1` and `"1"`
+  // stay distinct and values it cannot use as a stop (booleans, objects) do not
+  // count toward the classes.
+  const uniqueCount = countCategorizedValues(getPropertyValues(layer, property));
   return uniqueCount > 1 && uniqueCount <= MAX_CATEGORICAL_VALUES;
 }

@@ -88,7 +88,7 @@ function isNearUniqueLabel(layer: ClassifiableLayer, property: string): boolean 
  * manual path keeps its existing behavior — this filter only narrows what the
  * panel volunteers.
  */
-function mappableProperties(layer: ClassifiableLayer, properties: string[]): string[] {
+export function mappableProperties(layer: ClassifiableLayer, properties: string[]): string[] {
   return properties.filter((property) => {
     const normalized = separateCamelCase(property);
     return (

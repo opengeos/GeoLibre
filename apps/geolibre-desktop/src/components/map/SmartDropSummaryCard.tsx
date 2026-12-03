@@ -143,7 +143,7 @@ export function SmartDropSummaryCard() {
         ) : null}
 
         <div className="flex flex-wrap items-center gap-1 pt-1">
-          {smartDropModeOptions(summary).map(({ mode, property, disabled }) => {
+          {smartDropModeOptions(summary, layer).map(({ mode, property, disabled }) => {
             return (
               <button
                 key={mode}

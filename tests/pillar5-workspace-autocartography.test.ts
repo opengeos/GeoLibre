@@ -363,5 +363,84 @@ describe("Pillar 5.2: Smart Auto-Cartography on Drop & Direct Canvas Handles", (
       );
       assert.equal(option(polygonPlan, "heatmap"), undefined);
     });
+
+    it("never draws a boolean column as a graduated ramp", () => {
+      const { layer } = styled(
+        makeLayer({ geojson: lots((i) => ({ zone: zones[i % 4], is_listed: i % 2 === 0 })) }),
+      );
+      // Number(true) is 1, but createGraduatedStops reads no numbers from a
+      // boolean column and would return placeholder stops.
+      assert.deepEqual(
+        buildDirectCanvasStylePatch(layer, {
+          kind: "mode",
+          mode: "graduated",
+          property: "is_listed",
+        }),
+        {},
+      );
+    });
+
+    it("keeps a current field whose categories differ only by type", () => {
+      const { layer } = styled(
+        makeLayer({ geojson: lots((i) => ({ zone: zones[i % 4], code: i % 2 ? 1 : "1" })) }),
+      );
+      const restyled = {
+        ...layer,
+        style: { ...layer.style, vectorStyleMode: "single" as const, vectorStyleProperty: "code" },
+      };
+      const patch = buildDirectCanvasStylePatch(restyled, {
+        kind: "mode",
+        mode: "categorized",
+        property: null,
+      });
+      assert.equal(patch.style?.vectorStyleProperty, "code");
+      assert.equal(patch.style?.vectorStyleStops?.length, 2);
+    });
+
+    it("falls back to another categorical column when the sampled suggestion has too many values", () => {
+      const districts = Array.from({ length: 15 }, (_, i) => `D${i}`);
+      const { plan } = styled(
+        makeLayer({
+          geojson: {
+            type: "FeatureCollection",
+            features: Array.from({ length: 1000 }, (_, i) => ({
+              type: "Feature",
+              geometry: { type: "Point", coordinates: [-9.14 + (i % 40) * 0.001, 38.71] },
+              properties: {
+                // Two values across the first 500 rows (the suggestion sample),
+                // fifteen across the whole layer.
+                district: i < 500 ? districts[i % 2] : districts[i % 15],
+                zone: zones[i % 4],
+              },
+            })),
+          },
+        }),
+      );
+      assert.equal(plan.summary.categorizedProperty, "zone");
+      assert.equal(option(plan, "categorized")?.disabled, false);
+    });
+
+    it("enables a mode for the layer's own field when no column was suggested", () => {
+      const { plan, layer } = styled(
+        makeLayer({ geojson: lots((i) => ({ zone: zones[i % 4], area_m2: 100 + i * i * 37 })) }),
+      );
+      const summary = { ...plan.summary, categorizedProperty: null, graduatedProperty: null };
+      const restyled = {
+        ...layer,
+        style: { ...layer.style, vectorStyleMode: "single" as const, vectorStyleProperty: "zone" },
+      };
+      const modes = (target: GeoLibreLayer | undefined) =>
+        smartDropModeOptions(summary, target)
+          .filter(({ mode }) => mode === "categorized" || mode === "graduated")
+          .map(({ mode, disabled }) => [mode, disabled]);
+      assert.deepEqual(modes(undefined), [
+        ["categorized", true],
+        ["graduated", true],
+      ]);
+      assert.deepEqual(modes(restyled), [
+        ["categorized", false],
+        ["graduated", true],
+      ]);
+    });
   });
 });

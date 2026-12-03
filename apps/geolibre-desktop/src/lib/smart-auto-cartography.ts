@@ -27,7 +27,7 @@ import {
   type LayerStyle,
 } from "@geolibre/core";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
-import { buildStyleSuggestions } from "./style-suggestions";
+import { buildStyleSuggestions, mappableProperties } from "./style-suggestions";
 import {
   createCategorizedStops,
   createGraduatedStops,
@@ -499,13 +499,17 @@ export function computeSmartAutoCartography(
   const catSuggestion = suggestions.find((s) => s.kind === "categorized" && s.property);
   const heatSuggestion = suggestions.find((s) => s.kind === "heatmap");
   const graduatedProperty =
-    fc && gradSuggestion?.property && isNumericProperty({ geojson: fc }, gradSuggestion.property)
+    gradSuggestion?.property && propertySuitsMode(fc, gradSuggestion.property, "graduated")
       ? gradSuggestion.property
       : null;
-  const categorizedProperty =
-    fc && catSuggestion?.property && isCategoricalProperty({ geojson: fc }, catSuggestion.property)
-      ? catSuggestion.property
-      : null;
+  // The suggestion is chosen from a smaller sample than `fc`, so a column with
+  // a handful of values early on can carry too many across the whole layer.
+  // Fall back to the next recommendable column that does fit, checked on `fc`.
+  const categorizedProperty = fc
+    ? ([catSuggestion?.property, ...mappableProperties({ geojson: fc }, fields)].find(
+        (property): property is string => propertySuitsMode(fc, property, "categorized"),
+      ) ?? null)
+    : null;
 
   let thematicApplied = false;
   if (fc && gradSuggestion?.property) {
@@ -588,6 +592,27 @@ export function computeSmartAutoCartography(
   };
 }
 
+/**
+ * True when `property` can drive the given thematic mode on `fc`: at least two
+ * distinct numbers for Graduated, or 2 to MAX_CATEGORICAL_VALUES categories
+ * for Categorized, counted the way the stop builders read the values.
+ *
+ * @param fc - The (sampled) features to check against; null fails every column.
+ * @param property - The column to test; empty or missing fails.
+ * @param mode - The thematic renderer the column would drive.
+ * @returns Whether switching to `mode` on `property` yields usable stops.
+ */
+function propertySuitsMode(
+  fc: FeatureCollection | null,
+  property: string | null | undefined,
+  mode: "graduated" | "categorized",
+): property is string {
+  if (!fc || !property) return false;
+  return mode === "graduated"
+    ? isNumericProperty({ geojson: fc }, property)
+    : isCategoricalProperty({ geojson: fc }, property);
+}
+
 export interface SmartDropModeOption {
   mode: SmartCartographyMode;
   /** Column the mode classifies by; null for Single and Heatmap. */
@@ -602,20 +627,33 @@ export interface SmartDropModeOption {
  * Categorized, whichever mode the drop chose. Heatmap only draws points, so it
  * is offered for point layers alone, where it is also the mode a dense drop
  * starts in.
+ *
+ * A layer the user has since styled on its own field keeps a mode enabled when
+ * that field suits it, matching {@link buildDirectCanvasStylePatch}, which
+ * prefers the layer's current field over the suggested one.
+ *
+ * @param summary - The drop-time summary holding the suggested columns.
+ * @param layer - The layer as it is now; its current style field is checked too.
+ * @returns The mode buttons in display order.
  */
-export function smartDropModeOptions(summary: SmartCartographySummary): SmartDropModeOption[] {
+export function smartDropModeOptions(
+  summary: SmartCartographySummary,
+  layer?: GeoLibreLayer,
+): SmartDropModeOption[] {
+  const currentProperty = layer?.style?.vectorStyleProperty;
+  const fc = layer && currentProperty ? resolveFeatureCollection(layer) : null;
+  const thematic = (
+    mode: "graduated" | "categorized",
+    suggested: string | null,
+  ): SmartDropModeOption => ({
+    mode,
+    property: suggested,
+    disabled: suggested === null && !propertySuitsMode(fc, currentProperty, mode),
+  });
   const options: SmartDropModeOption[] = [
     { mode: "single", property: null, disabled: false },
-    {
-      mode: "categorized",
-      property: summary.categorizedProperty,
-      disabled: summary.categorizedProperty === null,
-    },
-    {
-      mode: "graduated",
-      property: summary.graduatedProperty,
-      disabled: summary.graduatedProperty === null,
-    },
+    thematic("categorized", summary.categorizedProperty),
+    thematic("graduated", summary.graduatedProperty),
   ];
   if (summary.geometryFamily === "point") {
     options.push({ mode: "heatmap", property: null, disabled: false });
@@ -741,13 +779,10 @@ export function buildDirectCanvasStylePatch(
       // class per value, and a categorized text column never becomes a
       // graduated ramp (createGraduatedStops returns placeholder stops for a
       // column with no numbers, which draws every feature in one color).
-      const suitsMode = (property: string | null | undefined): property is string =>
-        Boolean(property) &&
-        fc !== null &&
-        (update.mode === "graduated"
-          ? isNumericProperty({ geojson: fc }, property as string)
-          : isCategoricalProperty({ geojson: fc }, property as string));
-      const targetProp = [style.vectorStyleProperty, update.property].find(suitsMode);
+      const mode = update.mode;
+      const targetProp = [style.vectorStyleProperty, update.property].find(
+        (property): property is string => propertySuitsMode(fc, property, mode),
+      );
       if (fc && targetProp) {
         const ramp = style.vectorStyleColorRamp || "viridis";
         const scheme = style.vectorStyleClassificationScheme || "quantile";
