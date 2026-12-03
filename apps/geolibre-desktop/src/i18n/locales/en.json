@@ -13615,7 +13615,11 @@
   },
   "smartDropCard": {
     "ariaLabel": "Auto-cartography summary and quick style controls",
-    "summaryLine": "{{count}} features · {{fields}} fields · {{geometry}}",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_one": "{{count}} feature",
+    "featureCount_other": "{{count}} features",
+    "fieldCount_one": "{{count}} field",
+    "fieldCount_other": "{{count}} fields",
     "dismiss": "Dismiss summary",
     "opacity": "Opacity",
     "pointSize": "Point size",
