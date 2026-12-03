@@ -615,7 +615,13 @@ export class MapControllerLayers extends MapControllerStyle {
       try {
         map.setLayoutProperty(layer.id, "text-field", next as never);
       } catch (error) {
-        console.debug(`Could not localize the labels of basemap layer ${layer.id}`, error);
+        console.warn(`Could not localize the labels of basemap layer ${layer.id}`, error);
+        // Do not leave a previous language's labels on the layer.
+        try {
+          if (next !== original) map.setLayoutProperty(layer.id, "text-field", original as never);
+        } catch {
+          // The layer rejects layout changes altogether; nothing to restore.
+        }
       }
     }
   }

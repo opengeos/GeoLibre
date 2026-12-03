@@ -187,10 +187,23 @@ function countNameReads(value: unknown): number {
   );
 }
 
-/** Whether item `i` of a `case` or `match` only selects a branch. */
+/**
+ * Whether item `i` of a `case`, `match`, `step` or `interpolate` only selects
+ * an output (a condition, a match input or label, a stop input or value).
+ */
 function isSelector(operator: unknown, i: number, length: number): boolean {
   if (operator === "case") return i > 0 && i % 2 === 1 && i !== length - 1;
   if (operator === "match") return i === 1 || (i > 1 && i % 2 === 0 && i !== length - 1);
+  // ["step", input, out0, stop, out, ...]: the input and the stops.
+  if (operator === "step") return i === 1 || (i > 2 && i % 2 === 1);
+  // ["interpolate", type, input, stop, out, ...]: the type, input and stops.
+  if (
+    operator === "interpolate" ||
+    operator === "interpolate-hcl" ||
+    operator === "interpolate-lab"
+  ) {
+    return i === 1 || i === 2 || (i > 2 && i % 2 === 1);
+  }
   return false;
 }
 
@@ -224,7 +237,14 @@ function substituteNames(value: unknown, translation: unknown): unknown {
     return DEFAULT_NAME_FIELDS.has(value[1]) ? translation : value;
   }
   if (typeof operator === "string" && PREDICATE_OPERATORS.has(operator)) return value;
-  if (operator === "case" || operator === "match") {
+  if (
+    operator === "case" ||
+    operator === "match" ||
+    operator === "step" ||
+    operator === "interpolate" ||
+    operator === "interpolate-hcl" ||
+    operator === "interpolate-lab"
+  ) {
     // ["case", cond, out, ..., fallback] and ["match", input, labels, out, ...,
     // fallback]: only the outputs display.
     return value.map((item, i) =>

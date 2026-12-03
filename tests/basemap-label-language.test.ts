@@ -127,6 +127,22 @@ describe("localizeBasemapTextField", () => {
     ]);
   });
 
+  it("keeps a name read that is the input of a non-zoom step", () => {
+    const translation = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];
+    const label = [
+      "concat",
+      ["step", ["to-number", ["get", "name"]], ["get", "name"], 20, ["get", "ref"]],
+      " ",
+      ["get", "ref"],
+    ];
+    assert.deepEqual(localizeBasemapTextField(label, "it")?.[2], [
+      "concat",
+      ["step", ["to-number", ["get", "name"]], translation, 20, ["get", "ref"]],
+      " ",
+      ["get", "ref"],
+    ]);
+  });
+
   it("counts explicit-object reads as other fields", () => {
     const label = ["concat", ["get", "name"], " (", ["get", "ref", ["properties"]], ")"];
     const translation = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];
