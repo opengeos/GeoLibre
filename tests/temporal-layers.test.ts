@@ -119,6 +119,34 @@ describe("buildSelectorTimeBinding", () => {
     assert.deepEqual(binding?.displayUnits, ["day", "month"]);
   });
 
+  it("keeps sub-hour display units and intersects them across bindings", () => {
+    const binding = buildSelectorTimeBinding(
+      "time",
+      [Date.UTC(2020, 0, 1), Date.UTC(2020, 0, 1, 1)],
+      {
+        granularity: "minute",
+        displayUnits: ["second", "hour"],
+      },
+    );
+    assert.deepEqual(binding?.displayUnits, ["second", "minute", "hour"]);
+    const base = {
+      kind: "selector" as const,
+      dimension: "time",
+      min: Date.UTC(2020, 0, 1),
+      max: Date.UTC(2020, 0, 1, 1),
+    };
+    assert.deepEqual(
+      resolveSelectorDisplayUnits(
+        [
+          { ...base, granularity: "minute", displayUnits: ["second", "minute", "hour"] },
+          { ...base, granularity: "minute", displayUnits: ["minute", "hour"] },
+        ],
+        "minute",
+      ),
+      ["minute", "hour"],
+    );
+  });
+
   it("intersects shared display units and falls back to the active granularity", () => {
     const base = {
       kind: "selector" as const,

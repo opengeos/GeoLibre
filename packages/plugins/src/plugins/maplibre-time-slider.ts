@@ -756,7 +756,7 @@ function getControlRangeMs(control: TimeSliderControl): {
     minMs: Math.min(minMs, maxMs),
     maxMs: Math.max(minMs, maxMs),
     currentMs: Number.isFinite(currentMs) ? currentMs : minMs,
-    granularity: (state?.granularity ?? config.granularity ?? "day") as TimeGranularity,
+    granularity: state?.granularity ?? config.granularity ?? "day",
   };
 }
 
