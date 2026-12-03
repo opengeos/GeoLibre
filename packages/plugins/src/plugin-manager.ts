@@ -8,8 +8,8 @@ import {
   getAssistantToolOwnerScope,
   unregisterAssistantToolsByOwner,
 } from "./assistant-tool-registry";
-import { clearPluginDeckLayers } from "./plugins/shared-deck-overlay";
 import { unregisterFileHandlersByOwner } from "./file-handler-registry";
+import { releasePluginDeckLayers } from "./plugin-deck-layer-release";
 import { unregisterFloatingPanelsByOwner } from "./floating-panel-registry";
 import { unregisterMenuContributionsByOwner } from "./menu-contribution-registry";
 import { unregisterRightPanelsByOwner } from "./right-panel-registry";
@@ -41,7 +41,7 @@ function releaseOwnedRegistrations(id: string): void {
   unregisterToolbarMenusByOwner(id);
   unregisterRightPanelsByOwner(id);
   unregisterFloatingPanelsByOwner(id);
-  clearPluginDeckLayers(id);
+  releasePluginDeckLayers(id);
 }
 
 export class PluginManager {

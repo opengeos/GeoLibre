@@ -2,6 +2,7 @@ import type { ArcgisDeckOverlay } from "./arcgis-deck/overlay";
 import type { Layer } from "@deck.gl/core";
 import type { MapboxOverlay } from "@deck.gl/mapbox";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
+import { setPluginDeckLayerReleaser } from "../plugin-deck-layer-release";
 
 /**
  * The single interleaved deck.gl overlay shared by every GeoLibre feature that
@@ -261,6 +262,10 @@ export function setPluginDeckLayers(app: GeoLibreAppAPI, pluginId: string, layer
 export function clearPluginDeckLayers(pluginId: string): void {
   if (replacePluginLayers(pluginId, [])) renderSharedDeckOverlay();
 }
+
+// The plugin manager clears a stopped plugin's layers through this hook, so it
+// never has to import this module itself.
+setPluginDeckLayerReleaser(clearPluginDeckLayers);
 
 /**
  * Replaces each retained layer with an uninitialized copy carrying the same props.
