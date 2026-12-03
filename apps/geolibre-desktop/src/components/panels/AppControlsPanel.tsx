@@ -21,7 +21,15 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, useSyncExternalStore, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { getReactiveStatusSnapshot, subscribeReactiveStatus } from "../../lib/reactive-executor";
 
@@ -65,6 +73,36 @@ function isValidTimestampEndpoint(raw: string): boolean {
     ? `${trimmed.replace(" ", "T")}Z`
     : trimmed;
   return Number.isFinite(Date.parse(normalized));
+}
+
+/**
+ * A compact form field for the add-parameter form: a small caption above the
+ * control that stays visible once the box is filled (a placeholder does not).
+ * The caption is a `<label>` tied to the control by id, so it is also the
+ * control's accessible name. `children` receives that id for the control.
+ */
+function FormField({
+  label,
+  className = "",
+  children,
+}: {
+  label: string;
+  className?: string;
+  children: (id: string) => ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className={`flex min-w-0 flex-col gap-0.5 ${className}`}>
+      <label
+        htmlFor={id}
+        className="truncate text-start text-[10px] font-medium text-muted-foreground"
+        title={label}
+      >
+        {label}
+      </label>
+      {children(id)}
+    </div>
+  );
 }
 
 function TimestampRangeInputs({
@@ -587,99 +625,144 @@ export function AppControlsPanel({
           ))}
 
           {editable && adding && (
-            <div className="space-y-2 rounded-md border border-dashed border-primary/50 bg-background p-2">
+            <div
+              data-app-controls-form=""
+              className="space-y-2 rounded-md border border-dashed border-primary/50 bg-background p-2"
+            >
               <div className="grid grid-cols-2 gap-1.5">
-                <Input
-                  value={draftLabel}
-                  onChange={(e) => setDraftLabel(e.target.value)}
-                  placeholder={t("appControls.labelPlaceholder")}
-                  className="h-7 text-xs"
-                />
-                <select
-                  value={draftType}
-                  onChange={(e) => setDraftType(e.target.value as AppParameterType)}
-                  aria-label={t("appControls.typeLabel")}
-                  className="h-7 rounded border bg-background px-1.5 text-xs text-foreground"
-                >
-                  <option value="number">{t("appControls.types.number")}</option>
-                  <option value="select">{t("appControls.types.select")}</option>
-                  <option value="boolean">{t("appControls.types.boolean")}</option>
-                  <option value="date-range">{t("appControls.types.dateRange")}</option>
-                  <option value="aoi">{t("appControls.types.aoi")}</option>
-                </select>
+                <FormField label={t("appControls.fields.label")}>
+                  {(id) => (
+                    <Input
+                      id={id}
+                      value={draftLabel}
+                      onChange={(e) => setDraftLabel(e.target.value)}
+                      placeholder={t("appControls.labelPlaceholder")}
+                      className="h-7 text-xs"
+                    />
+                  )}
+                </FormField>
+                <FormField label={t("appControls.typeLabel")}>
+                  {(id) => (
+                    <select
+                      id={id}
+                      value={draftType}
+                      onChange={(e) => setDraftType(e.target.value as AppParameterType)}
+                      className="h-7 rounded border bg-background px-1.5 text-xs text-foreground"
+                    >
+                      <option value="number">{t("appControls.types.number")}</option>
+                      <option value="select">{t("appControls.types.select")}</option>
+                      <option value="boolean">{t("appControls.types.boolean")}</option>
+                      <option value="date-range">{t("appControls.types.dateRange")}</option>
+                      <option value="aoi">{t("appControls.types.aoi")}</option>
+                    </select>
+                  )}
+                </FormField>
               </div>
-              <Input
-                value={draftId}
-                onChange={(e) => setDraftId(e.target.value)}
-                placeholder={t("appControls.idPlaceholder")}
-                className="h-7 font-mono text-[11px]"
-              />
+              <FormField label={t("appControls.fields.id")}>
+                {(id) => (
+                  <Input
+                    id={id}
+                    value={draftId}
+                    onChange={(e) => setDraftId(e.target.value)}
+                    placeholder={t("appControls.idPlaceholder")}
+                    className="h-7 font-mono text-[11px]"
+                  />
+                )}
+              </FormField>
 
               {draftType === "number" && (
                 <div className="grid grid-cols-4 gap-1">
-                  <Input
-                    value={draftMin}
-                    onChange={(e) => setDraftMin(e.target.value)}
-                    placeholder={t("appControls.minPlaceholder")}
-                    aria-label={t("appControls.minPlaceholder")}
-                    className="h-7 text-[11px]"
-                  />
-                  <Input
-                    value={draftMax}
-                    onChange={(e) => setDraftMax(e.target.value)}
-                    placeholder={t("appControls.maxPlaceholder")}
-                    aria-label={t("appControls.maxPlaceholder")}
-                    className="h-7 text-[11px]"
-                  />
-                  <Input
-                    value={draftStep}
-                    onChange={(e) => setDraftStep(e.target.value)}
-                    placeholder={t("appControls.stepPlaceholder")}
-                    aria-label={t("appControls.stepPlaceholder")}
-                    className="h-7 text-[11px]"
-                  />
-                  <Input
-                    value={draftUnit}
-                    onChange={(e) => setDraftUnit(e.target.value)}
-                    placeholder={t("appControls.unitPlaceholder")}
-                    aria-label={t("appControls.unitPlaceholder")}
-                    className="h-7 text-[11px]"
-                  />
-                  <Input
-                    value={draftValue}
-                    onChange={(e) => setDraftValue(e.target.value)}
-                    placeholder={t("appControls.defaultPlaceholder")}
-                    aria-label={t("appControls.defaultPlaceholder")}
-                    className="col-span-4 h-7 text-[11px]"
-                  />
+                  <FormField label={t("appControls.fields.min")}>
+                    {(id) => (
+                      <Input
+                        id={id}
+                        value={draftMin}
+                        onChange={(e) => setDraftMin(e.target.value)}
+                        className="h-7 px-1.5 text-[11px]"
+                      />
+                    )}
+                  </FormField>
+                  <FormField label={t("appControls.fields.max")}>
+                    {(id) => (
+                      <Input
+                        id={id}
+                        value={draftMax}
+                        onChange={(e) => setDraftMax(e.target.value)}
+                        className="h-7 px-1.5 text-[11px]"
+                      />
+                    )}
+                  </FormField>
+                  <FormField label={t("appControls.fields.step")}>
+                    {(id) => (
+                      <Input
+                        id={id}
+                        value={draftStep}
+                        onChange={(e) => setDraftStep(e.target.value)}
+                        className="h-7 px-1.5 text-[11px]"
+                      />
+                    )}
+                  </FormField>
+                  <FormField label={t("appControls.fields.unit")}>
+                    {(id) => (
+                      <Input
+                        id={id}
+                        value={draftUnit}
+                        onChange={(e) => setDraftUnit(e.target.value)}
+                        className="h-7 px-1.5 text-[11px]"
+                      />
+                    )}
+                  </FormField>
+                  <FormField label={t("appControls.fields.default")} className="col-span-4">
+                    {(id) => (
+                      <Input
+                        id={id}
+                        value={draftValue}
+                        onChange={(e) => setDraftValue(e.target.value)}
+                        className="h-7 px-1.5 text-[11px]"
+                      />
+                    )}
+                  </FormField>
                 </div>
               )}
 
               {draftType === "select" && (
-                <Input
-                  value={draftOptions}
-                  onChange={(e) => setDraftOptions(e.target.value)}
-                  placeholder={t("appControls.optionsPlaceholder")}
-                  className="h-7 text-[11px]"
-                />
+                <FormField label={t("appControls.fields.options")}>
+                  {(id) => (
+                    <Input
+                      id={id}
+                      value={draftOptions}
+                      onChange={(e) => setDraftOptions(e.target.value)}
+                      placeholder={t("appControls.optionsPlaceholder")}
+                      className="h-7 text-[11px]"
+                    />
+                  )}
+                </FormField>
               )}
 
               {draftType === "date-range" && (
                 <div className="grid grid-cols-2 gap-1.5">
-                  <input
-                    type="date"
-                    value={draftStartDate}
-                    aria-label={t("appControls.startDateLabel")}
-                    onChange={(e) => setDraftStartDate(e.target.value)}
-                    className="h-7 rounded border bg-background px-1.5 text-[11px]"
-                  />
-                  <input
-                    type="date"
-                    value={draftEndDate}
-                    aria-label={t("appControls.endDateLabel")}
-                    onChange={(e) => setDraftEndDate(e.target.value)}
-                    className="h-7 rounded border bg-background px-1.5 text-[11px]"
-                  />
+                  <FormField label={t("appControls.startDateLabel")}>
+                    {(id) => (
+                      <input
+                        id={id}
+                        type="date"
+                        value={draftStartDate}
+                        onChange={(e) => setDraftStartDate(e.target.value)}
+                        className="h-7 rounded border bg-background px-1.5 text-[11px]"
+                      />
+                    )}
+                  </FormField>
+                  <FormField label={t("appControls.endDateLabel")}>
+                    {(id) => (
+                      <input
+                        id={id}
+                        type="date"
+                        value={draftEndDate}
+                        onChange={(e) => setDraftEndDate(e.target.value)}
+                        className="h-7 rounded border bg-background px-1.5 text-[11px]"
+                      />
+                    )}
+                  </FormField>
                 </div>
               )}
 
