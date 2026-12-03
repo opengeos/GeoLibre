@@ -102,14 +102,15 @@ export function validateRequestHeaders(method: string, headers: unknown): Record
  * @param layer - A store layer.
  * @returns The prefixes, empty when the layer has no tile endpoint.
  */
-export function layerTileUrlPrefixes(layer: Pick<GeoLibreLayer, "source">): string[] {
+export function layerTileUrlPrefixes(layer: Pick<GeoLibreLayer, "type" | "source">): string[] {
   const tiles = Array.isArray(layer.source.tiles) ? layer.source.tiles : [];
   const urls = [...tiles, layer.source.url]
     .filter((url): url is string => typeof url === "string" && url.length > 0)
     .flatMap((url) => {
       const archiveUrl = stripPMTilesProtocol(url);
       // An archive in memory or on disk is read without a server to send headers to.
-      return archiveUrl === url || isHttpUrl(archiveUrl) ? [archiveUrl] : [];
+      const isArchive = layer.type === "pmtiles" || archiveUrl !== url;
+      return !isArchive || isHttpUrl(archiveUrl) ? [archiveUrl] : [];
     });
   return [...new Set(urls.map(tileUrlPrefix))];
 }
@@ -163,7 +164,7 @@ function dropHeadersWithTheirLayers(): void {
  */
 export function registerLayerRequestHeaders(
   method: string,
-  layer: Pick<GeoLibreLayer, "id" | "source">,
+  layer: Pick<GeoLibreLayer, "id" | "type" | "source">,
   headers: Record<string, string> | null,
 ): boolean {
   const prefixes = layerTileUrlPrefixes(layer);

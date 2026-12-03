@@ -385,11 +385,9 @@ export function remotePMTilesArchive(url: string): PMTiles {
 }
 
 /**
- * The library's cache keeps a failed read for good, so an archive read before its request headers
- * or S3 credentials were set (a reopened project, before the plugin that signs its reads is back)
- * or after its token expired would fail for the rest of the session. A failure empties the
- * archive's cache instead, and the next read starts again. An aborted read is the library's to
- * handle: it drops those.
+ * The library's cache keeps a failed read for good, so an archive read before its headers or S3
+ * credentials were set, or after its token expired, would fail all session. A failure empties the
+ * cache so the next read starts again; the library already drops aborted reads.
  */
 class RetryingCache extends SharedPromiseCache {
   override getHeader(source: Source): Promise<Header> {
@@ -448,10 +446,9 @@ class S3ResolvedSource implements Source {
 }
 
 /**
- * An archive read over HTTP range requests, each carrying the request headers registered for its
- * URL (`tile-request-headers`), looked up on every read so a refreshed token applies to the next
- * one. A caller's `signal` reaches the header and metadata reads, which never pass one. Wrapping
- * the library's own source keeps its ETag, 416 and content-length handling.
+ * HTTP range reads carrying the headers registered for the URL at read time, and the caller's
+ * `signal`, which header and metadata reads never pass. Wrapping `FetchSource` keeps its ETag, 416
+ * and content-length handling.
  */
 class RemoteSource implements Source {
   private readonly inner: FetchSource;

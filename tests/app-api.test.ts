@@ -1664,6 +1664,13 @@ describe("plugin app API PMTiles archives", () => {
     });
     useAppStore.getState().addLayer(layer);
     assert.equal(api.setLayerRequestHeaders(layer.id, { Authorization: "Bearer token" }), false);
+
+    // The Python builder stores an archive's URL without `pmtiles://`.
+    for (const url of ["/data/extract.pmtiles", "s3://example-bucket/extract.pmtiles"]) {
+      const bare = { ...layer, id: url, source: { ...layer.source, url }, sourcePath: url };
+      useAppStore.getState().addLayer(bare);
+      assert.equal(api.setLayerRequestHeaders(bare.id, { Authorization: "Bearer token" }), false);
+    }
   });
 });
 
