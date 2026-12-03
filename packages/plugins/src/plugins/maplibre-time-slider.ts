@@ -209,7 +209,6 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       savedConfig ? controlFromConfig(savedConfig) : new TimeSliderControl(buildDefaultOptions()),
     );
     timeSliderControl = control;
-    syncTimelineControl();
     attachStoreSync(control);
 
     const added = app.addMapControl(control, TIME_SLIDER_POSITION);
@@ -220,6 +219,9 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       syncTimelineControl();
       return false;
     }
+    // Announce the dock only once it is mounted, so a failed mount never
+    // reaches plugin listeners (which could start playback on it).
+    syncTimelineControl();
     mountHistogramOverlay(control);
     // Layers (especially the async COG) only exist a tick after the control is
     // added, so reconcile the store once they have been created. Capture the

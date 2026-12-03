@@ -84,15 +84,37 @@ const timelineSubscriptions = new Set<TimelineSubscription>();
 // The control the shared `statechange` handler is attached to, if any.
 let watchedControl: ReturnType<typeof getActiveTimeSliderControl> = null;
 
+const cloneTimelineState = (state: GeoLibreTimelineState): GeoLibreTimelineState => ({
+  ...state,
+  time: new Date(state.time),
+  start: new Date(state.start),
+  end: new Date(state.end),
+});
+
+// States waiting for delivery, and whether a delivery pass is running. A
+// listener that moves the slider re-enters the handler mid-pass; queueing keeps
+// every listener seeing the states in the order they happened.
+const pendingTimelineStates: GeoLibreTimelineState[] = [];
+let emittingTimeline = false;
+
 function emitTimelineState(): void {
   const state = getTimelineState();
   if (!state) return;
-  for (const subscription of [...timelineSubscriptions]) {
-    try {
-      subscription.listener(state);
-    } catch (error) {
-      console.warn("[GeoLibre] timeline listener", error);
+  pendingTimelineStates.push(state);
+  if (emittingTimeline) return;
+  emittingTimeline = true;
+  try {
+    for (let next = pendingTimelineStates.shift(); next; next = pendingTimelineStates.shift()) {
+      for (const subscription of [...timelineSubscriptions]) {
+        try {
+          subscription.listener(cloneTimelineState(next));
+        } catch (error) {
+          console.warn("[GeoLibre] timeline listener", error);
+        }
+      }
     }
+  } finally {
+    emittingTimeline = false;
   }
 }
 

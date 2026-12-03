@@ -141,6 +141,37 @@ describe("timeline API", () => {
     assert.equal(times.length, 1);
   });
 
+  it("gives each listener its own copy of the state", () => {
+    open(new FakeControl());
+    const seen: GeoLibreTimelineState[] = [];
+    follow((state) => {
+      state.time.setUTCHours(0);
+      state.start.setUTCFullYear(1999);
+      state.end.setUTCFullYear(1999);
+    });
+    follow((state) => seen.push(state));
+    setTimelineTime(new Date("2026-01-01T07:00:00Z"));
+    assert.equal(seen[0].time.toISOString(), "2026-01-01T07:00:00.000Z");
+    assert.equal(seen[0].start.getUTCFullYear(), 2026);
+    assert.equal(seen[0].end.getUTCFullYear(), 2026);
+  });
+
+  it("delivers nested updates after the current pass, in order", () => {
+    open(new FakeControl());
+    const seen: string[] = [];
+    let moved = false;
+    follow((state) => {
+      if (!moved) {
+        moved = true;
+        setTimelineTime(new Date("2026-01-01T08:00:00Z"));
+      }
+      void state;
+    });
+    follow((state) => seen.push(state.time.toISOString()));
+    setTimelineTime(new Date("2026-01-01T07:00:00Z"));
+    assert.deepEqual(seen, ["2026-01-01T07:00:00.000Z", "2026-01-01T08:00:00.000Z"]);
+  });
+
   it("keeps a failing listener from blocking the others", () => {
     open(new FakeControl());
     const warn = console.warn;
