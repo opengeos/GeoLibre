@@ -258,14 +258,15 @@ export const MAX_CATEGORICAL_VALUES = 12;
  * distinct values — enough to distinguish, few enough to read as a legend.
  */
 export function isCategoricalProperty(layer: ClassifiableLayer, property: string): boolean {
-  // Count only values createCategorizedStops can use as a stop (strings and
-  // finite numbers, not booleans or objects), keyed the way the renderer's
-  // `match` expression labels them (trimmed strings), so `1` and `"1"` are one
-  // category: two stops with the same label would make an invalid expression.
-  const uniqueCount = new Set(
-    getPropertyValues(layer, property)
-      .filter((value) => typeof value === "string" || Number.isFinite(value))
-      .map((value) => String(value).trim()),
-  ).size;
-  return uniqueCount > 1 && uniqueCount <= MAX_CATEGORICAL_VALUES;
+  // Count the stops createCategorizedStops would build (strings and finite
+  // numbers, typed), and the labels the renderer's `match` expression gives
+  // them (trimmed strings). When two stops share a label (`1` and `"1"`, or
+  // `"A"` and `" A"`), the expression would carry a duplicate label, which
+  // MapLibre rejects, so such a column is not categorical.
+  const values = getPropertyValues(layer, property).filter(
+    (value) => typeof value === "string" || Number.isFinite(value),
+  );
+  const stopCount = countCategorizedValues(values);
+  const labelCount = new Set(values.map((value) => String(value).trim())).size;
+  return stopCount === labelCount && stopCount > 1 && stopCount <= MAX_CATEGORICAL_VALUES;
 }

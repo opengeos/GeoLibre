@@ -413,6 +413,12 @@ describe("Pillar 5.2: Smart Auto-Cartography on Drop & Direct Canvas Handles", (
       assert.equal(isCategoricalProperty(layer, "code"), false);
       assert.equal(isCategoricalProperty(layer, "is_listed"), false);
       assert.equal(isCategoricalProperty(layer, "zone"), true);
+
+      // Strings that only differ by surrounding space collide the same way.
+      const padded = makeLayer({
+        geojson: lots((i) => ({ zone: i % 3 === 0 ? " A" : ["A", "B"][i % 2] })),
+      });
+      assert.equal(isCategoricalProperty(padded, "zone"), false);
     });
 
     it("never offers a boolean or blank column as graduated in the Style panel either", () => {
