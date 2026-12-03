@@ -21,8 +21,14 @@ import {
   computeSmartAutoCartography,
   hexContrastRatio,
   inferBasemapTone,
+  smartDropModeOptions,
 } from "../apps/geolibre-desktop/src/lib/smart-auto-cartography";
 import { useSmartDropCardStore } from "../apps/geolibre-desktop/src/lib/smart-drop-card-store";
+import {
+  chooseGraduatedProperty,
+  isCategoricalProperty,
+  isNumericProperty,
+} from "../apps/geolibre-desktop/src/lib/vector-style-classification";
 import { isDataSourceVisible, isMenuVisible } from "../apps/geolibre-desktop/src/lib/ui-profile";
 
 function makeLayer(overrides: Partial<GeoLibreLayer> = {}): GeoLibreLayer {
@@ -227,5 +233,255 @@ describe("Pillar 5.2: Smart Auto-Cartography on Drop & Direct Canvas Handles", (
     assert.equal(useSmartDropCardStore.getState().activeCard?.plan.summary.layerId, "counties");
     useSmartDropCardStore.getState().dismissCard();
     assert.equal(useSmartDropCardStore.getState().activeCard, null);
+  });
+
+  describe("summary card mode handles classify by a column that suits the mode", () => {
+    const zones = ["residential", "commercial", "park", "mixed"];
+    function lots(properties: (i: number) => Record<string, unknown>): FeatureCollection<Polygon> {
+      return {
+        type: "FeatureCollection",
+        features: Array.from({ length: 36 }, (_, i) => ({
+          type: "Feature",
+          geometry: {
+            type: "Polygon",
+            coordinates: [
+              [
+                [-9.15 + i * 0.002, 38.71],
+                [-9.149 + i * 0.002, 38.71],
+                [-9.149 + i * 0.002, 38.711],
+                [-9.15 + i * 0.002, 38.71],
+              ],
+            ],
+          },
+          properties: properties(i),
+        })),
+      };
+    }
+    const styled = (layer: GeoLibreLayer) => {
+      const plan = computeSmartAutoCartography(layer);
+      return { plan, layer: { ...layer, style: { ...layer.style, ...plan.stylePatch } } };
+    };
+    const option = (plan: ReturnType<typeof computeSmartAutoCartography>, mode: string) =>
+      smartDropModeOptions(plan.summary).find((candidate) => candidate.mode === mode);
+
+    it("switches a graduated drop to categorized on the categorical column, not one class per number", () => {
+      const { plan, layer } = styled(
+        makeLayer({
+          geojson: lots((i) => ({
+            name: `Lote ${i}`,
+            zone: zones[i % 4],
+            area_m2: 100 + i * i * 37,
+          })),
+        }),
+      );
+      assert.equal(plan.summary.chosenMode, "graduated");
+      assert.equal(plan.summary.chosenProperty, "area_m2");
+      assert.equal(plan.summary.graduatedProperty, "area_m2");
+      assert.equal(plan.summary.categorizedProperty, "zone");
+
+      const categorized = option(plan, "categorized")!;
+      assert.equal(categorized.disabled, false);
+      const patch = buildDirectCanvasStylePatch(layer, {
+        kind: "mode",
+        mode: "categorized",
+        property: categorized.property,
+      });
+      assert.equal(patch.style?.vectorStyleMode, "categorized");
+      assert.equal(patch.style?.vectorStyleProperty, "zone");
+      assert.deepEqual(
+        patch.style?.vectorStyleStops?.map((stop) => stop.value).sort(),
+        [...zones].sort(),
+      );
+
+      // Without a suggested column, a high-cardinality numeric field is not
+      // split into categories either.
+      assert.deepEqual(
+        buildDirectCanvasStylePatch(layer, { kind: "mode", mode: "categorized", property: null }),
+        {},
+      );
+    });
+
+    it("never draws a text column as a graduated ramp", () => {
+      const { plan, layer } = styled(
+        makeLayer({ geojson: lots((i) => ({ name: `Lote ${i}`, zone: zones[i % 4] })) }),
+      );
+      assert.equal(plan.summary.chosenMode, "categorized");
+      assert.equal(plan.summary.chosenProperty, "zone");
+      assert.equal(plan.summary.graduatedProperty, null);
+
+      const graduated = option(plan, "graduated")!;
+      assert.equal(graduated.disabled, true);
+      // Even when asked, the layer's categorical column is no graduated field:
+      // createGraduatedStops returns placeholder stops for it, which would draw
+      // every feature in one color.
+      assert.deepEqual(
+        buildDirectCanvasStylePatch(layer, { kind: "mode", mode: "graduated", property: "zone" }),
+        {},
+      );
+    });
+
+    it("keeps the layer's own field when it already suits the target mode", () => {
+      const { layer } = styled(
+        makeLayer({
+          geojson: lots((i) => ({ zone: zones[i % 4], area_m2: 100 + i * i * 37, floors: i % 5 })),
+        }),
+      );
+      const restyled = {
+        ...layer,
+        style: {
+          ...layer.style,
+          vectorStyleMode: "single" as const,
+          vectorStyleProperty: "floors",
+        },
+      };
+      const patch = buildDirectCanvasStylePatch(restyled, {
+        kind: "mode",
+        mode: "graduated",
+        property: "area_m2",
+      });
+      assert.equal(patch.style?.vectorStyleProperty, "floors");
+    });
+
+    it("offers a way back to the heatmap for point drops only", () => {
+      const points: FeatureCollection<Point> = {
+        type: "FeatureCollection",
+        features: Array.from({ length: 300 }, (_, i) => ({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [-9.14 + (i % 20) * 0.001, 38.71 + i * 0.0001] },
+          properties: { fid: i + 1 },
+        })),
+      };
+      const { plan } = styled(makeLayer({ geojson: points }));
+      assert.equal(plan.summary.chosenMode, "heatmap");
+      assert.deepEqual(
+        smartDropModeOptions(plan.summary).map(({ mode, disabled }) => [mode, disabled]),
+        [
+          ["single", false],
+          ["categorized", true],
+          ["graduated", true],
+          ["heatmap", false],
+        ],
+      );
+
+      const { plan: polygonPlan } = styled(
+        makeLayer({ geojson: lots((i) => ({ zone: zones[i % 4] })) }),
+      );
+      assert.equal(option(polygonPlan, "heatmap"), undefined);
+    });
+
+    it("never draws a boolean column as a graduated ramp", () => {
+      const { layer } = styled(
+        makeLayer({ geojson: lots((i) => ({ zone: zones[i % 4], is_listed: i % 2 === 0 })) }),
+      );
+      // Number(true) is 1, but createGraduatedStops reads no numbers from a
+      // boolean column and would return placeholder stops.
+      assert.deepEqual(
+        buildDirectCanvasStylePatch(layer, {
+          kind: "mode",
+          mode: "graduated",
+          property: "is_listed",
+        }),
+        {},
+      );
+    });
+
+    it("counts categories the way the renderer labels them", () => {
+      const { layer } = styled(
+        makeLayer({
+          geojson: lots((i) => ({
+            zone: zones[i % 4],
+            // One `match` label ("1") however it is typed: two stops would
+            // collide in the renderer's expression.
+            code: i % 2 ? 1 : "1",
+            // Booleans are no categorized stop value at all.
+            is_listed: i % 2 === 0,
+          })),
+        }),
+      );
+      for (const field of ["code", "is_listed"]) {
+        const restyled = {
+          ...layer,
+          style: { ...layer.style, vectorStyleMode: "single" as const, vectorStyleProperty: field },
+        };
+        const patch = buildDirectCanvasStylePatch(restyled, {
+          kind: "mode",
+          mode: "categorized",
+          property: null,
+        });
+        assert.notEqual(patch.style?.vectorStyleProperty, field);
+      }
+      assert.equal(isCategoricalProperty(layer, "code"), false);
+      assert.equal(isCategoricalProperty(layer, "is_listed"), false);
+      assert.equal(isCategoricalProperty(layer, "zone"), true);
+
+      // Strings that only differ by surrounding space collide the same way.
+      const padded = makeLayer({
+        geojson: lots((i) => ({ zone: i % 3 === 0 ? " A" : ["A", "B"][i % 2] })),
+      });
+      assert.equal(isCategoricalProperty(padded, "zone"), false);
+    });
+
+    it("never offers a boolean or blank column as graduated in the Style panel either", () => {
+      const layer = makeLayer({
+        geojson: lots((i) => ({
+          is_listed: i % 2 === 0,
+          blank: i % 2 ? "" : " ",
+          area_m2: i * 10,
+        })),
+      });
+      assert.equal(isNumericProperty(layer, "is_listed"), false);
+      assert.equal(isNumericProperty(layer, "blank"), false);
+      assert.equal(chooseGraduatedProperty(layer, ["is_listed", "blank"]), "");
+      assert.equal(chooseGraduatedProperty(layer, ["is_listed", "area_m2"]), "area_m2");
+    });
+
+    it("falls back to another categorical column when the sampled suggestion has too many values", () => {
+      const districts = Array.from({ length: 15 }, (_, i) => `D${i}`);
+      const { plan } = styled(
+        makeLayer({
+          geojson: {
+            type: "FeatureCollection",
+            features: Array.from({ length: 1000 }, (_, i) => ({
+              type: "Feature",
+              geometry: { type: "Point", coordinates: [-9.14 + (i % 40) * 0.001, 38.71] },
+              properties: {
+                // Two values across the first 500 rows (the suggestion sample),
+                // fifteen across the whole layer.
+                district: i < 500 ? districts[i % 2] : districts[i % 15],
+                zone: zones[i % 4],
+              },
+            })),
+          },
+        }),
+      );
+      assert.equal(plan.summary.categorizedProperty, "zone");
+      assert.equal(option(plan, "categorized")?.disabled, false);
+      // The drop classifies by the same column the Categorized button uses.
+      assert.equal(plan.summary.chosenMode, "categorized");
+      assert.equal(plan.summary.chosenProperty, "zone");
+    });
+
+    it("enables a mode for the layer's own field when no column was suggested", () => {
+      const { plan, layer } = styled(
+        makeLayer({ geojson: lots((i) => ({ zone: zones[i % 4], area_m2: 100 + i * i * 37 })) }),
+      );
+      const summary = { ...plan.summary, categorizedProperty: null, graduatedProperty: null };
+      const restyled = {
+        ...layer,
+        style: { ...layer.style, vectorStyleMode: "single" as const, vectorStyleProperty: "zone" },
+      };
+      const modes = (target: GeoLibreLayer | undefined) =>
+        smartDropModeOptions(summary, target)
+          .filter(({ mode }) => mode === "categorized" || mode === "graduated")
+          .map(({ mode, disabled }) => [mode, disabled]);
+      assert.deepEqual(modes(undefined), [
+        ["categorized", true],
+        ["graduated", true],
+      ]);
+      assert.deepEqual(modes(restyled), [
+        ["categorized", false],
+        ["graduated", true],
+      ]);
+    });
   });
 });

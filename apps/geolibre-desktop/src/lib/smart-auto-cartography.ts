@@ -27,11 +27,14 @@ import {
   type LayerStyle,
 } from "@geolibre/core";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
-import { buildStyleSuggestions } from "./style-suggestions";
+import { buildStyleSuggestions, mappableProperties } from "./style-suggestions";
 import {
   createCategorizedStops,
   createGraduatedStops,
+  finitePropertyNumber,
   getPropertyValues,
+  isCategoricalProperty,
+  isNumericProperty,
 } from "./vector-style-classification";
 
 export type BasemapTone = "dark" | "light" | "neutral";
@@ -69,6 +72,17 @@ export interface SmartCartographySummary {
   fieldCount: number;
   chosenMode: SmartCartographyMode;
   chosenProperty: string | null;
+  /**
+   * Numeric column the summary card's Graduated handle classifies by, or null
+   * when the layer has none. Independent of `chosenMode`, so a layer drawn
+   * categorized can still switch to graduated on the right field.
+   */
+  graduatedProperty: string | null;
+  /**
+   * Low-cardinality column the summary card's Categorized handle classifies
+   * by, or null when the layer has none. Independent of `chosenMode`.
+   */
+  categorizedProperty: string | null;
   colorRampId: string | null;
   classificationScheme: GraduatedClassificationScheme | null;
   labelField: string | null;
@@ -485,12 +499,26 @@ export function computeSmartAutoCartography(
   const gradSuggestion = suggestions.find((s) => s.kind === "graduated" && s.property);
   const catSuggestion = suggestions.find((s) => s.kind === "categorized" && s.property);
   const heatSuggestion = suggestions.find((s) => s.kind === "heatmap");
+  const graduatedProperty =
+    gradSuggestion?.property && propertySuitsMode(fc, gradSuggestion.property, "graduated")
+      ? gradSuggestion.property
+      : null;
+  // The suggestion is chosen from a smaller sample (the first 500 features)
+  // than `fc` (up to 5,000 sampled features, the same collection the card's
+  // handles classify), so a column with a handful of values early on can carry
+  // too many in `fc`. Fall back to the next recommendable column that does fit,
+  // checked on `fc`.
+  const categorizedProperty = fc
+    ? ([catSuggestion?.property, ...mappableProperties({ geojson: fc }, fields)].find(
+        (property): property is string => propertySuitsMode(fc, property, "categorized"),
+      ) ?? null)
+    : null;
 
   let thematicApplied = false;
   if (fc && gradSuggestion?.property) {
     const rawNumbers = getPropertyValues({ geojson: fc }, gradSuggestion.property)
-      .map((v) => (typeof v === "number" ? v : Number(v)))
-      .filter((v) => Number.isFinite(v));
+      .map(finitePropertyNumber)
+      .filter((v): v is number => v !== null);
     distribution = analyzeNumericDistribution(rawNumbers, basemapTone);
     if (distribution && distribution.min < distribution.max) {
       const classCount = Math.min(
@@ -517,21 +545,21 @@ export function computeSmartAutoCartography(
       thematicApplied = true;
     }
   }
-  if (!thematicApplied && fc && catSuggestion?.property) {
+  if (!thematicApplied && fc && categorizedProperty) {
     const catRamp = basemapTone === "dark" ? "plasma" : "spectral";
     const stops = createCategorizedStops(
       { geojson: fc },
-      catSuggestion.property,
+      categorizedProperty,
       8,
       catRamp,
       "equal-interval",
     );
     if (stops.length >= 2) {
       chosenMode = "categorized";
-      chosenProperty = catSuggestion.property;
+      chosenProperty = categorizedProperty;
       colorRampId = catRamp;
       stylePatch.vectorStyleMode = "categorized";
-      stylePatch.vectorStyleProperty = catSuggestion.property;
+      stylePatch.vectorStyleProperty = categorizedProperty;
       stylePatch.vectorStyleClassCount = stops.length;
       stylePatch.vectorStyleColorRamp = catRamp;
       stylePatch.vectorStyleStops = stops;
@@ -555,6 +583,8 @@ export function computeSmartAutoCartography(
       fieldCount: fields.length,
       chosenMode,
       chosenProperty,
+      graduatedProperty,
+      categorizedProperty,
       colorRampId,
       classificationScheme,
       labelField: labelDecision?.property ?? null,
@@ -563,6 +593,79 @@ export function computeSmartAutoCartography(
     distribution,
     labelDecision,
   };
+}
+
+/**
+ * True when `property` can drive the given thematic mode on `fc`: at least two
+ * distinct numbers for Graduated, or 2 to MAX_CATEGORICAL_VALUES categories
+ * for Categorized, counted the way the stop builders read the values.
+ *
+ * @param fc - The (sampled) features to check against; null fails every column.
+ * @param property - The column to test; empty or missing fails.
+ * @param mode - The thematic renderer the column would drive.
+ * @returns Whether switching to `mode` on `property` yields usable stops.
+ */
+function propertySuitsMode(
+  fc: FeatureCollection | null,
+  property: string | null | undefined,
+  mode: "graduated" | "categorized",
+): property is string {
+  if (!fc || !property) return false;
+  return mode === "graduated"
+    ? isNumericProperty({ geojson: fc }, property)
+    : isCategoricalProperty({ geojson: fc }, property);
+}
+
+export interface SmartDropModeOption {
+  mode: SmartCartographyMode;
+  /** Column the mode classifies by; null for Single and Heatmap. */
+  property: string | null;
+  /** True when the layer has no column that suits the mode. */
+  disabled: boolean;
+}
+
+/**
+ * The renderer modes the drop summary card offers, each with the column it
+ * classifies by: a numeric column for Graduated and a low-cardinality one for
+ * Categorized, whichever mode the drop chose. Heatmap only draws points, so it
+ * is offered for point layers alone, where it is also the mode a dense drop
+ * starts in.
+ *
+ * A layer the user has since styled on its own field keeps a mode enabled when
+ * that field suits it, matching {@link buildDirectCanvasStylePatch}, which
+ * prefers the layer's current field over the suggested one.
+ *
+ * @param summary - The drop-time summary holding the suggested columns.
+ * @param layer - The layer as it is now; its current style field is checked too.
+ * @returns The mode buttons in display order.
+ */
+export function smartDropModeOptions(
+  summary: SmartCartographySummary,
+  layer?: GeoLibreLayer,
+): SmartDropModeOption[] {
+  const currentProperty = layer?.style?.vectorStyleProperty;
+  // The card re-renders on every handle change, so resolve the features only
+  // when a mode has no suggestion and the layer's own field must be checked.
+  let fc: FeatureCollection | null | undefined;
+  const currentFeatures = () =>
+    (fc ??= layer && currentProperty ? resolveFeatureCollection(layer) : null);
+  const thematic = (
+    mode: "graduated" | "categorized",
+    suggested: string | null,
+  ): SmartDropModeOption => ({
+    mode,
+    property: suggested,
+    disabled: suggested === null && !propertySuitsMode(currentFeatures(), currentProperty, mode),
+  });
+  const options: SmartDropModeOption[] = [
+    { mode: "single", property: null, disabled: false },
+    thematic("categorized", summary.categorizedProperty),
+    thematic("graduated", summary.graduatedProperty),
+  ];
+  if (summary.geometryFamily === "point") {
+    options.push({ mode: "heatmap", property: null, disabled: false });
+  }
+  return options;
 }
 
 export type DirectCanvasStyleHandleUpdate =
@@ -677,7 +780,16 @@ export function buildDirectCanvasStylePatch(
         };
       }
       const fc = resolveFeatureCollection(layer);
-      const targetProp = style.vectorStyleProperty || update.property || undefined;
+      // Keep the layer's current field only when it suits the target mode, so
+      // switching a graduated `area` layer to categorized classifies by the
+      // suggested categorical column rather than splitting `area` into one
+      // class per value, and a categorized text column never becomes a
+      // graduated ramp (createGraduatedStops returns placeholder stops for a
+      // column with no numbers, which draws every feature in one color).
+      const mode = update.mode;
+      const targetProp = [style.vectorStyleProperty, update.property].find(
+        (property): property is string => propertySuitsMode(fc, property, mode),
+      );
       if (fc && targetProp) {
         const ramp = style.vectorStyleColorRamp || "viridis";
         const scheme = style.vectorStyleClassificationScheme || "quantile";
