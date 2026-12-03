@@ -3,6 +3,7 @@ import {
   getLayerTimeBinding,
   rehydrateTimeSliderSources as rehydrateSources,
   provideTimeSliderRuntime,
+  syncTimelineControl,
 } from "../time-slider-state";
 export {
   TIME_SLIDER_SOURCE_KIND,
@@ -208,6 +209,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       savedConfig ? controlFromConfig(savedConfig) : new TimeSliderControl(buildDefaultOptions()),
     );
     timeSliderControl = control;
+    syncTimelineControl();
     attachStoreSync(control);
 
     const added = app.addMapControl(control, TIME_SLIDER_POSITION);
@@ -215,6 +217,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
       detachStoreSync?.();
       activeHost = null;
       timeSliderControl = null;
+      syncTimelineControl();
       return false;
     }
     mountHistogramOverlay(control);
@@ -231,6 +234,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
     detachStoreSync?.();
     app.removeMapControl(timeSliderControl);
     timeSliderControl = null;
+    syncTimelineControl();
     removeAllTimeSliderStoreLayers();
   },
   getProjectState: () => {
@@ -271,6 +275,7 @@ export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
         detachStoreSync?.();
         app.removeMapControl(timeSliderControl);
         timeSliderControl = null;
+        syncTimelineControl();
         clearAllCesiumGeoJsonRetryTimers();
         removeAllTimeSliderStoreLayers();
         return maplibreTimeSliderPlugin.activate(app) !== false;

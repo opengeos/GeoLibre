@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { PluginManager } from "../packages/plugins/src/plugin-manager";
+import {
+  getTimelineState,
+  provideTimeSliderRuntime,
+  setTimelinePlaying,
+  setTimelineTime,
+  subscribeTimeline,
+  syncTimelineControl,
+} from "../packages/plugins/src/time-slider-state";
+import type {
+  GeoLibreAppAPI,
+  GeoLibrePlugin,
+  GeoLibreTimelineState,
+} from "../packages/plugins/src/types";
+
+// A stand-in for the dock's TimeSliderControl: the slice of its API the
+// timeline functions use, with the same `statechange` semantics (one event per
+// change, emitted after the state moved).
+class FakeControl {
+  currentDate = new Date("2026-01-01T06:00:00Z");
+  startDate = new Date("2026-01-01T00:00:00Z");
+  endDate = new Date("2026-01-01T12:00:00Z");
+  isPlaying = false;
+  granularity = "hour";
+  handlers = new Set<() => void>();
+  getState() {
+    return {
+      currentDate: this.currentDate,
+      startDate: this.startDate,
+      endDate: this.endDate,
+      isPlaying: this.isPlaying,
+      granularity: this.granularity,
+    };
+  }
+  goTo(date: Date) {
+    if (date.getTime() === this.currentDate.getTime()) return;
+    this.currentDate = date;
+    this.emit();
+  }
+  play() {
+    this.isPlaying = true;
+    this.emit();
+  }
+  pause() {
+    this.isPlaying = false;
+    this.emit();
+  }
+  on(_event: string, handler: () => void) {
+    this.handlers.add(handler);
+  }
+  off(_event: string, handler: () => void) {
+    this.handlers.delete(handler);
+  }
+  emit() {
+    for (const handler of [...this.handlers]) handler();
+  }
+}
+
+let control: FakeControl | null = null;
+const open = (next: FakeControl | null) => {
+  control = next;
+  syncTimelineControl();
+};
+
+// Every subscription a test makes, released after it so tests stay independent.
+const subscriptions: Array<() => void> = [];
+const follow = (listener: (state: GeoLibreTimelineState) => void) => {
+  const unsubscribe = subscribeTimeline(listener);
+  subscriptions.push(unsubscribe);
+  return unsubscribe;
+};
+
+afterEach(() => {
+  for (const unsubscribe of subscriptions.splice(0)) unsubscribe();
+});
+
+beforeEach(() => {
+  provideTimeSliderRuntime({
+    getActiveTimeSliderControl: () => control as never,
+    applyTimeSliderConfig: async () => true,
+  });
+  open(null);
+});
+
+describe("timeline API", () => {
+  it("reports null while the dock is closed and rejects writes", () => {
+    assert.equal(getTimelineState(), null);
+    assert.equal(setTimelineTime(new Date()), false);
+    assert.equal(setTimelinePlaying(true), false);
+  });
+
+  it("reads the state as plain copies", () => {
+    open(new FakeControl());
+    const state = getTimelineState();
+    assert.deepEqual(state, {
+      time: new Date("2026-01-01T06:00:00Z"),
+      start: new Date("2026-01-01T00:00:00Z"),
+      end: new Date("2026-01-01T12:00:00Z"),
+      playing: false,
+      granularity: "hour",
+    });
+    state!.time.setUTCHours(0);
+    assert.equal(control!.currentDate.getUTCHours(), 6, "mutating the copy leaves the dock alone");
+  });
+
+  it("moves the marker, clamped to the range", () => {
+    open(new FakeControl());
+    assert.equal(setTimelineTime(new Date("2026-01-01T09:00:00Z")), true);
+    assert.equal(control!.currentDate.toISOString(), "2026-01-01T09:00:00.000Z");
+    setTimelineTime(new Date("2030-01-01T00:00:00Z"));
+    assert.equal(control!.currentDate.toISOString(), "2026-01-01T12:00:00.000Z");
+    setTimelineTime(new Date("2000-01-01T00:00:00Z"));
+    assert.equal(control!.currentDate.toISOString(), "2026-01-01T00:00:00.000Z");
+    assert.equal(setTimelineTime(new Date("nope")), false);
+    assert.equal(setTimelineTime("2026-01-01" as never), false);
+  });
+
+  it("plays and pauses without re-triggering an unchanged state", () => {
+    open(new FakeControl());
+    const seen: boolean[] = [];
+    follow((state) => seen.push(state.playing));
+    assert.equal(setTimelinePlaying(true), true);
+    assert.equal(setTimelinePlaying(true), true);
+    assert.equal(setTimelinePlaying(false), true);
+    assert.deepEqual(seen, [true, false], "the repeated play is a no-op");
+  });
+
+  it("notifies once per change and not after unsubscribe", () => {
+    open(new FakeControl());
+    const times: string[] = [];
+    const unsubscribe = follow((state) => times.push(state.time.toISOString()));
+    assert.deepEqual(times, [], "subscribing does not call the listener");
+    setTimelineTime(new Date("2026-01-01T07:00:00Z"));
+    setTimelineTime(new Date("2026-01-01T07:00:00Z"));
+    assert.deepEqual(times, ["2026-01-01T07:00:00.000Z"]);
+    unsubscribe();
+    assert.equal(control!.handlers.size, 0, "the control handler is released");
+    setTimelineTime(new Date("2026-01-01T08:00:00Z"));
+    assert.equal(times.length, 1);
+  });
+
+  it("keeps a failing listener from blocking the others", () => {
+    open(new FakeControl());
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      const seen: number[] = [];
+      follow(() => {
+        throw new Error("boom");
+      });
+      follow(() => seen.push(1));
+      setTimelineTime(new Date("2026-01-01T08:00:00Z"));
+      assert.deepEqual(seen, [1]);
+    } finally {
+      console.warn = warn;
+    }
+  });
+
+  it("follows the dock across a replaced control and a closed dock", () => {
+    const first = new FakeControl();
+    open(first);
+    const seen: GeoLibreTimelineState[] = [];
+    const unsubscribe = follow((state) => seen.push(state));
+
+    open(null);
+    assert.equal(first.handlers.size, 0, "the closed dock's handler is released");
+    assert.equal(seen.length, 0, "closing does not call the listener");
+
+    const second = new FakeControl();
+    second.currentDate = new Date("2026-01-01T03:00:00Z");
+    open(second);
+    assert.equal(seen.length, 1, "a newly opened dock announces its state");
+    assert.equal(seen[0].time.toISOString(), "2026-01-01T03:00:00.000Z");
+    setTimelineTime(new Date("2026-01-01T04:00:00Z"));
+    assert.equal(seen.length, 2);
+
+    unsubscribe();
+    assert.equal(second.handlers.size, 0);
+  });
+
+  it("subscribing while the dock is closed attaches when it opens", () => {
+    const seen: GeoLibreTimelineState[] = [];
+    const unsubscribe = follow((state) => seen.push(state));
+    open(new FakeControl());
+    assert.equal(seen.length, 1);
+    unsubscribe();
+  });
+});
+
+function plugin(id: string, activate: GeoLibrePlugin["activate"]): GeoLibrePlugin {
+  return { id, name: id, version: "0.1.0", activate, deactivate: () => undefined };
+}
+
+describe("PluginManager timeline scoping", () => {
+  const hostApp = {
+    getTimelineState,
+    onTimelineChange: subscribeTimeline,
+    setTimelineTime,
+    setTimelinePlaying,
+  } as unknown as GeoLibreAppAPI;
+
+  it("drops a plugin's listeners when it deactivates, and only its own", () => {
+    open(new FakeControl());
+    const manager = new PluginManager();
+    const calls: string[] = [];
+    for (const id of ["tl-a", "tl-b"]) {
+      manager.register(
+        plugin(id, (api) => {
+          api.onTimelineChange?.(() => calls.push(id));
+        }),
+      );
+      manager.activate(id, hostApp);
+    }
+    setTimelineTime(new Date("2026-01-01T07:00:00Z"));
+    assert.deepEqual(calls, ["tl-a", "tl-b"]);
+
+    manager.deactivate("tl-a", hostApp);
+    setTimelineTime(new Date("2026-01-01T08:00:00Z"));
+    assert.deepEqual(calls, ["tl-a", "tl-b", "tl-b"]);
+
+    manager.deactivate("tl-b", hostApp);
+    assert.equal(control!.handlers.size, 0, "no handler is left on the control");
+  });
+
+  it("gives a plugin that is not active a no-op subscription", () => {
+    open(new FakeControl());
+    const manager = new PluginManager();
+    let scoped: GeoLibreAppAPI | undefined;
+    manager.register(plugin("tl-late", (api) => void (scoped = api)));
+    manager.activate("tl-late", hostApp);
+    manager.deactivate("tl-late", hostApp);
+    const calls: number[] = [];
+    // A late call (a timer or pending promise) after deactivation.
+    scoped!.onTimelineChange?.(() => calls.push(1))();
+    setTimelineTime(new Date("2026-01-01T07:00:00Z"));
+    assert.deepEqual(calls, []);
+    assert.equal(control!.handlers.size, 0);
+  });
+});

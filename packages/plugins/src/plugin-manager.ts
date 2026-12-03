@@ -8,6 +8,7 @@ import {
   getAssistantToolOwnerScope,
   unregisterAssistantToolsByOwner,
 } from "./assistant-tool-registry";
+import { unsubscribeTimelineByOwner } from "./time-slider-state";
 import { unregisterFileHandlersByOwner } from "./file-handler-registry";
 import { unregisterFloatingPanelsByOwner } from "./floating-panel-registry";
 import { unregisterMenuContributionsByOwner } from "./menu-contribution-registry";
@@ -24,6 +25,7 @@ import type {
   GeoLibrePlugin,
   GeoLibreMenuContribution,
   GeoLibreRightPanelRegistration,
+  GeoLibreTimelineState,
   GeoLibreToolbarMenu,
 } from "./types";
 
@@ -40,6 +42,7 @@ function releaseOwnedRegistrations(id: string): void {
   unregisterToolbarMenusByOwner(id);
   unregisterRightPanelsByOwner(id);
   unregisterFloatingPanelsByOwner(id);
+  unsubscribeTimelineByOwner(id);
 }
 
 export class PluginManager {
@@ -1044,7 +1047,8 @@ function scopeAppToPlugin(
     !activatePlugin &&
     !deactivatePlugin &&
     !app.credentials &&
-    !app.readAllowedFile
+    !app.readAllowedFile &&
+    !app.onTimelineChange
   )
     return app;
 
@@ -1072,6 +1076,20 @@ function scopeAppToPlugin(
       scoped.registerAssistantGuidance = (text) =>
         toolScope.active ? registerGuidance(text, pluginId) : () => {};
     }
+  }
+
+  if (app.onTimelineChange) {
+    // Same host-side owner injection as registerToolbarMenu, so the host can
+    // drop a plugin's timeline listeners when it deactivates. A plugin that is
+    // not live gets a no-op unsubscribe instead of a stale subscription.
+    const subscribe = app.onTimelineChange as (
+      listener: (state: GeoLibreTimelineState) => void,
+      ownerPluginId: string,
+    ) => () => void;
+    scoped.onTimelineChange = (listener) =>
+      canAddControl?.() === false || isLive?.() === false
+        ? () => {}
+        : subscribe(listener, pluginId);
   }
 
   if (app.credentials) {
