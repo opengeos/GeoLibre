@@ -1096,15 +1096,15 @@ function scopeAppToPlugin(
   if (app.onTimelineChange) {
     // Same host-side owner injection as registerToolbarMenu, so the host can
     // drop a plugin's timeline listeners when it deactivates. A plugin that is
-    // not live gets a no-op unsubscribe instead of a stale subscription.
+    // not live gets a no-op unsubscribe instead of a stale subscription. The
+    // timeline is renderer-independent, so like the timeline writes this gates
+    // on liveness only, not on canAddControl's engine check.
     const subscribe = app.onTimelineChange as (
       listener: (state: GeoLibreTimelineState) => void,
       ownerPluginId: string,
     ) => () => void;
     scoped.onTimelineChange = (listener) =>
-      canAddControl?.() === false || isLive?.() === false
-        ? () => {}
-        : subscribe(listener, pluginId);
+      isLive?.() === false ? () => {} : subscribe(listener, pluginId);
   }
 
   if (app.setDeckLayers) {

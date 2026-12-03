@@ -5,10 +5,12 @@ import { TIME_SLIDER_PLUGIN_ID } from "./plugin-ids";
 import type { TimeBinding } from "./time-slider-binding";
 import { isSelectorTimeBinding, type SelectorTimeBinding } from "./temporal-layers";
 
+type TimeSliderModule = typeof import("./plugins/maplibre-time-slider");
 type TimeSliderRuntime = Pick<
-  typeof import("./plugins/maplibre-time-slider"),
+  TimeSliderModule,
   "getActiveTimeSliderControl" | "applyTimeSliderConfig"
->;
+> &
+  Partial<Pick<TimeSliderModule, "getMountedTimeSliderControl">>;
 let runtime: TimeSliderRuntime | undefined;
 
 /** Publish the live dock helpers after either a catalog or SDK import. */
@@ -21,6 +23,14 @@ export function getActiveTimeSliderControl(): ReturnType<
   TimeSliderRuntime["getActiveTimeSliderControl"]
 > {
   return runtime?.getActiveTimeSliderControl() ?? null;
+}
+
+// The control the plugin timeline API works on: the active one while it is
+// still on the map (see getMountedTimeSliderControl).
+function getTimelineControl(): ReturnType<TimeSliderRuntime["getActiveTimeSliderControl"]> {
+  return runtime?.getMountedTimeSliderControl
+    ? runtime.getMountedTimeSliderControl()
+    : getActiveTimeSliderControl();
 }
 
 function toTimelineState(state: TimeSliderState): GeoLibreTimelineState {
@@ -39,7 +49,7 @@ function toTimelineState(state: TimeSliderState): GeoLibreTimelineState {
  * @returns The state, or null when the dock is not open.
  */
 export function getTimelineState(): GeoLibreTimelineState | null {
-  const control = getActiveTimeSliderControl();
+  const control = getTimelineControl();
   return control ? toTimelineState(control.getState()) : null;
 }
 
@@ -51,7 +61,7 @@ export function getTimelineState(): GeoLibreTimelineState | null {
  * @returns False when the dock is not open or `time` is not a valid date.
  */
 export function setTimelineTime(time: Date): boolean {
-  const control = getActiveTimeSliderControl();
+  const control = getTimelineControl();
   // Not `instanceof`, which rejects a Date from another realm (an iframe).
   if (
     !control ||
@@ -73,7 +83,7 @@ export function setTimelineTime(time: Date): boolean {
  * @returns False when the dock is not open.
  */
 export function setTimelinePlaying(playing: boolean): boolean {
-  const control = getActiveTimeSliderControl();
+  const control = getTimelineControl();
   if (!control) return false;
   if (control.getState().isPlaying !== Boolean(playing)) {
     if (playing) control.play();
@@ -161,7 +171,7 @@ function emitTimelineState(force = false): void {
 const onTimelineStateChange = (): void => emitTimelineState();
 
 function watchTimelineControl(announce: boolean): void {
-  const wanted = timelineSubscriptions.size > 0 ? getActiveTimeSliderControl() : null;
+  const wanted = timelineSubscriptions.size > 0 ? getTimelineControl() : null;
   if (wanted === watchedControl) return;
   watchedControl?.off("statechange", onTimelineStateChange);
   watchedControl = wanted;

@@ -187,6 +187,20 @@ export function getActiveTimeSliderControl(): TimeSliderControl | null {
   return timeSliderControl;
 }
 
+/**
+ * The active Time Slider control while it is still on the map. Unlike
+ * {@link getActiveTimeSliderControl}, this is null in the window where the map
+ * already removed the control (a renderer swap) but the plugin has not yet
+ * deactivated, so the plugin timeline API never reports a dock that is gone.
+ *
+ * @returns The mounted control, or null.
+ */
+export function getMountedTimeSliderControl(): TimeSliderControl | null {
+  return timeSliderControl && !configBeforeRemoval.has(timeSliderControl)
+    ? timeSliderControl
+    : null;
+}
+
 export const maplibreTimeSliderPlugin: GeoLibrePlugin = {
   ...builtInPluginProperties("maplibre-gl-time-slider"),
 
@@ -352,6 +366,8 @@ function rememberConfigOnRemove(control: TimeSliderControl): TimeSliderControl {
   control.onRemove = (...args: Parameters<TimeSliderControl["onRemove"]>) => {
     configBeforeRemoval.set(control, control.getConfig());
     onRemove(...args);
+    // Release plugin timeline listeners from a control the map took down.
+    syncTimelineControl();
   };
   const origAddSource = control.addSource.bind(control);
   control.addSource = (spec: SourceSpec) => origAddSource(tagAuthoredCog(spec));
@@ -2219,4 +2235,8 @@ function removeAllTimeSliderStoreLayers(): void {
   }
 }
 
-provideTimeSliderRuntime({ getActiveTimeSliderControl, applyTimeSliderConfig });
+provideTimeSliderRuntime({
+  getActiveTimeSliderControl,
+  getMountedTimeSliderControl,
+  applyTimeSliderConfig,
+});

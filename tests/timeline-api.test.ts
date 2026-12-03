@@ -292,6 +292,23 @@ describe("timeline API", () => {
     assert.deepEqual(seen, ["2026-01-01T06:00:00.000Z"]);
   });
 
+  it("treats a control its map already removed as closed", () => {
+    const removed = new FakeControl();
+    open(removed);
+    const seen: GeoLibreTimelineState[] = [];
+    follow((state) => seen.push(state));
+    provideTimeSliderRuntime({
+      getActiveTimeSliderControl: () => removed as never,
+      getMountedTimeSliderControl: () => null,
+      applyTimeSliderConfig: async () => true,
+    });
+    syncTimelineControl();
+    assert.equal(getTimelineState(), null);
+    assert.equal(setTimelineTime(new Date("2026-01-01T07:00:00Z")), false);
+    assert.equal(setTimelinePlaying(true), false);
+    assert.equal(removed.handlers.size, 0, "listeners leave the removed control");
+  });
+
   it("subscribing while the dock is closed attaches when it opens", () => {
     const seen: GeoLibreTimelineState[] = [];
     const unsubscribe = follow((state) => seen.push(state));
