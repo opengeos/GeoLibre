@@ -33,6 +33,7 @@ file contents do not change.
 | `basemapVisible`  | boolean | Whether the Background layer is visible                                                                      |
 | `basemapOpacity`  | number  | Background layer opacity from `0` to `1`                                                                     |
 | `blankBackgroundColor` | string \| null | Optional custom colour for the Blank background; `null` uses the theme default                       |
+| `basemapLabelLanguage` | string | Optional language of the basemap's place labels: `"style"` keeps the style's labels, or a BCP-47 tag such as `"it"`; omitted when it follows the interface language (`"auto"`) |
 | `layers`          | array   | Layer definitions (see below)                                                                                |
 | `selectedLayerId` | string \| null | Optional layer selected in the Layers panel when the project was saved; `null` restores no active layer    |
 | `layerGroups`     | array   | Optional Layers-panel folders (`id`, `name`, `parentId`, `collapsed`, `visible`, `opacity`); omitted when empty |
@@ -58,6 +59,11 @@ file contents do not change.
 | `comments`        | array   | Optional review comments anchored to map points or features, with replies                                    |
 | `interaction`     | object  | Optional startup Identify target and control visibility (see below); omitted by default                      |
 | `metadata`        | object  | Free-form project metadata                                                                                   |
+
+`basemapLabelLanguage` applies to vector basemaps drawn by MapLibre. Symbol
+layers whose label reads an OpenStreetMap name field (`name`, `name_en`,
+`name:latin`…) show the name in the chosen language (`name:<lang>` or
+`name_<lang>`) where the feature has one, and keep the style's label otherwise.
 
 Native offline basemaps can use `geolibre://offline-basemap/pkg-<id>/<flavor>`
 instead of a remote style URL. The native package catalog restores these

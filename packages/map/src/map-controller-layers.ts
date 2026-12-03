@@ -1,7 +1,12 @@
 // MapController layer: layer sync, basemap visibility/opacity and story opacity.
 // The MapController layer chain is documented in map-controller.ts.
 
-import { mapZoomStepOutputs, styleValue, type GeoLibreLayer } from "@geolibre/core";
+import {
+  localizeBasemapTextField,
+  mapZoomStepOutputs,
+  styleValue,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import * as maplibregl from "maplibre-gl";
 import {
@@ -572,6 +577,38 @@ export class MapControllerLayers extends MapControllerStyle {
       const properties = OPACITY_PAINT_PROPERTIES[layer.type] ?? [];
       for (const property of properties) {
         this.setBasemapPaintOpacity(layer.id, property);
+      }
+    }
+  }
+
+  /**
+   * Show the basemap's place labels in `basemapLabelLanguage`, or restore the
+   * style's own labels when it is null. Only symbol layers whose text-field
+   * reads a name are rewritten (see localizeBasemapTextField); the original
+   * text-field is kept per layer so switching language never compounds.
+   */
+  protected applyBasemapLabelLanguage(): void {
+    const map = this.map;
+    if (!map || !this.isStyleReady()) return;
+    for (const layer of this.getBasemapStyleLayers()) {
+      if (layer.type !== "symbol") continue;
+      try {
+        if (!this.basemapOriginalTextFields.has(layer.id)) {
+          this.basemapOriginalTextFields.set(
+            layer.id,
+            map.getLayoutProperty(layer.id, "text-field"),
+          );
+        }
+        const original = this.basemapOriginalTextFields.get(layer.id);
+        const next =
+          (this.basemapLabelLanguage
+            ? localizeBasemapTextField(original, this.basemapLabelLanguage)
+            : undefined) ?? original;
+        const current = map.getLayoutProperty(layer.id, "text-field");
+        if (styleValuesEqual(current, next)) continue;
+        map.setLayoutProperty(layer.id, "text-field", next as never);
+      } catch {
+        // Some third-party custom style layers may not expose layout properties.
       }
     }
   }

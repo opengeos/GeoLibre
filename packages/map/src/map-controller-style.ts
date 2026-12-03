@@ -181,6 +181,12 @@ export class MapControllerStyle extends MapControllerControls {
 
   protected basemapOriginalPaintValues = new Map<string, Map<string, unknown>>();
 
+  /** Each basemap symbol layer's `text-field` as the style defined it. */
+  protected basemapOriginalTextFields = new Map<string, unknown>();
+
+  /** Language for the basemap labels, or null to keep the style's own. */
+  protected basemapLabelLanguage: string | null = null;
+
   /**
    * Keep every `fitBounds` on `map` on the custom CRS's tile grid, including
    * the ones plugin controls make on the MapLibre map directly (the PMTiles
@@ -236,6 +242,7 @@ export class MapControllerStyle extends MapControllerControls {
   private beginStyleSwap(): void {
     this.styleReady = false;
     this.basemapOriginalPaintValues.clear();
+    this.basemapOriginalTextFields.clear();
     this.removeLayerControl();
   }
 

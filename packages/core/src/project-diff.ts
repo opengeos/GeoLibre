@@ -144,6 +144,7 @@ const PROJECT_GROUPED_KEYS = new Set([
   "basemapVisible",
   "basemapOpacity",
   "blankBackgroundColor",
+  "basemapLabelLanguage",
   "primaryRenderer",
   "layers",
   "styles",
@@ -780,6 +781,7 @@ export function diffProjects(
       basemapVisible: before.basemapVisible,
       basemapOpacity: before.basemapOpacity,
       blankBackgroundColor: before.blankBackgroundColor ?? undefined,
+      basemapLabelLanguage: before.basemapLabelLanguage,
       primaryRenderer: before.primaryRenderer,
     },
     {
@@ -787,6 +789,7 @@ export function diffProjects(
       basemapVisible: after.basemapVisible,
       basemapOpacity: after.basemapOpacity,
       blankBackgroundColor: after.blankBackgroundColor ?? undefined,
+      basemapLabelLanguage: after.basemapLabelLanguage,
       primaryRenderer: after.primaryRenderer,
     },
     { depth: 0, maxLength: Math.max(maxLength, 160) },

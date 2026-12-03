@@ -196,6 +196,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       if (this.terrainEnablePending) this.autoEnableTerrain();
       this.applyBasemapVisibility();
       this.applyBasemapOpacity();
+      this.applyBasemapLabelLanguage();
       this.setBlankBackgroundColor(this.blankBackgroundColor);
       this.addLayerControl();
       this.restoreHighlight();
@@ -406,6 +407,16 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     this.basemapOpacity = opacity;
     this.applyBasemapOpacity();
     this.syncLayerControlState();
+  }
+
+  /**
+   * Set the language of the basemap's place labels (a BCP-47 tag), or null
+   * to keep the labels the style defines.
+   */
+  setBasemapLabelLanguage(language: string | null): void {
+    if (language === this.basemapLabelLanguage) return;
+    this.basemapLabelLanguage = language;
+    this.applyBasemapLabelLanguage();
   }
 
   setBlankBackgroundColor(color: string | null): void {
