@@ -64,7 +64,7 @@ export function countCategorizedValues(values: unknown[]): number {
 }
 
 /** Convert a scalar numeric property value without coercing blanks or non-scalars. */
-function finitePropertyNumber(value: unknown): number | null {
+export function finitePropertyNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value !== "string" || value.trim() === "") return null;
   const numericValue = Number(value);
@@ -209,8 +209,12 @@ export function proportionalSizeBounds(
  * the Style panel then refuses to apply the renderer it was offered.
  */
 export function isNumericProperty(layer: ClassifiableLayer, property: string): boolean {
-  const values = getPropertyValues(layer, property);
-  const numericValues = values.map((value) => Number(value)).filter(Number.isFinite);
+  // Read values the way createGraduatedStops does, so a boolean or blank-string
+  // column (which `Number()` would coerce to 0/1) is not offered as numeric and
+  // then classified into placeholder stops.
+  const numericValues = getPropertyValues(layer, property)
+    .map(finitePropertyNumber)
+    .filter((value): value is number => value !== null);
   return new Set(numericValues).size > 1;
 }
 
@@ -227,8 +231,8 @@ export function chooseGraduatedProperty(layer: ClassifiableLayer, properties: st
 
   for (const property of properties) {
     const values = getPropertyValues(layer, property)
-      .map((value) => Number(value))
-      .filter(Number.isFinite);
+      .map(finitePropertyNumber)
+      .filter((value): value is number => value !== null);
     // Distinct values, not just value count: a constant column cannot be split
     // into the two stops a graduated renderer needs.
     const distinct = new Set(values).size;
@@ -254,7 +258,16 @@ export const MAX_CATEGORICAL_VALUES = 12;
  * distinct values — enough to distinguish, few enough to read as a legend.
  */
 export function isCategoricalProperty(layer: ClassifiableLayer, property: string): boolean {
-  const values = getPropertyValues(layer, property).map((value) => String(value));
-  const uniqueCount = new Set(values).size;
-  return uniqueCount > 1 && uniqueCount <= MAX_CATEGORICAL_VALUES;
+  // Count the stops createCategorizedStops would build (strings and finite
+  // numbers, typed), and the labels the renderer's `match` expression gives
+  // them (trimmed strings: see vectorColorExpression in
+  // packages/core/src/vector-color.ts). When two stops share a label (`1` and `"1"`, or
+  // `"A"` and `" A"`), the expression would carry a duplicate label, which
+  // MapLibre rejects, so such a column is not categorical.
+  const values = getPropertyValues(layer, property).filter(
+    (value) => typeof value === "string" || Number.isFinite(value),
+  );
+  const stopCount = countCategorizedValues(values);
+  const labelCount = new Set(values.map((value) => String(value).trim())).size;
+  return stopCount === labelCount && stopCount > 1 && stopCount <= MAX_CATEGORICAL_VALUES;
 }
