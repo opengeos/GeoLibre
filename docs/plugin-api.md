@@ -1462,7 +1462,7 @@ app.setTimelineTime?.(new Date("2026-03-01T08:30:00Z"));
 app.setTimelinePlaying?.(true);
 ```
 
-All dates are plain `Date` copies, and `granularity` is a string, so the dock control's own types are not part of the API. A subscription follows the dock across a project load, which replaces the control; whenever the dock opens or is replaced while you are subscribed, your listener is called once with its state. Closing the dock does not call it. The subscription is dropped when your plugin deactivates (call the returned function earlier if you are done). Typed optional for forward-compatibility; call everything with optional chaining. The Time Slider steps by hour, day, month or year, so the marker lands on those steps.
+All dates are plain `Date` copies, and `granularity` is a string, so the dock control's own types are not part of the API. A subscription follows the dock across a project load, which replaces the control; whenever the dock opens or is replaced while you are subscribed, your listener is called once with its state. Closing the dock does not call it. The subscription is dropped when your plugin deactivates (call the returned function earlier if you are done). Typed optional for forward-compatibility; call everything with optional chaining. With a regular range, the Time Slider steps by hour, day, month or year, so the marker lands on those steps. With an explicit date list, it steps between those dates, and the gaps can be irregular. Each step keeps its exact timestamp.
 
 ## Activating and deactivating other plugins
 
