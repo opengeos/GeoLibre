@@ -98,6 +98,24 @@ describe("localizeBasemapTextField", () => {
     ]);
   });
 
+  it("keeps literal text and translates only the first name of a compound label", () => {
+    const translation = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];
+    assert.deepEqual(localizeBasemapTextField(["concat", ["get", "name"], " station"], "it")?.[2], [
+      "concat",
+      translation,
+      " station",
+    ]);
+    const twoNames = ["concat", ["get", "name"], " (", ["get", "name_en"], ") ", ["get", "ele"]];
+    assert.deepEqual(localizeBasemapTextField(twoNames, "it")?.[2], [
+      "concat",
+      translation,
+      " (",
+      ["get", "name_en"],
+      ") ",
+      ["get", "ele"],
+    ]);
+  });
+
   it("counts explicit-object reads as other fields", () => {
     const label = ["concat", ["get", "name"], " (", ["get", "ref", ["properties"]], ")"];
     const translation = ["to-string", ["coalesce", ["get", "name:it"], ["get", "name_it"]]];
