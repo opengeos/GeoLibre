@@ -1037,10 +1037,12 @@ export interface GeoLibreAppAPI {
    * Follow the Time Slider: `listener` is called after every change of marker,
    * range, granularity or play state (once per change, including each playback
    * step) while the dock is open, and again with the new state whenever the
-   * dock opens or is replaced (for example on a project load). Returns an unsubscribe function; the host also
-   * drops the subscription when the plugin deactivates. Subscribing does not open
-   * the dock and does not call the listener; read {@link getTimelineState} for the
-   * initial value. Typed optional for forward-compatibility.
+   * dock opens or is replaced (for example on a project load). Dock edits that
+   * leave those values alone (speed, theme, panel layout) do not call it.
+   * Returns an unsubscribe function; the host also drops the subscription when
+   * the plugin deactivates. Subscribing does not open the dock and does not
+   * call the listener; read {@link getTimelineState} for the initial value.
+   * Typed optional for forward-compatibility.
    */
   onTimelineChange?: (listener: (state: GeoLibreTimelineState) => void) => () => void;
   /**

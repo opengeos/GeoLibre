@@ -103,9 +103,23 @@ interface PendingTimelineState {
 const pendingTimelineStates: PendingTimelineState[] = [];
 let emittingTimeline = false;
 
-function emitTimelineState(): void {
+// The last state queued for delivery while a control is watched. The dock's
+// `statechange` also fires for edits that leave the timeline alone (collapse,
+// speed, loop, theme, source properties), so states equal to it are skipped.
+let lastTimelineState: GeoLibreTimelineState | null = null;
+
+const sameTimelineState = (a: GeoLibreTimelineState, b: GeoLibreTimelineState): boolean =>
+  a.time.getTime() === b.time.getTime() &&
+  a.start.getTime() === b.start.getTime() &&
+  a.end.getTime() === b.end.getTime() &&
+  a.playing === b.playing &&
+  a.granularity === b.granularity;
+
+function emitTimelineState(force = false): void {
   const state = getTimelineState();
   if (!state) return;
+  if (!force && lastTimelineState && sameTimelineState(lastTimelineState, state)) return;
+  lastTimelineState = state;
   pendingTimelineStates.push({ state, recipients: [...timelineSubscriptions] });
   if (emittingTimeline) return;
   emittingTimeline = true;
@@ -126,13 +140,19 @@ function emitTimelineState(): void {
   }
 }
 
+// The control's `statechange` handler; it ignores any event arguments.
+const onTimelineStateChange = (): void => emitTimelineState();
+
 function watchTimelineControl(announce: boolean): void {
   const wanted = timelineSubscriptions.size > 0 ? getActiveTimeSliderControl() : null;
   if (wanted === watchedControl) return;
-  watchedControl?.off("statechange", emitTimelineState);
+  watchedControl?.off("statechange", onTimelineStateChange);
   watchedControl = wanted;
-  watchedControl?.on("statechange", emitTimelineState);
-  if (announce && wanted) emitTimelineState();
+  watchedControl?.on("statechange", onTimelineStateChange);
+  // Changes made while unwatched never reached the handler, so start the
+  // comparison from the control's current state.
+  lastTimelineState = getTimelineState();
+  if (announce && wanted) emitTimelineState(true);
 }
 
 /**

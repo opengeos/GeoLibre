@@ -1467,7 +1467,8 @@ const state = app.getTimelineState?.();
 // { time: Date, start: Date, end: Date, playing: boolean, granularity: "hour" | "day" | ... }
 
 // Follow it. Called once per change (marker, range, granularity or play state),
-// including every playback step. Does not fire for the current state, so read it first.
+// including every playback step; dock edits that leave those values alone do not
+// fire it. Does not fire for the current state, so read it first.
 const unsubscribe = app.onTimelineChange?.((s) => render(s.time));
 
 // Move it. Clamped to the range and snapped to the nearest step; returns false

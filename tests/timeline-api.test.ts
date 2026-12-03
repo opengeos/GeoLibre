@@ -228,6 +228,40 @@ describe("timeline API", () => {
     assert.equal(second.handlers.size, 0);
   });
 
+  it("skips dock events that leave the timeline unchanged", () => {
+    open(new FakeControl());
+    const seen: string[] = [];
+    follow((state) => seen.push(state.time.toISOString()));
+    control!.emit(); // e.g. a speed, theme or collapse change
+    assert.deepEqual(seen, []);
+    setTimelineTime(new Date("2026-01-01T07:00:00Z"));
+    control!.emit();
+    assert.deepEqual(seen, ["2026-01-01T07:00:00.000Z"]);
+    control!.granularity = "day";
+    control!.emit();
+    assert.equal(seen.length, 2, "a granularity change is delivered");
+  });
+
+  it("announces a replacement dock even when its state is unchanged", () => {
+    open(new FakeControl());
+    const seen: GeoLibreTimelineState[] = [];
+    follow((state) => seen.push(state));
+    open(new FakeControl());
+    assert.equal(seen.length, 1);
+  });
+
+  it("does not compare against a state from before it was watching", () => {
+    const first = new FakeControl();
+    open(first);
+    const unsubscribe = follow(() => undefined);
+    unsubscribe(); // unwatched from here
+    first.currentDate = new Date("2026-01-01T09:00:00Z");
+    const seen: string[] = [];
+    follow((state) => seen.push(state.time.toISOString()));
+    setTimelineTime(new Date("2026-01-01T06:00:00Z"));
+    assert.deepEqual(seen, ["2026-01-01T06:00:00.000Z"]);
+  });
+
   it("subscribing while the dock is closed attaches when it opens", () => {
     const seen: GeoLibreTimelineState[] = [];
     const unsubscribe = follow((state) => seen.push(state));
