@@ -54,7 +54,9 @@ export function setTimelineTime(time: Date): boolean {
   const control = getActiveTimeSliderControl();
   if (!control || !(time instanceof Date) || Number.isNaN(time.getTime())) return false;
   const { startDate, endDate } = control.getState();
-  control.goTo(new Date(Math.min(Math.max(time.getTime(), startDate.getTime()), endDate.getTime())));
+  control.goTo(
+    new Date(Math.min(Math.max(time.getTime(), startDate.getTime()), endDate.getTime())),
+  );
   return true;
 }
 
