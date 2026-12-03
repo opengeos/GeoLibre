@@ -85,7 +85,6 @@
     "./jaxa-earth-api": "./src/plugins/jaxa-earth-api.ts",
     "./overture-query": "./src/plugins/overture-query.ts",
     "./arcgis-portal-api": "./src/plugins/arcgis-portal-api.ts",
-    "./shared-deck-overlay": "./src/plugins/shared-deck-overlay.ts",
     "./maplibre-swipe": "./src/plugins/maplibre-swipe.ts",
     "./maplibre-stac": "./src/plugins/maplibre-stac.ts",
     "./geolens-api": "./src/plugins/geolens-api.ts",
