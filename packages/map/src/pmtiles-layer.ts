@@ -333,16 +333,33 @@ export interface PMTilesArchiveInfo {
 export function createArcgisPMTilesArchiveLayers(
   options: PMTilesStoreLayerOptions & Pick<PMTilesArchiveInfo, "bounds" | "minZoom" | "maxZoom">,
 ): GeoLibreLayer[] {
-  return createPMTilesArchiveLayers(options).map((layer) => ({
+  return createPMTilesArchiveLayers(options).map((layer) =>
+    withPMTilesArchiveExtent(layer, options),
+  );
+}
+
+/**
+ * A PMTiles store layer with its archive's extent and zoom limits, which the ArcGIS renderer
+ * needs and Zoom to layer reads.
+ *
+ * @param layer - A layer from {@link createPMTilesStoreLayer}.
+ * @param extent - The archive header's bounds and zoom range.
+ * @returns A copy of the layer with them.
+ */
+export function withPMTilesArchiveExtent(
+  layer: GeoLibreLayer,
+  extent: Pick<PMTilesArchiveInfo, "bounds" | "minZoom" | "maxZoom">,
+): GeoLibreLayer {
+  return {
     ...layer,
     source: {
       ...layer.source,
-      bounds: options.bounds,
-      minzoom: options.minZoom,
-      maxzoom: options.maxZoom,
+      bounds: extent.bounds,
+      minzoom: extent.minZoom,
+      maxzoom: extent.maxZoom,
     },
-    metadata: { ...layer.metadata, bounds: options.bounds },
-  }));
+    metadata: { ...layer.metadata, bounds: extent.bounds },
+  };
 }
 
 /**
@@ -359,13 +376,19 @@ export function readPMTilesArchiveInfo(bytes: Uint8Array): Promise<PMTilesArchiv
 /**
  * The same facts for an archive that stays where it is. The header and metadata are range
  * requests, so this costs a few kilobytes rather than the whole file.
+ *
+ * @param url - The archive's URL.
+ * @param signal - Aborts the reads.
+ * @param headers - Sent with the reads instead of those registered for `url`, for an archive
+ *   read before its layer exists to register them.
  */
 export function readRemotePMTilesInfo(
   url: string,
   signal?: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<PMTilesArchiveInfo> {
   if (needsS3Resolution(url)) return readArchive(new PMTiles(new S3ResolvedSource(url, signal)));
-  return readArchive(new PMTiles(new RemoteSource(url, signal)));
+  return readArchive(new PMTiles(new RemoteSource(url, { signal, headers })));
 }
 
 /** Whether an archive URL must be resolved (signed, or mapped to HTTPS) before each read. */
@@ -449,13 +472,14 @@ class S3ResolvedSource implements Source {
  * HTTP range reads carrying the headers registered for the URL at read time, and the caller's
  * `signal`, which header and metadata reads never pass. Wrapping `FetchSource` keeps its ETag, 416
  * and content-length handling.
+ * `options.headers`, when given, replaces the lookup.
  */
 class RemoteSource implements Source {
   private readonly inner: FetchSource;
 
   constructor(
     url: string,
-    private readonly signal?: AbortSignal,
+    private readonly options: { signal?: AbortSignal; headers?: Record<string, string> } = {},
   ) {
     this.inner = new FetchSource(url);
   }
@@ -471,8 +495,10 @@ class RemoteSource implements Source {
     etag?: string,
   ): Promise<RangeResponse> {
     // FetchSource copies its headers before it first awaits, so reads in flight keep their own.
-    this.inner.setHeaders(new Headers(tileRequestHeadersFor(this.inner.getKey())));
-    return this.inner.getBytes(offset, length, signal ?? this.signal, etag);
+    this.inner.setHeaders(
+      new Headers(this.options.headers ?? tileRequestHeadersFor(this.inner.getKey())),
+    );
+    return this.inner.getBytes(offset, length, signal ?? this.options.signal, etag);
   }
 }
 

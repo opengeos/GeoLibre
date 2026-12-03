@@ -218,6 +218,45 @@ export interface GeoLibreVectorTileLayerOptions {
 }
 
 /**
+ * Options for {@link GeoLibreAppAPI.addPMTilesLayer}. GeoLibre reads the
+ * archive's tile type, zoom range and extent from its header, and a vector
+ * archive's source layers from its metadata.
+ */
+export interface GeoLibrePMTilesLayerOptions {
+  /**
+   * The vector archive's source layer names to draw. Defaults to every layer
+   * the archive's metadata lists; required when it lists none. Not for a
+   * raster archive.
+   */
+  sourceLayers?: string[];
+  /** Initial visibility (default true). */
+  visible?: boolean;
+  /** Initial opacity in [0, 1] (default 1). */
+  opacity?: number;
+  /**
+   * Merged over GeoLibre's default style; the outline follows `fillColor`
+   * unless `strokeColor` is set. Saved with the project like a style set in
+   * the Style panel.
+   */
+  style?: Partial<LayerStyle>;
+  /** Insert the new layer directly beneath the layer with this id. */
+  beforeLayerId?: string;
+  /**
+   * Provenance fields merged into the new layer's `metadata`, as for
+   * {@link GeoLibreTileLayerOptions.metadata}. GeoLibre's own keys win.
+   */
+  metadata?: Record<string, unknown>;
+  /**
+   * Headers sent with every range request for the archive, such as
+   * `Authorization` for a server that needs the signed-in user. Held in memory
+   * for the session only: never saved with the project or shared. Replace them
+   * with {@link GeoLibreAppAPI.setLayerRequestHeaders}, e.g. after a token
+   * refresh.
+   */
+  headers?: Record<string, string>;
+}
+
+/**
  * Options for {@link GeoLibreAppAPI.addWmsLayer}. The GetMap tile URL is built
  * from the service `url` plus `layers`, so the plugin passes the WMS request
  * parameters instead of a tile URL template.
@@ -884,17 +923,32 @@ export interface GeoLibreAppAPI {
     options: GeoLibreVectorTileLayerOptions,
   ) => string;
   /**
+   * Add a layer drawing a remote PMTiles archive, vector or raster, read with
+   * HTTP range requests, and return a promise for its id. The layer is the
+   * kind Add Data → PMTiles adds: it appears in the Layers panel, takes the
+   * Style panel's controls, and persists with the project. It is one layer
+   * however many source layers it draws. A relative URL is resolved against
+   * the page. Rejects on a URL that is not HTTP(S), an archive that can't be
+   * read, or a source layer the archive doesn't have. Typed optional for
+   * forward-compatibility, so call it with optional chaining.
+   */
+  addPMTilesLayer?: (
+    name: string,
+    url: string,
+    options?: GeoLibrePMTilesLayerOptions,
+  ) => Promise<string>;
+  /**
    * Send headers with a tile layer's tile and TileJSON requests (any layer with
    * a tile URL or TileJSON URL, from {@link addVectorTileLayer},
    * {@link addTileLayer}, or Add Data), or with a remote PMTiles archive's
-   * range requests (from Add Data), replacing those set before; `null` stops
-   * sending them. Use it to refresh a token without reloading the layer: the
-   * next request carries the new value. Headers are held in memory, never
-   * saved with the project, and dropped when another project opens. Only
-   * MapLibre maps send them with tile and TileJSON requests; MapLibre, Cesium
-   * and ArcGIS all send them with PMTiles reads. Returns false when there is
-   * no such layer or it has no tile URL or remote archive; throws on an
-   * invalid header. Typed optional for
+   * range requests (from {@link addPMTilesLayer} or Add Data), replacing those
+   * set before; `null` stops sending them. Use it to refresh a token without
+   * reloading the layer: the next request carries the new value. Headers are
+   * held in memory, never saved with the project, and dropped when another
+   * project opens. Only MapLibre maps send them with tile and TileJSON
+   * requests; MapLibre, Cesium and ArcGIS all send them with PMTiles reads.
+   * Returns false when there is no such layer or it has no tile URL or remote
+   * archive; throws on an invalid header. Typed optional for
    * forward-compatibility, so call it with optional chaining.
    */
   setLayerRequestHeaders?: (layerId: string, headers: Record<string, string> | null) => boolean;
@@ -909,9 +963,9 @@ export interface GeoLibreAppAPI {
    * saved; they stay until the plugin clears them, so clear them in
    * `deactivate`. Only MapLibre maps send them with tile and TileJSON
    * requests; PMTiles reads carry them on every renderer but Mapbox, which
-   * reads a vector archive itself. Throws on an unscoped prefix or an invalid
-   * header. Typed optional for forward-compatibility, so call it with
-   * optional chaining.
+   * reads a vector archive itself. Throws on an
+   * unscoped prefix or an invalid header. Typed optional for
+   * forward-compatibility, so call it with optional chaining.
    */
   setUrlRequestHeaders?: (urlPrefix: string, headers: Record<string, string> | null) => void;
   /**
