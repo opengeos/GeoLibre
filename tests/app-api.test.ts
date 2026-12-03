@@ -186,6 +186,7 @@ function fakeHost(overrides: Partial<AppApiHost> = {}): { host: AppApiHost; call
     setZarrLayerSelector: unused("setZarrLayerSelector"),
     registerTemporalLayer: () => () => undefined,
     unregisterTemporalLayer: () => undefined,
+    setPluginDeckLayers: () => undefined,
     queryOvertureFeatures: unused("queryOvertureFeatures"),
     registerRightPanel,
     unregisterRightPanel,
