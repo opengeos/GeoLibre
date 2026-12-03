@@ -3,6 +3,17 @@ import { parseTimeValue, pickGranularity, type TimeGranularity } from "./time-sl
 export const TIME_GRANULARITIES: readonly TimeGranularity[] = ["hour", "day", "month", "year"];
 
 /**
+ * Every unit the time slider understands, finest first. {@link TIME_GRANULARITIES}
+ * is only the default pill set; explicit display units (and their intersection
+ * across bindings) may also use the sub-hour units.
+ */
+const ALL_TIME_GRANULARITIES: readonly TimeGranularity[] = [
+  "second",
+  "minute",
+  ...TIME_GRANULARITIES,
+];
+
+/**
  * A layer whose time is an **internal dimension** rather than a feature property
  * or a separate dated source: a Zarr data cube with a `time` axis, a plugin's
  * own custom layer that steps through frames, and so on. The adapter is the
@@ -191,7 +202,7 @@ export function buildSelectorTimeBinding(
   if (max <= min) max = min + 86_400_000;
   const granularity = options?.granularity ?? pickGranularity(max - min);
   const displayUnits = options?.displayUnits
-    ? TIME_GRANULARITIES.filter(
+    ? ALL_TIME_GRANULARITIES.filter(
         (unit) => unit === granularity || options.displayUnits?.includes(unit),
       )
     : undefined;
@@ -219,7 +230,7 @@ export function resolveSelectorDisplayUnits(
       Boolean(binding.displayUnits?.length),
   );
   if (constrained.length === 0) return undefined;
-  const intersection = TIME_GRANULARITIES.filter((unit) =>
+  const intersection = ALL_TIME_GRANULARITIES.filter((unit) =>
     constrained.every((binding) => binding.displayUnits.includes(unit)),
   );
   return intersection.includes(activeGranularity) ? intersection : [activeGranularity];
