@@ -129,6 +129,12 @@ export function ensureSharedDeckOverlay(
   return ensureInFlight;
 }
 
+/** The map the overlay must be bound to; falls back to the ArcGIS view on that renderer. */
+function currentMap(app: GeoLibreAppAPI): unknown {
+  // engine-audit-allow: arcgis-null-map
+  return app.getMap?.() ?? app.getMapboxMap?.() ?? app.getArcgisView?.() ?? null;
+}
+
 async function runEnsureSharedDeckOverlay(
   app: GeoLibreAppAPI,
 ): Promise<MapboxOverlay | ArcgisDeckOverlay | null> {
@@ -137,9 +143,7 @@ async function runEnsureSharedDeckOverlay(
   deckGL ??= await app.getDeckGL();
 
   const arcgisView = app.getArcgisView?.() ?? null;
-  // Falls back to the ArcGIS view on that renderer.
-  // engine-audit-allow: arcgis-null-map
-  const map = app.getMap?.() ?? app.getMapboxMap?.() ?? arcgisView;
+  const map = currentMap(app);
   if (overlay && boundMap === map) {
     // Already bound to this map; just refresh the rendered layers.
     renderSharedDeckOverlay();
@@ -161,6 +165,10 @@ async function runEnsureSharedDeckOverlay(
   }
   boundMap = map;
   loadErrors.clear();
+  // The old overlay's Deck finalized the layer instances it rendered, and deck.gl
+  // refuses to initialize a finalized instance again, so hand the new overlay
+  // fresh copies (same props and ids) of every retained layer.
+  refreshRetainedLayers();
   device = null;
   if (arcgisView?.type === "3d" && arcgisView.viewingMode !== "local") {
     overlay = null;
@@ -234,7 +242,8 @@ export function setSharedDeckLayers(source: SharedDeckSource, layers: Layer[]): 
  */
 export function setPluginDeckLayers(app: GeoLibreAppAPI, pluginId: string, layers: Layer[]): void {
   if (!replacePluginLayers(pluginId, layers)) return;
-  if (layers.length > 0 && !overlay) {
+  // The identity check is a pointer compare, cheap enough for per-frame calls.
+  if (layers.length > 0 && (!overlay || boundMap !== currentMap(app))) {
     ensureSharedDeckOverlay(app).catch((error: unknown) =>
       console.warn("[GeoLibre] shared-deck-overlay: plugin layers", error),
     );
@@ -251,10 +260,44 @@ export function clearPluginDeckLayers(pluginId: string): void {
   if (replacePluginLayers(pluginId, [])) renderSharedDeckOverlay();
 }
 
+/** Replaces each retained layer with an uninitialized copy carrying the same props. */
+function refreshRetainedLayers(): void {
+  const fresh = (list: Layer[]) =>
+    list.map((layer) => (typeof layer.clone === "function" ? layer.clone({}) : layer));
+  for (const [source, list] of layersBySource) layersBySource.set(source, fresh(list));
+  for (const [pluginId, list] of layersByPlugin) layersByPlugin.set(pluginId, fresh(list));
+}
+
+const warnedCollisions = new Set<string>();
+
+/**
+ * Drops layers whose id another owner already draws. deck.gl matches layers by
+ * id alone, so a shared id would hand one owner's layer state to the other's.
+ */
+function withoutIdCollisions(pluginId: string, layers: Layer[]): Layer[] {
+  const taken = new Set<string>();
+  for (const list of layersBySource.values()) for (const l of list) taken.add(l.id);
+  for (const [owner, list] of layersByPlugin) {
+    if (owner !== pluginId) for (const l of list) taken.add(l.id);
+  }
+  return layers.filter((layer) => {
+    if (!taken.has(layer.id)) return true;
+    const key = `${pluginId} ${layer.id}`;
+    if (!warnedCollisions.has(key)) {
+      warnedCollisions.add(key);
+      console.warn(
+        `[GeoLibre] shared-deck-overlay: layer id "${layer.id}" from plugin "${pluginId}" is already used by another owner and was skipped; plugin deck layer ids must be unique across plugins (prefix with the plugin id).`,
+      );
+    }
+    return false;
+  });
+}
+
 /** Stores a plugin's list; false when nothing changed (empty over empty). */
-function replacePluginLayers(pluginId: string, layers: Layer[]): boolean {
+function replacePluginLayers(pluginId: string, requested: Layer[]): boolean {
   const previous = layersByPlugin.get(pluginId);
-  if (!previous && layers.length === 0) return false;
+  if (!previous && requested.length === 0) return false;
+  const layers = requested.length > 0 ? withoutIdCollisions(pluginId, requested) : requested;
   const ids = new Set(layers.map((layer) => layer.id));
   for (const old of previous ?? []) if (!ids.has(old.id)) loadErrors.delete(old.id);
   if (layers.length > 0) layersByPlugin.set(pluginId, layers);

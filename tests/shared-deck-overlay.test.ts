@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../packages/plugins/src/types";
 import {
   ensureSharedDeckOverlay,
@@ -229,6 +229,12 @@ describe("shared-deck-overlay", () => {
 });
 
 describe("shared-deck-overlay plugin layers", () => {
+  // Earlier tests leave the overlay on another map, and a plugin write now
+  // rebinds to the host's current one; start each test bound to `app`'s map.
+  beforeEach(async () => {
+    await ensureSharedDeckOverlay(app);
+  });
+
   it("draws plugin layers after the built-in sources, in the order plugins first set them", () => {
     const overlay = FakeMapboxOverlay.instances.at(-1);
     setPluginDeckLayers(app, "plugin-a", [layer("a1"), layer("a2")] as never);
@@ -276,5 +282,57 @@ describe("shared-deck-overlay plugin layers", () => {
     assert.equal(getSharedDeckLoadState("p1").error, "boom");
     clearPluginDeckLayers("plugin-a");
     assert.equal(getSharedDeckLoadState("p1").error, null);
+  });
+
+  it("hands a rebound overlay fresh copies of retained plugin layers", async () => {
+    let clones = 0;
+    const original = {
+      id: "fresh-1",
+      clone: () => {
+        clones++;
+        return { id: "fresh-1", cloned: true };
+      },
+    };
+    setPluginDeckLayers(app, "plugin-fresh", [original] as never);
+    const { app: appFresh } = makeApp({ id: "map-fresh" });
+    await ensureSharedDeckOverlay(appFresh);
+    assert.equal(clones, 1, "the retained layer is re-instantiated for the new overlay");
+    const rendered = FakeMapboxOverlay.instances.at(-1)?.props.layers as unknown[];
+    assert.notEqual(rendered[0], original);
+    assert.deepEqual(ids(rendered), ["fresh-1"]);
+    clearPluginDeckLayers("plugin-fresh");
+  });
+
+  it("rebinds when the map was replaced, without re-ensuring on every frame", async () => {
+    const { app: appA, state } = makeApp({ id: "map-a" });
+    await ensureSharedDeckOverlay(appA);
+    const bound = FakeMapboxOverlay.instances.length;
+    setPluginDeckLayers(appA, "plugin-a", [layer("a1")] as never);
+    setPluginDeckLayers(appA, "plugin-a", [layer("a2")] as never);
+    await Promise.resolve();
+    assert.equal(FakeMapboxOverlay.instances.length, bound, "same map: no new overlay");
+
+    state.map = { id: "map-b" };
+    setPluginDeckLayers(appA, "plugin-a", [layer("a3")] as never);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(FakeMapboxOverlay.instances.length, bound + 1, "new map: overlay rebound");
+    assert.deepEqual(FakeMapboxOverlay.instances.at(-1)?.layerIds(), ["a3"]);
+    clearPluginDeckLayers("plugin-a");
+  });
+
+  it("skips a layer id another plugin already draws and keeps the owner's load error", (context) => {
+    const warn = context.mock.method(console, "warn", () => {});
+    const overlay = FakeMapboxOverlay.instances.at(-1);
+    const first = { id: "shared-id", isLoaded: true };
+    setPluginDeckLayers(app, "plugin-a", [first] as never);
+    setPluginDeckLayers(app, "plugin-b", [layer("shared-id"), layer("b-own")] as never);
+    assert.deepEqual(overlay?.layerIds(), ["shared-id", "b-own"]);
+    assert.equal(overlay?.props.layers?.[0], first, "the first owner keeps the id");
+    assert.equal(warn.mock.callCount(), 1);
+
+    overlay?.onError?.(new Error("boom"), first);
+    setPluginDeckLayers(app, "plugin-b", [] as never);
+    assert.equal(getSharedDeckLoadState("shared-id").error, "boom");
+    clearPluginDeckLayers("plugin-a");
   });
 });
