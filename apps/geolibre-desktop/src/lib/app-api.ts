@@ -172,6 +172,15 @@ export interface AppApiHost extends Pick<
   | "addLidarLayerFromUrl"
   | "addLidarLayerFromBytes"
 > {
+  /**
+   * Sets one plugin's layers on the shared interleaved deck.gl overlay (see
+   * `plugins/shared-deck-overlay`), creating the overlay through `app` on first use.
+   */
+  setPluginDeckLayers: (
+    app: GeoLibrePlugins.GeoLibreAppAPI,
+    ownerPluginId: string,
+    layers: Parameters<NonNullable<GeoLibrePlugins.GeoLibreAppAPI["setDeckLayers"]>>[0],
+  ) => void;
   /** Metadata needed to decide whether the edit session supports the engine. */
   maplibreGeoEditorPlugin: Parameters<PluginsModule["isPluginEngineSupported"]>[0];
   /** The shared plugin manager, for `activatePlugin`/`deactivatePlugin`. */
@@ -658,6 +667,11 @@ export function createAppAPI(
       host.persistProjectPluginState(before);
       return !manager.isActive(pluginId);
     },
+    // The host's concrete impl takes the owner id as a trailing argument, which
+    // the plugin manager's per-plugin scope injects (see scopeAppToPlugin).
+    setDeckLayers: ((layers, ownerPluginId?: string) => {
+      if (ownerPluginId) host.setPluginDeckLayers(api, ownerPluginId, layers);
+    }) as GeoLibrePlugins.GeoLibreAppAPI["setDeckLayers"],
     queryOvertureFeatures: host.queryOvertureFeatures,
     ...createPluginLayerGroupActions(),
     ...createPluginLayerStyleActions(),

@@ -21,6 +21,10 @@ import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
  * coexist. Overlaid (non-interleaved) overlays -- ArcGIS I3S, the Tauri raster
  * fallback -- own a separate deck canvas and are unaffected, so they keep their
  * own overlays.
+ *
+ * External plugins reach the same overlay through `GeoLibreAppAPI.setDeckLayers`
+ * (see {@link setPluginDeckLayers}), so they never need an interleaved overlay
+ * of their own.
  */
 
 /** A device-ready listener; the luma device is opaque to this module. */
@@ -57,6 +61,9 @@ let ensureInFlight: Promise<MapboxOverlay | ArcgisDeckOverlay | null> | null = n
 
 // The per-source layer lists, aggregated into one setProps on every render.
 const layersBySource = new Map<SharedDeckSource, Layer[]>();
+// Layers contributed by external plugins, keyed by plugin id. They draw after
+// every built-in source, in the order each plugin first set layers.
+const layersByPlugin = new Map<string, Layer[]>();
 const loadErrors = new Map<string, string>();
 
 /**
@@ -215,6 +222,47 @@ export function setSharedDeckLayers(source: SharedDeckSource, layers: Layer[]): 
 }
 
 /**
+ * Sets (or clears, when empty) the deck layers of one external plugin on the
+ * shared overlay and re-renders it. The plugin's previous list is replaced
+ * wholesale, so a plugin animating a layer calls this with fresh props each
+ * frame. The layers are retained and applied once the overlay exists, so they
+ * survive a map re-initialisation too.
+ *
+ * @param app - The host application API, used to create the overlay on first use.
+ * @param pluginId - The owning plugin, injected by the plugin manager.
+ * @param layers - The plugin's deck layers, in its own draw order.
+ */
+export function setPluginDeckLayers(app: GeoLibreAppAPI, pluginId: string, layers: Layer[]): void {
+  if (!replacePluginLayers(pluginId, layers)) return;
+  if (layers.length > 0 && !overlay) {
+    ensureSharedDeckOverlay(app).catch((error: unknown) =>
+      console.warn("[GeoLibre] shared-deck-overlay: plugin layers", error),
+    );
+  }
+  renderSharedDeckOverlay();
+}
+
+/**
+ * Drops every deck layer a plugin contributed, e.g. when it is deactivated.
+ *
+ * @param pluginId - The owning plugin.
+ */
+export function clearPluginDeckLayers(pluginId: string): void {
+  if (replacePluginLayers(pluginId, [])) renderSharedDeckOverlay();
+}
+
+/** Stores a plugin's list; false when nothing changed (empty over empty). */
+function replacePluginLayers(pluginId: string, layers: Layer[]): boolean {
+  const previous = layersByPlugin.get(pluginId);
+  if (!previous && layers.length === 0) return false;
+  const ids = new Set(layers.map((layer) => layer.id));
+  for (const old of previous ?? []) if (!ids.has(old.id)) loadErrors.delete(old.id);
+  if (layers.length > 0) layersByPlugin.set(pluginId, layers);
+  else layersByPlugin.delete(pluginId);
+  return true;
+}
+
+/**
  * Registers a listener for the shared Deck's luma device, invoked immediately
  * when the device already exists. Producers that allocate GPU resources against
  * the shared Deck (the raster control) use this instead of passing their own
@@ -243,6 +291,7 @@ function aggregatedLayers(): Layer[] {
     const sourceLayers = layersBySource.get(source);
     if (sourceLayers) layers.push(...sourceLayers);
   }
+  for (const pluginLayers of layersByPlugin.values()) layers.push(...pluginLayers);
   return layers;
 }
 

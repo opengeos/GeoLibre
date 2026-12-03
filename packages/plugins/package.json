@@ -17,6 +17,7 @@
     "./map-mode-state": "./src/map-mode-state.ts",
     "./swipe-load-state": "./src/swipe-load-state.ts",
     "./time-slider-state": "./src/time-slider-state.ts",
+    "./shared-deck-overlay": "./src/plugins/shared-deck-overlay.ts",
     "./geo-editor-state": "./src/geo-editor-state.ts",
     "./cog-spectral-profile": "./src/plugins/cog-spectral-profile.ts",
     "./earthdata-relay": "./src/plugins/earthdata-relay.ts",

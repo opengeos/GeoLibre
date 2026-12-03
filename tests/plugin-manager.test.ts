@@ -16,6 +16,11 @@ import {
   getFloatingPanel,
   registerFloatingPanel,
 } from "../packages/plugins/src/floating-panel-registry";
+import {
+  ensureSharedDeckOverlay,
+  setPluginDeckLayers,
+  setSharedDeckLayers,
+} from "../packages/plugins/src/plugins/shared-deck-overlay";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../packages/plugins/src/types";
 
 /** The panel a plugin hands to `registerRightPanel`. */
@@ -2016,5 +2021,70 @@ describe("PluginManager before-activate listeners", () => {
       "before:clicked",
       "activate:clicked",
     ]);
+  });
+});
+
+describe("PluginManager setDeckLayers scoping", () => {
+  type Props = { layers?: Array<{ id: string }> };
+  class FakeOverlay {
+    static current: FakeOverlay | undefined;
+    props: Props = {};
+    constructor() {
+      FakeOverlay.current = this;
+    }
+    setProps(props: Props) {
+      this.props = { ...this.props, ...props };
+    }
+  }
+  // The host's setDeckLayers takes the owner id the manager's scope injects.
+  const mockApp = {
+    getDeckGL: () => Promise.resolve({ mapbox: { MapboxOverlay: FakeOverlay } }),
+    getMap: () => ({}),
+    addMapControl: () => true,
+    removeMapControl: () => undefined,
+    setDeckLayers: (layers: never, ownerPluginId?: string) => {
+      if (ownerPluginId) setPluginDeckLayers(mockApp, ownerPluginId, layers);
+    },
+  } as unknown as GeoLibreAppAPI;
+  const layer = (id: string) => ({ id }) as never;
+  const drawn = () => FakeOverlay.current?.props.layers?.map((l) => l.id);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("scopes plugin layers by id and clears them on deactivate", async () => {
+    await ensureSharedDeckOverlay(mockApp);
+    // Keep the overlay mounted so layer changes are observable.
+    setSharedDeckLayers("deckviz", [layer("host")]);
+    const manager = new PluginManager();
+    const apis: Record<string, GeoLibreAppAPI> = {};
+    for (const id of ["deck-a", "deck-b"]) {
+      manager.register(testPlugin({ id, activate: (api) => void (apis[id] = api) }));
+      manager.activate(id, mockApp);
+    }
+    apis["deck-a"].setDeckLayers?.([layer("a1")]);
+    apis["deck-b"].setDeckLayers?.([layer("b1")]);
+    await settle();
+    assert.deepEqual(drawn(), ["host", "a1", "b1"]);
+
+    apis["deck-a"].setDeckLayers?.([layer("a2")]);
+    assert.deepEqual(drawn(), ["host", "a2", "b1"], "a plugin replaces only its own layers");
+
+    manager.deactivate("deck-a", mockApp);
+    assert.deepEqual(drawn(), ["host", "b1"], "deactivation clears the plugin's layers");
+
+    // A late call from the deactivated plugin (a timer, a pending promise) is ignored.
+    apis["deck-a"].setDeckLayers?.([layer("late")]);
+    assert.deepEqual(drawn(), ["host", "b1"]);
+
+    manager.deactivate("deck-b", mockApp);
+    setSharedDeckLayers("deckviz", []);
+    assert.deepEqual(drawn(), []);
+  });
+
+  it("does not offer setDeckLayers where the host has none", () => {
+    const manager = new PluginManager();
+    let seen: GeoLibreAppAPI | undefined;
+    manager.register(testPlugin({ id: "no-deck", activate: (api) => void (seen = api) }));
+    manager.activate("no-deck", {} as GeoLibreAppAPI);
+    assert.equal(seen?.setDeckLayers, undefined);
   });
 });
