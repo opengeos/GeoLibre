@@ -38,6 +38,7 @@ export * from "./vector-color";
 export * from "./expressions";
 export * from "./style-layer-evaluator";
 export * from "./document-locale";
+export * from "./basemap-label-language";
 export * from "./label-number-format";
 export * from "./external-native-paint";
 export * from "./attribute-form";

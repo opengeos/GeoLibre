@@ -54,6 +54,7 @@ export type HistoryState = Pick<
   | "basemapVisible"
   | "basemapOpacity"
   | "blankBackgroundColor"
+  | "basemapLabelLanguage"
   | "storymap"
   | "comments"
   | "widgets"
@@ -537,6 +538,7 @@ export function partializeHistory(s: AppState): HistoryState {
     basemapVisible: s.basemapVisible,
     basemapOpacity: s.basemapOpacity,
     blankBackgroundColor: s.blankBackgroundColor,
+    basemapLabelLanguage: s.basemapLabelLanguage,
     storymap: s.storymap,
     comments: s.comments,
     // Widgets and legend entries reference layers, and deleting a layer
@@ -570,6 +572,7 @@ export function createHistoryOptions(): ZundoOptions<AppState, HistoryState> {
       a.basemapVisible === b.basemapVisible &&
       a.basemapOpacity === b.basemapOpacity &&
       a.blankBackgroundColor === b.blankBackgroundColor &&
+      a.basemapLabelLanguage === b.basemapLabelLanguage &&
       a.storymap === b.storymap &&
       shallow(a.layers, b.layers) &&
       shallow(a.comments, b.comments) &&
