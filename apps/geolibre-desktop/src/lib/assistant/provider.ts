@@ -154,8 +154,9 @@ export const OS_ENV_VAR_NAMES: readonly string[] = [
   "OPENAI_COMPATIBLE_BASE_URL",
   "OPENAI_COMPATIBLE_API_KEY",
   "OPENAI_COMPATIBLE_MODEL",
-  // Web-search tool (Tavily).
+  // Web-search tool (Tavily, SpecStream).
   "TAVILY_API_KEY",
+  "SPECSTREAM_API_KEY",
   // TypeSafe fast path (assistant/fast-path.ts). Optional: without it the
   // assistant simply routes every request through the model as before.
   "JEV_API_KEY",

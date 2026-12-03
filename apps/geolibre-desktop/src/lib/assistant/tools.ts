@@ -665,7 +665,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
   const webSearchTool = tool({
     name: "web_search",
     description:
-      "Search the web for current information (news, recent data, documentation). Returns top results with title, url, and snippet, plus a short answer when available. Supports explicitly selected Parallel via the managed proxy, Tavily with TAVILY_API_KEY, or best-effort DuckDuckGo.",
+      "Search the web for current information (news, recent data, documentation). Returns top results with title, url, and snippet, plus a short answer when available. Supports explicitly selected Parallel via the managed proxy, explicitly selected SpecStream with SPECSTREAM_API_KEY, Tavily with TAVILY_API_KEY, or best-effort DuckDuckGo.",
     inputSchema: z.object({
       query: z.string().describe("The search query."),
     }),

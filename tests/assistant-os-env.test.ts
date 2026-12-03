@@ -45,6 +45,7 @@ describe("OS_ENV_VAR_NAMES", () => {
       // Seeds a new Ollama profile's model; the profile has no field for it.
       "OLLAMA_MODEL",
       "TAVILY_API_KEY",
+      "SPECSTREAM_API_KEY",
       "JEV_API_KEY",
     ]);
     for (const name of allowlist) {
@@ -75,6 +76,7 @@ describe("OS_ENV_VAR_NAMES", () => {
       "OPENAI_COMPATIBLE_API_KEY",
       "OPENAI_COMPATIBLE_MODEL",
       "TAVILY_API_KEY",
+      "SPECSTREAM_API_KEY",
     ]) {
       assert.ok(allowlist.has(name), `missing expected name: ${name}`);
     }

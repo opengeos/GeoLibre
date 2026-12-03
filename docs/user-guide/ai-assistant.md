@@ -251,7 +251,7 @@ the UI:
 | TrustedRouter | `TRUSTEDROUTER_API_KEY`, `TRUSTEDROUTER_MODEL` |
 | Ollama | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` |
 | Custom (OpenAI-compatible) | `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY`, `OPENAI_COMPATIBLE_MODEL` |
-| Web search | `TAVILY_API_KEY` |
+| Web search | `TAVILY_API_KEY`, `SPECSTREAM_API_KEY` |
 | [Fast path](#fast-path-for-simple-commands-optional) and [tool search](#finding-the-right-whitebox-tool-optional) | `JEV_API_KEY` |
 
 **Precedence:** a value you enter in **Settings → Environment Variables** always
@@ -623,3 +623,19 @@ requires the managed proxy; an unavailable proxy or failed search is reported to
 the assistant without silently switching providers. The instance's authentication
 and shared per-client rate limit still apply. A standalone browser build without
 that proxy cannot use this option.
+
+### SpecStream web search
+
+To use [SpecStream](https://specstream.ai/docs) for the **Web search** tool, add
+two enabled variables in **Settings → Environment variables**:
+`GEOLIBRE_WEB_SEARCH_PROVIDER` with value `specstream`, and `SPECSTREAM_API_KEY`
+with your key (mark it secret). On the desktop app the key can also come from
+your [system environment](#reading-keys-from-your-system-environment-desktop).
+The browser calls `api.specstream.ai` directly with the key, the same way it
+calls Tavily, and asks for fast searches (6 results). Results include source URLs
+and snippets. This does not change the chat model.
+
+A key on its own changes nothing: the selection is required. If the selection is
+set without a key, or SpecStream returns an error, the error is reported to the
+assistant without silently switching providers. Remove or disable the selection
+to restore the Tavily, then DuckDuckGo order.

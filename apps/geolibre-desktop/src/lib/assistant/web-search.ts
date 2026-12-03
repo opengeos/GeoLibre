@@ -1,7 +1,16 @@
 import { managedAssistantProxyBaseUrl, readRuntimeEnv, type RuntimeEnv } from "./provider";
 
-/** Read one provider response within the timeout, including its JSON body. */
-async function fetchSearchJson(provider: string, url: string, init: RequestInit): Promise<unknown> {
+/**
+ * Read one provider response within the timeout, including its JSON body. With
+ * `errorMessage`, a failed response's `{"error": {"message": ...}}` text is
+ * included in the thrown error.
+ */
+async function fetchSearchJson(
+  provider: string,
+  url: string,
+  init: RequestInit,
+  errorMessage = false,
+): Promise<unknown> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   const timeout = setTimeout(abort, 20_000);
@@ -9,7 +18,17 @@ async function fetchSearchJson(provider: string, url: string, init: RequestInit)
   else init.signal?.addEventListener("abort", abort, { once: true });
   try {
     const response = await fetch(url, { ...init, signal: controller.signal });
-    if (!response.ok) throw new Error(`${provider} ${response.status} ${response.statusText}`);
+    if (!response.ok) {
+      const body = errorMessage
+        ? ((await response.json().catch(() => null)) as { error?: { message?: unknown } } | null)
+        : null;
+      const message = body?.error?.message;
+      throw new Error(
+        typeof message === "string" && message
+          ? `${provider} ${response.status}: ${message}`
+          : `${provider} ${response.status} ${response.statusText}`,
+      );
+    }
     return await response.json();
   } finally {
     clearTimeout(timeout);
@@ -22,11 +41,13 @@ export interface WebSearchResult {
   title: string;
   url: string;
   snippet: string;
+  /** Publication date when the backend reports one (SpecStream). */
+  published?: string;
 }
 
 /** A normalized search response across backends. */
 export interface WebSearchResponse {
-  provider: "tavily" | "duckduckgo" | "parallel";
+  provider: "tavily" | "duckduckgo" | "parallel" | "specstream";
   /** A direct answer/abstract when the backend provides one. */
   answer?: string;
   results: WebSearchResult[];
@@ -61,6 +82,50 @@ async function tavilySearch(
       snippet: result.content ?? "",
     })),
   };
+}
+
+/** Web search via SpecStream (requires `SPECSTREAM_API_KEY`). */
+async function specStreamSearch(
+  query: string,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<WebSearchResponse> {
+  const params = new URLSearchParams({ q: query, num: "6", speed: "fast" });
+  const body = (await fetchSearchJson(
+    "SpecStream",
+    `https://api.specstream.ai/v1/web-search?${params}`,
+    {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal,
+    },
+    true,
+  )) as {
+    data?: {
+      sources?: {
+        title?: string | null;
+        url?: string | null;
+        snippet?: string | null;
+        highlights?: string[] | null;
+        published?: string | null;
+      }[];
+    };
+  };
+  const results: WebSearchResult[] = [];
+  const sources = body?.data?.sources;
+  for (const source of Array.isArray(sources) ? sources : []) {
+    // Skip a malformed hit rather than failing the whole search.
+    if (!source || typeof source.url !== "string" || !source.url) continue;
+    const highlights = Array.isArray(source.highlights) ? source.highlights.join(" ") : "";
+    results.push({
+      title: source.title || source.url,
+      url: source.url,
+      snippet: source.snippet || highlights,
+      ...(typeof source.published === "string" && source.published
+        ? { published: source.published }
+        : {}),
+    });
+  }
+  return { provider: "specstream", results };
 }
 
 /**
@@ -113,9 +178,11 @@ async function duckDuckGoSearch(query: string, signal?: AbortSignal): Promise<We
  * Answer API. Both run directly from the browser, so results depend on each
  * service's CORS policy. Explicit `GEOLIBRE_WEB_SEARCH_PROVIDER=parallel`
  * instead uses the deployment's same-origin managed AI proxy without a search key.
+ * Explicit `GEOLIBRE_WEB_SEARCH_PROVIDER=specstream` uses SpecStream with
+ * `SPECSTREAM_API_KEY`; its failures are reported rather than falling back.
  *
  * @param query The search query.
- * @param env Runtime environment variables (for `TAVILY_API_KEY`).
+ * @param env Runtime environment variables (for `TAVILY_API_KEY` or `SPECSTREAM_API_KEY`).
  * @param signal Optional abort signal.
  */
 export async function webSearch(
@@ -123,6 +190,11 @@ export async function webSearch(
   env: RuntimeEnv = readRuntimeEnv(),
   signal?: AbortSignal,
 ): Promise<WebSearchResponse> {
+  if (env.GEOLIBRE_WEB_SEARCH_PROVIDER?.trim() === "specstream") {
+    const specStreamKey = env.SPECSTREAM_API_KEY?.trim();
+    if (!specStreamKey) throw new Error("SpecStream search requires SPECSTREAM_API_KEY.");
+    return specStreamSearch(query, specStreamKey, signal);
+  }
   if (env.GEOLIBRE_WEB_SEARCH_PROVIDER?.trim() === "parallel") {
     const proxy = managedAssistantProxyBaseUrl();
     if (!proxy) throw new Error("Parallel search requires the managed GeoLibre AI proxy.");
