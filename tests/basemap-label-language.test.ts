@@ -19,6 +19,9 @@ describe("basemap label language setting", () => {
     assert.equal(normalizeBasemapLabelLanguage(" it "), "it");
     assert.equal(normalizeBasemapLabelLanguage("zh-TW"), "zh-TW");
     assert.equal(normalizeBasemapLabelLanguage("de-DE-u-co-phonebk"), "de-DE-u-co-phonebk");
+    assert.equal(normalizeBasemapLabelLanguage("pt-br"), "pt-BR");
+    assert.equal(normalizeBasemapLabelLanguage("SR-latn"), "sr-Latn");
+    assert.equal(normalizeBasemapLabelLanguage("es-419"), "es-419");
     assert.equal(normalizeBasemapLabelLanguage("not a language"), "auto");
     assert.equal(normalizeBasemapLabelLanguage(42), "auto");
   });

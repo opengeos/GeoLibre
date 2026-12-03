@@ -36,6 +36,27 @@ const DEFAULT_NAME_FIELDS = new Set([
   "name:nonlatin",
 ]);
 
+/**
+ * A BCP-47 tag in its canonical case: lowercase language, title-case script,
+ * uppercase region (`"pt-br"` → `"pt-BR"`, `"sr-latn"` → `"sr-Latn"`). Tags
+ * are case-insensitive, but OpenStreetMap name keys use this form. Subtags
+ * after an extension or private-use singleton are lowercased.
+ */
+function canonicalizeLanguageTag(tag: string): string {
+  const [language = "", ...subtags] = tag.split("-");
+  let inExtension = false;
+  const rest = subtags.map((subtag) => {
+    if (subtag.length === 1) inExtension = true;
+    if (inExtension) return subtag.toLowerCase();
+    if (subtag.length === 4 && /^[a-z]+$/i.test(subtag)) {
+      return subtag[0].toUpperCase() + subtag.slice(1).toLowerCase();
+    }
+    if (subtag.length === 2) return subtag.toUpperCase();
+    return subtag.toLowerCase();
+  });
+  return [language.toLowerCase(), ...rest].join("-");
+}
+
 /** Coerce a stored value to a valid setting, `"auto"` when unknown. */
 export function normalizeBasemapLabelLanguage(value: unknown): string {
   if (typeof value !== "string") return DEFAULT_BASEMAP_LABEL_LANGUAGE;
@@ -43,7 +64,9 @@ export function normalizeBasemapLabelLanguage(value: unknown): string {
   if (trimmed === BASEMAP_LABEL_LANGUAGE_AUTO || trimmed === BASEMAP_LABEL_LANGUAGE_STYLE) {
     return trimmed;
   }
-  return LANGUAGE_TAG.test(trimmed) ? trimmed : DEFAULT_BASEMAP_LABEL_LANGUAGE;
+  return LANGUAGE_TAG.test(trimmed)
+    ? canonicalizeLanguageTag(trimmed)
+    : DEFAULT_BASEMAP_LABEL_LANGUAGE;
 }
 
 /**
@@ -60,7 +83,7 @@ export function resolveBasemapLabelLanguage(
   const normalized = normalizeBasemapLabelLanguage(setting);
   if (normalized === BASEMAP_LABEL_LANGUAGE_STYLE) return null;
   const tag = normalized === BASEMAP_LABEL_LANGUAGE_AUTO ? interfaceLanguage?.trim() : normalized;
-  return tag && LANGUAGE_TAG.test(tag) ? tag : null;
+  return tag && LANGUAGE_TAG.test(tag) ? canonicalizeLanguageTag(tag) : null;
 }
 
 /**
