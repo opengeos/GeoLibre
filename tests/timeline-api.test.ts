@@ -350,4 +350,27 @@ describe("PluginManager timeline scoping", () => {
     assert.deepEqual(calls, []);
     assert.equal(control!.handlers.size, 0);
   });
+
+  it("ignores timeline writes from a plugin that is no longer active", () => {
+    open(new FakeControl());
+    const manager = new PluginManager();
+    let scoped: GeoLibreAppAPI | undefined;
+    manager.register(plugin("tl-stale", (api) => void (scoped = api)));
+    manager.activate("tl-stale", hostApp);
+    assert.equal(scoped!.setTimelineTime?.(new Date("2026-01-01T07:00:00Z")), true);
+    manager.deactivate("tl-stale", hostApp);
+    assert.equal(scoped!.setTimelineTime?.(new Date("2026-01-01T09:00:00Z")), false);
+    assert.equal(scoped!.setTimelinePlaying?.(true), false);
+    assert.equal(control!.currentDate.toISOString(), "2026-01-01T07:00:00.000Z");
+    assert.equal(control!.isPlaying, false);
+  });
+
+  it("accepts a Date from another realm", async () => {
+    open(new FakeControl());
+    const { runInNewContext } = await import("node:vm");
+    const foreign = runInNewContext('new Date("2026-01-01T05:00:00Z")') as Date;
+    assert.equal(foreign instanceof Date, false);
+    assert.equal(setTimelineTime(foreign), true);
+    assert.equal(control!.currentDate.toISOString(), "2026-01-01T05:00:00.000Z");
+  });
 });

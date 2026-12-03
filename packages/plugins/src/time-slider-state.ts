@@ -52,7 +52,13 @@ export function getTimelineState(): GeoLibreTimelineState | null {
  */
 export function setTimelineTime(time: Date): boolean {
   const control = getActiveTimeSliderControl();
-  if (!control || !(time instanceof Date) || Number.isNaN(time.getTime())) return false;
+  // Not `instanceof`, which rejects a Date from another realm (an iframe).
+  if (
+    !control ||
+    Object.prototype.toString.call(time) !== "[object Date]" ||
+    Number.isNaN(time.getTime())
+  )
+    return false;
   const { startDate, endDate } = control.getState();
   control.goTo(
     new Date(Math.min(Math.max(time.getTime(), startDate.getTime()), endDate.getTime())),

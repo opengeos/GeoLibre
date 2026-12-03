@@ -1051,6 +1051,8 @@ function scopeAppToPlugin(
     !app.credentials &&
     !app.readAllowedFile &&
     !app.onTimelineChange &&
+    !app.setTimelineTime &&
+    !app.setTimelinePlaying &&
     !app.setDeckLayers
   )
     return app;
@@ -1081,6 +1083,16 @@ function scopeAppToPlugin(
     }
   }
 
+  // A plugin that is no longer live (say a timer it never cleared) cannot move
+  // the shared timeline.
+  if (app.setTimelineTime) {
+    const moveTimeline = app.setTimelineTime;
+    scoped.setTimelineTime = (time) => (isLive?.() === false ? false : moveTimeline(time));
+  }
+  if (app.setTimelinePlaying) {
+    const setPlaying = app.setTimelinePlaying;
+    scoped.setTimelinePlaying = (playing) => (isLive?.() === false ? false : setPlaying(playing));
+  }
   if (app.onTimelineChange) {
     // Same host-side owner injection as registerToolbarMenu, so the host can
     // drop a plugin's timeline listeners when it deactivates. A plugin that is
