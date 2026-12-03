@@ -886,26 +886,32 @@ export interface GeoLibreAppAPI {
   /**
    * Send headers with a tile layer's tile and TileJSON requests (any layer with
    * a tile URL or TileJSON URL, from {@link addVectorTileLayer},
-   * {@link addTileLayer}, or Add Data), replacing those set before; `null`
-   * stops sending them. Use it to refresh a token without reloading the layer:
-   * the next tile request carries the new value. Headers are held in memory,
-   * never saved with the project, and dropped when another project opens.
-   * Only MapLibre maps send them. Returns false when there is no such layer or
-   * it has no tile URL; throws on an invalid header. Typed optional for
+   * {@link addTileLayer}, or Add Data), or with a remote PMTiles archive's
+   * range requests (from Add Data), replacing those set before; `null` stops
+   * sending them. Use it to refresh a token without reloading the layer: the
+   * next request carries the new value. Headers are held in memory, never
+   * saved with the project, and dropped when another project opens. Only
+   * MapLibre maps send them with tile and TileJSON requests; MapLibre, Cesium
+   * and ArcGIS all send them with PMTiles reads. Returns false when there is
+   * no such layer or it has no tile URL or remote archive; throws on an
+   * invalid header. Typed optional for
    * forward-compatibility, so call it with optional chaining.
    */
   setLayerRequestHeaders?: (layerId: string, headers: Record<string, string> | null) => boolean;
   /**
-   * Send headers with every tile and TileJSON request whose URL starts with
-   * `urlPrefix`, replacing those set for that prefix before; `null` stops
-   * sending them. For a source the plugin adds to the map itself with
-   * {@link getMap} and does not mirror into the layer store, which has no
-   * layer for {@link setLayerRequestHeaders} to name. `urlPrefix` needs a
-   * fixed host and the start of a path (a tile template is cut at its first
-   * `{`). Headers are held in memory and never saved; they stay until the
-   * plugin clears them, so clear them in `deactivate`. Only MapLibre maps send
-   * them. Throws on an unscoped prefix or an invalid header. Typed optional
-   * for forward-compatibility, so call it with optional chaining.
+   * Send headers with every tile and TileJSON request, and every remote
+   * PMTiles archive read, whose URL starts with `urlPrefix`, replacing those
+   * set for that prefix before; `null` stops sending them. For a source the
+   * plugin adds to the map itself with {@link getMap} and does not mirror into
+   * the layer store, which has no layer for {@link setLayerRequestHeaders} to
+   * name. `urlPrefix` needs a fixed host and the start of a path (a tile
+   * template is cut at its first `{`). Headers are held in memory and never
+   * saved; they stay until the plugin clears them, so clear them in
+   * `deactivate`. Only MapLibre maps send them with tile and TileJSON
+   * requests; PMTiles reads carry them on every renderer but Mapbox, which
+   * reads a vector archive itself. Throws on an unscoped prefix or an invalid
+   * header. Typed optional for forward-compatibility, so call it with
+   * optional chaining.
    */
   setUrlRequestHeaders?: (urlPrefix: string, headers: Record<string, string> | null) => void;
   /**

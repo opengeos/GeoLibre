@@ -13,14 +13,25 @@ import {
 import {
   FetchSource,
   FileSource,
+  type Entry,
+  type Header,
   PMTiles,
   type RangeResponse,
+  SharedPromiseCache,
   type Source,
   TileType,
 } from "pmtiles";
+import { tileRequestHeadersFor } from "./tile-request-headers";
 import { encodeVectorTileLayerPart } from "./vector-tile-layer-ids";
 
 export const PMTILES_PROTOCOL = "pmtiles";
+
+/** The archive URL behind a `pmtiles://` one; any other URL comes back as it is. */
+export function stripPMTilesProtocol(url: string): string {
+  return url.startsWith(`${PMTILES_PROTOCOL}://`)
+    ? url.slice(`${PMTILES_PROTOCOL}://`.length)
+    : url;
+}
 
 export function normalizePMTilesUrl(url: string): string {
   return url.startsWith(`${PMTILES_PROTOCOL}://`) ? url : `${PMTILES_PROTOCOL}://${url}`;
@@ -354,7 +365,7 @@ export function readRemotePMTilesInfo(
   signal?: AbortSignal,
 ): Promise<PMTilesArchiveInfo> {
   if (needsS3Resolution(url)) return readArchive(new PMTiles(new S3ResolvedSource(url, signal)));
-  return readArchive(new PMTiles(signal ? new AbortableSource(url, signal) : url));
+  return readArchive(new PMTiles(new RemoteSource(url, signal)));
 }
 
 /** Whether an archive URL must be resolved (signed, or mapped to HTTPS) before each read. */
@@ -369,7 +380,41 @@ function needsS3Resolution(url: string): boolean {
  * simply minted again.
  */
 export function remotePMTilesArchive(url: string): PMTiles {
-  return needsS3Resolution(url) ? new PMTiles(new S3ResolvedSource(url)) : new PMTiles(url);
+  const source = needsS3Resolution(url) ? new S3ResolvedSource(url) : new RemoteSource(url);
+  return new PMTiles(source, new RetryingCache());
+}
+
+/**
+ * The library's cache keeps a failed read for good, so an archive read before its request headers
+ * or S3 credentials were set (a reopened project, before the plugin that signs its reads is back)
+ * or after its token expired would fail for the rest of the session. A failure empties the
+ * archive's cache instead, and the next read starts again. An aborted read is the library's to
+ * handle: it drops those.
+ */
+class RetryingCache extends SharedPromiseCache {
+  override getHeader(source: Source): Promise<Header> {
+    return this.forgetFailure(super.getHeader(source));
+  }
+
+  override getDirectory(
+    source: Source,
+    offset: number,
+    length: number,
+    header: Header,
+    signal?: AbortSignal,
+  ): Promise<Entry[]> {
+    return this.forgetFailure(super.getDirectory(source, offset, length, header, signal));
+  }
+
+  private forgetFailure<T>(read: Promise<T>): Promise<T> {
+    read.catch((error: unknown) => {
+      if (error instanceof Error && error.name === "AbortError") return;
+      this.cache.clear();
+      // A failed `invalidate` stays in here otherwise, and every later one returns early.
+      this.invalidations.clear();
+    });
+    return read;
+  }
 }
 
 class S3ResolvedSource implements Source {
@@ -403,16 +448,17 @@ class S3ResolvedSource implements Source {
 }
 
 /**
- * A source's `getBytes` takes a signal, but the header and metadata reads above it never pass one,
- * so a caller's signal has no way in. Wrapping the library's own source carries it down without
- * reimplementing its ETag, 416 and content-length handling.
+ * An archive read over HTTP range requests, each carrying the request headers registered for its
+ * URL (`tile-request-headers`), looked up on every read so a refreshed token applies to the next
+ * one. A caller's `signal` reaches the header and metadata reads, which never pass one. Wrapping
+ * the library's own source keeps its ETag, 416 and content-length handling.
  */
-class AbortableSource implements Source {
+class RemoteSource implements Source {
   private readonly inner: FetchSource;
 
   constructor(
     url: string,
-    private readonly signal: AbortSignal,
+    private readonly signal?: AbortSignal,
   ) {
     this.inner = new FetchSource(url);
   }
@@ -427,6 +473,8 @@ class AbortableSource implements Source {
     signal?: AbortSignal,
     etag?: string,
   ): Promise<RangeResponse> {
+    // FetchSource copies its headers before it first awaits, so reads in flight keep their own.
+    this.inner.setHeaders(new Headers(tileRequestHeadersFor(this.inner.getKey())));
     return this.inner.getBytes(offset, length, signal ?? this.signal, etag);
   }
 }

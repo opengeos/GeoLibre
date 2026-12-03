@@ -97,6 +97,20 @@ fail again with "Unsupported data format/bitsPerSample";
 `readRasterData` warns when the map is missing, and
 `tests/upstream-contracts.test.ts` checks the map and key on a real image.
 
+### `pmtiles` (`packages/map/package.json`) — cache and header internals
+
+`remotePMTilesArchive` (`packages/map/src/pmtiles-layer.ts`) reads a remote
+archive through `RemoteSource`, which calls `FetchSource.setHeaders` before each
+read so plugin request headers reach it, and through `RetryingCache`, a
+`SharedPromiseCache` subclass that empties the cache's `cache` and
+`invalidations` maps when a read fails, because the library keeps a failed read
+for good. If a bump stops sending `customHeaders` or keeps reads somewhere else,
+plugin headers or the retry stop working with no build error. The "plugin app
+API PMTiles archives" suite in `tests/app-api.test.ts` drives the real package for
+both. It cannot show that `getBytes` still copies `customHeaders` before its
+first `await`, which keeps each read in flight on its own headers; read the
+method after a bump.
+
 ### `maplibre-gl`
 
 MapLibre is pinned to an exact version (6.20.0, style spec 26.11.0, both also
