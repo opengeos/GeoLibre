@@ -520,7 +520,7 @@ export interface GeoLibreTimelineState {
   end: Date;
   /** Whether playback is running. */
   playing: boolean;
-  /** The active step unit: "hour", "day", "month" or "year" (finer units once the control supports them). */
+  /** The active step unit: "second", "minute", "hour", "day", "month" or "year". */
   granularity: string;
 }
 

@@ -189,6 +189,36 @@ describe("timeline API", () => {
     assert.deepEqual(late, ["2026-01-01T10:00:00.000Z"]);
   });
 
+  it("stops a listener that keeps moving the timeline", () => {
+    open(new FakeControl());
+    const warn = console.warn;
+    const warnings: unknown[] = [];
+    console.warn = (...args: unknown[]) => warnings.push(args);
+    try {
+      let calls = 0;
+      const stop = follow((state) => {
+        calls++;
+        // Ping-pong between two hours forever.
+        const hour = state.time.getUTCHours() === 7 ? 8 : 7;
+        setTimelineTime(new Date(Date.UTC(2026, 0, 1, hour)));
+      });
+      setTimelineTime(new Date("2026-01-01T07:00:00Z"));
+      assert.equal(calls, 1000);
+      assert.equal(warnings.length, 1);
+      stop();
+    } finally {
+      console.warn = warn;
+    }
+    const later: string[] = [];
+    follow((state) => later.push(state.time.toISOString()));
+    setTimelineTime(new Date("2026-01-01T03:00:00Z"));
+    assert.deepEqual(
+      later,
+      ["2026-01-01T03:00:00.000Z"],
+      "delivery recovers after the guard trips",
+    );
+  });
+
   it("keeps a failing listener from blocking the others", () => {
     open(new FakeControl());
     const warn = console.warn;

@@ -102,6 +102,9 @@ interface PendingTimelineState {
 }
 const pendingTimelineStates: PendingTimelineState[] = [];
 let emittingTimeline = false;
+// States one delivery pass may deliver before it gives up, so a listener that
+// moves the timeline on every call cannot freeze the page.
+const MAX_TIMELINE_STATES_PER_PASS = 1000;
 
 // The last state queued for delivery while a control is watched. The dock's
 // `statechange` also fires for edits that leave the timeline alone (collapse,
@@ -124,7 +127,15 @@ function emitTimelineState(force = false): void {
   if (emittingTimeline) return;
   emittingTimeline = true;
   try {
+    let delivered = 0;
     for (let next = pendingTimelineStates.shift(); next; next = pendingTimelineStates.shift()) {
+      if (++delivered > MAX_TIMELINE_STATES_PER_PASS) {
+        pendingTimelineStates.length = 0;
+        console.warn(
+          "[GeoLibre] timeline listeners kept moving the Time Slider; dropped the remaining notifications",
+        );
+        break;
+      }
       for (const subscription of next.recipients) {
         // Skip a subscription dropped since this state was queued.
         if (!timelineSubscriptions.has(subscription)) continue;
