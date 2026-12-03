@@ -4,6 +4,7 @@ import { RotateCcw, Sparkles, Tag, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   buildDirectCanvasStylePatch,
+  smartDropModeOptions,
   type SmartCartographyMode,
 } from "../../lib/smart-auto-cartography";
 import { useSmartDropCardStore } from "../../lib/smart-drop-card-store";
@@ -61,8 +62,8 @@ export function SmartDropSummaryCard() {
           </div>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
             {t("smartDropCard.summaryLine", {
-              count: summary.featureCount,
-              fields: summary.fieldCount,
+              features: t("smartDropCard.featureCount", { count: summary.featureCount }),
+              fields: t("smartDropCard.fieldCount", { count: summary.fieldCount }),
               geometry: t(`smartDropCard.geometry.${summary.geometryFamily}`),
             })}
           </p>
@@ -142,9 +143,7 @@ export function SmartDropSummaryCard() {
         ) : null}
 
         <div className="flex flex-wrap items-center gap-1 pt-1">
-          {(["single", "categorized", "graduated"] as const).map((mode) => {
-            const disabled =
-              mode !== "single" && !style.vectorStyleProperty && !summary.chosenProperty;
+          {smartDropModeOptions(summary, layer).map(({ mode, property, disabled }) => {
             return (
               <button
                 key={mode}
@@ -154,9 +153,7 @@ export function SmartDropSummaryCard() {
                     : "border-border text-muted-foreground hover:text-foreground"
                 }`}
                 disabled={disabled}
-                onClick={() =>
-                  applyHandle({ kind: "mode", mode, property: summary.chosenProperty })
-                }
+                onClick={() => applyHandle({ kind: "mode", mode, property })}
                 type="button"
               >
                 {t(`smartDropCard.modes.${mode}`)}
