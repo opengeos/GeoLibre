@@ -456,6 +456,9 @@ describe("Pillar 5.2: Smart Auto-Cartography on Drop & Direct Canvas Handles", (
       );
       assert.equal(plan.summary.categorizedProperty, "zone");
       assert.equal(option(plan, "categorized")?.disabled, false);
+      // The drop classifies by the same column the Categorized button uses.
+      assert.equal(plan.summary.chosenMode, "categorized");
+      assert.equal(plan.summary.chosenProperty, "zone");
     });
 
     it("enables a mode for the layer's own field when no column was suggested", () => {

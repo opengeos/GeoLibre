@@ -542,21 +542,21 @@ export function computeSmartAutoCartography(
       thematicApplied = true;
     }
   }
-  if (!thematicApplied && fc && catSuggestion?.property) {
+  if (!thematicApplied && fc && categorizedProperty) {
     const catRamp = basemapTone === "dark" ? "plasma" : "spectral";
     const stops = createCategorizedStops(
       { geojson: fc },
-      catSuggestion.property,
+      categorizedProperty,
       8,
       catRamp,
       "equal-interval",
     );
     if (stops.length >= 2) {
       chosenMode = "categorized";
-      chosenProperty = catSuggestion.property;
+      chosenProperty = categorizedProperty;
       colorRampId = catRamp;
       stylePatch.vectorStyleMode = "categorized";
-      stylePatch.vectorStyleProperty = catSuggestion.property;
+      stylePatch.vectorStyleProperty = categorizedProperty;
       stylePatch.vectorStyleClassCount = stops.length;
       stylePatch.vectorStyleColorRamp = catRamp;
       stylePatch.vectorStyleStops = stops;
