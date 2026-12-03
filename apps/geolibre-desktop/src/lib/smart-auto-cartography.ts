@@ -31,6 +31,7 @@ import { buildStyleSuggestions, mappableProperties } from "./style-suggestions";
 import {
   createCategorizedStops,
   createGraduatedStops,
+  finitePropertyNumber,
   getPropertyValues,
   isCategoricalProperty,
   isNumericProperty,
@@ -502,9 +503,11 @@ export function computeSmartAutoCartography(
     gradSuggestion?.property && propertySuitsMode(fc, gradSuggestion.property, "graduated")
       ? gradSuggestion.property
       : null;
-  // The suggestion is chosen from a smaller sample than `fc`, so a column with
-  // a handful of values early on can carry too many across the whole layer.
-  // Fall back to the next recommendable column that does fit, checked on `fc`.
+  // The suggestion is chosen from a smaller sample (the first 500 features)
+  // than `fc` (up to 5,000 sampled features, the same collection the card's
+  // handles classify), so a column with a handful of values early on can carry
+  // too many in `fc`. Fall back to the next recommendable column that does fit,
+  // checked on `fc`.
   const categorizedProperty = fc
     ? ([catSuggestion?.property, ...mappableProperties({ geojson: fc }, fields)].find(
         (property): property is string => propertySuitsMode(fc, property, "categorized"),
@@ -514,8 +517,8 @@ export function computeSmartAutoCartography(
   let thematicApplied = false;
   if (fc && gradSuggestion?.property) {
     const rawNumbers = getPropertyValues({ geojson: fc }, gradSuggestion.property)
-      .map((v) => (typeof v === "number" ? v : Number(v)))
-      .filter((v) => Number.isFinite(v));
+      .map(finitePropertyNumber)
+      .filter((v): v is number => v !== null);
     distribution = analyzeNumericDistribution(rawNumbers, basemapTone);
     if (distribution && distribution.min < distribution.max) {
       const classCount = Math.min(

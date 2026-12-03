@@ -64,7 +64,7 @@ export function countCategorizedValues(values: unknown[]): number {
 }
 
 /** Convert a scalar numeric property value without coercing blanks or non-scalars. */
-function finitePropertyNumber(value: unknown): number | null {
+export function finitePropertyNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value !== "string" || value.trim() === "") return null;
   const numericValue = Number(value);
@@ -260,7 +260,8 @@ export const MAX_CATEGORICAL_VALUES = 12;
 export function isCategoricalProperty(layer: ClassifiableLayer, property: string): boolean {
   // Count the stops createCategorizedStops would build (strings and finite
   // numbers, typed), and the labels the renderer's `match` expression gives
-  // them (trimmed strings). When two stops share a label (`1` and `"1"`, or
+  // them (trimmed strings: see vectorColorExpression in
+  // packages/core/src/vector-color.ts). When two stops share a label (`1` and `"1"`, or
   // `"A"` and `" A"`), the expression would carry a duplicate label, which
   // MapLibre rejects, so such a column is not categorical.
   const values = getPropertyValues(layer, property).filter(
