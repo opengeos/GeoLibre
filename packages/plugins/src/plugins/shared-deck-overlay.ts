@@ -165,16 +165,16 @@ async function runEnsureSharedDeckOverlay(
   }
   boundMap = map;
   loadErrors.clear();
-  // The old overlay's Deck finalized the layer instances it rendered, and deck.gl
-  // refuses to initialize a finalized instance again, so hand the new overlay
-  // fresh copies (same props and ids) of every retained layer.
-  refreshRetainedLayers();
   device = null;
   if (arcgisView?.type === "3d" && arcgisView.viewingMode !== "local") {
     overlay = null;
     overlayMounted = false;
     return null;
   }
+  // The old overlay's Deck finalized the layer instances it rendered, so hand
+  // the new overlay fresh copies (same props and ids) of every retained layer.
+  // Done after the unsupported-view return: no overlay would receive them there.
+  refreshRetainedLayers();
   const props = {
     layers: [] as Layer[],
     onError: (error: Error, layer?: Layer) => {
@@ -243,7 +243,9 @@ export function setSharedDeckLayers(source: SharedDeckSource, layers: Layer[]): 
 export function setPluginDeckLayers(app: GeoLibreAppAPI, pluginId: string, layers: Layer[]): void {
   if (!replacePluginLayers(pluginId, layers)) return;
   // The identity check is a pointer compare, cheap enough for per-frame calls.
-  if (layers.length > 0 && (!overlay || boundMap !== currentMap(app))) {
+  // boundMap is set even where no overlay can exist (the ArcGIS 3D global
+  // view), so a per-frame call there does not re-run the ensure every time.
+  if (layers.length > 0 && (!boundMap || boundMap !== currentMap(app))) {
     ensureSharedDeckOverlay(app).catch((error: unknown) =>
       console.warn("[GeoLibre] shared-deck-overlay: plugin layers", error),
     );
@@ -260,7 +262,12 @@ export function clearPluginDeckLayers(pluginId: string): void {
   if (replacePluginLayers(pluginId, [])) renderSharedDeckOverlay();
 }
 
-/** Replaces each retained layer with an uninitialized copy carrying the same props. */
+/**
+ * Replaces each retained layer with an uninitialized copy carrying the same props.
+ * deck.gl's `Component.clone(newProps)` (checked against deck.gl 9.4) returns
+ * `new this.constructor({...props, ...newProps})`, an instance with no layer
+ * state, which a new Deck initializes like any other layer.
+ */
 function refreshRetainedLayers(): void {
   const fresh = (list: Layer[]) =>
     list.map((layer) => (typeof layer.clone === "function" ? layer.clone({}) : layer));
@@ -281,16 +288,30 @@ function withoutIdCollisions(pluginId: string, layers: Layer[]): Layer[] {
     if (owner !== pluginId) for (const l of list) taken.add(l.id);
   }
   return layers.filter((layer) => {
-    if (!taken.has(layer.id)) return true;
-    const key = `${pluginId} ${layer.id}`;
-    if (!warnedCollisions.has(key)) {
-      warnedCollisions.add(key);
-      console.warn(
-        `[GeoLibre] shared-deck-overlay: layer id "${layer.id}" from plugin "${pluginId}" is already used by another owner and was skipped; plugin deck layer ids must be unique across plugins (prefix with the plugin id).`,
-      );
+    // Also drops a repeat of an id within the plugin's own list.
+    if (!taken.has(layer.id)) {
+      taken.add(layer.id);
+      return true;
     }
+    warnCollision(pluginId, layer.id);
     return false;
   });
+}
+
+/** Warns once per plugin and layer id that the layer was skipped. */
+function warnCollision(pluginId: string, layerId: string): void {
+  const key = `${pluginId} ${layerId}`;
+  if (warnedCollisions.has(key)) return;
+  warnedCollisions.add(key);
+  console.warn(
+    `[GeoLibre] shared-deck-overlay: layer id "${layerId}" from plugin "${pluginId}" is already used by another layer and was skipped; plugin deck layer ids must be unique (prefix with the plugin id).`,
+  );
+}
+
+/** True when a built-in source currently draws a layer with this id. */
+function builtInLayerHasId(id: string): boolean {
+  for (const list of layersBySource.values()) if (list.some((l) => l.id === id)) return true;
+  return false;
 }
 
 /** Stores a plugin's list; false when nothing changed (empty over empty). */
@@ -299,7 +320,11 @@ function replacePluginLayers(pluginId: string, requested: Layer[]): boolean {
   if (!previous && requested.length === 0) return false;
   const layers = requested.length > 0 ? withoutIdCollisions(pluginId, requested) : requested;
   const ids = new Set(layers.map((layer) => layer.id));
-  for (const old of previous ?? []) if (!ids.has(old.id)) loadErrors.delete(old.id);
+  // A built-in registered after this plugin may now hold the id; its load
+  // error is not the plugin's to drop.
+  for (const old of previous ?? []) {
+    if (!ids.has(old.id) && !builtInLayerHasId(old.id)) loadErrors.delete(old.id);
+  }
   if (layers.length > 0) layersByPlugin.set(pluginId, layers);
   else layersByPlugin.delete(pluginId);
   return true;
@@ -334,7 +359,20 @@ function aggregatedLayers(): Layer[] {
     const sourceLayers = layersBySource.get(source);
     if (sourceLayers) layers.push(...sourceLayers);
   }
-  for (const pluginLayers of layersByPlugin.values()) layers.push(...pluginLayers);
+  if (layersByPlugin.size === 0) return layers;
+  // A built-in source may have registered a plugin's id after the plugin set
+  // its layers; the built-in keeps the id and the plugin's layer is skipped.
+  const seen = new Set(layers.map((layer) => layer.id));
+  for (const [pluginId, pluginLayers] of layersByPlugin) {
+    for (const layer of pluginLayers) {
+      if (seen.has(layer.id)) {
+        warnCollision(pluginId, layer.id);
+      } else {
+        seen.add(layer.id);
+        layers.push(layer);
+      }
+    }
+  }
   return layers;
 }
 
