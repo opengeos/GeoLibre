@@ -371,6 +371,87 @@ describe("addZarrRasterLayer", () => {
   });
 });
 
+describe("addZarrRasterLayer with an Icechunk repository (#3831)", () => {
+  it("opens the repository on main and records a branch-qualified, saveable URL", async () => {
+    installStubModule();
+    const reader: ZarrKeyReader = { get: async () => undefined };
+    await shareRepositoryOpen(
+      repositoryKey("https://example.org/precip.icechunk/", "main"),
+      async () => reader,
+    );
+    addCalls.length = 0;
+
+    const id = await addZarrRasterLayer(app, {
+      url: "https://example.org/precip.icechunk/",
+      name: "Precipitation",
+      variable: "precip",
+      icechunk: {},
+      selector: { t: 0 },
+    });
+
+    const expectedUrl = "https://example.org/precip.icechunk/#icechunk=main";
+    assert.equal(addCalls.at(-1)?.url, expectedUrl);
+    assert.equal(addCalls.at(-1)?.options?.store, reader);
+    const layer = useAppStore.getState().layers.find((entry) => entry.id === id);
+    assert.equal(layer?.source.url, expectedUrl);
+
+    // The saved form reopens the same repository through the restore path.
+    const saved = parseProject(serializeProject(projectFromStore(useAppStore.getState())));
+    assert.equal(saved.layers.find((entry) => entry.id === id)?.source.url, expectedUrl);
+  });
+
+  it("reads the named branch, so two branches are two layers", async () => {
+    installStubModule();
+    const main: ZarrKeyReader = { get: async () => undefined };
+    const dev: ZarrKeyReader = { get: async () => undefined };
+    await shareRepositoryOpen(repositoryKey("https://example.org/repo", "main"), async () => main);
+    await shareRepositoryOpen(repositoryKey("https://example.org/repo", "dev"), async () => dev);
+    addCalls.length = 0;
+
+    await addZarrRasterLayer(app, {
+      url: "https://example.org/repo",
+      variable: "t",
+      icechunk: { branch: "main" },
+    });
+    await addZarrRasterLayer(app, {
+      url: "https://example.org/repo",
+      variable: "t",
+      icechunk: { branch: "dev" },
+    });
+
+    assert.equal(addCalls[0].options?.store, main);
+    assert.equal(addCalls[1].options?.store, dev);
+    assert.equal(addCalls[1].url, "https://example.org/repo#icechunk=dev");
+  });
+
+  it("rejects an empty branch, request headers, and a non-HTTP URL before reading", async () => {
+    installStubModule();
+    addCalls.length = 0;
+    await assert.rejects(
+      addZarrRasterLayer(app, {
+        url: "https://example.org/repo",
+        variable: "t",
+        icechunk: { branch: "  " },
+      }),
+      /branch/i,
+    );
+    await assert.rejects(
+      addZarrRasterLayer(app, {
+        url: "https://example.org/repo",
+        variable: "t",
+        icechunk: {},
+        headers: { authorization: "Bearer token" },
+      }),
+      /headers/i,
+    );
+    await assert.rejects(
+      addZarrRasterLayer(app, { url: "s3://bucket/repo", variable: "t", icechunk: {} }),
+      /HTTP/,
+    );
+    assert.equal(addCalls.length, 0);
+  });
+});
+
 describe("setZarrLayerSelector", () => {
   it("re-selects the dimensions in place and records them on the layer", async () => {
     installStubModule();

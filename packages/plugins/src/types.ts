@@ -461,8 +461,14 @@ export interface GeoLibreZarrLayerOptions {
   bounds?: [number, number, number, number];
   /** Override the spatial dimension names when they are not lat/lon. */
   spatialDimensions?: { lat?: string; lon?: string };
-  /** Request headers for an authenticated store. */
+  /** Request headers for an authenticated store. Not supported with `icechunk`. */
   headers?: Record<string, string>;
+  /**
+   * Read the URL as an Icechunk repository rather than a plain Zarr store,
+   * on `branch` (default `"main"`). The layer saves, restores and binds to the
+   * Time Slider as a repository added from the STAC Catalogs panel does.
+   */
+  icechunk?: { branch?: string };
   /** Insert the new layer directly beneath the layer with this id. */
   beforeLayerId?: string;
 }
