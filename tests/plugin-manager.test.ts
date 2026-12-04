@@ -87,6 +87,31 @@ describe("PluginManager map protocol ownership", () => {
     assert.equal(manager.activate("url-loader", host), false);
     assert.equal(released, true);
   });
+
+  it("lets a plugin that stays active through a renderer swap keep registering", () => {
+    const manager = new PluginManager();
+    let renderer = "maplibre";
+    const host = {
+      getMapRenderer: () => renderer,
+      registerMapProtocol: () => () => undefined,
+    } as unknown as GeoLibreAppAPI;
+    let scoped!: GeoLibreAppAPI;
+    manager.register(
+      testPlugin({
+        sessionScoped: true,
+        engines: ["maplibre", "cesium"],
+        activate: (api) => {
+          scoped = api;
+        },
+      }),
+    );
+    manager.restoreProjectState(null, host);
+    assert.equal(manager.activate("url-loader", host), true);
+    renderer = "cesium";
+    manager.restoreProjectState(null, host);
+    assert.equal(manager.isActive("url-loader"), true);
+    assert.doesNotThrow(() => scoped.registerMapProtocol?.("after-swap", load));
+  });
 });
 
 describe("PluginManager exclusive groups", () => {

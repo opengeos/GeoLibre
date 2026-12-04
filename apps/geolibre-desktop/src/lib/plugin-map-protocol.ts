@@ -29,7 +29,7 @@ export function registerPluginMapProtocol(scheme: string, load: AddProtocolActio
   ) {
     throw new Error(`Invalid custom MapLibre protocol "${scheme}".`);
   }
-  if (scheme in config.REGISTERED_PROTOCOLS) {
+  if (Object.hasOwn(config.REGISTERED_PROTOCOLS, scheme)) {
     throw new Error(`MapLibre protocol "${scheme}" is already registered.`);
   }
   // Give each registration its own identity even when a plugin reuses its

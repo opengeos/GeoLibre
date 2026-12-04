@@ -39,6 +39,9 @@ const ownedMapProtocols = new Map<string, Set<() => void>>();
  * cannot leave stale entries behind.
  */
 function releaseOwnedRegistrations(id: string): void {
+  // First, before any panel `onClose` hook below can run plugin code: a
+  // protocol registered from there belongs to a newer activation.
+  for (const dispose of ownedMapProtocols.get(id) ?? []) dispose();
   unregisterAssistantToolsByOwner(id);
   unregisterMenuContributionsByOwner(id);
   unregisterFileHandlersByOwner(id);
@@ -47,7 +50,6 @@ function releaseOwnedRegistrations(id: string): void {
   unregisterFloatingPanelsByOwner(id);
   unsubscribeTimelineByOwner(id);
   releasePluginDeckLayers(id);
-  for (const dispose of ownedMapProtocols.get(id) ?? []) dispose();
 }
 
 export class PluginManager {
@@ -1127,9 +1129,12 @@ function scopeAppToPlugin(
   }
 
   if (app.registerMapProtocol) {
+    // The protocol registry is renderer-independent, so like the timeline this
+    // gates on liveness only, not on canAddControl's engine check: a plugin
+    // that stays active through a renderer swap can still register.
     const registerProtocol = app.registerMapProtocol;
     scoped.registerMapProtocol = (scheme, load) => {
-      if (canAddControl?.() === false || isLive?.() === false) {
+      if (isLive?.() === false) {
         throw new Error("Map protocols can only be registered by an active plugin.");
       }
       const release = registerProtocol(scheme, load);
