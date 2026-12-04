@@ -424,6 +424,37 @@ describe("addZarrRasterLayer with an Icechunk repository (#3831)", () => {
     assert.equal(addCalls[1].url, "https://example.org/repo#icechunk=dev");
   });
 
+  it("keeps passing a plain store's trimmed URL to the renderer", async () => {
+    installStubModule();
+    addCalls.length = 0;
+    await addZarrRasterLayer(app, { url: "  https://example.org/plain.zarr  ", variable: "t" });
+    assert.equal(addCalls.at(-1)?.url, "https://example.org/plain.zarr");
+  });
+
+  it("reads the default branch for a null branch from an untyped plugin", async () => {
+    installStubModule();
+    const reader: ZarrKeyReader = { get: async () => undefined };
+    await shareRepositoryOpen(
+      repositoryKey("https://example.org/repo", "main"),
+      async () => reader,
+    );
+    addCalls.length = 0;
+    await addZarrRasterLayer(app, {
+      url: "https://example.org/repo",
+      variable: "t",
+      icechunk: { branch: null as unknown as string },
+    });
+    assert.equal(addCalls.at(-1)?.url, "https://example.org/repo#icechunk=main");
+    await assert.rejects(
+      addZarrRasterLayer(app, {
+        url: "https://example.org/repo",
+        variable: "t",
+        icechunk: { branch: 7 as unknown as string },
+      }),
+      /branch/i,
+    );
+  });
+
   it("rejects an empty branch, request headers, and a non-HTTP URL before reading", async () => {
     installStubModule();
     addCalls.length = 0;

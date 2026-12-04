@@ -573,11 +573,12 @@ export async function addZarrRasterLayer(
     throw new Error("A Zarr variable is required (pass options.variable).");
   }
 
+  let layerUrl = url;
   if (options.icechunk && !options.store) {
     const repository = await icechunkRepositoryOptions(url, options.icechunk, options.headers);
     options = { ...options, ...repository };
+    layerUrl = repository.url;
   }
-  const layerUrl = options.url;
 
   if (isNativeZarrRenderer(app.getMapRenderer?.()))
     return addNativeArcgisZarrLayer({ ...options, url: layerUrl, variable });
@@ -600,12 +601,14 @@ async function icechunkRepositoryOptions(
   url: string,
   icechunk: ZarrIcechunkOptions,
   headers: Record<string, string> | undefined,
-): Promise<Pick<ZarrRasterLayerOptions, "url" | "store" | "readTimeAttributes">> {
+): Promise<Required<Pick<ZarrRasterLayerOptions, "url" | "store" | "readTimeAttributes">>> {
   const repository = url.split("#")[0];
   if (!/^https?:\/\//i.test(repository)) {
     throw new Error("An Icechunk repository requires an HTTP(S) URL.");
   }
-  const branch = icechunk.branch === undefined ? DEFAULT_ICECHUNK_BRANCH : icechunk.branch.trim();
+  // Untyped JS plugins call this too: null means the default, other non-strings are refused.
+  const requested: unknown = icechunk.branch ?? DEFAULT_ICECHUNK_BRANCH;
+  const branch = typeof requested === "string" ? requested.trim() : "";
   if (!branch) throw new Error("An Icechunk branch must not be empty.");
   // The repository reader fetches without them, so a private repository would
   // fail with a confusing 403 rather than this message.
