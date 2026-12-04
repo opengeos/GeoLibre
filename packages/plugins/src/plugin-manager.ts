@@ -30,6 +30,8 @@ import type {
   GeoLibreToolbarMenu,
 } from "./types";
 
+const ownedMapProtocols = new Map<string, Set<() => void>>();
+
 /**
  * Drop the host-side registrations a plugin owns once it stops being active
  * (deactivated, unregistered, or a failed activation). Host registries are
@@ -37,6 +39,9 @@ import type {
  * cannot leave stale entries behind.
  */
 function releaseOwnedRegistrations(id: string): void {
+  // First, before any panel `onClose` hook below can run plugin code: a
+  // protocol registered from there belongs to a newer activation.
+  for (const dispose of ownedMapProtocols.get(id) ?? []) dispose();
   unregisterAssistantToolsByOwner(id);
   unregisterMenuContributionsByOwner(id);
   unregisterFileHandlersByOwner(id);
@@ -1053,7 +1058,8 @@ function scopeAppToPlugin(
     !app.onTimelineChange &&
     !app.setTimelineTime &&
     !app.setTimelinePlaying &&
-    !app.setDeckLayers
+    !app.setDeckLayers &&
+    !app.registerMapProtocol
   )
     return app;
 
@@ -1119,6 +1125,28 @@ function scopeAppToPlugin(
     scoped.setDeckLayers = (layers) => {
       if (canAddControl?.() === false || isLive?.() === false) return;
       setLayersWithOwner(layers, pluginId);
+    };
+  }
+
+  if (app.registerMapProtocol) {
+    // The protocol registry is renderer-independent, so like the timeline this
+    // gates on liveness only, not on canAddControl's engine check: a plugin
+    // that stays active through a renderer swap can still register.
+    const registerProtocol = app.registerMapProtocol;
+    scoped.registerMapProtocol = (scheme, load) => {
+      if (isLive?.() === false) {
+        throw new Error("Map protocols can only be registered by an active plugin.");
+      }
+      const release = registerProtocol(scheme, load);
+      const protocols = ownedMapProtocols.get(pluginId) ?? new Set<() => void>();
+      ownedMapProtocols.set(pluginId, protocols);
+      const dispose = () => {
+        if (!protocols.delete(dispose)) return;
+        if (protocols.size === 0) ownedMapProtocols.delete(pluginId);
+        release();
+      };
+      protocols.add(dispose);
+      return dispose;
     };
   }
 
