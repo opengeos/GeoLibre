@@ -1671,6 +1671,40 @@ describe("plugin app API PMTiles archives", () => {
       useAppStore.getState().addLayer(bare);
       assert.equal(api.setLayerRequestHeaders(bare.id, { Authorization: "Bearer token" }), false);
     }
+
+    // An https URL in a bucket GeoLibre signs for is read through its signed URL, without them.
+    registerS3UrlSigner({
+      covers: (bucket) => bucket === "private",
+      connections: () => [],
+      presign: async () => ({ href: "https://private.s3.amazonaws.com/x", expiresAt: 0 }),
+    });
+    try {
+      const url = "https://private.s3.amazonaws.com/extract.pmtiles";
+      const signed = { ...layer, id: "signed", source: { ...layer.source, url }, sourcePath: url };
+      useAppStore.getState().addLayer(signed);
+      assert.equal(api.setLayerRequestHeaders(signed.id, { Authorization: "Bearer token" }), false);
+    } finally {
+      registerS3UrlSigner(null);
+    }
+  });
+
+  it("keeps each read's own headers when the token changes mid-read", async () => {
+    serve(raster);
+    const api = createAppAPI(undefined, fakeHost().host);
+    const prefix = "https://tiles.example.org/archives/";
+    const archive = remotePMTilesArchive(archiveUrl);
+    try {
+      api.setUrlRequestHeaders(prefix, { "X-XSRF-TOKEN": "first" });
+      const first = archive.getHeader();
+      api.setUrlRequestHeaders(prefix, { "X-XSRF-TOKEN": "second" });
+      const second = archive.getMetadata();
+      await Promise.all([first, second]);
+    } finally {
+      api.setUrlRequestHeaders(prefix, null);
+    }
+    // The header read started before the change, so it went out with the first token.
+    assert.equal(requests[0]?.headers.get("x-xsrf-token"), "first");
+    assert.equal(requests.at(-1)?.headers.get("x-xsrf-token"), "second");
   });
 });
 
