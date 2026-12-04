@@ -30,6 +30,8 @@ import type {
   GeoLibreToolbarMenu,
 } from "./types";
 
+const ownedMapProtocols = new Map<string, Set<() => void>>();
+
 /**
  * Drop the host-side registrations a plugin owns once it stops being active
  * (deactivated, unregistered, or a failed activation). Host registries are
@@ -45,6 +47,7 @@ function releaseOwnedRegistrations(id: string): void {
   unregisterFloatingPanelsByOwner(id);
   unsubscribeTimelineByOwner(id);
   releasePluginDeckLayers(id);
+  for (const dispose of ownedMapProtocols.get(id) ?? []) dispose();
 }
 
 export class PluginManager {
@@ -1053,7 +1056,8 @@ function scopeAppToPlugin(
     !app.onTimelineChange &&
     !app.setTimelineTime &&
     !app.setTimelinePlaying &&
-    !app.setDeckLayers
+    !app.setDeckLayers &&
+    !app.registerMapProtocol
   )
     return app;
 
@@ -1119,6 +1123,25 @@ function scopeAppToPlugin(
     scoped.setDeckLayers = (layers) => {
       if (canAddControl?.() === false || isLive?.() === false) return;
       setLayersWithOwner(layers, pluginId);
+    };
+  }
+
+  if (app.registerMapProtocol) {
+    const registerProtocol = app.registerMapProtocol;
+    scoped.registerMapProtocol = (scheme, load) => {
+      if (canAddControl?.() === false || isLive?.() === false) {
+        throw new Error("Map protocols can only be registered by an active plugin.");
+      }
+      const release = registerProtocol(scheme, load);
+      const protocols = ownedMapProtocols.get(pluginId) ?? new Set<() => void>();
+      ownedMapProtocols.set(pluginId, protocols);
+      const dispose = () => {
+        if (!protocols.delete(dispose)) return;
+        if (protocols.size === 0) ownedMapProtocols.delete(pluginId);
+        release();
+      };
+      protocols.add(dispose);
+      return dispose;
     };
   }
 

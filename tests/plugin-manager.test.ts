@@ -39,6 +39,56 @@ function testPlugin(patch: Partial<GeoLibrePlugin> = {}): GeoLibrePlugin {
   };
 }
 
+describe("PluginManager map protocol ownership", () => {
+  const load = async () => ({ data: new ArrayBuffer(0) });
+
+  it("releases surviving protocols and rejects registration from stale scopes", () => {
+    const manager = new PluginManager();
+    const released: string[] = [];
+    const host = {
+      registerMapProtocol: (scheme: string) => () => released.push(scheme),
+    } as GeoLibreAppAPI;
+    let scoped!: GeoLibreAppAPI;
+    let dispose!: () => void;
+    manager.register(
+      testPlugin({
+        activate: (api) => {
+          if (!api.registerMapProtocol) throw new Error("Missing protocol registration");
+          scoped = api;
+          dispose = api.registerMapProtocol("manual", load);
+          api.registerMapProtocol("automatic", load);
+        },
+      }),
+    );
+    assert.equal(manager.activate("url-loader", host), true);
+    dispose();
+    dispose();
+    manager.deactivate("url-loader", host);
+    assert.deepEqual(released, ["manual", "automatic"]);
+    assert.throws(() => scoped.registerMapProtocol?.("stale", load), /active plugin/);
+  });
+
+  it("releases protocols when a plugin declines activation", () => {
+    const manager = new PluginManager();
+    let released = false;
+    const host = {
+      registerMapProtocol: () => () => {
+        released = true;
+      },
+    } as GeoLibreAppAPI;
+    manager.register(
+      testPlugin({
+        activate: (api) => {
+          api.registerMapProtocol?.("failed", load);
+          return false;
+        },
+      }),
+    );
+    assert.equal(manager.activate("url-loader", host), false);
+    assert.equal(released, true);
+  });
+});
+
 describe("PluginManager exclusive groups", () => {
   it("deactivates the active sibling before activating another group member", () => {
     const calls: string[] = [];

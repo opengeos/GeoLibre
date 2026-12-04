@@ -86,6 +86,7 @@ import { createPluginLayerStyleActions } from "./plugin-layer-style";
 import { createPluginLayerVisibilityActions } from "./plugin-layer-visibility";
 import { createPluginLocaleApi, type PluginLocaleI18n } from "./plugin-locale";
 import { createPluginMapCrsApi } from "./plugin-map-crs";
+import { registerPluginMapProtocol } from "./plugin-map-protocol";
 import { createPluginHttpSend, createPluginNativeFetch } from "./plugin-native-fetch";
 import { authorizeInPopup, getPluginOAuthRedirectUri } from "./plugin-oauth";
 import { openProjectFromUrlForPlugin } from "./plugin-open-project";
@@ -694,6 +695,12 @@ export function createAppAPI(
     },
     getViewBounds: () => mapControllerRef?.current?.getViewBounds() ?? null,
     getMap: () => mapControllerRef?.current?.getMap() ?? null,
+    registerMapProtocol: (scheme, load) => {
+      if (useAppStore.getState().primaryRenderer !== "maplibre") {
+        throw new Error("Custom map protocols require the MapLibre renderer.");
+      }
+      return registerPluginMapProtocol(scheme, load);
+    },
     readRasterWindow: (layerId: string, options: GeoLibreRasterWindowOptions) =>
       host.readRasterWindow(layerId, options),
     getMapRenderer: () => useAppStore.getState().primaryRenderer,

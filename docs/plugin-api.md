@@ -302,6 +302,7 @@ export interface GeoLibreAppAPI {
   // getMap()?.getBounds() — see "Reading the viewport" below.
   getViewBounds?: () => [number, number, number, number] | null;
   getMap?: () => import("maplibre-gl").Map | null;
+  registerMapProtocol?: (scheme: string, load: import("maplibre-gl").AddProtocolAction) => () => void;
   // The active primary renderer, including while its canvas is being replaced.
   getMapRenderer?: () => "maplibre" | "mapbox" | "cesium" | "arcgis";
   // The CRS the map is drawn in ({ id, code, wmsSrs? }), or null on the default
@@ -1005,6 +1006,21 @@ if (result && !result.ok)
 ```
 
 `result.warnings` lists what the style asked for that GeoLibre could not represent. On failure, `reason` is `invalid` when the text is not a style in any format read, `no-match` when it parsed but describes no symbology the layer can wear, `unsupported-layer` when the layer is not a vector layer; the layer is left untouched.
+
+### Custom MapLibre tile protocols
+
+Call `app.registerMapProtocol?.(scheme, load)` when a plugin needs to serve tile
+URLs from its own data. It registers on GeoLibre's MapLibre instance, so a
+packaged plugin can use URLs such as `my-plugin-tiles://tiles/{z}/{x}/{y}` without
+bundling another copy of MapLibre. Use a plugin-specific lowercase scheme.
+GeoLibre rejects built-in URL schemes and schemes that are already registered.
+
+The loader receives MapLibre's request and abort controller and returns a
+promise resolving to `{ data: ArrayBuffer }` for binary tiles. Tie any fetching
+or worker request to the abort signal. Call the returned disposer when replacing
+the tile source or dropping the protocol. GeoLibre also disposes registrations
+on plugin deactivation or failed activation. Registration requires MapLibre.
+Callers supporting older GeoLibre releases should feature-detect the method.
 
 ## Raster and tile layers
 

@@ -1337,6 +1337,12 @@ export interface GeoLibreAppAPI {
    */
   getViewBounds?: () => [number, number, number, number] | null;
   getMap?: () => MapLibreMap | null;
+  /**
+   * Register a custom MapLibre URL scheme on the host renderer. Returns an
+   * idempotent disposer. GeoLibre also releases it when the plugin stops.
+   * Use a plugin-specific scheme and honour MapLibre's abort signal.
+   */
+  registerMapProtocol?: (scheme: string, load: import("maplibre-gl").AddProtocolAction) => () => void;
   /** Active primary renderer, including while its canvas is being replaced. */
   getMapRenderer?: () => MapRendererKind;
   /**
