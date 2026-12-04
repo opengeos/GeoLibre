@@ -687,6 +687,8 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
     val writeCharRef = AtomicReference<BluetoothGattCharacteristic?>(null)
     val creditsCharRef = AtomicReference<BluetoothGattCharacteristic?>(null)
     val initialPeerTxCredits = AtomicInteger(0)
+    val spsInitialWriteDone = AtomicBoolean(false)
+    val spsPeerCreditsReceived = AtomicBoolean(false)
 
     fun closeActiveConnectionWithError(errorMessage: String?) {
       val id = connectionIdRef.get()
@@ -772,6 +774,13 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
       result.put("serviceLabel", match.profile.label)
       result.put("writable", transport.canWrite)
       invoke.resolve(result)
+    }
+
+    fun maybeCompleteSpsConnect(gatt: BluetoothGatt) {
+      if (spsInitialWriteDone.get() && spsPeerCreditsReceived.get()) {
+        val match = matchedProfileRef.get()
+        if (match != null) completeConnect(gatt, match)
+      }
     }
 
     fun deliverNotification(value: ByteArray) {
@@ -937,8 +946,8 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
           }
           if (creditByte > 0) {
             initialPeerTxCredits.addAndGet(creditByte.toInt())
-            val match = matchedProfileRef.get()
-            if (match != null) completeConnect(gatt, match)
+            spsPeerCreditsReceived.set(true)
+            maybeCompleteSpsConnect(gatt)
           }
           return
         }
@@ -983,11 +992,13 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         status: Int,
       ) {
         if (characteristic.uuid == creditsCharRef.get()?.uuid) {
-          if (!settled.get()) {
+          if (!spsInitialWriteDone.get()) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
               failConnect("Could not grant initial u-blox SPS credits (status $status).", "CONNECT_FAILED")
+              return
             }
-            // Wait for peer Credits notification in handleCreditsNotification before completing connect.
+            spsInitialWriteDone.set(true)
+            maybeCompleteSpsConnect(gatt)
             return
           }
           bleTransportRef.get()?.onWriteComplete(BleWriteKind.SPS_CREDITS, status)

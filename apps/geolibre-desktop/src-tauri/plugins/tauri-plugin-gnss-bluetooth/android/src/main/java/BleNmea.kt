@@ -299,9 +299,11 @@ class BleWriteQueue(
   private fun dispatch(initial: PendingDispatch) {
     var current: PendingDispatch? = initial
     while (current != null) {
+      var threw = false
       val accepted = try {
         performWrite(current.kind, current.payload)
       } catch (_: Exception) {
+        threw = true
         false
       }
       if (accepted) return
@@ -315,6 +317,11 @@ class BleWriteQueue(
           pendingCreditGrants = 0
           if (!closed) creditError = "Failed to write u-blox SPS credits."
           return@synchronized null
+        }
+        // Only restore the reserved TX credit when Android definitely declined to
+        // initiate the write (returned false); if performWrite threw, submission is unknown.
+        if (useSpsTxCredits && !threw) {
+          peerTxCredits += 1
         }
         if (failed.sessionToken == activeSessionToken) {
           pendingData.clear()

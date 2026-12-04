@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { nmeaChecksum } from "../apps/geolibre-desktop/src/lib/nmea";
 import type { GpsFix } from "../apps/geolibre-desktop/src/lib/gps-tracking";
 import {
+  BLE_NMEA_SERVICES,
   connectAndroidBluetoothNmea,
   connectDesktopBleNmea,
   connectSerialNmea,
@@ -533,5 +536,30 @@ describe("connectTcpNmea", () => {
     live.push({ event: "closed" });
     assert.equal(errors.length, 1);
     assert.equal(errors[0].code, "disconnected");
+  });
+});
+
+describe("BLE NMEA profile UUID parity across TypeScript, Kotlin, and Rust", () => {
+  it("keeps service and notify UUIDs identical across all three implementations", () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const kotlinSrc = readFileSync(
+      `${repoRoot}apps/geolibre-desktop/src-tauri/plugins/tauri-plugin-gnss-bluetooth/android/src/main/java/BleNmea.kt`,
+      "utf8",
+    ).toLowerCase();
+    const rustSrc = readFileSync(
+      `${repoRoot}apps/geolibre-desktop/src-tauri/src/gnss_ble.rs`,
+      "utf8",
+    )
+      .toLowerCase()
+      .replaceAll("_", "");
+
+    for (const profile of BLE_NMEA_SERVICES) {
+      assert.ok(kotlinSrc.includes(profile.service), `BleNmea.kt missing service ${profile.service}`);
+      assert.ok(kotlinSrc.includes(profile.notify), `BleNmea.kt missing notify ${profile.notify}`);
+      const rustServiceHex = profile.service.replaceAll("-", "");
+      const rustNotifyHex = profile.notify.replaceAll("-", "");
+      assert.ok(rustSrc.includes(rustServiceHex), `gnss_ble.rs missing service ${profile.service}`);
+      assert.ok(rustSrc.includes(rustNotifyHex), `gnss_ble.rs missing notify ${profile.notify}`);
+    }
   });
 });

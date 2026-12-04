@@ -193,6 +193,34 @@ class BleNmeaTest {
   }
 
   @Test
+  fun writeQueueRestoresPeerTxCreditWhenFifoWriteIsRejectedBeforeSubmission() {
+    val sent = mutableListOf<Int>()
+    var rejectNext = true
+    val queue = BleWriteQueue(
+      useSpsTxCredits = true,
+      initialPeerTxCredits = 1,
+    ) { _, payload ->
+      val v = payload[0].toInt() and 0xff
+      if (rejectNext) {
+        rejectNext = false
+        false
+      } else {
+        sent.add(v)
+        true
+      }
+    }
+    queue.resetCorrectionSession(1L)
+    // First attempt is rejected before submission; the 1 peer credit must be restored.
+    queue.enqueue(listOf(byteArrayOf(10)), sessionToken = 1L)
+    assertTrue(sent.isEmpty())
+
+    // Next session can still use that restored credit without waiting for a new grant.
+    queue.resetCorrectionSession(2L)
+    queue.enqueue(listOf(byteArrayOf(20)), sessionToken = 2L)
+    assertEquals(listOf(20), sent)
+  }
+
+  @Test
   fun spsCreditTrackerRefillsAtThreshold() {
     val tracker = SpsCreditTracker(refillThreshold = 3)
     assertEquals(0, tracker.onPacketReceived())

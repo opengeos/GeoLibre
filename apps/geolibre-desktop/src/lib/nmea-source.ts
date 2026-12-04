@@ -124,7 +124,7 @@ export const DEFAULT_NMEA_BAUD_RATE = 9600;
  * far the most common (it is what most BLE serial bridges expose); the others
  * cover the HM-10 style modules and u-blox's own port service.
  */
-const BLE_NMEA_SERVICES: { service: string; notify: string; label: string }[] = [
+export const BLE_NMEA_SERVICES: { service: string; notify: string; label: string }[] = [
   {
     label: "Nordic UART",
     service: "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
