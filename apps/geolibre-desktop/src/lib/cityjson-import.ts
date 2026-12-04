@@ -21,12 +21,13 @@ import {
 import {
   CITY_SURFACE_KINDS,
   cityJsonSurfacesInSlices,
+  cityJsonWires,
   type CitySurfaceKind,
 } from "./cityjson-surfaces";
 
 export type CityJsonDisplay = "surfaces" | "footprints";
 
-export type CityJsonLayerKind = CitySurfaceKind | "flat" | "volumes";
+export type CityJsonLayerKind = CitySurfaceKind | "flat" | "volumes" | "lines" | "points";
 
 export class CityJsonImportError extends Error {
   constructor(
@@ -162,6 +163,16 @@ export async function buildCityJsonImport(
     add("flat", built.flat, {});
     add("volumes", built.volumes, CITYJSON_VOLUME_STYLE);
   }
+  // At their height beside the surfaces; flat beside the footprints.
+  const in3d = display === "surfaces";
+  const wires = cityJsonWires(inMetres, in3d ? lod : undefined);
+  add("lines", wires.lines, { elevation3dEnabled: in3d, strokeColor: "#374151", strokeWidth: 2 });
+  add("points", wires.points, {
+    elevation3dEnabled: in3d,
+    fillColor: "#d97706",
+    fillOpacity: 1,
+    circleRadius: 4,
+  });
   // Converting blocks: a cancel made meanwhile is only seen after another pause.
   await new Promise((resolve) => setTimeout(resolve, 0));
   slices.signal?.throwIfAborted();
@@ -171,7 +182,6 @@ export async function buildCityJsonImport(
 
 export type CityJsonNoticeKind =
   | "instances"
-  | "pointsAndLines"
   | "invalidObjects"
   | "invalidGeometries"
   | "hulls"
@@ -195,7 +205,6 @@ export function cityJsonNotices(
   const counts: [CityJsonNoticeKind, number][] = [
     ["assumedCrs", built.assumedLongitudeLatitude ? 1 : 0],
     ["instances", skipped.instances],
-    ["pointsAndLines", skipped.pointsAndLines],
     ["invalidObjects", skipped.invalidObjects],
     ["invalidGeometries", skipped.invalidGeometries],
     ["terrain", built.terrainLeftOut],

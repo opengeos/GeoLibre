@@ -5,8 +5,15 @@
  * every height difference in it. The absolute heights stay in `z_min` and
  * `z_max`.
  */
-import type { Feature, FeatureCollection, MultiPolygon, Position } from "geojson";
-import type { CityFace, CityJsonModel, CityObject } from "./cityjson";
+import type {
+  Feature,
+  FeatureCollection,
+  MultiLineString,
+  MultiPoint,
+  MultiPolygon,
+  Position,
+} from "geojson";
+import type { CityGeometry, CityJsonModel, CityObject } from "./cityjson";
 import {
   cityJsonHeights,
   cityProperties,
@@ -77,36 +84,139 @@ function surfaceKind(type: string, semantic: string | null): CitySurfaceKind {
     : "other";
 }
 
-/** The levels of detail a model's faces come in, as written, lowest first. */
+/** Whether a geometry holds anything to draw. */
+function isDrawable({ faces, lines, points }: CityGeometry): boolean {
+  return faces.length + lines.length + points.length > 0;
+}
+
+/** The levels of detail a model's geometries come in, as written, lowest first. */
 export function cityJsonLods(model: CityJsonModel): string[] {
   const byRank = new Map<number, string>();
   for (const object of model.objects) {
     for (const geometry of object.geometries) {
       const rank = lodRank(geometry.lod);
-      if (rank >= 0 && geometry.faces.length > 0) byRank.set(rank, geometry.lod!);
+      if (rank >= 0 && isDrawable(geometry)) byRank.set(rank, geometry.lod!);
     }
   }
   return [...byRank].sort(([a], [b]) => a - b).map(([, lod]) => lod);
 }
 
 /**
- * The faces of one level of detail of an object, and that level as written: the
- * highest not above `target`, or the object's lowest when all are above it, so
- * no object disappears for lacking a level.
+ * The geometries of one level of detail among `drawn`, and that level as
+ * written: the highest not above `target`, or the lowest when all are above it,
+ * so no object disappears for lacking a level.
  */
-function detailedFaces(
-  object: CityObject,
+function atLevel(
+  drawn: readonly CityGeometry[],
   target: number,
-): { lod: string | null; faces: CityFace[] } | null {
-  const drawn = object.geometries.filter((geometry) => geometry.faces.length > 0);
+): { lod: string | null; geometries: CityGeometry[] } | null {
   if (drawn.length === 0) return null;
   const known = drawn.map((item) => lodRank(item.lod)).filter((rank) => rank >= 0);
   const below = known.filter((rank) => rank <= target);
   const pick = (ranks: number[], best: (a: number, b: number) => number) =>
     ranks.reduce((a, b) => best(a, b));
   const rank = below.length ? pick(below, Math.max) : known.length ? pick(known, Math.min) : -1;
-  const chosen = drawn.filter((item) => lodRank(item.lod) === rank);
-  return { lod: chosen[0].lod, faces: chosen.flatMap((item) => item.faces) };
+  const geometries = drawn.filter((item) => lodRank(item.lod) === rank);
+  return { lod: geometries[0].lod, geometries };
+}
+
+/** The faces of one level of detail of an object. */
+function detailedFaces(object: CityObject, target: number) {
+  const level = atLevel(
+    object.geometries.filter((geometry) => geometry.faces.length > 0),
+    target,
+  );
+  return level && { lod: level.lod, faces: level.geometries.flatMap((item) => item.faces) };
+}
+
+/** The height subtracted from every point: the lowest of the whole model. */
+function modelDatum(ranges: ReadonlyMap<string, [number, number]>): number {
+  let datum = Infinity;
+  for (const [low] of ranges.values()) datum = Math.min(datum, low);
+  return datum;
+}
+
+/** The properties of an object's drawn feature. */
+function drawnProperties(
+  object: CityObject,
+  lod: string | null,
+  surface: string,
+  range: [number, number],
+  ground: number,
+) {
+  return cityProperties(object.attributes, {
+    id: object.id,
+    type: object.type,
+    parent: object.parents.join(", ") || null,
+    lod,
+    surface,
+    z_min: range[0],
+    z_max: range[1],
+    height: range[1] - range[0],
+    base_height: range[0] - ground,
+    roof_height: range[1] - ground,
+  });
+}
+
+export interface CityWires {
+  lines: FeatureCollection<MultiLineString>;
+  points: FeatureCollection<MultiPoint>;
+}
+
+/**
+ * Build the line and point features of a city model, one per object, placed in
+ * height like {@link cityJsonSurfaces}.
+ *
+ * @param model - The parsed model.
+ * @param lod - The level of detail to draw; each object's highest when omitted.
+ * @returns The line and point features.
+ */
+export function cityJsonWires(model: CityJsonModel, lod?: string): CityWires {
+  // Most models have neither: spare them a second pass over every height.
+  const wired = model.objects.some((object) =>
+    object.geometries.some((item) => item.lines.length + item.points.length > 0),
+  );
+  if (!wired) {
+    return {
+      lines: { type: "FeatureCollection", features: [] },
+      points: { type: "FeatureCollection", features: [] },
+    };
+  }
+  const target = lod ? lodRank(lod) : Infinity;
+  const { ranges, grounds } = cityJsonHeights(model);
+  const datum = modelDatum(ranges);
+  const place = ([x, y, z]: Position): Position => [x, y, z - datum];
+  const lines: Feature<MultiLineString>[] = [];
+  const points: Feature<MultiPoint>[] = [];
+  for (const object of model.objects) {
+    const level = atLevel(
+      object.geometries.filter((item) => item.lines.length + item.points.length > 0),
+      target,
+    );
+    if (!level) continue;
+    const properties = (surface: string) =>
+      drawnProperties(object, level.lod, surface, ranges.get(object.id)!, grounds.get(object.id)!);
+    const paths = level.geometries.flatMap((item) => item.lines);
+    if (paths.length) {
+      lines.push({
+        type: "Feature",
+        geometry: { type: "MultiLineString", coordinates: paths.map((line) => line.map(place)) },
+        properties: properties("lines"),
+      });
+    }
+    const dots = level.geometries.flatMap((item) => item.points);
+    if (dots.length) {
+      points.push({
+        type: "Feature",
+        geometry: { type: "MultiPoint", coordinates: dots.map(place) },
+        properties: properties("points"),
+      });
+    }
+  }
+  return {
+    lines: { type: "FeatureCollection", features: lines },
+    points: { type: "FeatureCollection", features: points },
+  };
 }
 
 /**
@@ -144,9 +254,7 @@ export function cityJsonSurfaces(model: CityJsonModel, lod?: string): CitySurfac
 function surfaceBuilder(model: CityJsonModel, lod?: string) {
   const target = lod ? lodRank(lod) : Infinity;
   const { ranges, grounds, standsInParts } = cityJsonHeights(model);
-  // The one height subtracted from every point.
-  let datum = Infinity;
-  for (const [low] of ranges.values()) datum = Math.min(datum, low);
+  const datum = modelDatum(ranges);
   const features = Object.fromEntries(
     CITY_SURFACE_KINDS.map((kind) => [kind, [] as Feature<MultiPolygon>[]]),
   ) as Record<CitySurfaceKind, Feature<MultiPolygon>[]>;
@@ -172,18 +280,7 @@ function surfaceBuilder(model: CityJsonModel, lod?: string) {
       features[kind].push({
         type: "Feature",
         geometry: { type: "MultiPolygon", coordinates },
-        properties: cityProperties(object.attributes, {
-          id: object.id,
-          type: object.type,
-          parent: object.parents.join(", ") || null,
-          lod: detail.lod,
-          surface: kind,
-          z_min: range[0],
-          z_max: range[1],
-          height: range[1] - range[0],
-          base_height: range[0] - ground,
-          roof_height: range[1] - ground,
-        }),
+        properties: drawnProperties(object, detail.lod, kind, range, ground),
       });
     }
   };

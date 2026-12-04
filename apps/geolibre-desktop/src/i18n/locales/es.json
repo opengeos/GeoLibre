@@ -1256,6 +1256,8 @@
       "crs": "CRS de origen",
       "crsHelp": "Déjelo en blanco para usar el sistema de coordenadas que indica el archivo. Introduzca un código EPSG cuando no indique ninguno o sea erróneo.",
       "layer": {
+        "lines": "{{name}} (líneas)",
+        "points": "{{name}} (puntos)",
         "terrain": "Terreno de {{name}}",
         "water": "Agua de {{name}}",
         "vegetation": "Vegetación de {{name}}",
@@ -1278,8 +1280,6 @@
         "titleMany_other": "Notas sobre {{count}} modelos urbanos",
         "instances_one": "No se pudo ubicar {{count}} instancia de geometría.",
         "instances_other": "No se pudieron ubicar {{count}} instancias de geometría.",
-        "pointsAndLines_one": "{{count}} geometría de puntos o líneas aún no se dibuja.",
-        "pointsAndLines_other": "{{count}} geometrías de puntos o líneas aún no se dibujan.",
         "invalidGeometries_one": "No se pudo leer {{count}} geometría.",
         "invalidGeometries_other": "No se pudieron leer {{count}} geometrías.",
         "hulls_one": "{{count}} huella es solo el contorno de sus puntos.",
