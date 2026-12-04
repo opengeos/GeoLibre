@@ -9,6 +9,10 @@ dependencies = [
   "fastapi>=0.115",
   "httpx>=0.27",
   "joserfc>=1.0",
+  # FastAPI 0.165's built-in telemetry calls opentelemetry's get_logger()
+  # positionally, which opentelemetry-api 1.46 made keyword-only, so every
+  # request raises TypeError. Drop the cap once FastAPI ships a fix (#3843).
+  "opentelemetry-api<1.46",
   "sqlalchemy>=2.0",
   "uvicorn[standard]>=0.32",
 ]
