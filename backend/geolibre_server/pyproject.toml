@@ -4,7 +4,14 @@ version = "1.0.0"
 description = "Optional Python processing sidecar for GeoLibre Desktop"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["fastapi>=0.115.0", "uvicorn[standard]>=0.32.0"]
+dependencies = [
+  "fastapi>=0.115.0",
+  # FastAPI 0.165's built-in telemetry calls opentelemetry's get_logger()
+  # positionally, which opentelemetry-api 1.46 made keyword-only, so every
+  # request raises TypeError. Drop the cap once FastAPI ships a fix.
+  "opentelemetry-api<1.46",
+  "uvicorn[standard]>=0.32.0",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0.0", "pytest-cov>=5.0.0"]
