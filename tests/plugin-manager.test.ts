@@ -47,7 +47,7 @@ describe("PluginManager map protocol ownership", () => {
     const released: string[] = [];
     const host = {
       registerMapProtocol: (scheme: string) => () => released.push(scheme),
-    } as GeoLibreAppAPI;
+    } as unknown as GeoLibreAppAPI;
     let scoped!: GeoLibreAppAPI;
     let dispose!: () => void;
     manager.register(
@@ -75,7 +75,7 @@ describe("PluginManager map protocol ownership", () => {
       registerMapProtocol: () => () => {
         released = true;
       },
-    } as GeoLibreAppAPI;
+    } as unknown as GeoLibreAppAPI;
     manager.register(
       testPlugin({
         activate: (api) => {

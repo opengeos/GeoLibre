@@ -45,8 +45,13 @@ it("protects existing protocols and newer registrations from old disposers", () 
   }
 });
 
-it("rejects browser schemes and malformed custom names", () => {
+it("rejects browser schemes, GeoLibre's own schemes and malformed names", () => {
   for (const scheme of ["http", "https", "file", "blob", "data", "ws", "wss", "Bad Scheme"]) {
+    assert.throws(() => registerPluginMapProtocol(scheme, load), /invalid/i);
+  }
+  // Not registered yet, so only the reserved list can refuse them.
+  for (const scheme of ["pmtiles", "cog", "geolibre-mbtiles", "stacrender"]) {
+    assert.equal(config.REGISTERED_PROTOCOLS[scheme], undefined);
     assert.throws(() => registerPluginMapProtocol(scheme, load), /invalid/i);
   }
 });

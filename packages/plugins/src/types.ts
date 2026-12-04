@@ -15,7 +15,7 @@ import type {
 } from "@carbonplan/zarr-layer";
 import type { CesiumSceneHandle } from "@geolibre/map";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
-import type { IControl, Map as MapLibreMap } from "maplibre-gl";
+import type { AddProtocolAction, IControl, Map as MapLibreMap } from "maplibre-gl";
 import type { OvertureTheme } from "maplibre-gl-overture-maps";
 import type * as Proj4 from "proj4";
 import type { TemporalLayerAdapter } from "./plugins/temporal-layers";
@@ -1338,11 +1338,13 @@ export interface GeoLibreAppAPI {
   getViewBounds?: () => [number, number, number, number] | null;
   getMap?: () => MapLibreMap | null;
   /**
-   * Register a custom MapLibre URL scheme on the host renderer. Returns an
-   * idempotent disposer. GeoLibre also releases it when the plugin stops.
-   * Use a plugin-specific scheme and honour MapLibre's abort signal.
+   * Register a custom URL scheme in the host's MapLibre protocol registry,
+   * which the Cesium and ArcGIS renderers also read tiles through (Mapbox does
+   * not). Returns an idempotent disposer. GeoLibre also releases it when the
+   * plugin stops. Use a plugin-specific scheme and honour MapLibre's abort
+   * signal.
    */
-  registerMapProtocol?: (scheme: string, load: import("maplibre-gl").AddProtocolAction) => () => void;
+  registerMapProtocol?: (scheme: string, load: AddProtocolAction) => () => void;
   /** Active primary renderer, including while its canvas is being replaced. */
   getMapRenderer?: () => MapRendererKind;
   /**

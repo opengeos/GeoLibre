@@ -1013,14 +1013,21 @@ Call `app.registerMapProtocol?.(scheme, load)` when a plugin needs to serve tile
 URLs from its own data. It registers on GeoLibre's MapLibre instance, so a
 packaged plugin can use URLs such as `my-plugin-tiles://tiles/{z}/{x}/{y}` without
 bundling another copy of MapLibre. Use a plugin-specific lowercase scheme.
-GeoLibre rejects built-in URL schemes and schemes that are already registered.
+GeoLibre rejects browser URL schemes, its own schemes (`pmtiles`, `cog`,
+anything starting with `geolibre-`, and those of its built-in plugins) and
+schemes that are already registered.
 
 The loader receives MapLibre's request and abort controller and returns a
 promise resolving to `{ data: ArrayBuffer }` for binary tiles. Tie any fetching
 or worker request to the abort signal. Call the returned disposer when replacing
 the tile source or dropping the protocol. GeoLibre also disposes registrations
-on plugin deactivation or failed activation. Registration requires MapLibre.
-Callers supporting older GeoLibre releases should feature-detect the method.
+on plugin deactivation or failed activation. Callers supporting older GeoLibre
+releases should feature-detect the method.
+
+The registry is shared by every renderer. MapLibre loads the scheme directly,
+and the Cesium globe and the ArcGIS renderer read raster tile layers through the
+same loader. Mapbox has no custom protocols, so a scheme registered there loads
+nothing (see [Supporting the Mapbox renderer](#supporting-the-mapbox-renderer)).
 
 ## Raster and tile layers
 

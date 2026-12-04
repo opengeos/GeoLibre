@@ -695,12 +695,7 @@ export function createAppAPI(
     },
     getViewBounds: () => mapControllerRef?.current?.getViewBounds() ?? null,
     getMap: () => mapControllerRef?.current?.getMap() ?? null,
-    registerMapProtocol: (scheme, load) => {
-      if (useAppStore.getState().primaryRenderer !== "maplibre") {
-        throw new Error("Custom map protocols require the MapLibre renderer.");
-      }
-      return registerPluginMapProtocol(scheme, load);
-    },
+    registerMapProtocol: registerPluginMapProtocol,
     readRasterWindow: (layerId: string, options: GeoLibreRasterWindowOptions) =>
       host.readRasterWindow(layerId, options),
     getMapRenderer: () => useAppStore.getState().primaryRenderer,
