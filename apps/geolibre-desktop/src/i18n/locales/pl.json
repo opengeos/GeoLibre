@@ -3544,7 +3544,7 @@
       },
       "accentColor": "Kolor akcentu",
       "custom": "Własny",
-      "customColor": "Włąsny kolor",
+      "customColor": "Własny kolor",
       "customColorHex": "Własny kolor — kod hex",
       "scheme": {
         "blue": "Niebieski",
@@ -3563,7 +3563,7 @@
         "beginner": "Początkujący",
         "intermediate": "Średniozaawansowany",
         "advanced": "Zaawansowany",
-        "custom": "Władny"
+        "custom": "Własny"
       },
       "dataSources": "Źródła danych",
       "plugins": "Wtyczki",
@@ -6259,7 +6259,7 @@
     "sendHint": "Wyślij (Enter)",
     "stop": "Zatrzymaj",
     "placeholder": "Zapytaj o swoje dane, np. \"pokaż kraje z populacją powyżej 50 milionów\" · Enter, aby wysłać, Shift+Enter, aby dodać nową linię",
-    "intro": "Porozmawiaj ze swoimi danymi. Mogę uruchamiać Spatial SQL, dodawać i usuwać warstwy, zmieniać ich styl oraz przesuwać mapę — każdą zmianę można cofnąć. Wypróbuj: \"pokloruj kraje według populacji czerwoną skalą stopniowaną\".",
+    "intro": "Porozmawiaj ze swoimi danymi. Mogę uruchamiać Spatial SQL, dodawać i usuwać warstwy, zmieniać ich styl oraz przesuwać mapę — każdą zmianę można cofnąć. Wypróbuj: \"pokoloruj kraje według populacji czerwoną skalą stopniowaną\".",
     "setupTitle": "Skonfiguruj asystenta AI",
     "setupStatus": "Asystent potrzebuje dostawcy AI, który będzie „myślał”. Dodaj poświadczenia dla dowolnego jednego dostawcy poniżej, a panel przełączy się w tryb czatu zaraz po zapisaniu.",
     "setupProviders": "Dodaj poświadczenia dla dowolnego jednego dostawcy",
@@ -6699,7 +6699,7 @@
           "featureCollection": "Kolekcja cech",
           "currentFeature": "Bieżąca cecha",
           "index": "Indeks",
-          "totalCount": "Liczba całkowita",
+          "totalCount": "Łączna liczba",
           "rasterCollection": "Kolekcja rastrów",
           "currentRaster": "Bieżący raster",
           "rasterName": "Nazwa rastra",
