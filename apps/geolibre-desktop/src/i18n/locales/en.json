@@ -1249,6 +1249,10 @@
       "display": "Display as",
       "displaySurfaces": "3D surfaces",
       "displayFootprints": "Extruded footprints",
+      "lod": "Level of detail",
+      "lodHighest": "Highest of each object",
+      "lodValue": "LoD {{lod}}",
+      "lodHelp": "An object without this level is drawn with the closest one below it, or its lowest.",
       "crs": "Source CRS",
       "crsHelp": "Leave blank to use the coordinate system the file names. Enter an EPSG code when it names none or the wrong one.",
       "layer": {

@@ -1249,6 +1249,10 @@
       "display": "Mostrar como",
       "displaySurfaces": "Superficies 3D",
       "displayFootprints": "Huellas extruidas",
+      "lod": "Nivel de detalle",
+      "lodHighest": "El más alto de cada objeto",
+      "lodValue": "LoD {{lod}}",
+      "lodHelp": "Un objeto sin este nivel se dibuja con el inferior más cercano, o con el más bajo que tenga.",
       "crs": "CRS de origen",
       "crsHelp": "Déjelo en blanco para usar el sistema de coordenadas que indica el archivo. Introduzca un código EPSG cuando no indique ninguno o sea erróneo.",
       "layer": {
