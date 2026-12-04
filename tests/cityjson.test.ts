@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CityJsonError, parseCityJson } from "../apps/geolibre-desktop/src/lib/cityjson";
+import {
+  CityJsonError,
+  CITYJSON_SNIFF_BYTES,
+  exceedsByteLimit,
+  isCityJsonFile,
+  isCityJsonFileName,
+  parseCityJson,
+} from "../apps/geolibre-desktop/src/lib/cityjson";
 import {
   cityJsonConverter,
   cityJsonEpsgCode,
@@ -8,7 +15,6 @@ import {
   cityJsonInMetres,
   convertCollection,
 } from "../apps/geolibre-desktop/src/lib/cityjson-crs";
-import { exceedsByteLimit } from "../apps/geolibre-desktop/src/lib/cityjson";
 import {
   CITYJSON_VOLUME_STYLE,
   cityJsonFeatures,
@@ -672,6 +678,42 @@ describe("face shading", () => {
     assert.equal(shaded.features[1].properties?.id, "a");
     assert.equal(data.features.length, 1);
     assert.equal(shadeFaces(data), shaded);
+  });
+});
+
+describe("CityJSON drops and notices", () => {
+  it("knows a CityJSON file by its name", () => {
+    assert.ok(isCityJsonFileName("a/Rotterdam.City.JSON"));
+    assert.ok(isCityJsonFileName("model.cityjson"));
+    assert.equal(isCityJsonFileName("city.json.geojson"), false);
+    assert.equal(isCityJsonFileName("data.json"), false);
+  });
+
+  it("knows a plain .json CityJSON by what it declares", async () => {
+    const check = (name: string, text: string) => {
+      const bytes = new TextEncoder().encode(text);
+      return isCityJsonFile(
+        name,
+        () => bytes.length,
+        async (offset, length) => bytes.slice(offset, offset + length),
+      );
+    };
+    const padding = " ".repeat(CITYJSON_SNIFF_BYTES * 2);
+    assert.ok(await check("a.json", `{"type": "CityJSON"${padding}}`));
+    assert.ok(await check("a.json", `{${padding}"type":"CityJSON"}`));
+    assert.equal(await check("a.json", '{"type":"FeatureCollection"}'), false);
+    assert.equal(await check("a.geojson", '{"type":"CityJSON"}'), false);
+  });
+
+  it("leaves an unreadable file to the usual loader, asking its size only for .json", async () => {
+    const fail = async (): Promise<Uint8Array> => {
+      throw new Error("unreadable");
+    };
+    assert.equal(await isCityJsonFile("a.json", () => 10, fail), false);
+    assert.equal(await isCityJsonFile("a.json", () => undefined, fail), false);
+    const never = () => assert.fail("no size needed");
+    assert.equal(await isCityJsonFile("a.geojson", never, fail), false);
+    assert.equal(await isCityJsonFile("a.city.json", never, fail), true);
   });
 });
 

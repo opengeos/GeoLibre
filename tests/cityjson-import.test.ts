@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseCityJson } from "../apps/geolibre-desktop/src/lib/cityjson";
-import { buildCityJsonImport } from "../apps/geolibre-desktop/src/lib/cityjson-import";
+import {
+  buildCityJsonImport,
+  cityJsonNotices,
+} from "../apps/geolibre-desktop/src/lib/cityjson-import";
 
 /** A box from z 0 to 10: a ground face and a roof face of one building. */
 const model = (metadata?: Record<string, unknown>, offset = 0) =>
@@ -95,6 +98,27 @@ describe("buildCityJsonImport", () => {
     await assert.rejects(
       buildCityJsonImport(model(), { display: "surfaces", signal: AbortSignal.abort() }),
       { name: "AbortError" },
+    );
+  });
+});
+
+describe("cityJsonNotices", () => {
+  const nothing = { hulls: 0, partials: 0, terrainLeftOut: 0, assumedLongitudeLatitude: false };
+
+  it("lists only what was left out or assumed", async () => {
+    assert.deepEqual(cityJsonNotices(model().skipped, nothing), []);
+    const built = await buildCityJsonImport(model(), { display: "surfaces" });
+    assert.deepEqual(cityJsonNotices(model().skipped, built), [{ kind: "assumedCrs", count: 1 }]);
+    assert.deepEqual(
+      cityJsonNotices(
+        { ...model().skipped, pointsAndLines: 2, appearance: true },
+        { ...nothing, terrainLeftOut: 3 },
+      ),
+      [
+        { kind: "pointsAndLines", count: 2 },
+        { kind: "terrain", count: 3 },
+        { kind: "appearance", count: 1 },
+      ],
     );
   });
 });

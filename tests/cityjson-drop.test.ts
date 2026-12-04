@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { beforeEach, describe, it } from "node:test";
+import type { TFunction } from "i18next";
+import {
+  CITYJSON_MAX_BYTES,
+  importCityJsonDrops,
+} from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
+import { useAppStore } from "../packages/core/src";
+
+const t = ((key: string) => key) as unknown as TFunction;
+
+const text = JSON.stringify({
+  type: "CityJSON",
+  version: "2.0",
+  transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+  vertices: [
+    [0, 0, 5],
+    [1, 0, 5],
+    [1, 1, 5],
+    [0, 0, 0],
+    [1, 0, 0],
+  ],
+  CityObjects: {
+    b: {
+      type: "Building",
+      geometry: [{ type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]], [[3, 4, 1, 0]]] }],
+    },
+  },
+});
+
+describe("importCityJsonDrops", () => {
+  beforeEach(() => useAppStore.getState().newProject());
+
+  it("adds each readable file and reports the others together", async () => {
+    const errors: string[] = [];
+    const zoomed: unknown[] = [];
+    const count = await importCityJsonDrops(
+      [
+        { path: "/tmp/good.city.json", size: () => text.length, read: async () => text },
+        {
+          path: "huge.city.json",
+          size: () => CITYJSON_MAX_BYTES + 1,
+          read: async () => assert.fail("an oversized file is not read"),
+        },
+        { path: "bad.city.json", size: () => undefined, read: async () => "{" },
+      ],
+      {
+        map: { fitBounds: (bounds: unknown) => zoomed.push(bounds) } as never,
+        onError: (message) => errors.push(message),
+        t,
+      },
+    );
+    assert.equal(count, 1);
+    assert.equal(useAppStore.getState().layers.length, 1);
+    assert.equal(useAppStore.getState().layers[0].metadata.sourceKind, "cityjson");
+    assert.deepEqual(errors, [
+      "huge.city.json: addData.cityjson.error.tooLarge bad.city.json: addData.cityjson.error.invalidJson",
+    ]);
+    assert.equal(zoomed.length, 1);
+  });
+});

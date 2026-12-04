@@ -60,6 +60,44 @@ export interface CityJsonModel {
   skipped: CityJsonSkipped;
 }
 
+/** Whether a file's name says it is CityJSON. */
+export function isCityJsonFileName(name: string): boolean {
+  return /\.(city\.json|cityjson)$/i.test(name);
+}
+
+/** How much of each end of a `.json` file is searched for the CityJSON type. */
+export const CITYJSON_SNIFF_BYTES = 64 * 1024;
+
+/**
+ * Whether a file is CityJSON: by its name, or for a plain `.json`, by the type
+ * it declares near its start or its end (writers that sort keys put it last).
+ *
+ * @param name - The file name or path.
+ * @param size - The file size in bytes, when known; asked only for a `.json`.
+ * @param read - Reads a byte range of the file.
+ * @returns False when the file can't be read, so the usual loader reports it.
+ */
+export async function isCityJsonFile(
+  name: string,
+  size: () => number | undefined | Promise<number | undefined>,
+  read: (offset: number, length: number) => Promise<Uint8Array>,
+): Promise<boolean> {
+  if (isCityJsonFileName(name)) return true;
+  if (!/\.json$/i.test(name)) return false;
+  try {
+    const total = await size();
+    if (total === undefined) return false;
+    const length = Math.min(total, CITYJSON_SNIFF_BYTES);
+    for (const offset of new Set([0, total - length])) {
+      const sample = new TextDecoder().decode(await read(offset, length));
+      if (/"type"\s*:\s*"CityJSON"/.test(sample)) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export type CityJsonErrorCode = "invalidJson" | "notCityJson" | "version" | "transform";
 
 export class CityJsonError extends Error {

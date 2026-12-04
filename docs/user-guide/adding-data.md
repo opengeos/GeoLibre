@@ -20,7 +20,7 @@ To collect supported dataset links from a catalog or other webpage and open seve
 | **Geotagged Photos** | Reads the EXIF GPS tags from a set of photos and places each one on the map as a point with a thumbnail. |
 | **GPX Layer** | Loads a GPX file or URL and splits it into separate waypoint, track, and route layers. |
 | **GeoPDF Layer** | Adds the map frame of a georeferenced PDF (a GeoPDF from Avenza Maps, USGS, QGIS, ArcGIS, or a GeoLibre Print Layout export) as an image layer. See [GeoPDF](#geopdf). |
-| **CityJSON Layer** | Loads a CityJSON 1.1 or 2.0 file or URL, as 3D surfaces or as object footprints with buildings and other volumes extruded to their heights. Coordinates are reprojected from the selected or embedded source CRS. |
+| **CityJSON Layer** | Loads a CityJSON 1.1 or 2.0 file or URL, as 3D surfaces or as object footprints with buildings and other volumes extruded to their heights. A CityJSON file can also be dropped on the map, which draws its 3D surfaces. Coordinates are reprojected from the selected or embedded source CRS. |
 | **IndoorGML Layer** | Loads an OGC IndoorGML file or URL: rooms, corridors and doors extruded to their real heights, and the navigation network drawn at its own elevations, all linked to the floor picker. See [IndoorGML buildings](#indoorgml-buildings). |
 | **LandXML Layer** | Loads a LandXML file or URL and imports selected TIN surfaces, horizontal alignments, vertical profile metadata, and survey points. Projected coordinates are reprojected from the selected or embedded source CRS. |
 | **Encoded Polyline** | Loads Google (precision 5) or Valhalla/Mapbox (precision 6) encoded polyline strings from pasted text or uploaded text files. |
