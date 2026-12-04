@@ -74,8 +74,9 @@ class GeolocationPlugin(private val activity: Activity): Plugin(activity) {
 
     override fun onPause() {
         super.onPause()
-        // Clear all location updates on pause to avoid possible background location calls
+        // Clear all location updates and settle pending one-shots on pause to avoid background calls
         implementation.clearLocationUpdates()
+        implementation.cancelPendingOneShots()
     }
 
     override fun onResume() {

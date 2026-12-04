@@ -91,8 +91,10 @@ your shell profile so every session has them.
 
 The build uses API **36** (Android 16). After generating the Android project,
 `scripts/pin-android-sdk.mjs` sets `compileSdk` and `targetSdk` to match the
-installed platform. This keeps local and CI builds consistent when Tauri's
-template defaults change.
+installed platform and disables AGP's encrypted `dependenciesInfo` signing
+block (`includeInApk = false`, `includeInBundle = false`) required for F-Droid
+and reproducible APK verification. This keeps local and CI builds consistent
+when Tauri's template defaults change.
 
 ### 16 KB page sizes
 
@@ -299,6 +301,25 @@ Keep _Known limitations_ below in mind for each update: several Add Data paths
 are still inert on Android. A user tapping one and getting nothing is a one-star
 review, so gate them on mobile the way the sidecar tools already are via
 `isMobile()`.
+
+## Publishing to F-Droid
+
+GeoLibre's Android build contains no Google Play Services dependencies and no
+encrypted Google Play `DependencyInfoBlock`:
+
+- The vendored `tauri-plugin-geolocation` uses Android's standard AOSP
+  `LocationManager` and `LocationManagerCompat` APIs instead of
+  `com.google.android.gms:play-services-location`, so GPS, GNSS satellite
+  counts, and Field Collection work on de-Googled devices (GrapheneOS,
+  LineageOS without microG, CalyxOS) as well as standard Android devices.
+- `scripts/pin-android-sdk.mjs` disables `dependenciesInfo` in the generated
+  Gradle config, and `.github/workflows/android.yml` verifies every signed
+  release APK with `scripts/verify-android-apk-foss.mjs`.
+- App listing metadata, the 512x512 icon, and release changelogs live in
+  `fastlane/metadata/android/en-US/`.
+- The reference `fdroiddata` recipe (`packaging/fdroid/org.geolibre.app.yml`)
+  and one-time submission instructions live in
+  [`packaging/fdroid/README.md`](https://github.com/opengeos/GeoLibre/blob/main/packaging/fdroid/README.md).
 
 ## Known limitations / follow-ups
 
