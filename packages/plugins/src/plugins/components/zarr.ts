@@ -613,7 +613,12 @@ async function icechunkRepositoryOptions(
   if (!/^https?:\/\//i.test(repository)) {
     throw new Error("An Icechunk repository requires an HTTP(S) URL.");
   }
-  // Untyped JS plugins call this too: null means the default, other non-strings are refused.
+  // Untyped JS plugins call this too: a bare string such as "dev" would
+  // otherwise read `main` silently.
+  if (typeof icechunk !== "object") {
+    throw new Error('The icechunk option must be an object, such as { branch: "main" }.');
+  }
+  // A null branch means the default; other non-strings are refused.
   const requested: unknown = icechunk.branch ?? DEFAULT_ICECHUNK_BRANCH;
   if (typeof requested !== "string") throw new Error("An Icechunk branch must be a string.");
   const branch = requested.trim();

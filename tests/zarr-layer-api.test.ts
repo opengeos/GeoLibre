@@ -453,6 +453,14 @@ describe("addZarrRasterLayer with an Icechunk repository (#3831)", () => {
       }),
       /branch must be a string/,
     );
+    await assert.rejects(
+      addZarrRasterLayer(app, {
+        url: "https://example.org/repo",
+        variable: "t",
+        icechunk: "dev" as unknown as { branch?: string },
+      }),
+      /must be an object/,
+    );
   });
 
   it("does not add a repository's layer to a project opened while it was opening", async () => {
