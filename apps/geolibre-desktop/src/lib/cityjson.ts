@@ -6,9 +6,11 @@
  * semantics. Turning that model into map layers is a separate step
  * (`cityjson-layers.ts`), so a 3D renderer can reuse the faces as they are.
  *
- * Not read yet, and reported in the warnings: geometry instances
- * (`geometry-templates`), point and line geometries and appearance (materials
- * and textures).
+ * A geometry instance is read as its template placed by its matrix at its
+ * reference point.
+ *
+ * Not read yet, and reported in the warnings: point and line geometries and
+ * appearance (materials and textures).
  */
 
 /** A vertex: X, Y, Z. */
@@ -38,6 +40,7 @@ export interface CityObject {
 
 /** What a document holds that this reader leaves out, as counts. */
 export interface CityJsonSkipped {
+  /** Geometry instances that couldn't be placed. */
   instances: number;
   pointsAndLines: number;
   /** Entries of `CityObjects` that aren't objects. */
@@ -78,7 +81,35 @@ const SURFACE_DEPTH: Record<string, number> = {
   CompositeSolid: 2,
 };
 
+/**
+ * Most points all instances of a document may place together, so a small file
+ * can't repeat a large template without bound.
+ */
+const MAX_INSTANCE_POINTS = 5_000_000;
+
 type Json = Record<string, unknown>;
+
+/** The shapes geometry instances place, in their own coordinates. */
+interface Templates {
+  shapes: unknown[];
+  vertices: (CityPoint | null)[];
+  /** Each template as read, so many instances of one read it once. */
+  read: Map<number, ReadGeometry | null>;
+  /** Points instances may still place. */
+  budget: number;
+}
+
+function readTemplates(raw: unknown): Templates {
+  const block = isRecord(raw) ? raw : {};
+  const vertices = Array.isArray(block["vertices-templates"]) ? block["vertices-templates"] : [];
+  return {
+    shapes: Array.isArray(block.templates) ? block.templates : [],
+    // The document's `transform` doesn't apply to template vertices.
+    vertices: vertices.map((vertex) => (isTriple(vertex) ? vertex : null)),
+    read: new Map(),
+    budget: MAX_INSTANCE_POINTS,
+  };
+}
 
 function isRecord(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -155,10 +186,115 @@ function readFaces(
   });
 }
 
+/** A geometry as read, and whether some of its rings had to be left out. */
+interface ReadGeometry {
+  geometry: CityGeometry;
+  incomplete: boolean;
+}
+
+/**
+ * A surface or solid geometry's faces, or null when it can't be read or has no
+ * face to draw.
+ */
+function readSurfaces(geometry: Json, vertices: (CityPoint | null)[]): ReadGeometry | null {
+  const type = geometry.type as string;
+  if (!Object.hasOwn(SURFACE_DEPTH, type)) return null;
+  const semantics = isRecord(geometry.semantics) ? geometry.semantics : {};
+  const faces: CityFace[] = [];
+  const dropped = { shortRings: 0 };
+  const read = readFaces(
+    geometry.boundaries,
+    semantics.values,
+    SURFACE_DEPTH[type],
+    Array.isArray(semantics.surfaces) ? semantics.surfaces : [],
+    vertices,
+    faces,
+    dropped,
+  );
+  if (!read || faces.length === 0) return null;
+  const lod = geometry.lod;
+  return {
+    geometry: {
+      lod: typeof lod === "string" || typeof lod === "number" ? String(lod) : null,
+      faces,
+    },
+    incomplete: dropped.shortRings > 0,
+  };
+}
+
+/** A template's faces, or null when the index names no readable surface geometry. */
+function readTemplate(index: unknown, templates: Templates): ReadGeometry | null {
+  if (!Number.isInteger(index)) return null;
+  const key = index as number;
+  let read = templates.read.get(key);
+  if (read === undefined) {
+    const shape = templates.shapes[key];
+    read =
+      isRecord(shape) && typeof shape.type === "string"
+        ? readSurfaces(shape, templates.vertices)
+        : null;
+    templates.read.set(key, read);
+  }
+  return read;
+}
+
+/**
+ * A geometry instance's faces: its template transformed by its row-major 4x4
+ * matrix and moved to its reference point. The level of detail is the
+ * template's. Null when it can't be placed.
+ */
+function readInstance(
+  instance: Json,
+  vertices: (CityPoint | null)[],
+  templates: Templates,
+): ReadGeometry | null {
+  const reference = readRing(instance.boundaries, vertices)?.[0];
+  const matrix = instance.transformationMatrix;
+  if (
+    !reference ||
+    !Array.isArray(matrix) ||
+    matrix.length !== 16 ||
+    !matrix.every((value) => Number.isFinite(value)) ||
+    matrix[12] !== 0 ||
+    matrix[13] !== 0 ||
+    matrix[14] !== 0 ||
+    matrix[15] !== 1
+  ) {
+    return null;
+  }
+  const template = readTemplate(instance.template, templates);
+  if (!template) return null;
+  const { lod, faces } = template.geometry;
+  const count = faces.reduce(
+    (sum, face) => sum + face.rings.reduce((points, ring) => points + ring.length, 0),
+    0,
+  );
+  if (count > templates.budget) return null;
+  templates.budget -= count;
+  const m = matrix as number[];
+  let finite = true;
+  const place = ([x, y, z]: CityPoint): CityPoint => {
+    const point: CityPoint = [
+      m[0] * x + m[1] * y + m[2] * z + m[3] + reference[0],
+      m[4] * x + m[5] * y + m[6] * z + m[7] + reference[1],
+      m[8] * x + m[9] * y + m[10] * z + m[11] + reference[2],
+    ];
+    // Large finite numbers can still overflow.
+    finite &&= isTriple(point);
+    return point;
+  };
+  const placed = faces.map((face) => ({
+    semantic: face.semantic,
+    rings: face.rings.map((ring) => ring.map(place)),
+  }));
+  return finite ? { geometry: { lod, faces: placed }, incomplete: template.incomplete } : null;
+}
+
 function readObject(
   id: string,
   raw: Json,
   vertices: (CityPoint | null)[],
+  templates: Templates,
   skipped: CityJsonSkipped,
 ): CityObject {
   const geometries: CityGeometry[] = [];
@@ -167,43 +303,22 @@ function readObject(
       skipped.invalidGeometries += 1;
       continue;
     }
-    if (geometry.type === "GeometryInstance") {
-      skipped.instances += 1;
-      continue;
-    }
     if (geometry.type === "MultiPoint" || geometry.type === "MultiLineString") {
       skipped.pointsAndLines += 1;
       continue;
     }
-    const depth = Object.hasOwn(SURFACE_DEPTH, geometry.type)
-      ? SURFACE_DEPTH[geometry.type]
-      : undefined;
-    const semantics = isRecord(geometry.semantics) ? geometry.semantics : {};
-    const faces: CityFace[] = [];
-    const dropped = { shortRings: 0 };
-    if (
-      depth === undefined ||
-      !readFaces(
-        geometry.boundaries,
-        semantics.values,
-        depth,
-        Array.isArray(semantics.surfaces) ? semantics.surfaces : [],
-        vertices,
-        faces,
-        dropped,
-      )
-    ) {
-      skipped.invalidGeometries += 1;
+    const instance = geometry.type === "GeometryInstance";
+    const read = instance
+      ? readInstance(geometry, vertices, templates)
+      : readSurfaces(geometry, vertices);
+    if (!read) {
+      if (instance) skipped.instances += 1;
+      else skipped.invalidGeometries += 1;
       continue;
     }
-    // Its other faces are kept. A surface geometry without any face is invalid.
-    if (dropped.shortRings > 0 || faces.length === 0) skipped.invalidGeometries += 1;
-    if (faces.length === 0) continue;
-    const lod = geometry.lod;
-    geometries.push({
-      lod: typeof lod === "string" || typeof lod === "number" ? String(lod) : null,
-      faces,
-    });
+    // Its other faces are kept.
+    if (read.incomplete) skipped.invalidGeometries += 1;
+    geometries.push(read.geometry);
   }
   return {
     id,
@@ -245,13 +360,14 @@ export function parseCityJson(text: string): CityJsonModel {
     invalidGeometries: 0,
     appearance: isRecord(document.appearance) && Object.keys(document.appearance).length > 0,
   };
+  const templates = readTemplates(document["geometry-templates"]);
   const objects: CityObject[] = [];
   for (const [id, raw] of Object.entries(document.CityObjects)) {
     if (!isRecord(raw)) {
       skipped.invalidObjects += 1;
       continue;
     }
-    objects.push(readObject(id, raw, vertices, skipped));
+    objects.push(readObject(id, raw, vertices, templates, skipped));
   }
   const metadata = isRecord(document.metadata) ? document.metadata : {};
   return {

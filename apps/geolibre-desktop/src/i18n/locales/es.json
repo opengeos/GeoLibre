@@ -1254,6 +1254,7 @@
       "layer": {
         "terrain": "Terreno de {{name}}",
         "water": "Agua de {{name}}",
+        "vegetation": "Vegetación de {{name}}",
         "ground": "Suelos de {{name}}",
         "wall": "Muros de {{name}}",
         "roof": "Techos de {{name}}",

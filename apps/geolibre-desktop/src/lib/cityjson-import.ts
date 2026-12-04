@@ -68,6 +68,7 @@ export interface CityJsonImportOptions extends SliceOptions {
 const SURFACE_COLORS: Record<CitySurfaceKind, string> = {
   terrain: "#a3b18a",
   water: "#5b9bd5",
+  vegetation: "#4d7c3a",
   ground: "#a8a29e",
   wall: "#e7e5e4",
   roof: "#dc6b4a",

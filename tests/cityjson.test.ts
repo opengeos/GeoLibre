@@ -90,7 +90,7 @@ describe("parseCityJson", () => {
         o: {
           type: "Building",
           geometry: [
-            { type: "GeometryInstance", boundaries: [0] },
+            { type: "GeometryInstance", template: 0, boundaries: [0] },
             { type: "MultiPoint", boundaries: [0] },
             { type: "MultiSurface", boundaries: [[[0, 1, 99]]] },
           ],
@@ -370,6 +370,43 @@ describe("CityJSON object hierarchy", () => {
     const built = cityJsonFeatures(parseCityJson(doc(objects)));
     const building = built.flat.features.find((feature) => feature.id === "b");
     assert.equal(building?.properties?.z_max, 15);
+  });
+});
+
+describe("CityJSON geometry instances", () => {
+  const templates = {
+    templates: [{ type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]]] }],
+    "vertices-templates": [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 0, 1],
+    ],
+  };
+  const instance = (transformationMatrix: number[]) => ({
+    type: "SolitaryVegetationObject",
+    geometry: [{ type: "GeometryInstance", template: 0, boundaries: [1], transformationMatrix }],
+  });
+
+  it("places a template by its matrix at the reference point", () => {
+    const matrix = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1];
+    const model = parseCityJson(doc({ t: instance(matrix) }, { "geometry-templates": templates }));
+    const [geometry] = model.objects[0].geometries;
+    assert.equal(geometry.lod, "2");
+    assert.deepEqual(geometry.faces[0].rings[0], [
+      [1010, 2000, 10],
+      [1012, 2000, 10],
+      [1010, 2000, 13],
+    ]);
+    assert.equal(cityJsonSurfaces(model).vegetation.features.length, 1);
+    assert.equal(model.skipped.instances, 0);
+  });
+
+  it("counts an instance with a bad matrix", () => {
+    const model = parseCityJson(
+      doc({ t: instance([1, 0, 0]) }, { "geometry-templates": templates }),
+    );
+    assert.equal(model.skipped.instances, 1);
+    assert.equal(model.objects[0].geometries.length, 0);
   });
 });
 
@@ -694,5 +731,53 @@ describe("CityJSON refined outlines", () => {
       layer.features.map((item) => item.properties?.id),
     );
     assert.deepEqual([...new Set(ids)], ["p"]);
+  });
+});
+
+describe("CityJSON unreadable instances", () => {
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const triangle = { type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]]] };
+  const read = (objects: Record<string, [number, number[]]>, shapes: unknown[]) =>
+    parseCityJson(
+      doc(
+        Object.fromEntries(
+          Object.entries(objects).map(([id, [template, transformationMatrix]]) => [
+            id,
+            {
+              type: "SolitaryVegetationObject",
+              geometry: [
+                { type: "GeometryInstance", template, boundaries: [1], transformationMatrix },
+              ],
+            },
+          ]),
+        ),
+        {
+          "geometry-templates": {
+            templates: shapes,
+            "vertices-templates": [
+              [0, 0, 0],
+              [10, 0, 0],
+              [0, 0, 10],
+            ],
+          },
+        },
+      ),
+    );
+
+  it("counts instances whose template or placement can't be read", () => {
+    const overflow = [1e308, ...identity.slice(1)];
+    const model = read({ a: [0, overflow], b: [7, identity], c: [1, identity] }, [
+      triangle,
+      { type: "MultiSurface", boundaries: [] },
+    ]);
+    assert.equal(model.skipped.instances, 3);
+    assert.ok(model.objects.every((object) => object.geometries.length === 0));
+  });
+
+  it("reports a template with a ring too short to draw on each instance", () => {
+    const short = { type: "MultiSurface", boundaries: [[[0, 1, 2]], [[0, 1]]] };
+    const model = read({ a: [0, identity], b: [0, identity] }, [short]);
+    assert.equal(model.skipped.invalidGeometries, 2);
+    assert.equal(model.objects[1].geometries[0].faces.length, 1);
   });
 });

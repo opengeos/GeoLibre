@@ -16,7 +16,15 @@ import {
 } from "./cityjson-layers";
 
 /** The surface groups, in the order their layers are added. */
-export const CITY_SURFACE_KINDS = ["terrain", "water", "ground", "wall", "roof", "other"] as const;
+export const CITY_SURFACE_KINDS = [
+  "terrain",
+  "water",
+  "vegetation",
+  "ground",
+  "wall",
+  "roof",
+  "other",
+] as const;
 
 export type CitySurfaceKind = (typeof CITY_SURFACE_KINDS)[number];
 
@@ -31,6 +39,7 @@ const KIND_BY_SEMANTIC: Record<string, CitySurfaceKind> = {
 function surfaceKind(type: string, semantic: string | null): CitySurfaceKind {
   if (type === "TINRelief") return "terrain";
   if (type === "WaterBody") return "water";
+  if (type === "SolitaryVegetationObject" || type === "PlantCover") return "vegetation";
   return semantic && Object.hasOwn(KIND_BY_SEMANTIC, semantic)
     ? KIND_BY_SEMANTIC[semantic]
     : "other";
@@ -83,6 +92,7 @@ function surfaceBuilder(model: CityJsonModel) {
   const features: Record<CitySurfaceKind, Feature<MultiPolygon>[]> = {
     terrain: [],
     water: [],
+    vegetation: [],
     ground: [],
     wall: [],
     roof: [],
@@ -132,6 +142,7 @@ function surfaceBuilder(model: CityJsonModel) {
   const result = (): CitySurfaces => ({
     terrain: collection("terrain"),
     water: collection("water"),
+    vegetation: collection("vegetation"),
     ground: collection("ground"),
     wall: collection("wall"),
     roof: collection("roof"),
