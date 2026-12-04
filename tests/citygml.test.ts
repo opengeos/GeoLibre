@@ -31,7 +31,10 @@ const BUILDING = `<core:cityObjectMember><bldg:Building gml:id="b">
     <gml:surfaceMember xlink:href="#roof"/>
     <gml:surfaceMember xlink:href="#missing"/>
   </gml:CompositeSurface></gml:exterior></gml:Solid></bldg:lod2Solid>
-  <bldg:boundedBy><bldg:RoofSurface><bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember>
+  <gml:boundedBy><gml:Envelope><gml:lowerCorner>0 0 0</gml:lowerCorner></gml:Envelope></gml:boundedBy>
+  <bldg:boundedBy><bldg:RoofSurface>
+    <gml:boundedBy><gml:Envelope><gml:lowerCorner>0 0 0</gml:lowerCorner></gml:Envelope></gml:boundedBy>
+    <bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember>
     ${polygon("roof", "100 200 5 110 200 5 110 210 6 100 200 5")}
   </gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:RoofSurface></bldg:boundedBy>
   <bldg:consistsOfBuildingPart><bldg:BuildingPart gml:id="part">

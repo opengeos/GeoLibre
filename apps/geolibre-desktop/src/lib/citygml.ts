@@ -331,7 +331,11 @@ function readObject(
   };
   for (const property of childrenOf(element)) {
     const name = nameOf(property);
-    if (name === "lod" || (name === "boundedBy" && findElement(property, "Envelope"))) continue;
+    // An object's own bounds. A thematic surface under `boundedBy` may carry
+    // bounds too, deeper down, and must still be read.
+    const bounds =
+      name === "boundedBy" && childrenOf(property).some((child) => nameOf(child) === "Envelope");
+    if (name === "lod" || bounds) continue;
     if (GENERIC_ATTRIBUTE.test(name)) {
       readGenericAttribute(property, draft.object.attributes);
       continue;
