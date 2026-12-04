@@ -220,6 +220,9 @@ function runFuzz(options: FuzzOptions): string | null {
         },
       },
     ];
+    // A background edit gets no undo step of its own, but undoing an earlier
+    // step restores that step's full snapshot and so reverts it too, which is
+    // what the model does.
     if (options.backgroundRefreshes) {
       ops.push({
         name: "backgroundRefresh",
@@ -287,9 +290,11 @@ function runFuzz(options: FuzzOptions): string | null {
         const storeChanged =
           layersBefore.length !== layersAfter.length ||
           layersBefore.some((layer, i) => layer !== layersAfter[i]);
+        // Compare depths, not the top entry: a coalesced edit rewrites the top
+        // entry in place. A push that also trims or hits zundo's limit of 100
+        // leaves the depth flat, so runs stay well under 100 steps.
         const storePushed = useAppStore.temporal.getState().pastStates.length > depthBefore;
-        // Without coalescing every change is its own step (a push that also
-        // trims leaves the depth unchanged, so `storePushed` can't tell).
+        // Without coalescing every change is its own step.
         if (op.tracked && storeChanged && (options.coalesce ? storePushed : true)) {
           past.push(before);
         }
@@ -347,11 +352,15 @@ describe("op-based undo history matches a full-snapshot model", () => {
 
   it("with a feature budget small enough to trim history", () => {
     for (const maxFeatures of [3, 20]) {
-      assert.equal(
-        runFuzz({ seed: 4, runs: 40, steps: 50, maxFeatures, backgroundRefreshes: true }),
-        null,
-        `maxFeatures ${maxFeatures}`,
-      );
+      const failure = runFuzz({
+        seed: 4,
+        runs: 40,
+        steps: 50,
+        maxFeatures,
+        backgroundRefreshes: true,
+      });
+      // A custom message replaces the generated diff, so carry the report in it.
+      assert.equal(failure, null, failure ? `maxFeatures ${maxFeatures}\n${failure}` : undefined);
     }
   });
 });
