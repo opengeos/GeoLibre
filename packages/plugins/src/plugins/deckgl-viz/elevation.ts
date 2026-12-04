@@ -65,6 +65,8 @@ const DOT_ICON_MAPPING = {
 
 interface PointDatum {
   position: [number, number, number];
+  /** The source feature's, so a picked or selected point leads back to it. */
+  properties: Feature["properties"];
 }
 
 function elevationData(
@@ -85,24 +87,29 @@ function isPointGeometry(geometry: Geometry): boolean {
   return geometry.type === "Point" || geometry.type === "MultiPoint";
 }
 
-function pointDatum(position: Position): PointDatum {
+function pointDatum(position: Position, properties: Feature["properties"]): PointDatum {
   const [lng = 0, lat = 0, z = 0] = position;
   return {
     position: [lng, lat, Number.isFinite(z) ? z : 0],
+    properties,
   };
 }
 
-function collectPointPositions(geometry: Geometry, points: PointDatum[]): void {
+function collectPointPositions(
+  geometry: Geometry,
+  properties: Feature["properties"],
+  points: PointDatum[],
+): void {
   if (geometry.type === "Point") {
-    points.push(pointDatum(geometry.coordinates));
+    points.push(pointDatum(geometry.coordinates, properties));
     return;
   }
   if (geometry.type === "MultiPoint") {
-    for (const position of geometry.coordinates) points.push(pointDatum(position));
+    for (const position of geometry.coordinates) points.push(pointDatum(position, properties));
     return;
   }
   if (geometry.type === "GeometryCollection") {
-    for (const child of geometry.geometries) collectPointPositions(child, points);
+    for (const child of geometry.geometries) collectPointPositions(child, properties, points);
   }
 }
 
@@ -133,7 +140,7 @@ function splitPointFeatures(data: FeatureCollection): {
       continue;
     }
 
-    collectPointPositions(geometry, pointData);
+    collectPointPositions(geometry, feature.properties, pointData);
     const nonPointGeometry = geometryWithoutPoints(geometry);
     if (nonPointGeometry) {
       nonPointFeatures.push({ ...feature, geometry: nonPointGeometry });
@@ -152,14 +159,12 @@ function splitPointFeatures(data: FeatureCollection): {
 
 /**
  * The identify result for an object deck.gl picked on a 3D elevation layer. The
- * drawn features are copies (Z transformed, split into faces) that keep the
- * source's `properties` object, which leads back to the source feature and its
- * id.
+ * drawn features and points are copies (Z transformed) that keep the source's
+ * `properties` object, which leads back to the source feature and its id.
  *
  * @param layer - The store layer that was picked.
  * @param picked - The picked deck object.
- * @returns The feature's id and properties, or null when it isn't a feature
- *   (a point drawn as an icon carries no attributes).
+ * @returns The feature's id and properties, or null when it isn't a feature.
  */
 export function identifyElevation3dObject(
   layer: GeoLibreLayer,
@@ -171,6 +176,26 @@ export function identifyElevation3dObject(
   const index = features.findIndex((feature) => feature.properties === properties);
   if (index < 0) return null;
   return { featureId: String(features[index].id ?? index), properties };
+}
+
+/** The fill and outline of selected features, as the flat map highlight's yellow. */
+const SELECTED_COLOR: [number, number, number] = [250, 204, 21];
+
+/**
+ * The `properties` objects of the selected source features, which the drawn
+ * copies share (see {@link identifyElevation3dObject}).
+ */
+function selectedProperties(
+  source: FeatureCollection,
+  selectedIds: readonly string[],
+): ReadonlySet<unknown> {
+  const out = new Set<unknown>();
+  if (selectedIds.length === 0) return out;
+  const ids = new Set(selectedIds);
+  source.features.forEach((feature, index) => {
+    if (feature.properties && ids.has(String(feature.id ?? index))) out.add(feature.properties);
+  });
+  return out;
 }
 
 /**
@@ -185,8 +210,14 @@ export function identifyElevation3dObject(
  * @param deckGL - The host's deck.gl module bundle.
  * @param layer - The store layer to render (must satisfy
  *   {@link isElevation3dLayer}).
+ * @param selectedIds - The ids of this layer's selected features, drawn
+ *   highlighted.
  */
-export function buildElevation3dLayers(deckGL: GeoLibreDeckGL, layer: GeoLibreLayer): Layer[] {
+export function buildElevation3dLayers(
+  deckGL: GeoLibreDeckGL,
+  layer: GeoLibreLayer,
+  selectedIds: readonly string[] = [],
+): Layer[] {
   const style = layer.style;
   const rawScale = styleValue(style, "elevation3dVerticalScale");
   const rawOffset = styleValue(style, "elevation3dOffset");
@@ -205,17 +236,31 @@ export function buildElevation3dLayers(deckGL: GeoLibreDeckGL, layer: GeoLibreLa
   const { nonPointData, pointData } = splitPointFeatures(data);
   const fillColor = colorToRgba(styleValue(style, "fillColor"), styleValue(style, "fillOpacity"));
   const deckLayers: Layer[] = [];
+  const selected = selectedProperties(sourceGeojson, selectedIds);
+  const selectionKey = selectedIds.join("\u0000");
+  const lineColor = colorToRgba(styleValue(style, "strokeColor"), 1);
+  /** A drawn feature's fill, highlighted when selected. */
+  const featureFill = (feature: unknown): [number, number, number, number] =>
+    selected.has((feature as Feature).properties) ? [...SELECTED_COLOR, 255] : fillColor;
 
   if (nonPointData.features.length > 0) {
     deckLayers.push(
-      new deckGL.layers.GeoJsonLayer({
+      new deckGL.layers.GeoJsonLayer<Record<string, unknown>>({
         id: layer.id,
         data: nonPointData,
         filled: true,
         stroked: true,
         extruded: false,
-        getFillColor: fillColor,
-        getLineColor: colorToRgba(styleValue(style, "strokeColor"), 1),
+        getFillColor: selected.size > 0 ? featureFill : fillColor,
+        getLineColor:
+          selected.size > 0
+            ? (feature: unknown) =>
+                selected.has((feature as Feature).properties) ? [...SELECTED_COLOR, 255] : lineColor
+            : lineColor,
+        updateTriggers: {
+          getFillColor: [fillColor.join(","), selectionKey],
+          getLineColor: [lineColor.join(","), selectionKey],
+        },
         getLineWidth: styleValue(style, "strokeWidth"),
         lineWidthUnits: styleValue(style, "strokeWidthUnit") === "meters" ? "meters" : "pixels",
         lineWidthMinPixels: 1,
@@ -236,7 +281,12 @@ export function buildElevation3dLayers(deckGL: GeoLibreDeckGL, layer: GeoLibreLa
         iconAtlas: DOT_ICON_ATLAS,
         iconMapping: DOT_ICON_MAPPING,
         getSize: Math.max(1, styleValue(style, "circleRadius") * 2),
-        getColor: fillColor,
+        getColor:
+          selected.size > 0
+            ? (datum: PointDatum) =>
+                selected.has(datum.properties) ? [...SELECTED_COLOR, 255] : fillColor
+            : fillColor,
+        updateTriggers: { getColor: [fillColor.join(","), selectionKey] },
         sizeUnits: "pixels",
         sizeMinPixels: 1,
         billboard: true,

@@ -11,6 +11,7 @@ import {
   highlightLineLayerId,
   highlightSourceId,
 } from "./geojson-loader";
+import { isElevation3dVectorLayer } from "./identify-sources";
 import { invalidateTextFontForMapStyle, textFontForMapStyle } from "./layer-sync";
 import {
   EDGE_LENGTH_LAYER_ID,
@@ -163,7 +164,19 @@ export class MapControllerHighlight extends MapControllerLayers {
       type: "FeatureCollection",
       features: features as Feature<Geometry>[],
     };
-    this.syncHighlight(featureCollection);
+    // A layer drawn in 3D highlights its own polygons and lines at their
+    // height; drawn flat here they would lie on the ground under the feature.
+    // Its points have no 3D highlight, so they keep this one.
+    this.syncHighlight(
+      isElevation3dVectorLayer(layer)
+        ? {
+            ...featureCollection,
+            features: featureCollection.features.filter((feature) =>
+              feature.geometry.type.endsWith("Point"),
+            ),
+          }
+        : featureCollection,
+    );
     this.setHighlightedFeatures(features);
 
     if (options.fit && this.isStyleReady()) {

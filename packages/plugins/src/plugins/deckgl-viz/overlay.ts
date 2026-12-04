@@ -119,6 +119,11 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
     // `ui.storymapLayerOpacity`), so those fades rebuild the overlay too.
     if (
       state.layers !== previous.layers ||
+      // 3D elevation layers draw their own selection highlight.
+      ((state.selectedLayerId !== previous.selectedLayerId ||
+        state.selectedFeatureId !== previous.selectedFeatureId ||
+        state.selectedFeatureIds !== previous.selectedFeatureIds) &&
+        state.layers.some(isElevation3dLayer)) ||
       state.ui.storymapLayerOpacity !== previous.ui.storymapLayerOpacity ||
       // ArcgisCanvas publishes its camera when the native view becomes stationary.
       (appRef?.getArcgisView?.() &&
@@ -267,7 +272,15 @@ function renderDeckVizLayers(): void {
         appRef.getMapRenderer?.() !== "arcgis" &&
         isElevation3dLayer(layer)
       ) {
-        deckLayers.push(...buildElevation3dLayers(deckGL, layer));
+        const selectedIds =
+          layer.id !== state.selectedLayerId
+            ? []
+            : state.selectedFeatureIds.length > 0
+              ? state.selectedFeatureIds
+              : state.selectedFeatureId
+                ? [state.selectedFeatureId]
+                : [];
+        deckLayers.push(...buildElevation3dLayers(deckGL, layer, selectedIds));
       }
     } catch (error) {
       console.warn("[GeoLibre] deckgl-viz: failed to build layer", error);
