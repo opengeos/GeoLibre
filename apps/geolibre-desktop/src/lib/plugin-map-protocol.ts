@@ -1,7 +1,8 @@
 import { addProtocol, config, removeProtocol, type AddProtocolAction } from "maplibre-gl";
 
-// Browser schemes, then the ones GeoLibre and its built-in plugins register on
-// first use. Until that first use the registry cannot show they are taken.
+// Browser schemes, then GeoLibre's own and its built-in plugins'. Several of
+// those register only on first use, so the registry alone cannot show they are
+// taken.
 const RESERVED_SCHEMES = new Set([
   "http",
   "https",
