@@ -12,6 +12,8 @@ data class BleNmeaProfile(
   val serviceUuid: UUID,
   val notifyUuid: UUID,
   val writeUuid: UUID,
+  /** Optional flow-control Credits characteristic (used by u-blox SPS). */
+  val creditsUuid: UUID? = null,
 )
 
 /** Result of matching discovered GATT services against [BLE_NMEA_PROFILES]. */
@@ -32,6 +34,13 @@ const val REQUESTED_BLE_MTU = 517
 /** ATT write/notification header overhead subtracted from MTU to get payload size. */
 const val ATT_HEADER_BYTES = 3
 
+/** Bluetooth Core Spec maximum ATT attribute value length (512 bytes). */
+const val MAX_BLE_ATTRIBUTE_BYTES = 512
+
+/** Initial RX credit grant and refill cadence for credit-controlled u-blox SPS. */
+const val UBLOX_SPS_INITIAL_CREDITS: Byte = 16
+const val UBLOX_SPS_CREDIT_REFILL = 8
+
 /**
  * BLE services known to carry an NMEA stream, tried in priority order. Matches
  * `BLE_NMEA_SERVICES` in `apps/geolibre-desktop/src/lib/nmea-source.ts`.
@@ -48,6 +57,7 @@ val BLE_NMEA_PROFILES: List<BleNmeaProfile> = listOf(
     serviceUuid = UUID.fromString("2456e1b9-26e2-8f83-e744-f34f01e9d701"),
     notifyUuid = UUID.fromString("2456e1b9-26e2-8f83-e744-f34f01e9d703"),
     writeUuid = UUID.fromString("2456e1b9-26e2-8f83-e744-f34f01e9d703"),
+    creditsUuid = UUID.fromString("2456e1b9-26e2-8f83-e744-f34f01e9d704"),
   ),
   BleNmeaProfile(
     label = "HM-10 serial",
@@ -75,14 +85,15 @@ fun matchBleService(services: Map<UUID, Set<UUID>>): BleServiceMatch? {
 }
 
 /**
- * Split [bytes][0..count) into ATT-sized slices of at most `mtu - 3` bytes.
+ * Split [bytes][0..count) into ATT-sized slices of at most `min(mtu - 3, 512)`
+ * bytes (respecting the Bluetooth ATT 512-byte maximum attribute length).
  * Falls back to the default 20-byte BLE payload if [mtu] is invalid.
  */
 fun chunkForMtu(bytes: ByteArray, count: Int, mtu: Int): List<ByteArray> {
   val safeCount = count.coerceIn(0, bytes.size)
   if (safeCount == 0) return emptyList()
   val effectiveMtu = if (mtu > ATT_HEADER_BYTES) mtu else DEFAULT_BLE_MTU
-  val chunkSize = (effectiveMtu - ATT_HEADER_BYTES).coerceAtLeast(1)
+  val chunkSize = minOf(effectiveMtu - ATT_HEADER_BYTES, MAX_BLE_ATTRIBUTE_BYTES).coerceAtLeast(1)
   val chunks = ArrayList<ByteArray>((safeCount + chunkSize - 1) / chunkSize)
   var offset = 0
   while (offset < safeCount) {
@@ -94,14 +105,36 @@ fun chunkForMtu(bytes: ByteArray, count: Int, mtu: Int): List<ByteArray> {
 }
 
 /**
+ * Tracks RX packets received on a credit-controlled u-blox SPS FIFO stream and
+ * signals when to grant another batch of credits so the peripheral never stalls.
+ */
+class SpsCreditTracker(private val refillThreshold: Int = UBLOX_SPS_CREDIT_REFILL) {
+  private var received = 0
+
+  @Synchronized
+  fun onPacketReceived(): Int {
+    received += 1
+    if (received >= refillThreshold) {
+      val grant = received
+      received = 0
+      return grant
+    }
+    return 0
+  }
+}
+
+/**
  * Serialized GATT write queue. Android's `BluetoothGatt.writeCharacteristic()`
  * allows only one write in flight at a time and drops concurrent calls, so
  * NTRIP RTCM frames are chunked and fed through this queue one callback at a
  * time. Bounded to [maxPendingChunks] so a slow link drops stale oldest chunks
- * instead of accumulating unbounded memory.
+ * instead of accumulating unbounded memory (newer RTK corrections supersede
+ * older epochs). On a write failure, remaining queued continuation chunks are
+ * cleared and [onWriteError] is notified so the correction session can recover.
  */
 class BleWriteQueue(
   private val maxPendingChunks: Int = 256,
+  private val onWriteError: (() -> Unit)? = null,
   private val performWrite: (ByteArray) -> Boolean,
 ) {
   private val lock = Any()
@@ -130,8 +163,21 @@ class BleWriteQueue(
     if (first != null) dispatch(first)
   }
 
-  /** Called from `BluetoothGattCallback.onCharacteristicWrite`. */
-  fun onWriteComplete() {
+  /**
+   * Called from `BluetoothGattCallback.onCharacteristicWrite`. Pass `success = false`
+   * when Android reports a non-`GATT_SUCCESS` status so queued continuation slices
+   * are aborted rather than streaming a truncated RTCM frame.
+   */
+  fun onWriteComplete(success: Boolean = true) {
+    if (!success) {
+      val shouldNotify = synchronized(lock) {
+        inFlight = false
+        pending.clear()
+        !closed
+      }
+      if (shouldNotify) onWriteError?.invoke()
+      return
+    }
     val next: ByteArray? = synchronized(lock) {
       if (closed || pending.isEmpty()) {
         inFlight = false
@@ -152,22 +198,17 @@ class BleWriteQueue(
   }
 
   private fun dispatch(initial: ByteArray) {
-    var current: ByteArray? = initial
-    while (current != null) {
-      val accepted = try {
-        performWrite(current)
-      } catch (_: Exception) {
-        false
-      }
-      if (accepted) return
-      current = synchronized(lock) {
-        if (closed || pending.isEmpty()) {
-          inFlight = false
-          null
-        } else {
-          pending.removeFirst()
-        }
-      }
+    val accepted = try {
+      performWrite(initial)
+    } catch (_: Exception) {
+      false
     }
+    if (accepted) return
+    val shouldNotify = synchronized(lock) {
+      inFlight = false
+      pending.clear()
+      !closed
+    }
+    if (shouldNotify) onWriteError?.invoke()
   }
 }

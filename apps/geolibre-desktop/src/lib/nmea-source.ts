@@ -808,16 +808,25 @@ export async function connectTcpNmea(
   bridge: NativeBluetoothBridge = tauriBridge,
 ): Promise<NmeaConnection> {
   const { host, port, gpsd } = normalizeTcpNmeaConfig(config);
-  return openNativeChannelNmea<{ id: number; label: string }>({
-    connectCmd: "gnss_tcp_connect",
-    disconnectCmd: "gnss_tcp_disconnect",
-    args: { host, port, gpsd },
-    disconnectMessage: "The TCP connection closed.",
-    handlers,
-    bridge,
-    formatLabel: (opened) => {
-      const base = opened.label || `${host}:${port}`;
-      return gpsd ? `${base} (gpsd)` : base;
-    },
-  });
+  try {
+    return await openNativeChannelNmea<{ id: number; label: string }>({
+      connectCmd: "gnss_tcp_connect",
+      disconnectCmd: "gnss_tcp_disconnect",
+      args: { host, port, gpsd },
+      disconnectMessage: "The TCP connection closed.",
+      handlers,
+      bridge,
+      formatLabel: (opened) => {
+        const base = opened.label || `${host}:${port}`;
+        return gpsd ? `${base} (gpsd)` : base;
+      },
+    });
+  } catch (err) {
+    // Keep native TCP error detail instead of mapping CONNECT_FAILED / BUSY
+    // through Bluetooth-specific copy in nmeaErrorText.
+    if (err instanceof NmeaError && (err.code === "connect-failed" || err.code === "busy")) {
+      throw new NmeaError(err.message, "failed");
+    }
+    throw err;
+  }
 }

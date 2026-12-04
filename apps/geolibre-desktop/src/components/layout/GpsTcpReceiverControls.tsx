@@ -29,22 +29,18 @@ export function TcpReceiverControls({ connecting, disabled, onConnect }: TcpRece
   const [config, setConfig] = useState<TcpNmeaConfig>(loadTcpNmeaConfig);
 
   const update = (patch: Partial<TcpNmeaConfig>) => {
-    setConfig((prev) => {
-      const next = { ...prev, ...patch };
-      saveTcpNmeaConfig(next);
-      return next;
-    });
+    const next = { ...config, ...patch };
+    setConfig(next);
+    saveTcpNmeaConfig(next);
   };
 
   const toggleGpsd = (checked: boolean) => {
-    setConfig((prev) => {
-      let port = prev.port;
-      if (checked && (port === DEFAULT_TCP_NMEA_PORT || !port)) port = GPSD_DEFAULT_PORT;
-      else if (!checked && port === GPSD_DEFAULT_PORT) port = DEFAULT_TCP_NMEA_PORT;
-      const next = { ...prev, gpsd: checked, port };
-      saveTcpNmeaConfig(next);
-      return next;
-    });
+    let port = config.port;
+    if (checked && (port === DEFAULT_TCP_NMEA_PORT || !port)) port = GPSD_DEFAULT_PORT;
+    else if (!checked && port === GPSD_DEFAULT_PORT) port = DEFAULT_TCP_NMEA_PORT;
+    const next = { ...config, gpsd: checked, port };
+    setConfig(next);
+    saveTcpNmeaConfig(next);
   };
 
   const problem = tcpNmeaConfigProblem(config);

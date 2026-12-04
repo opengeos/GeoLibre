@@ -473,7 +473,7 @@ describe("connectTcpNmea", () => {
     assert.deepEqual(fake.calls.at(-1), { cmd: TCP_DISCONNECT, args: { id: 12 } });
   });
 
-  it("maps TCP timeouts and reports remote closes", async () => {
+  it("maps TCP timeouts, preserves connect/busy detail, and reports remote closes", async () => {
     const failing = fakeBridge({
       [TCP_CONNECT]: () => Promise.reject({ code: "TIMEOUT", message: "timed out" }),
     });
@@ -484,6 +484,41 @@ describe("connectTcpNmea", () => {
         failing.bridge,
       ),
       (err: unknown) => err instanceof NmeaError && err.code === "timeout",
+    );
+
+    const refused = fakeBridge({
+      [TCP_CONNECT]: () =>
+        Promise.reject({
+          code: "CONNECT_FAILED",
+          message: "Could not connect to 127.0.0.1:10110: Connection refused",
+        }),
+    });
+    await assert.rejects(
+      connectTcpNmea(
+        { host: "127.0.0.1", port: 10110, gpsd: false },
+        { onFix: () => {}, onError: () => {} },
+        refused.bridge,
+      ),
+      (err: unknown) =>
+        err instanceof NmeaError &&
+        err.code === "failed" &&
+        err.message.includes("Connection refused"),
+    );
+
+    const busy = fakeBridge({
+      [TCP_CONNECT]: () =>
+        Promise.reject({ code: "BUSY", message: "Too many open TCP GNSS connections." }),
+    });
+    await assert.rejects(
+      connectTcpNmea(
+        { host: "127.0.0.1", port: 10110, gpsd: false },
+        { onFix: () => {}, onError: () => {} },
+        busy.bridge,
+      ),
+      (err: unknown) =>
+        err instanceof NmeaError &&
+        err.code === "failed" &&
+        err.message.includes("Too many open TCP GNSS connections."),
     );
 
     const live = fakeBridge({

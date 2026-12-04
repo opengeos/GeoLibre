@@ -1064,37 +1064,10 @@ function NmeaControls({
     );
   }
 
-  // Packaged desktop/mobile apps expose native Bluetooth and/or TCP transports
-  // instead of browser Web Serial / Web Bluetooth APIs.
-  if (androidBtOk || desktopBleOk || tcpOk) {
-    return (
-      <div className="space-y-3">
-        {androidBtOk && (
-          <AndroidBluetoothControls
-            connecting={connecting === "android-bluetooth"}
-            disabled={connecting !== null}
-            onConnect={(target) => onConnect("android-bluetooth", target)}
-          />
-        )}
-        {desktopBleOk && (
-          <DesktopBleControls
-            connecting={connecting === "desktop-ble"}
-            disabled={connecting !== null}
-            onConnect={(device) => onConnect("desktop-ble", device)}
-          />
-        )}
-        {tcpOk && (
-          <TcpReceiverControls
-            connecting={connecting === "tcp"}
-            disabled={connecting !== null}
-            onConnect={(config) => onConnect("tcp", config)}
-          />
-        )}
-      </div>
-    );
-  }
+  const hasNative = androidBtOk || desktopBleOk || tcpOk;
+  const hasWebNmea = serialOk || bluetoothOk;
 
-  if (!serialOk && !bluetoothOk) {
+  if (!hasNative && !hasWebNmea) {
     return (
       <div className="space-y-1">
         <p className="text-xs text-muted-foreground">{t("gps.nmeaUnsupported")}</p>
@@ -1104,52 +1077,87 @@ function NmeaControls({
   }
 
   return (
-    <div className="space-y-2">
-      {serialOk && (
-        <div className="space-y-1">
-          <Label htmlFor="gps-nmea-baud" className="text-xs font-normal text-muted-foreground">
-            {t("gps.nmeaBaudRate")}
-          </Label>
-          <Select
-            id="gps-nmea-baud"
-            value={baudRate}
-            onChange={(e) => onBaudRateChange(Number(e.target.value))}
-          >
-            {NMEA_BAUD_RATES.map((rate) => (
-              <option key={rate} value={rate}>
-                {rate}
-              </option>
-            ))}
-          </Select>
+    <div className="space-y-3">
+      {androidBtOk && (
+        <AndroidBluetoothControls
+          connecting={connecting === "android-bluetooth"}
+          disabled={connecting !== null}
+          onConnect={(target) => onConnect("android-bluetooth", target)}
+        />
+      )}
+      {desktopBleOk && (
+        <DesktopBleControls
+          connecting={connecting === "desktop-ble"}
+          disabled={connecting !== null}
+          onConnect={(device) => onConnect("desktop-ble", device)}
+        />
+      )}
+      {tcpOk && (
+        <TcpReceiverControls
+          connecting={connecting === "tcp"}
+          disabled={connecting !== null}
+          onConnect={(config) => onConnect("tcp", config)}
+        />
+      )}
+      {hasWebNmea && (
+        <div className="space-y-2">
+          {serialOk && (
+            <div className="space-y-1">
+              <Label htmlFor="gps-nmea-baud" className="text-xs font-normal text-muted-foreground">
+                {t("gps.nmeaBaudRate")}
+              </Label>
+              <Select
+                id="gps-nmea-baud"
+                value={baudRate}
+                onChange={(e) => onBaudRateChange(Number(e.target.value))}
+              >
+                {NMEA_BAUD_RATES.map((rate) => (
+                  <option key={rate} value={rate}>
+                    {rate}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {(!hasNative || serialOk) && (
+              <Button
+                size="sm"
+                disabled={!serialOk || connecting !== null}
+                onClick={() => onConnect("serial")}
+              >
+                <Cable className="me-1 h-3.5 w-3.5" />
+                {connecting === "serial" ? t("gps.nmeaConnecting") : t("gps.nmeaConnectSerial")}
+              </Button>
+            )}
+            {(!hasNative || bluetoothOk) && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!bluetoothOk || connecting !== null}
+                onClick={() => onConnect("bluetooth")}
+              >
+                <Bluetooth className="me-1 h-3.5 w-3.5" />
+                {connecting === "bluetooth"
+                  ? t("gps.nmeaConnecting")
+                  : t("gps.nmeaConnectBluetooth")}
+              </Button>
+            )}
+          </div>
+          {!hasNative && (
+            <>
+              <p className="text-xs text-muted-foreground">{t("gps.nmeaBluetoothHint")}</p>
+              {!serialOk && (
+                <p className="text-xs text-muted-foreground">{t("gps.nmeaSerialUnsupported")}</p>
+              )}
+              {!bluetoothOk && (
+                <p className="text-xs text-muted-foreground">{t("gps.nmeaBluetoothUnsupported")}</p>
+              )}
+              <p className="text-xs text-muted-foreground">{t("gps.nmeaTcpUnsupported")}</p>
+            </>
+          )}
         </div>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          disabled={!serialOk || connecting !== null}
-          onClick={() => onConnect("serial")}
-        >
-          <Cable className="me-1 h-3.5 w-3.5" />
-          {connecting === "serial" ? t("gps.nmeaConnecting") : t("gps.nmeaConnectSerial")}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!bluetoothOk || connecting !== null}
-          onClick={() => onConnect("bluetooth")}
-        >
-          <Bluetooth className="me-1 h-3.5 w-3.5" />
-          {connecting === "bluetooth" ? t("gps.nmeaConnecting") : t("gps.nmeaConnectBluetooth")}
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">{t("gps.nmeaBluetoothHint")}</p>
-      {!serialOk && (
-        <p className="text-xs text-muted-foreground">{t("gps.nmeaSerialUnsupported")}</p>
-      )}
-      {!bluetoothOk && (
-        <p className="text-xs text-muted-foreground">{t("gps.nmeaBluetoothUnsupported")}</p>
-      )}
-      <p className="text-xs text-muted-foreground">{t("gps.nmeaTcpUnsupported")}</p>
     </div>
   );
 }

@@ -13,10 +13,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
-use btleplug::api::{Central, Characteristic, Manager as _, Peripheral as _, ScanFilter};
+use btleplug::api::{
+    Central, CharPropFlags, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType,
+};
 use btleplug::platform::{Manager, Peripheral};
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -32,6 +34,12 @@ const MIN_SCAN_MS: u64 = 1_000;
 const MAX_SCAN_MS: u64 = 15_000;
 /// Bound on connecting and discovering services on a BLE peripheral.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Bound on waiting for BLE unsubscribe/disconnect teardown on disconnect or exit.
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Initial RX credits granted to credit-controlled u-blox SPS receivers and
+/// packet threshold before replenishing credits.
+const UBLOX_SPS_INITIAL_CREDITS: u8 = 16;
+const UBLOX_SPS_CREDIT_REFILL: u8 = 8;
 
 /// One known BLE serial-bridge profile used by GNSS receivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +47,8 @@ pub(crate) struct BleNmeaProfile {
     pub label: &'static str,
     pub service_uuid: Uuid,
     pub notify_uuid: Uuid,
+    /// Optional flow-control Credits characteristic (used by u-blox SPS).
+    pub credits_uuid: Option<Uuid>,
 }
 
 /// Matches `BLE_NMEA_SERVICES` in `nmea-source.ts` and `BLE_NMEA_PROFILES` in
@@ -48,16 +58,19 @@ pub(crate) const BLE_NMEA_PROFILES: &[BleNmeaProfile] = &[
         label: "Nordic UART",
         service_uuid: Uuid::from_u128(0x6e400001_b5a3_f393_e0a9_e50e24dcca9e),
         notify_uuid: Uuid::from_u128(0x6e400003_b5a3_f393_e0a9_e50e24dcca9e),
+        credits_uuid: None,
     },
     BleNmeaProfile {
         label: "u-blox SPS",
         service_uuid: Uuid::from_u128(0x2456e1b9_26e2_8f83_e744_f34f01e9d701),
         notify_uuid: Uuid::from_u128(0x2456e1b9_26e2_8f83_e744_f34f01e9d703),
+        credits_uuid: Some(Uuid::from_u128(0x2456e1b9_26e2_8f83_e744_f34f01e9d704)),
     },
     BleNmeaProfile {
         label: "HM-10 serial",
         service_uuid: Uuid::from_u128(0x0000ffe0_0000_1000_8000_00805f9b34fb),
         notify_uuid: Uuid::from_u128(0x0000ffe1_0000_1000_8000_00805f9b34fb),
+        credits_uuid: None,
     },
 ];
 
@@ -84,11 +97,19 @@ pub struct BleConnectedInfo {
     pub service_label: String,
 }
 
+/// Completion handle for an active BLE stream task so callers (disconnect or
+/// app exit) can wait for `unsubscribe()` and `disconnect()` to finish.
+struct ActiveBleConnection {
+    shutdown_tx: watch::Sender<bool>,
+    done_rx: watch::Receiver<bool>,
+    done_sync: Arc<(Mutex<bool>, Condvar)>,
+}
+
 /// Managed Tauri state for desktop BLE scanning and active notification streams.
 #[derive(Default)]
 pub struct GnssBleState {
     discovered: Mutex<HashMap<String, Peripheral>>,
-    connections: Arc<Mutex<HashMap<u32, watch::Sender<bool>>>>,
+    connections: Arc<Mutex<HashMap<u32, ActiveBleConnection>>>,
     next_id: AtomicU32,
     scanning: AtomicBool,
     connecting: AtomicBool,
@@ -96,12 +117,27 @@ pub struct GnssBleState {
 
 impl GnssBleState {
     pub fn shutdown_all(&self) {
-        let senders: Vec<watch::Sender<bool>> = match self.connections.lock() {
-            Ok(mut map) => map.drain().map(|(_, tx)| tx).collect(),
+        let active: Vec<ActiveBleConnection> = match self.connections.lock() {
+            Ok(mut map) => map.drain().map(|(_, conn)| conn).collect(),
             Err(_) => Vec::new(),
         };
-        for tx in senders {
-            let _ = tx.send(true);
+        for conn in &active {
+            let _ = conn.shutdown_tx.send(true);
+        }
+        let deadline = Instant::now() + DISCONNECT_TIMEOUT;
+        for conn in &active {
+            let (lock, cvar) = &*conn.done_sync;
+            if let Ok(mut done) = lock.lock() {
+                while !*done {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    let Ok((guard, _)) = cvar.wait_timeout(done, remaining) else {
+                        break;
+                    };
+                    done = guard;
+                }
+            }
         }
     }
 }
@@ -120,8 +156,8 @@ pub(crate) fn is_nmea_service_uuid(uuid: &Uuid) -> bool {
 
 /// Pick the highest-priority known NMEA profile whose service and notify
 /// characteristic exist in `characteristics`.
-pub(crate) fn match_ble_profile<'a>(
-    characteristics: &'a [(Uuid, Uuid)],
+pub(crate) fn match_ble_profile(
+    characteristics: &[(Uuid, Uuid)],
 ) -> Option<&'static BleNmeaProfile> {
     for profile in BLE_NMEA_PROFILES {
         if characteristics
@@ -136,7 +172,7 @@ pub(crate) fn match_ble_profile<'a>(
 
 fn find_notify_characteristic(
     characteristics: &BTreeSet<Characteristic>,
-) -> Option<(&'static BleNmeaProfile, Characteristic)> {
+) -> Option<(&'static BleNmeaProfile, Characteristic, Option<Characteristic>)> {
     let pairs: Vec<(Uuid, Uuid)> = characteristics
         .iter()
         .map(|c| (c.service_uuid, c.uuid))
@@ -146,7 +182,28 @@ fn find_notify_characteristic(
         .iter()
         .find(|c| c.service_uuid == profile.service_uuid && c.uuid == profile.notify_uuid)?
         .clone();
-    Some((profile, ch))
+    let credits = profile.credits_uuid.and_then(|credits_uuid| {
+        characteristics
+            .iter()
+            .find(|c| c.service_uuid == profile.service_uuid && c.uuid == credits_uuid)
+            .cloned()
+    });
+    Some((profile, ch, credits))
+}
+
+fn credits_write_type(ch: &Characteristic) -> WriteType {
+    if ch
+        .properties
+        .contains(CharPropFlags::WRITE_WITHOUT_RESPONSE)
+    {
+        WriteType::WithoutResponse
+    } else {
+        WriteType::WithResponse
+    }
+}
+
+async fn disconnect_best_effort(peripheral: &Peripheral) {
+    let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, peripheral.disconnect()).await;
 }
 
 fn map_btleplug_error(err: btleplug::Error) -> GnssNativeError {
@@ -295,28 +352,32 @@ pub async fn gnss_ble_connect(
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| address.clone());
 
-    tokio::time::timeout(CONNECT_TIMEOUT, async {
+    let handshake = tokio::time::timeout(CONNECT_TIMEOUT, async {
         peripheral.connect().await?;
         peripheral.discover_services().await
     })
-    .await
-    .map_err(|_| {
-        GnssNativeError::new(
-            "CONNECT_FAILED",
-            format!("Timed out connecting to {display_name}."),
-        )
-    })?
-    .map_err(|err| {
-        let _ = err;
-        GnssNativeError::new(
-            "CONNECT_FAILED",
-            format!("Could not connect to {display_name}."),
-        )
-    })?;
+    .await;
+    match handshake {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            disconnect_best_effort(&peripheral).await;
+            return Err(GnssNativeError::new(
+                "CONNECT_FAILED",
+                format!("Could not connect to {display_name}: {err}"),
+            ));
+        }
+        Err(_) => {
+            disconnect_best_effort(&peripheral).await;
+            return Err(GnssNativeError::new(
+                "CONNECT_FAILED",
+                format!("Timed out connecting to {display_name}."),
+            ));
+        }
+    }
 
     let chars = peripheral.characteristics();
-    let Some((profile, notify_char)) = find_notify_characteristic(&chars) else {
-        let _ = peripheral.disconnect().await;
+    let Some((profile, notify_char, credits_char)) = find_notify_characteristic(&chars) else {
+        disconnect_best_effort(&peripheral).await;
         return Err(GnssNativeError::new(
             "UNSUPPORTED_DEVICE",
             format!("No known NMEA service on {display_name}."),
@@ -324,17 +385,50 @@ pub async fn gnss_ble_connect(
     };
 
     if let Err(err) = peripheral.subscribe(&notify_char).await {
-        let _ = peripheral.disconnect().await;
+        disconnect_best_effort(&peripheral).await;
         return Err(GnssNativeError::new(
             "CONNECT_FAILED",
             format!("Could not subscribe to NMEA notifications: {err}"),
         ));
     }
 
+    // Credit-controlled u-blox SPS receivers hold FIFO notifications until the
+    // central subscribes to the Credits characteristic and grants initial RX credits.
+    if let Some(ref credits) = credits_char {
+        if let Err(err) = peripheral.subscribe(credits).await {
+            let _ = peripheral.unsubscribe(&notify_char).await;
+            disconnect_best_effort(&peripheral).await;
+            return Err(GnssNativeError::new(
+                "CONNECT_FAILED",
+                format!("Could not subscribe to u-blox SPS credits: {err}"),
+            ));
+        }
+        if let Err(err) = peripheral
+            .write(
+                credits,
+                &[UBLOX_SPS_INITIAL_CREDITS],
+                credits_write_type(credits),
+            )
+            .await
+        {
+            let _ = peripheral.unsubscribe(credits).await;
+            let _ = peripheral.unsubscribe(&notify_char).await;
+            disconnect_best_effort(&peripheral).await;
+            return Err(GnssNativeError::new(
+                "CONNECT_FAILED",
+                format!("Could not grant initial u-blox SPS credits: {err}"),
+            ));
+        }
+    }
+
     let mut notifications = match peripheral.notifications().await {
         Ok(stream) => stream,
         Err(err) => {
-            let _ = peripheral.disconnect().await;
+            if let Some(ref credits) = credits_char {
+                let _ = peripheral.unsubscribe(credits).await;
+            }
+            let _ = peripheral.unsubscribe(&notify_char).await;
+            disconnect_best_effort(&peripheral).await;
             return Err(GnssNativeError::new(
                 "CONNECT_FAILED",
                 format!("Could not open notification stream: {err}"),
@@ -344,18 +438,36 @@ pub async fn gnss_ble_connect(
 
     let id = state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-    {
-        let mut map = state
-            .connections
-            .lock()
-            .map_err(|_| GnssNativeError::new("FAILED", "BLE state lock poisoned."))?;
-        map.insert(id, shutdown_tx);
+    let (done_tx, done_rx) = watch::channel(false);
+    let done_sync = Arc::new((Mutex::new(false), Condvar::new()));
+    let inserted = match state.connections.lock() {
+        Ok(mut map) => {
+            map.insert(
+                id,
+                ActiveBleConnection {
+                    shutdown_tx,
+                    done_rx,
+                    done_sync: Arc::clone(&done_sync),
+                },
+            );
+            true
+        }
+        Err(_) => false,
+    };
+    if !inserted {
+        if let Some(ref credits) = credits_char {
+            let _ = peripheral.unsubscribe(credits).await;
+        }
+        let _ = peripheral.unsubscribe(&notify_char).await;
+        disconnect_best_effort(&peripheral).await;
+        return Err(GnssNativeError::new("FAILED", "BLE state lock poisoned."));
     }
 
     let notify_uuid = notify_char.uuid;
     let connections = Arc::clone(&state.connections);
     tauri::async_runtime::spawn(async move {
         let mut user_closed = false;
+        let mut sps_packets_since_refill: u8 = 0;
         loop {
             if *shutdown_rx.borrow() {
                 user_closed = true;
@@ -373,6 +485,19 @@ pub async fn gnss_ble_connect(
                             if notif.uuid != notify_uuid || notif.value.is_empty() {
                                 continue;
                             }
+                            if let Some(ref credits) = credits_char {
+                                sps_packets_since_refill = sps_packets_since_refill.saturating_add(1);
+                                if sps_packets_since_refill >= UBLOX_SPS_CREDIT_REFILL {
+                                    sps_packets_since_refill = 0;
+                                    let _ = peripheral
+                                        .write(
+                                            credits,
+                                            &[UBLOX_SPS_CREDIT_REFILL],
+                                            credits_write_type(credits),
+                                        )
+                                        .await;
+                                }
+                            }
                             if channel
                                 .send(GnssStreamEvent::Data {
                                     data: encode_iso_8859_1(&notif.value),
@@ -388,10 +513,19 @@ pub async fn gnss_ble_connect(
                 }
             }
         }
-        let _ = peripheral.unsubscribe(&notify_char).await;
-        let _ = peripheral.disconnect().await;
+        if let Some(ref credits) = credits_char {
+            let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, peripheral.unsubscribe(credits)).await;
+        }
+        let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, peripheral.unsubscribe(&notify_char)).await;
+        disconnect_best_effort(&peripheral).await;
         if let Ok(mut map) = connections.lock() {
             map.remove(&id);
+        }
+        let _ = done_tx.send(true);
+        let (lock, cvar) = &*done_sync;
+        if let Ok(mut done) = lock.lock() {
+            *done = true;
+            cvar.notify_all();
         }
         if !user_closed {
             let _ = channel.send(GnssStreamEvent::Closed { error: None });
@@ -405,12 +539,22 @@ pub async fn gnss_ble_connect(
     })
 }
 
-/// Disconnect an active desktop BLE GNSS connection.
+/// Disconnect an active desktop BLE GNSS connection and wait (bounded) for the
+/// underlying peripheral link to be released so an immediate reconnect cannot race.
 #[tauri::command]
-pub fn gnss_ble_disconnect(state: tauri::State<'_, GnssBleState>, id: u32) -> Result<(), String> {
-    if let Ok(mut map) = state.connections.lock() {
-        if let Some(tx) = map.remove(&id) {
-            let _ = tx.send(true);
+pub async fn gnss_ble_disconnect(
+    state: tauri::State<'_, GnssBleState>,
+    id: u32,
+) -> Result<(), String> {
+    let conn = state
+        .connections
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&id));
+    if let Some(mut conn) = conn {
+        let _ = conn.shutdown_tx.send(true);
+        if !*conn.done_rx.borrow() {
+            let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, conn.done_rx.changed()).await;
         }
     }
     Ok(())

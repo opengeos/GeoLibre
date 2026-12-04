@@ -8,10 +8,12 @@
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="s" />
-    <!-- Android 11 and older: install-time Bluetooth permissions and runtime location for BLE scanning. -->
+    <!-- Android 11 and older: install-time Bluetooth permissions and runtime location for BLE scanning.
+         ACCESS_FINE_LOCATION is intentionally uncapped because tauri-plugin-geolocation also requests
+         fine location on Android 12+; GnssBluetoothPlugin only requests the location alias on API <= 30. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- Optional, so Play does not hide the app from devices without Bluetooth or BLE. -->
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />

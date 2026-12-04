@@ -12,6 +12,7 @@
 //! mode is requested it sends only the fixed `?WATCH` command below.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,8 +20,10 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::net::{lookup_host, TcpStream};
+use tokio::sync::{watch, Semaphore};
+
+use crate::guarded_http::{is_disallowed_ip, SSRF_BLOCKED_MESSAGE};
 
 /// Bound on establishing the TCP connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -75,10 +78,20 @@ pub struct TcpConnectedInfo {
 
 /// Managed Tauri state tracking open TCP NMEA streams so they can be closed on
 /// disconnect or app exit.
-#[derive(Default)]
 pub struct GnssTcpState {
     connections: Arc<Mutex<HashMap<u32, watch::Sender<bool>>>>,
+    slots: Arc<Semaphore>,
     next_id: AtomicU32,
+}
+
+impl Default for GnssTcpState {
+    fn default() -> Self {
+        Self {
+            connections: Arc::new(Mutex::new(HashMap::new())),
+            slots: Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS)),
+            next_id: AtomicU32::new(0),
+        }
+    }
 }
 
 impl GnssTcpState {
@@ -161,6 +174,57 @@ pub(crate) fn encode_iso_8859_1(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }
 
+/// Resolve `target` and reject any address blocked by the SSRF guard
+/// (link-local, cloud metadata, unspecified, multicast). Loopback and LAN
+/// hosts stay allowed for local relay apps, `gpsd`, and LAN receivers.
+async fn resolve_allowed_addrs(
+    target: &ValidatedTcpTarget,
+    connect_timeout: Duration,
+) -> Result<Vec<SocketAddr>, GnssNativeError> {
+    if let Ok(ip) = target.dial_host.parse::<std::net::IpAddr>() {
+        if is_disallowed_ip(ip) {
+            return Err(GnssNativeError::new(
+                "INVALID_CONFIG",
+                SSRF_BLOCKED_MESSAGE,
+            ));
+        }
+        return Ok(vec![SocketAddr::new(ip, target.port)]);
+    }
+
+    let addrs: Vec<SocketAddr> = tokio::time::timeout(
+        connect_timeout,
+        lookup_host((target.dial_host.as_str(), target.port)),
+    )
+    .await
+    .map_err(|_| {
+        GnssNativeError::new(
+            "TIMEOUT",
+            format!("Timed out resolving {}.", target.label),
+        )
+    })?
+    .map_err(|err| {
+        GnssNativeError::new(
+            "CONNECT_FAILED",
+            format!("Could not resolve {}: {err}", target.label),
+        )
+    })?
+    .collect();
+
+    if addrs.is_empty() {
+        return Err(GnssNativeError::new(
+            "CONNECT_FAILED",
+            format!("Could not resolve {}.", target.label),
+        ));
+    }
+    if addrs.iter().any(|addr| is_disallowed_ip(addr.ip())) {
+        return Err(GnssNativeError::new(
+            "INVALID_CONFIG",
+            SSRF_BLOCKED_MESSAGE,
+        ));
+    }
+    Ok(addrs)
+}
+
 /// Open a TCP NMEA connection, send the optional `gpsd` watch command, and
 /// return the live stream ready to pump.
 async fn open_tcp_stream(
@@ -168,23 +232,23 @@ async fn open_tcp_stream(
     gpsd: bool,
     connect_timeout: Duration,
 ) -> Result<TcpStream, GnssNativeError> {
-    let mut stream = tokio::time::timeout(
-        connect_timeout,
-        TcpStream::connect((target.dial_host.as_str(), target.port)),
-    )
-    .await
-    .map_err(|_| {
-        GnssNativeError::new(
-            "TIMEOUT",
-            format!("Timed out connecting to {}.", target.label),
-        )
-    })?
-    .map_err(|err| {
-        GnssNativeError::new(
-            "CONNECT_FAILED",
-            format!("Could not connect to {}: {err}", target.label),
-        )
-    })?;
+    let addrs = resolve_allowed_addrs(target, connect_timeout).await?;
+    // Connect directly to the vetted SocketAddrs to prevent DNS rebinding
+    // between the SSRF check and dialing.
+    let mut stream = tokio::time::timeout(connect_timeout, TcpStream::connect(addrs.as_slice()))
+        .await
+        .map_err(|_| {
+            GnssNativeError::new(
+                "TIMEOUT",
+                format!("Timed out connecting to {}.", target.label),
+            )
+        })?
+        .map_err(|err| {
+            GnssNativeError::new(
+                "CONNECT_FAILED",
+                format!("Could not connect to {}: {err}", target.label),
+            )
+        })?;
 
     if gpsd {
         tokio::time::timeout(connect_timeout, async {
@@ -279,18 +343,9 @@ pub async fn gnss_tcp_connect(
     channel: Channel<GnssStreamEvent>,
 ) -> Result<TcpConnectedInfo, GnssNativeError> {
     let target = validate_tcp_target(&host, port)?;
-    {
-        let map = state
-            .connections
-            .lock()
-            .map_err(|_| GnssNativeError::new("FAILED", "TCP state lock poisoned."))?;
-        if map.len() >= MAX_TCP_CONNECTIONS {
-            return Err(GnssNativeError::new(
-                "BUSY",
-                "Too many open TCP GNSS connections.",
-            ));
-        }
-    }
+    let permit = Arc::clone(&state.slots)
+        .try_acquire_owned()
+        .map_err(|_| GnssNativeError::new("BUSY", "Too many open TCP GNSS connections."))?;
 
     let stream = open_tcp_stream(&target, gpsd.unwrap_or(false), CONNECT_TIMEOUT).await?;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -306,6 +361,7 @@ pub async fn gnss_tcp_connect(
 
     let connections = Arc::clone(&state.connections);
     tauri::async_runtime::spawn(async move {
+        let _permit = permit;
         pump_tcp_stream(stream, shutdown_rx, READ_TIMEOUT, move |event| {
             channel.send(event).is_ok()
         })
@@ -425,9 +481,9 @@ mod tests {
 
         let server = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 128];
-            let n = sock.read(&mut buf).await.unwrap();
-            assert_eq!(&buf[..n], GPSD_WATCH_CMD);
+            let mut buf = [0u8; GPSD_WATCH_CMD.len()];
+            sock.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, GPSD_WATCH_CMD);
             sock.write_all(b"$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n")
                 .await
                 .unwrap();
@@ -450,10 +506,25 @@ mod tests {
         server.await.unwrap();
 
         let recorded = events.lock().unwrap();
-        assert!(recorded.iter().any(|e| matches!(
-            e,
-            GnssStreamEvent::Data { data } if data.contains("$GPGGA")
-        )));
+        let combined: String = recorded
+            .iter()
+            .filter_map(|e| match e {
+                GnssStreamEvent::Data { data } => Some(data.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(combined.contains("$GPGGA"));
+    }
+
+    #[tokio::test]
+    async fn blocks_link_local_and_metadata_targets() {
+        for host in ["169.254.169.254", "[fe80::1]", "[fd00:ec2::254]", "0.0.0.0"] {
+            let target = validate_tcp_target(host, 80).unwrap();
+            let err = open_tcp_stream(&target, false, Duration::from_secs(1))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "INVALID_CONFIG", "expected SSRF block for {host}");
+        }
     }
 
     #[tokio::test]

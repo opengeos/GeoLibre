@@ -136,45 +136,65 @@ private class SppTransport(val socket: BluetoothSocket) : ReceiverTransport {
   }
 }
 
+private fun isWritableCharacteristic(characteristic: BluetoothGattCharacteristic?): Boolean {
+  if (characteristic == null) return false
+  val writableFlags =
+    BluetoothGattCharacteristic.PROPERTY_WRITE or
+      BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE
+  return (characteristic.properties and writableFlags) != 0
+}
+
 @SuppressLint("MissingPermission") // Checked before creating the transport.
 private class BleTransport(
   private val gatt: BluetoothGatt,
   private val writeChar: BluetoothGattCharacteristic?,
+  private val creditsChar: BluetoothGattCharacteristic?,
   private val mtu: AtomicInteger,
+  private val onWriteFailure: (String) -> Unit,
 ) : ReceiverTransport {
-  private val writeQueue = BleWriteQueue { chunk -> writeChunk(chunk) }
+  @Volatile private var lastWriteError: String? = null
+  private val spsCredits = if (creditsChar != null) SpsCreditTracker() else null
+  private val writeQueue = BleWriteQueue(
+    onWriteError = {
+      val reason = lastWriteError ?: "Bluetooth LE correction write failed."
+      onWriteFailure(reason)
+    },
+  ) { chunk -> writeChunk(chunk) }
 
   override val canWrite: Boolean
-    get() = writeChar != null
+    get() = isWritableCharacteristic(writeChar)
 
   override fun write(bytes: ByteArray, count: Int) {
-    if (writeChar == null) throw IOException("This BLE receiver has no writable characteristic.")
+    if (!canWrite) throw IOException("This BLE receiver has no writable characteristic.")
+    val priorError = lastWriteError
+    if (priorError != null) {
+      lastWriteError = null
+      throw IOException(priorError)
+    }
     val chunks = chunkForMtu(bytes, count, mtu.get())
     writeQueue.enqueue(chunks)
   }
 
-  fun onWriteComplete() {
-    writeQueue.onWriteComplete()
+  fun onWriteComplete(status: Int) {
+    if (status == BluetoothGatt.GATT_SUCCESS) {
+      writeQueue.onWriteComplete(success = true)
+    } else {
+      lastWriteError = "Bluetooth LE correction write failed (status $status)."
+      writeQueue.onWriteComplete(success = false)
+    }
+  }
+
+  /** Replenish u-blox SPS RX credits once a batch of FIFO notifications has arrived. */
+  fun onNotificationReceived() {
+    val credits = creditsChar ?: return
+    val grant = spsCredits?.onPacketReceived() ?: 0
+    if (grant <= 0) return
+    writeCharacteristicBytes(gatt, credits, byteArrayOf(grant.coerceAtMost(127).toByte()))
   }
 
   private fun writeChunk(chunk: ByteArray): Boolean {
     val characteristic = writeChar ?: return false
-    val writeType =
-      if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
-        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-      } else {
-        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-      }
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      gatt.writeCharacteristic(characteristic, chunk, writeType) == BluetoothStatusCodes.SUCCESS
-    } else {
-      @Suppress("DEPRECATION")
-      run {
-        characteristic.writeType = writeType
-        characteristic.value = chunk
-        gatt.writeCharacteristic(characteristic)
-      }
-    }
+    return writeCharacteristicBytes(gatt, characteristic, chunk)
   }
 
   override fun close() {
@@ -186,6 +206,30 @@ private class BleTransport(
     try {
       gatt.close()
     } catch (_: Exception) {
+    }
+  }
+}
+
+@SuppressLint("MissingPermission")
+private fun writeCharacteristicBytes(
+  gatt: BluetoothGatt,
+  characteristic: BluetoothGattCharacteristic,
+  payload: ByteArray,
+): Boolean {
+  val writeType =
+    if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+      BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+    } else {
+      BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+    }
+  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    gatt.writeCharacteristic(characteristic, payload, writeType) == BluetoothStatusCodes.SUCCESS
+  } else {
+    @Suppress("DEPRECATION")
+    run {
+      characteristic.writeType = writeType
+      characteristic.value = payload
+      gatt.writeCharacteristic(characteristic)
     }
   }
 }
@@ -379,12 +423,14 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject("Bluetooth Low Energy scanning is not available on this device.", "UNAVAILABLE")
         return@withBleScan
       }
+      // Parse arguments before claiming the scanning flag so malformed inputs
+      // cannot leave BLE scans permanently wedged with BUSY.
+      val args = invoke.parseArgs(ScanLeArgs::class.java)
+      val durationMs = args.durationMs.coerceIn(MIN_BLE_SCAN_MS, MAX_BLE_SCAN_MS)
       if (!scanning.compareAndSet(false, true)) {
         invoke.reject("A Bluetooth LE scan is already running.", "BUSY")
         return@withBleScan
       }
-      val args = invoke.parseArgs(ScanLeArgs::class.java)
-      val durationMs = args.durationMs.coerceIn(MIN_BLE_SCAN_MS, MAX_BLE_SCAN_MS)
       startLeScan(invoke, scanner, durationMs)
     }
   }
@@ -461,10 +507,23 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         return
       }
       scanner.startScan(filters, settings, callback)
+      // onDestroy may have settled this scan while startScan was in flight;
+      // stopAndFinish would return at its settled guard, so stop directly.
+      if (settled.get()) {
+        try {
+          scanner.stopScan(callback)
+        } catch (_: Exception) {
+        }
+        return
+      }
       timeoutRef.set(
         scheduler.schedule({ stopAndFinish() }, durationMs, TimeUnit.MILLISECONDS),
       )
     } catch (e: Exception) {
+      try {
+        scanner.stopScan(callback)
+      } catch (_: Exception) {
+      }
       stopAndFinish((e.message ?: "Could not start Bluetooth LE scan.") to "FAILED")
     }
   }
@@ -601,6 +660,7 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
     val matchedProfileRef = AtomicReference<BleServiceMatch?>(null)
     val notifyCharRef = AtomicReference<BluetoothGattCharacteristic?>(null)
     val writeCharRef = AtomicReference<BluetoothGattCharacteristic?>(null)
+    val creditsCharRef = AtomicReference<BluetoothGattCharacteristic?>(null)
 
     fun releasePendingGatt() {
       val g = gattRef.get() ?: return
@@ -638,7 +698,13 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject("The app is closing.", "FAILED")
         return
       }
-      val transport = BleTransport(gatt, writeCharRef.get(), mtu)
+      val transport = BleTransport(
+        gatt = gatt,
+        writeChar = writeCharRef.get(),
+        creditsChar = creditsCharRef.get(),
+        mtu = mtu,
+        onWriteFailure = { reason -> connectionRef.get()?.ntrip?.failSink(reason) },
+      )
       val connection = Connection(transport, args.channel)
       val id = nextId.getAndIncrement()
       bleTransportRef.set(transport)
@@ -666,11 +732,51 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
       if (value.isEmpty()) return
       val connection = connectionRef.get() ?: return
       if (connection.closed) return
+      bleTransportRef.get()?.onNotificationReceived()
       connection.gga.feed(value, value.size)
       val event = JSObject()
       event.put("event", "data")
       event.put("data", String(value, Charsets.ISO_8859_1))
       connection.channel.send(event)
+    }
+
+    fun enableCharacteristicNotifications(
+      gatt: BluetoothGatt,
+      characteristic: BluetoothGattCharacteristic,
+      label: String,
+    ): Boolean {
+      if (!gatt.setCharacteristicNotification(characteristic, true)) {
+        failConnect("Could not enable $label on ${device.name ?: args.address}.", "CONNECT_FAILED")
+        return false
+      }
+      val cccd = characteristic.getDescriptor(CCCD_UUID)
+      if (cccd == null) {
+        failConnect(
+          "Receiver characteristic for $label has no notification descriptor (CCCD).",
+          "UNSUPPORTED_DEVICE",
+        )
+        return false
+      }
+      val descriptorValue =
+        if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+          BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        } else {
+          BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        }
+      val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        gatt.writeDescriptor(cccd, descriptorValue) == BluetoothStatusCodes.SUCCESS
+      } else {
+        @Suppress("DEPRECATION")
+        run {
+          cccd.value = descriptorValue
+          gatt.writeDescriptor(cccd)
+        }
+      }
+      if (!started) {
+        failConnect("Could not subscribe to $label on ${device.name ?: args.address}.", "CONNECT_FAILED")
+        return false
+      }
+      return true
     }
 
     val callback = object : BluetoothGattCallback() {
@@ -746,35 +852,12 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         }
         matchedProfileRef.set(match)
         notifyCharRef.set(notifyChar)
-        writeCharRef.set(service.getCharacteristic(match.profile.writeUuid))
+        val candidateWrite = service.getCharacteristic(match.profile.writeUuid)
+        writeCharRef.set(if (isWritableCharacteristic(candidateWrite)) candidateWrite else null)
+        val creditsChar = match.profile.creditsUuid?.let { service.getCharacteristic(it) }
+        creditsCharRef.set(creditsChar)
 
-        if (!gatt.setCharacteristicNotification(notifyChar, true)) {
-          failConnect("Could not enable notifications on ${device.name ?: args.address}.", "CONNECT_FAILED")
-          return
-        }
-        val cccd = notifyChar.getDescriptor(CCCD_UUID)
-        if (cccd == null) {
-          completeConnect(gatt, match)
-          return
-        }
-        val descriptorValue =
-          if ((notifyChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
-            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-          } else {
-            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
-          }
-        val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-          gatt.writeDescriptor(cccd, descriptorValue) == BluetoothStatusCodes.SUCCESS
-        } else {
-          @Suppress("DEPRECATION")
-          run {
-            cccd.value = descriptorValue
-            gatt.writeDescriptor(cccd)
-          }
-        }
-        if (!started) {
-          failConnect("Could not subscribe to NMEA notifications on ${device.name ?: args.address}.", "CONNECT_FAILED")
-        }
+        enableCharacteristicNotifications(gatt, notifyChar, "NMEA notifications")
       }
 
       override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
@@ -784,8 +867,20 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
           failConnect("Could not subscribe to NMEA notifications (status $status).", "CONNECT_FAILED")
           return
         }
-        val match = matchedProfileRef.get()
-        if (match != null) completeConnect(gatt, match)
+        val match = matchedProfileRef.get() ?: return
+        val creditsChar = creditsCharRef.get()
+        if (descriptor.characteristic?.uuid == notifyCharRef.get()?.uuid && creditsChar != null) {
+          // Credit-controlled u-blox SPS: subscribe to Credits CCCD before granting initial credits.
+          enableCharacteristicNotifications(gatt, creditsChar, "u-blox SPS credits")
+          return
+        }
+        if (creditsChar != null && descriptor.characteristic?.uuid == creditsChar.uuid) {
+          if (!writeCharacteristicBytes(gatt, creditsChar, byteArrayOf(UBLOX_SPS_INITIAL_CREDITS))) {
+            failConnect("Could not grant initial u-blox SPS credits.", "CONNECT_FAILED")
+          }
+          return
+        }
+        completeConnect(gatt, match)
       }
 
       // API 33+ callback; do NOT call super, which would also fire the deprecated 2-arg overload.
@@ -817,7 +912,18 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         characteristic: BluetoothGattCharacteristic,
         status: Int,
       ) {
-        bleTransportRef.get()?.onWriteComplete()
+        if (!settled.get() && characteristic.uuid == creditsCharRef.get()?.uuid) {
+          if (status != BluetoothGatt.GATT_SUCCESS) {
+            failConnect("Could not grant initial u-blox SPS credits (status $status).", "CONNECT_FAILED")
+            return
+          }
+          val match = matchedProfileRef.get()
+          if (match != null) completeConnect(gatt, match)
+          return
+        }
+        if (characteristic.uuid == writeCharRef.get()?.uuid) {
+          bleTransportRef.get()?.onWriteComplete(status)
+        }
       }
     }
 

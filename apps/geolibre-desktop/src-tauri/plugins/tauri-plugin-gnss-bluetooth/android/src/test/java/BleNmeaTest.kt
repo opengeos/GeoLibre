@@ -70,8 +70,10 @@ class BleNmeaTest {
     val data = ByteArray(600) { (it % 251).toByte() }
     val large = chunkForMtu(data, 520, REQUESTED_BLE_MTU)
     assertEquals(2, large.size)
-    assertEquals(514, large[0].size)
-    assertEquals(6, large[1].size)
+    // Capped at the Bluetooth ATT 512-byte maximum attribute value length.
+    assertEquals(512, large[0].size)
+    assertEquals(8, large[1].size)
+    assertArrayEquals(data.copyOfRange(0, 520), large[0] + large[1])
 
     val fallback = chunkForMtu(data, 25, 2)
     assertEquals(2, fallback.size)
@@ -105,31 +107,45 @@ class BleNmeaTest {
   }
 
   @Test
-  fun writeQueueAdvancesPastRejectedWriteAndDropsOldestOnOverflow() {
+  fun writeQueueAbortsContinuationOnWriteFailureAndDropsOldestOnOverflow() {
     val sent = mutableListOf<Int>()
-    var failFirst = true
-    val queue = BleWriteQueue(maxPendingChunks = 2) { chunk ->
+    var errors = 0
+    val queue = BleWriteQueue(maxPendingChunks = 2, onWriteError = { errors += 1 }) { chunk ->
       val v = chunk[0].toInt()
       sent.add(v)
-      if (failFirst) {
-        failFirst = false
-        false
-      } else {
-        true
-      }
+      v != 99
     }
-    // Chunk 1 fails synchronously, so chunk 2 is dispatched immediately.
-    queue.enqueue(listOf(byteArrayOf(1), byteArrayOf(2)))
-    assertEquals(listOf(1, 2), sent)
+    // Synchronous write failure clears remaining continuation slices and signals error.
+    queue.enqueue(listOf(byteArrayOf(99), byteArrayOf(2)))
+    assertEquals(listOf(99), sent)
+    assertEquals(1, errors)
 
-    // While chunk 2 is in flight, enqueue 3 chunks with cap 2 -> 3 is evicted, keeping 4 and 5.
-    queue.enqueue(listOf(byteArrayOf(3), byteArrayOf(4), byteArrayOf(5)))
-    queue.onWriteComplete()
-    queue.onWriteComplete()
-    assertEquals(listOf(1, 2, 4, 5), sent)
+    // Asynchronous GATT failure also stops sending queued continuation slices.
+    queue.enqueue(listOf(byteArrayOf(1), byteArrayOf(2)))
+    assertEquals(listOf(99, 1), sent)
+    queue.onWriteComplete(success = false)
+    assertEquals(listOf(99, 1), sent)
+    assertEquals(2, errors)
+
+    // While chunk 10 is in flight, enqueue 3 chunks with cap 2 -> 11 is evicted, keeping 12 and 13.
+    queue.enqueue(listOf(byteArrayOf(10)))
+    queue.enqueue(listOf(byteArrayOf(11), byteArrayOf(12), byteArrayOf(13)))
+    queue.onWriteComplete(success = true)
+    queue.onWriteComplete(success = true)
+    queue.onWriteComplete(success = true)
+    assertEquals(listOf(99, 1, 10, 12, 13), sent)
 
     queue.close()
-    queue.enqueue(listOf(byteArrayOf(6)))
-    assertEquals(listOf(1, 2, 4, 5), sent)
+    queue.enqueue(listOf(byteArrayOf(14)))
+    assertEquals(listOf(99, 1, 10, 12, 13), sent)
+  }
+
+  @Test
+  fun spsCreditTrackerRefillsAtThreshold() {
+    val tracker = SpsCreditTracker(refillThreshold = 3)
+    assertEquals(0, tracker.onPacketReceived())
+    assertEquals(0, tracker.onPacketReceived())
+    assertEquals(3, tracker.onPacketReceived())
+    assertEquals(0, tracker.onPacketReceived())
   }
 }

@@ -50,7 +50,7 @@ mod gnss_ble {
     }
 
     #[tauri::command]
-    pub fn gnss_ble_disconnect(_id: u32) -> Result<(), String> {
+    pub async fn gnss_ble_disconnect(_id: u32) -> Result<(), String> {
         Ok(())
     }
 }
