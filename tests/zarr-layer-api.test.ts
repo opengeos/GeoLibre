@@ -461,6 +461,36 @@ describe("addZarrRasterLayer with an Icechunk repository (#3831)", () => {
       }),
       /must be an object/,
     );
+    await assert.rejects(
+      addZarrRasterLayer(app, {
+        url: "https://example.org/repo",
+        variable: "t",
+        icechunk: "" as unknown as { branch?: string },
+      }),
+      /must be an object/,
+    );
+  });
+
+  it("takes the branch from a saved layer URL and refuses a conflicting one", async () => {
+    installStubModule();
+    const dev: ZarrKeyReader = { get: async () => undefined };
+    await shareRepositoryOpen(repositoryKey("https://example.org/repo", "dev"), async () => dev);
+    addCalls.length = 0;
+    await addZarrRasterLayer(app, {
+      url: "https://example.org/repo#icechunk=dev",
+      variable: "t",
+      icechunk: {},
+    });
+    assert.equal(addCalls.at(-1)?.options?.store, dev);
+    assert.equal(addCalls.at(-1)?.url, "https://example.org/repo#icechunk=dev");
+    await assert.rejects(
+      addZarrRasterLayer(app, {
+        url: "https://example.org/repo#icechunk=dev",
+        variable: "t",
+        icechunk: { branch: "main" },
+      }),
+      /names Icechunk branch "dev"/,
+    );
   });
 
   it("does not add a repository's layer to a project opened while it was opening", async () => {

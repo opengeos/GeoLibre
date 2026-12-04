@@ -575,7 +575,7 @@ export async function addZarrRasterLayer(
 
   let layerUrl = url;
   // `icechunk: null` reads as absent, as every other optional option does.
-  if (options.icechunk && !options.store) {
+  if (options.icechunk != null && !options.store) {
     // A repository can take a while to open; a project opened meanwhile must
     // not receive the previous project's layer.
     const generation = useAppStore.getState().projectGeneration;
@@ -609,20 +609,29 @@ async function icechunkRepositoryOptions(
   icechunk: ZarrIcechunkOptions,
   headers: Record<string, string> | undefined,
 ): Promise<Required<Pick<ZarrRasterLayerOptions, "url" | "store" | "readTimeAttributes">>> {
-  const repository = url.split("#")[0];
-  if (!/^https?:\/\//i.test(repository)) {
-    throw new Error("An Icechunk repository requires an HTTP(S) URL.");
-  }
   // Untyped JS plugins call this too: a bare string such as "dev" would
   // otherwise read `main` silently.
   if (typeof icechunk !== "object") {
     throw new Error('The icechunk option must be an object, such as { branch: "main" }.');
   }
+  // A saved layer URL (`<repository>#icechunk=<branch>`) names its own branch:
+  // it is used when none is given, and a different one is refused rather than
+  // silently mixed up.
+  const saved = url.includes("#icechunk=") ? parseIcechunkLayerUrl(url) : null;
+  const repository = saved?.url ?? url.split("#")[0];
+  if (!/^https?:\/\//i.test(repository)) {
+    throw new Error("An Icechunk repository requires an HTTP(S) URL.");
+  }
   // A null branch means the default; other non-strings are refused.
-  const requested: unknown = icechunk.branch ?? DEFAULT_ICECHUNK_BRANCH;
+  const requested: unknown = icechunk.branch ?? saved?.branch ?? DEFAULT_ICECHUNK_BRANCH;
   if (typeof requested !== "string") throw new Error("An Icechunk branch must be a string.");
   const branch = requested.trim();
   if (!branch) throw new Error("An Icechunk branch must not be empty.");
+  if (saved && saved.branch !== branch) {
+    throw new Error(
+      `The URL names Icechunk branch "${saved.branch}" but the icechunk option names "${branch}".`,
+    );
+  }
   // The repository reader fetches without them, so a private repository would
   // fail with a confusing 403 rather than this message.
   if (headers && Object.keys(headers).length) {
