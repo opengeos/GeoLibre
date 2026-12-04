@@ -261,6 +261,9 @@ export function buildElevation3dLayers(
         filled: true,
         stroked: true,
         extruded: false,
+        // Triangulate each polygon in its own plane, or vertical faces (the
+        // walls of a 3D model) would have no area and draw nothing.
+        _subLayerProps: { "polygons-fill": { _full3d: true } },
         getFillColor: selected.size > 0 ? featureFill : fillColor,
         getLineColor:
           selected.size > 0

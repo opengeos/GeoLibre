@@ -205,7 +205,7 @@ function convexHull(points: readonly CityPoint[]): Polygon | null {
 }
 
 /** A level of detail as a number: the specification writes `X` or `X.Y`; others rank last. */
-function lodRank(lod: string | null): number {
+export function lodRank(lod: string | null): number {
   return lod !== null && /^\d(\.\d)?$/.test(lod) ? Number(lod) : -1;
 }
 
@@ -306,7 +306,7 @@ function ancestorsOf(
 }
 
 /** The properties of a feature: its attributes, never overwriting the fixed fields. */
-function properties(
+export function cityProperties(
   attributes: Record<string, unknown>,
   fixed: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -329,7 +329,7 @@ function properties(
 const SLICE_MS = 40;
 
 export interface SliceOptions {
-  /** Stops the build between two objects, rejecting with the signal's reason. */
+  /** Stops the work between two objects, rejecting with the signal's reason. */
   signal?: AbortSignal;
   /** Called before each pause and once at the end, with the objects done so far. */
   onProgress?: (done: number, total: number) => void;
@@ -338,20 +338,15 @@ export interface SliceOptions {
 }
 
 /**
- * {@link cityJsonFeatures} for the UI thread: footprints, the slow part, are
- * merged in slices with a pause after each, so the page can repaint and the
- * build can be cancelled. One object's footprint is never split.
- *
- * @param model - The parsed model.
- * @param options - Cancellation, progress and slice length.
- * @returns The extruded and flat features.
+ * Run `work` on every item, pausing between slices so the page can repaint and
+ * the run can be cancelled. One item's work is never split.
  */
-export async function cityJsonFeaturesInSlices(
-  model: CityJsonModel,
+export async function inSlices<T>(
+  items: readonly T[],
+  work: (item: T) => void,
   { signal, onProgress, sliceMs = SLICE_MS }: SliceOptions = {},
-): Promise<CityJsonFeatures> {
-  const footprints = new Map<string, FootprintResult>();
-  const total = model.objects.length;
+): Promise<void> {
+  const total = items.length;
   const pause = async (done: number) => {
     onProgress?.(done, total);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -360,8 +355,8 @@ export async function cityJsonFeaturesInSlices(
   // Before any work, so the progress shows and an early cancel counts.
   await pause(0);
   let started = Date.now();
-  for (const [index, object] of model.objects.entries()) {
-    footprints.set(object.id, footprintOf(object));
+  for (const [index, item] of items.entries()) {
+    work(item);
     if (Date.now() - started >= sliceMs) {
       await pause(index + 1);
       started = Date.now();
@@ -371,29 +366,65 @@ export async function cityJsonFeaturesInSlices(
   await new Promise((resolve) => setTimeout(resolve, 0));
   signal?.throwIfAborted();
   onProgress?.(total, total);
-  return cityJsonFeatures(model, footprints);
 }
 
 /**
- * Build the footprint features of a city model, in the model's coordinates.
+ * {@link cityJsonFeatures} for the UI thread: footprints, the slow part, are
+ * merged in slices (see {@link inSlices}).
  *
  * @param model - The parsed model.
- * @param footprints - Footprints already built, by object id.
+ * @param options - Cancellation, progress and slice length.
  * @returns The extruded and flat features.
  */
-export function cityJsonFeatures(
+export async function cityJsonFeaturesInSlices(
   model: CityJsonModel,
-  footprints: ReadonlyMap<string, FootprintResult> = new Map(
-    model.objects.map((object) => [object.id, footprintOf(object)]),
-  ),
-): CityJsonFeatures {
+  options: SliceOptions = {},
+): Promise<CityJsonFeatures> {
+  const footprints = new Map<string, FootprintResult>();
+  await inSlices(
+    model.objects,
+    (object) => {
+      if (object.type !== "TINRelief") footprints.set(object.id, footprintOf(object));
+    },
+    options,
+  );
+  return cityJsonFeatures(model, footprints);
+}
+
+export interface CityHeights {
+  /** Each object's lowest and highest Z, its children's included. */
+  ranges: Map<string, Range>;
+  /**
+   * The lowest Z of the topmost object each object is part of, its own when it
+   * is part of none. A group's members are not parts of the group.
+   */
+  grounds: Map<string, number>;
+  /** Objects whose volume is in their parts. */
+  standsInParts: Set<string>;
+}
+
+/** Whether an object has faces that rise: what makes a part stand for its parent. */
+function hasRisingFaces(object: CityObject, range: Range | undefined): boolean {
+  return !!range && range[1] > range[0] && object.geometries.some((item) => item.faces.length > 0);
+}
+
+/**
+ * The heights of a model's objects.
+ *
+ * @param model - The parsed model.
+ * @param hasVolume - Whether a part draws a volume; by default, whether its faces rise.
+ */
+export function cityJsonHeights(
+  model: CityJsonModel,
+  hasVolume: (object: CityObject, range: Range | undefined) => boolean = hasRisingFaces,
+): CityHeights {
   const byId = new Map(model.objects.map((object) => [object.id, object]));
   const links = parentLinks(byId);
   const ancestors = new Map(
     model.objects.map((object) => [object.id, ancestorsOf(object, byId, links)]),
   );
 
-  // Heights: each object's own points, passed up to everything it is part of.
+  // Each object's own points, passed up to everything it is part of.
   const ranges = new Map<string, Range>();
   for (const object of model.objects) {
     let own: Range | undefined;
@@ -410,13 +441,22 @@ export function cityJsonFeatures(
     }
   }
 
+  const grounds = new Map<string, number>();
+  for (const object of model.objects) {
+    let ground = ranges.get(object.id)?.[0];
+    if (ground === undefined) continue;
+    for (const parent of ancestors.get(object.id)!) {
+      const low = ranges.get(parent.id)?.[0];
+      if (parent.type !== "CityObjectGroup" && low !== undefined) ground = Math.min(ground, low);
+    }
+    grounds.set(object.id, ground);
+  }
+
   // An outline whose volume is in its parts stays flat, or it would hide them.
   // Parts nest, so a part's volume counts for everything above it through parts.
   const standsInParts = new Set<string>();
   for (const object of model.objects) {
-    const range = ranges.get(object.id);
-    const hasVolume = footprints.get(object.id)!.geometry && range && range[1] > range[0];
-    if (!PART_TYPES.has(object.type) || !hasVolume) continue;
+    if (!PART_TYPES.has(object.type) || !hasVolume(object, ranges.get(object.id))) continue;
     const queue = [...object.parents];
     while (queue.length) {
       const id = queue.pop()!;
@@ -427,29 +467,46 @@ export function cityJsonFeatures(
       for (const next of parent.parents) queue.push(next);
     }
   }
+  return { ranges, grounds, standsInParts };
+}
+
+/**
+ * Build the footprint features of a city model, in the model's coordinates.
+ * `TINRelief` objects are terrain, not footprints, and are left out.
+ *
+ * @param model - The parsed model.
+ * @param footprints - Footprints already built, by object id.
+ * @returns The extruded and flat features.
+ */
+export function cityJsonFeatures(
+  model: CityJsonModel,
+  footprints: ReadonlyMap<string, FootprintResult> = new Map(
+    model.objects
+      .filter((object) => object.type !== "TINRelief")
+      .map((object) => [object.id, footprintOf(object)]),
+  ),
+): CityJsonFeatures {
+  const { ranges, grounds, standsInParts } = cityJsonHeights(
+    model,
+    (object, range) => !!footprints.get(object.id)?.geometry && hasRisingFaces(object, range),
+  );
 
   const volumes: CityFeature[] = [];
   const flat: CityFeature[] = [];
   let hulls = 0;
   let partials = 0;
   for (const object of model.objects) {
+    if (object.type === "TINRelief") continue;
     const footprint = footprints.get(object.id)!;
     if (footprint.hull) hulls += 1;
     if (footprint.partial) partials += 1;
     const range = ranges.get(object.id);
-    // A group's members are not parts of the group.
-    let ground = range?.[0];
-    for (const parent of ancestors.get(object.id)!) {
-      const low = ranges.get(parent.id)?.[0];
-      if (parent.type !== "CityObjectGroup" && low !== undefined && ground !== undefined) {
-        ground = Math.min(ground, low);
-      }
-    }
+    const ground = grounds.get(object.id);
     const feature: CityFeature = {
       type: "Feature",
       id: object.id,
       geometry: footprint.geometry,
-      properties: properties(object.attributes, {
+      properties: cityProperties(object.attributes, {
         id: object.id,
         type: object.type,
         parent: object.parents.join(", ") || null,

@@ -811,7 +811,7 @@
       },
       "cityjson": {
         "label": "Añadir capa CityJSON",
-        "description": "Importa un modelo de ciudad CityJSON 1.1 o 2.0: las huellas de los objetos, con los edificios y demás volúmenes extruidos a su altura."
+        "description": "Importa un modelo de ciudad CityJSON 1.1 o 2.0 como superficies 3D, o como huellas de los objetos extruidas a su altura."
       },
       "indoorgml": {
         "label": "Añadir capa IndoorGML",
@@ -1244,11 +1244,20 @@
       "summary_one": "{{count}} objeto de ciudad.",
       "summary_other": "{{count}} objetos de ciudad.",
       "reading": "Leyendo el modelo…",
-      "progress": "Construyendo huellas: {{done}} de {{total}} objetos.",
+      "progress": "Construyendo el modelo: {{done}} de {{total}} objetos.",
       "stop": "Detener",
+      "display": "Mostrar como",
+      "displaySurfaces": "Superficies 3D",
+      "displayFootprints": "Huellas extruidas",
       "crs": "CRS de origen",
       "crsHelp": "Déjelo en blanco para usar el sistema de coordenadas que indica el archivo. Introduzca un código EPSG cuando no indique ninguno o sea erróneo.",
       "layer": {
+        "terrain": "Terreno de {{name}}",
+        "water": "Agua de {{name}}",
+        "ground": "Suelos de {{name}}",
+        "wall": "Muros de {{name}}",
+        "roof": "Techos de {{name}}",
+        "other": "Otras superficies de {{name}}",
         "volumes": "Volúmenes de {{name}}",
         "flat": "Superficies de {{name}}"
       },

@@ -7,8 +7,8 @@
  * (`cityjson-layers.ts`), so a 3D renderer can reuse the faces as they are.
  *
  * Not read yet, and reported in the warnings: geometry instances
- * (`geometry-templates`), point and line geometries, `TINRelief` objects and
- * appearance (materials and textures).
+ * (`geometry-templates`), point and line geometries and appearance (materials
+ * and textures).
  */
 
 /** A vertex: X, Y, Z. */
@@ -40,7 +40,6 @@ export interface CityObject {
 export interface CityJsonSkipped {
   instances: number;
   pointsAndLines: number;
-  terrain: number;
   /** Entries of `CityObjects` that aren't objects. */
   invalidObjects: number;
   /** Geometries left out, or read without some of their rings. */
@@ -242,7 +241,6 @@ export function parseCityJson(text: string): CityJsonModel {
   const skipped: CityJsonSkipped = {
     instances: 0,
     pointsAndLines: 0,
-    terrain: 0,
     invalidObjects: 0,
     invalidGeometries: 0,
     appearance: isRecord(document.appearance) && Object.keys(document.appearance).length > 0,
@@ -251,10 +249,6 @@ export function parseCityJson(text: string): CityJsonModel {
   for (const [id, raw] of Object.entries(document.CityObjects)) {
     if (!isRecord(raw)) {
       skipped.invalidObjects += 1;
-      continue;
-    }
-    if (raw.type === "TINRelief") {
-      skipped.terrain += 1;
       continue;
     }
     objects.push(readObject(id, raw, vertices, skipped));

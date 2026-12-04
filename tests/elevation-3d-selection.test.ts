@@ -43,6 +43,24 @@ const feature = (geometry: unknown, properties: unknown) => ({
   geometry,
 });
 
+describe("3D polygon faces", () => {
+  it("triangulates each polygon in its own plane, so walls have area", () => {
+    const wall = {
+      type: "Polygon",
+      coordinates: [
+        [
+          [0, 0, 0],
+          [1, 0, 0],
+          [1, 0, 5],
+          [0, 0, 0],
+        ],
+      ],
+    };
+    const { props } = build([feature(wall, {})]);
+    assert.deepEqual(props._subLayerProps, { "polygons-fill": { _full3d: true } });
+  });
+});
+
 describe("identify on 3D layers", () => {
   for (const [kind, geometry] of [
     ["line", line],

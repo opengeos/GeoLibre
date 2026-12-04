@@ -1,0 +1,149 @@
+/**
+ * What a CityJSON model becomes on the map: which coordinate system places it,
+ * and the features and style of each layer. The Add Data dialog names the layers
+ * and adds them to the project.
+ */
+import type { LayerStyle } from "@geolibre/core";
+import type { FeatureCollection, Geometry } from "geojson";
+import type { CityJsonModel } from "./cityjson";
+import {
+  cityJsonConverter,
+  cityJsonEpsgCode,
+  cityJsonHeightUnit,
+  cityJsonInMetres,
+  convertCollection,
+} from "./cityjson-crs";
+import {
+  CITYJSON_VOLUME_STYLE,
+  cityJsonFeaturesInSlices,
+  type SliceOptions,
+} from "./cityjson-layers";
+import {
+  CITY_SURFACE_KINDS,
+  cityJsonSurfacesInSlices,
+  type CitySurfaceKind,
+} from "./cityjson-surfaces";
+
+export type CityJsonDisplay = "surfaces" | "footprints";
+
+export type CityJsonLayerKind = CitySurfaceKind | "flat" | "volumes";
+
+export class CityJsonImportError extends Error {
+  constructor(
+    readonly code: "missingCrs" | "unknownCrs" | "nothingToDraw",
+    /** The coordinate system as it was named. */
+    readonly crs = "",
+  ) {
+    super(code);
+    this.name = "CityJsonImportError";
+  }
+}
+
+export interface CityJsonLayerSpec {
+  kind: CityJsonLayerKind;
+  /** In longitude/latitude, heights in metres. */
+  geojson: FeatureCollection;
+  style: Partial<LayerStyle>;
+}
+
+export interface CityJsonImport {
+  /** The EPSG code the model was read in. */
+  code: number;
+  /** True when no coordinate system was named and longitude/latitude was assumed. */
+  assumedLongitudeLatitude: boolean;
+  /** In the order the layers are added: later ones draw above. */
+  layers: CityJsonLayerSpec[];
+  /** Footprints that are a convex hull, or incomplete; terrain left out of them. */
+  hulls: number;
+  partials: number;
+  terrainLeftOut: number;
+}
+
+export interface CityJsonImportOptions extends SliceOptions {
+  display: CityJsonDisplay;
+  /** A coordinate system given by the user, over the one the file names. */
+  crs?: string;
+}
+
+const SURFACE_COLORS: Record<CitySurfaceKind, string> = {
+  terrain: "#a3b18a",
+  water: "#5b9bd5",
+  ground: "#a8a29e",
+  wall: "#e7e5e4",
+  roof: "#dc6b4a",
+  other: "#c4b5a5",
+};
+
+function surfaceStyle(kind: CitySurfaceKind): Partial<LayerStyle> {
+  return {
+    elevation3dEnabled: true,
+    fillColor: SURFACE_COLORS[kind],
+    fillOpacity: 1,
+    strokeColor: "#57534e",
+    strokeWidth: 1,
+  };
+}
+
+/**
+ * The EPSG code to read a model in: the user's choice, else the file's, else
+ * longitude/latitude when the coordinates fit it.
+ */
+function modelCode(model: CityJsonModel, given: string): { code: number; assumed: boolean } {
+  const crs = given.trim() || model.referenceSystem;
+  if (!crs) {
+    if (!model.coordinatesLookGeographic) throw new CityJsonImportError("missingCrs");
+    return { code: 4326, assumed: true };
+  }
+  const code = cityJsonEpsgCode(crs);
+  if (code === null) throw new CityJsonImportError("unknownCrs", crs);
+  return { code, assumed: false };
+}
+
+/**
+ * Build the layers of a city model.
+ *
+ * @param model - The parsed model.
+ * @param options - How to draw it, its coordinate system, cancellation and progress.
+ * @returns The layers to add.
+ * @throws {CityJsonImportError} When the model can't be placed or draws nothing.
+ * @throws The signal's reason when cancelled.
+ */
+export async function buildCityJsonImport(
+  model: CityJsonModel,
+  { display, crs = "", ...slices }: CityJsonImportOptions,
+): Promise<CityJsonImport> {
+  const { code, assumed } = modelCode(model, crs);
+  const convert = await cityJsonConverter(code);
+  if (!convert) throw new CityJsonImportError("unknownCrs", crs.trim() || `EPSG:${code}`);
+  const inMetres = cityJsonInMetres(model, await cityJsonHeightUnit(code));
+  slices.signal?.throwIfAborted();
+
+  const layers: CityJsonLayerSpec[] = [];
+  const add = (
+    kind: CityJsonLayerKind,
+    collection: FeatureCollection<Geometry | null>,
+    style: Partial<LayerStyle>,
+  ) => {
+    const geojson = convertCollection(collection, convert) as FeatureCollection;
+    // After converting: a position that isn't finite drops its geometry.
+    if (geojson.features.some((feature) => feature.geometry)) {
+      layers.push({ kind, geojson, style });
+    }
+  };
+  let hulls = 0;
+  let partials = 0;
+  let terrainLeftOut = 0;
+  if (display === "surfaces") {
+    const surfaces = await cityJsonSurfacesInSlices(inMetres, slices);
+    for (const kind of CITY_SURFACE_KINDS) add(kind, surfaces[kind], surfaceStyle(kind));
+  } else {
+    const built = await cityJsonFeaturesInSlices(inMetres, slices);
+    ({ hulls, partials } = built);
+    terrainLeftOut = model.objects.filter((object) => object.type === "TINRelief").length;
+    // Flat first, so the volumes draw above it.
+    add("flat", built.flat, {});
+    add("volumes", built.volumes, CITYJSON_VOLUME_STYLE);
+  }
+  if (layers.length === 0) throw new CityJsonImportError("nothingToDraw");
+  return { code, assumedLongitudeLatitude: assumed, layers, hulls, partials, terrainLeftOut };
+}

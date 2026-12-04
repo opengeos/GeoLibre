@@ -1,7 +1,6 @@
 import { shouldZoomToNewLayers, unionLonLatExtents, type GeoLibreLayer } from "@geolibre/core";
 import { getLayerBounds } from "@geolibre/map";
 import { Button, Input, Label, Select } from "@geolibre/ui";
-import type { FeatureCollection, Geometry } from "geojson";
 import { FileUp } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,15 +10,13 @@ import {
   parseCityJson,
   type CityJsonModel,
 } from "../../../../lib/cityjson";
-import {
-  cityJsonConverter,
-  cityJsonEpsgCode,
-  cityJsonHeightUnit,
-  cityJsonInMetres,
-  convertCollection,
-} from "../../../../lib/cityjson-crs";
 import { ResponseLimitError } from "../../../../lib/bounded-response";
-import { CITYJSON_VOLUME_STYLE, cityJsonFeaturesInSlices } from "../../../../lib/cityjson-layers";
+import {
+  buildCityJsonImport,
+  CityJsonImportError,
+  type CityJsonDisplay,
+  type CityJsonImport,
+} from "../../../../lib/cityjson-import";
 import {
   FileTooLargeError,
   openLocalDataFileWithFallback,
@@ -48,8 +45,8 @@ function cityLayerName(path: string, fallback: string): string {
 }
 
 /**
- * Add a CityJSON city model: object footprints, with the volumes extruded to
- * their heights.
+ * Add a CityJSON city model, either as its 3D surfaces or as object footprints
+ * with the volumes extruded to their heights.
  */
 export function CityJsonSource() {
   const { t } = useTranslation();
@@ -59,6 +56,7 @@ export function CityJsonSource() {
   const [url, setUrl] = useState("");
   const [selectedFile, setSelectedFile] = useState<SelectedCityJson | null>(null);
   const [sourceCrs, setSourceCrs] = useState("");
+  const [display, setDisplay] = useState<CityJsonDisplay>("surfaces");
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -143,76 +141,60 @@ export function CityJsonSource() {
   const addCityModel = async (signal: AbortSignal) => {
     const { path, model } = await readSource(signal);
     signal.throwIfAborted();
-    const crs = sourceCrs.trim() || model.referenceSystem;
-    let code = 4326;
-    if (crs) {
-      const named = cityJsonEpsgCode(crs);
-      if (named === null) throw new Error(t("addData.cityjson.error.unknownCrs", { crs }));
-      code = named;
-    } else if (!model.coordinatesLookGeographic) {
-      throw new Error(t("addData.cityjson.error.missingCrs"));
+    let built: CityJsonImport;
+    try {
+      built = await buildCityJsonImport(model, {
+        display,
+        crs: sourceCrs,
+        signal,
+        onProgress: (done, total) => setProgress({ done, total }),
+      });
+    } catch (error) {
+      if (error instanceof CityJsonImportError) {
+        throw new Error(t(`addData.cityjson.error.${error.code}`, { crs: error.crs }));
+      }
+      throw error;
     }
-    const convert = await cityJsonConverter(code);
-    if (!convert) throw new Error(t("addData.cityjson.error.unknownCrs", { crs }));
-    if (!crs) console.warn("[CityJSON] No CRS named: reading longitude/latitude.");
-    // Heights are drawn in metres.
-    const inMetres = cityJsonInMetres(model, await cityJsonHeightUnit(code));
-    signal.throwIfAborted();
-    const built = await cityJsonFeaturesInSlices(inMetres, {
-      signal,
-      onProgress: (done, total) => setProgress({ done, total }),
-    });
-    const { instances, pointsAndLines, terrain, appearance } = model.skipped;
-    if (instances || pointsAndLines || terrain || appearance) {
+    const { instances, pointsAndLines, appearance, invalidObjects, invalidGeometries } =
+      model.skipped;
+    if (instances || pointsAndLines || appearance) {
       console.warn("[CityJSON] Not drawn:", model.skipped);
     }
-    if (model.skipped.invalidObjects) {
-      console.warn(`[CityJSON] ${model.skipped.invalidObjects} city objects could not be read.`);
+    if (invalidObjects)
+      console.warn(`[CityJSON] ${invalidObjects} city objects could not be read.`);
+    if (invalidGeometries) {
+      console.warn(`[CityJSON] ${invalidGeometries} geometries could not be read.`);
     }
-    if (model.skipped.invalidGeometries) {
-      console.warn(`[CityJSON] ${model.skipped.invalidGeometries} geometries could not be read.`);
+    if (built.assumedLongitudeLatitude) {
+      console.warn("[CityJSON] No CRS named: reading longitude/latitude.");
     }
+    if (built.terrainLeftOut) {
+      console.warn(
+        `[CityJSON] ${built.terrainLeftOut} terrain objects are only drawn as 3D surfaces.`,
+      );
+    }
+    if (built.partials) console.warn(`[CityJSON] ${built.partials} footprints are incomplete.`);
     if (built.hulls) {
       console.warn(`[CityJSON] ${built.hulls} footprints are the convex hull of their points.`);
     }
 
-    if (built.partials) {
-      console.warn(`[CityJSON] ${built.partials} footprints are incomplete.`);
-    }
-
     const baseName = source.layerName.trim() || defaultName;
     const layers: GeoLibreLayer[] = [];
-    const add = (
-      name: string,
-      collection: FeatureCollection<Geometry | null>,
-      style: Partial<GeoLibreLayer["style"]>,
-    ) => {
-      const geojson = convertCollection(collection, convert) as FeatureCollection;
-      // After converting: a position that isn't finite drops its geometry.
-      if (!geojson.features.some((feature) => feature.geometry)) return;
+    for (const { kind, geojson, style } of built.layers) {
       const base = createBaseLayer(
-        name,
+        t(`addData.cityjson.layer.${kind}`, { name: baseName }),
         "geojson",
         { type: "geojson", url: path },
         {
           sourceKind: "cityjson",
           cityJsonVersion: model.version,
-          sourceCrs: `EPSG:${code}`,
+          sourceCrs: `EPSG:${built.code}`,
           featureCount: geojson.features.length,
         },
         { geojson, pendingLayers: layers },
       );
       layers.push({ ...base, style: { ...base.style, ...style }, geojson, sourcePath: path });
-    };
-
-    // Added first, so the volumes draw above it.
-    add(t("addData.cityjson.layer.flat", { name: baseName }), built.flat, {});
-    add(
-      t("addData.cityjson.layer.volumes", { name: baseName }),
-      built.volumes,
-      CITYJSON_VOLUME_STYLE,
-    );
-    if (layers.length === 0) throw new Error(t("addData.cityjson.error.nothingToDraw"));
+    }
 
     for (const layer of layers) source.shell.addLayer(layer, source.beforeLayer);
     if (shouldZoomToNewLayers()) {
@@ -314,6 +296,19 @@ export function CityJsonSource() {
             </Button>
           </div>
         ) : null}
+
+        <div className="space-y-1.5">
+          <Label htmlFor="cityjson-display">{t("addData.cityjson.display")}</Label>
+          <Select
+            id="cityjson-display"
+            value={display}
+            disabled={source.isSubmitting}
+            onChange={(event) => setDisplay(event.target.value as CityJsonDisplay)}
+          >
+            <option value="surfaces">{t("addData.cityjson.displaySurfaces")}</option>
+            <option value="footprints">{t("addData.cityjson.displayFootprints")}</option>
+          </Select>
+        </div>
 
         <div className="space-y-1.5">
           <Label htmlFor="cityjson-crs">{t("addData.cityjson.crs")}</Label>
