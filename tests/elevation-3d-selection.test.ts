@@ -100,6 +100,34 @@ describe("3D polygon faces", () => {
   });
 });
 
+describe("shaded city model layers", () => {
+  it("identifies and highlights the feature a picked face came from", () => {
+    const face = (z: number) => [
+      [
+        [0, 0, z],
+        [1, 0, z],
+        [1, 1, z],
+        [0, 0, z],
+      ],
+    ];
+    const features = ["a", "b"].map((id) =>
+      feature({ type: "MultiPolygon", coordinates: [face(1), face(2)] }, { id }),
+    );
+    const metadata = { sourceKind: "cityjson", shadeFaces: true };
+    const { layer, props } = build(features, ["1"], metadata);
+    const drawn = (props.data as { features: unknown[] }).features;
+    assert.equal(drawn.length, 4);
+    assert.deepEqual(identifyElevation3dObject(layer, drawn[3]), {
+      featureId: "1",
+      properties: { id: "b" },
+      feature: features[1],
+    });
+    const fill = props.getFillColor as (item: unknown) => number[];
+    assert.deepEqual(fill(drawn[3]), [250, 204, 21, 255]);
+    assert.notDeepEqual(fill(drawn[0]), [250, 204, 21, 255]);
+  });
+});
+
 describe("identify on 3D layers", () => {
   for (const [kind, geometry] of [
     ["line", line],

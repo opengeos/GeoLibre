@@ -20,9 +20,15 @@ export const CITY_SURFACE_KINDS = [
   "terrain",
   "water",
   "vegetation",
+  "transport",
+  "bridge",
+  "tunnel",
+  "furniture",
+  "installation",
   "ground",
   "wall",
   "roof",
+  "opening",
   "other",
 ] as const;
 
@@ -34,12 +40,33 @@ const KIND_BY_SEMANTIC: Record<string, CitySurfaceKind> = {
   GroundSurface: "ground",
   WallSurface: "wall",
   RoofSurface: "roof",
+  Window: "opening",
+  Door: "opening",
+};
+
+/** Object types drawn as one group, whatever their surfaces say. */
+const KIND_BY_TYPE: Record<string, CitySurfaceKind> = {
+  TINRelief: "terrain",
+  WaterBody: "water",
+  SolitaryVegetationObject: "vegetation",
+  PlantCover: "vegetation",
+  Road: "transport",
+  Railway: "transport",
+  TransportSquare: "transport",
+  Waterway: "transport",
+  Bridge: "bridge",
+  BridgePart: "bridge",
+  BridgeInstallation: "bridge",
+  BridgeConstructiveElement: "bridge",
+  Tunnel: "tunnel",
+  TunnelPart: "tunnel",
+  TunnelInstallation: "tunnel",
+  CityFurniture: "furniture",
+  BuildingInstallation: "installation",
 };
 
 function surfaceKind(type: string, semantic: string | null): CitySurfaceKind {
-  if (type === "TINRelief") return "terrain";
-  if (type === "WaterBody") return "water";
-  if (type === "SolitaryVegetationObject" || type === "PlantCover") return "vegetation";
+  if (Object.hasOwn(KIND_BY_TYPE, type)) return KIND_BY_TYPE[type];
   return semantic && Object.hasOwn(KIND_BY_SEMANTIC, semantic)
     ? KIND_BY_SEMANTIC[semantic]
     : "other";
@@ -89,15 +116,9 @@ function surfaceBuilder(model: CityJsonModel) {
   // The one height subtracted from every point.
   let datum = Infinity;
   for (const [low] of ranges.values()) datum = Math.min(datum, low);
-  const features: Record<CitySurfaceKind, Feature<MultiPolygon>[]> = {
-    terrain: [],
-    water: [],
-    vegetation: [],
-    ground: [],
-    wall: [],
-    roof: [],
-    other: [],
-  };
+  const features = Object.fromEntries(
+    CITY_SURFACE_KINDS.map((kind) => [kind, [] as Feature<MultiPolygon>[]]),
+  ) as Record<CitySurfaceKind, Feature<MultiPolygon>[]>;
   const add = (object: CityObject) => {
     const detail = detailedFaces(object);
     if (!detail) return;
@@ -135,18 +156,12 @@ function surfaceBuilder(model: CityJsonModel) {
       });
     }
   };
-  const collection = (kind: CitySurfaceKind): FeatureCollection<MultiPolygon> => ({
-    type: "FeatureCollection",
-    features: features[kind],
-  });
-  const result = (): CitySurfaces => ({
-    terrain: collection("terrain"),
-    water: collection("water"),
-    vegetation: collection("vegetation"),
-    ground: collection("ground"),
-    wall: collection("wall"),
-    roof: collection("roof"),
-    other: collection("other"),
-  });
+  const result = () =>
+    Object.fromEntries(
+      CITY_SURFACE_KINDS.map((kind) => [
+        kind,
+        { type: "FeatureCollection", features: features[kind] },
+      ]),
+    ) as CitySurfaces;
   return { add, result };
 }

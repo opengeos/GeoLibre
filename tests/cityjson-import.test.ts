@@ -48,6 +48,7 @@ describe("buildCityJsonImport", () => {
       ["ground", "roof"],
     );
     assert.ok(built.layers.every((layer) => layer.style.elevation3dEnabled));
+    assert.ok(built.layers.every((layer) => layer.metadata.shadeFaces === true));
   });
 
   it("builds extruded footprints", async () => {

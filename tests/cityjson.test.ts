@@ -20,6 +20,7 @@ import {
   cityJsonSurfaces,
   cityJsonSurfacesInSlices,
 } from "../apps/geolibre-desktop/src/lib/cityjson-surfaces";
+import { faceShade, shadeFaces } from "../packages/plugins/src/plugins/deckgl-viz/face-shading";
 
 /** A 10 x 10 box from z 0 to 5: vertices 0-3 on the ground, 4-7 on top. */
 const VERTICES = [
@@ -624,6 +625,53 @@ describe("cityJsonSurfaces scene heights", () => {
     assert.equal(first("terrain")[2], 5);
     const built = cityJsonFeatures(model);
     assert.equal(built.volumes.features.length + built.flat.features.length, 1);
+  });
+});
+
+describe("cityJsonSurfaces groups", () => {
+  it("groups by object type before surface semantics", () => {
+    const roof = {
+      type: "MultiSurface",
+      lod: "2",
+      boundaries: [ROOF],
+      semantics: { surfaces: [{ type: "RoofSurface" }], values: [0] },
+    };
+    const surfaces = cityJsonSurfaces(
+      parseCityJson(doc({ t: { type: "Tunnel", geometry: [roof] } })),
+    );
+    assert.equal(surfaces.tunnel.features.length, 1);
+    assert.equal(surfaces.roof.features.length, 0);
+  });
+});
+
+describe("face shading", () => {
+  const roof = [
+    [0, 0, 5],
+    [0.0001, 0, 5],
+    [0.0001, 0.0001, 5],
+    [0, 0.0001, 5],
+  ];
+
+  it("lights a roof more than a face turned down", () => {
+    assert.ok(faceShade(roof) > faceShade([...roof].reverse()));
+  });
+
+  it("splits polygons into faces without touching the source", () => {
+    const data = {
+      type: "FeatureCollection" as const,
+      features: [
+        {
+          type: "Feature" as const,
+          properties: { id: "a" },
+          geometry: { type: "MultiPolygon" as const, coordinates: [[roof], [roof]] },
+        },
+      ],
+    };
+    const shaded = shadeFaces(data);
+    assert.equal(shaded.features.length, 2);
+    assert.equal(shaded.features[1].properties?.id, "a");
+    assert.equal(data.features.length, 1);
+    assert.equal(shadeFaces(data), shaded);
   });
 });
 
