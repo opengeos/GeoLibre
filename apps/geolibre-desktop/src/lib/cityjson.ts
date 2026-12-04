@@ -9,12 +9,32 @@
  * A geometry instance is read as its template placed by its matrix at its
  * reference point.
  *
- * A face's material is read as its diffuse color. Not read yet, and reported in
- * the warnings: textures.
+ * A face's material is read as its diffuse color, and its texture as an image
+ * with coordinates for every point. Textures aren't drawn yet, which the
+ * warnings report.
  */
 
 /** A vertex: X, Y, Z. */
 export type CityPoint = [number, number, number];
+
+/** A texture coordinate: U, V, with V upwards. */
+export type CityUv = [number, number];
+
+/** An image faces are textured with. */
+export interface CityTexture {
+  /** The image's address as the document writes it, usually a relative path. */
+  image: string;
+  /** How coordinates outside 0 to 1 are read, e.g. `wrap`, which repeats the image. */
+  wrap: string | null;
+}
+
+/** The texture on a face. */
+export interface CityFaceTexture {
+  /** The image's place in the model's `textures`. */
+  index: number;
+  /** One coordinate per point, ring by ring as in the face. */
+  uv: CityUv[][];
+}
 
 /** A face: its exterior ring first, then its holes. Rings are not closed. */
 export interface CityFace {
@@ -23,6 +43,8 @@ export interface CityFace {
   semantic: string | null;
   /** The diffuse color of the face's material, when it has one. */
   color: CityColor | null;
+  /** The face's texture, when every one of its points has coordinates. */
+  texture?: CityFaceTexture;
 }
 
 /** Red, green, blue and opacity, 0 to 255. */
@@ -63,6 +85,8 @@ export interface CityJsonModel {
   /** `metadata.referenceSystem`, when the document names one. */
   referenceSystem: string | null;
   objects: CityObject[];
+  /** The images the faces' textures point to. */
+  textures?: CityTexture[];
   /** True when every vertex and placed instance point fits longitude/latitude bounds. */
   coordinatesLookGeographic: boolean;
   skipped: CityJsonSkipped;
@@ -212,11 +236,15 @@ export const MAX_INSTANCE_POINTS = 1_000_000;
 
 type Json = Record<string, unknown>;
 
-/** The document's materials, and which theme of them to draw. */
-interface Materials {
+/** The document's materials and textures, and which theme of each to read. */
+interface Appearance {
   colors: (CityColor | null)[];
   /** `default-theme-material`; a geometry without it uses its first theme. */
   theme: string | null;
+  /** By index; null for a texture without an image. */
+  textures: (CityTexture | null)[];
+  textureTheme: string | null;
+  uvs: unknown[];
 }
 
 /** A color from a diffuse color and transparency, each 0 to 1. */
@@ -225,10 +253,20 @@ export function materialColor([r, g, b]: CityPoint, transparency: number): CityC
   return [scale(r), scale(g), scale(b), scale(1 - (transparency || 0))];
 }
 
-function readMaterials(appearance: unknown): Materials {
+function readAppearance(appearance: unknown): Appearance {
   const block = isRecord(appearance) ? appearance : {};
   const theme = block["default-theme-material"];
+  const textureTheme = block["default-theme-texture"];
   return {
+    textures: (Array.isArray(block.textures) ? block.textures : []).map((texture) => {
+      if (!isRecord(texture) || typeof texture.image !== "string" || !texture.image) return null;
+      return {
+        image: texture.image,
+        wrap: typeof texture.wrapMode === "string" ? texture.wrapMode : null,
+      };
+    }),
+    textureTheme: typeof textureTheme === "string" ? textureTheme : null,
+    uvs: Array.isArray(block["vertices-texture"]) ? block["vertices-texture"] : [],
     colors: (Array.isArray(block.materials) ? block.materials : []).map((material) => {
       if (!isRecord(material) || !isTriple(material.diffuseColor)) return null;
       return materialColor(material.diffuseColor, Number(material.transparency ?? 0));
@@ -237,15 +275,53 @@ function readMaterials(appearance: unknown): Materials {
   };
 }
 
+/** A geometry's `material` or `texture` entry for a theme, else its first one. */
+function themeEntry(themes: unknown, theme: string | null): Json | undefined {
+  if (!isRecord(themes)) return undefined;
+  const chosen = theme && Object.hasOwn(themes, theme) ? themes[theme] : Object.values(themes)[0];
+  return isRecord(chosen) ? chosen : undefined;
+}
+
 /**
  * A geometry's material indices: one for all of it, or nested like its
  * semantic values.
  */
-function materialValues(geometry: Json, { theme }: Materials): unknown {
-  const themes = isRecord(geometry.material) ? geometry.material : {};
-  const chosen = theme && Object.hasOwn(themes, theme) ? themes[theme] : Object.values(themes)[0];
-  if (!isRecord(chosen)) return undefined;
-  return typeof chosen.value === "number" ? chosen.value : chosen.values;
+function materialValues(geometry: Json, { theme }: Appearance): unknown {
+  const chosen = themeEntry(geometry.material, theme);
+  return typeof chosen?.value === "number" ? chosen.value : chosen?.values;
+}
+
+/**
+ * The texture of a face from its `values`: for each ring, the texture's index
+ * and one coordinate index per point. Undefined unless every ring has them all
+ * for the same texture.
+ */
+function readFaceTexture(
+  values: unknown,
+  rings: { points: number; position: number }[],
+  { textures, uvs }: Appearance,
+): CityFaceTexture | undefined {
+  if (!Array.isArray(values)) return undefined;
+  let index: number | undefined;
+  const uv: CityUv[][] = [];
+  for (const { points, position } of rings) {
+    const entry: unknown = values[position];
+    if (!Array.isArray(entry) || entry.length !== points + 1) return undefined;
+    const [texture, ...corners] = entry as unknown[];
+    if (typeof texture !== "number" || !textures[texture]) return undefined;
+    if (index !== undefined && index !== texture) return undefined;
+    index = texture;
+    const ring: CityUv[] = [];
+    for (const corner of corners) {
+      const pair = typeof corner === "number" ? uvs[corner] : undefined;
+      if (!Array.isArray(pair) || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1])) {
+        return undefined;
+      }
+      ring.push([pair[0] as number, pair[1] as number]);
+    }
+    uv.push(ring);
+  }
+  return index === undefined ? undefined : { index, uv };
 }
 
 /** The shapes geometry instances place, in their own coordinates. */
@@ -258,11 +334,11 @@ interface Templates {
   budget: number;
   /** True once a placed point falls outside longitude/latitude bounds. */
   beyondDegrees: boolean;
-  /** The document's materials, which templates use like any geometry. */
-  materials: Materials;
+  /** The document's materials and textures, which templates use like any geometry. */
+  appearance: Appearance;
 }
 
-function readTemplates(raw: unknown, materials: Materials): Templates {
+function readTemplates(raw: unknown, appearance: Appearance): Templates {
   const block = isRecord(raw) ? raw : {};
   const vertices = Array.isArray(block["vertices-templates"]) ? block["vertices-templates"] : [];
   return {
@@ -272,7 +348,7 @@ function readTemplates(raw: unknown, materials: Materials): Templates {
     read: new Map(),
     budget: MAX_INSTANCE_POINTS,
     beyondDegrees: false,
-    materials,
+    appearance,
   };
 }
 
@@ -316,31 +392,45 @@ function readRing(raw: unknown, vertices: (CityPoint | null)[]): CityPoint[] | n
   return points;
 }
 
+/** What a surface geometry's faces are read from, and where they go. */
+interface FaceSource {
+  semantics: unknown[];
+  appearance: Appearance;
+  vertices: (CityPoint | null)[];
+  out: CityFace[];
+  dropped: { shortRings: number };
+}
+
+/** The values alongside a geometry's boundaries, nested as they are. */
+interface FaceValues {
+  semantic: unknown;
+  material: unknown;
+  texture: unknown;
+}
+
 /**
  * Collect the faces of `boundaries`, surfaces nested `depth` levels deep, with
- * their semantic `values` and material indices `paint` alongside. Returns false when the nesting or an index
- * is invalid. Rings too short to enclose anything, and faces without rings, are
- * left out and tallied.
+ * their semantic values, material indices and texture values alongside.
+ * Returns false when the nesting or an index is invalid. Rings too short to
+ * enclose anything, and faces without rings, are left out and tallied.
  */
 function readFaces(
   boundaries: unknown,
-  values: unknown,
-  paint: unknown,
+  values: FaceValues,
   depth: number,
-  semantics: unknown[],
-  colors: Materials["colors"],
-  vertices: (CityPoint | null)[],
-  out: CityFace[],
-  dropped: { shortRings: number },
+  source: FaceSource,
 ): boolean {
   if (!Array.isArray(boundaries)) return false;
+  const { semantics, appearance, vertices, out, dropped } = source;
+  const at = (list: unknown, index: number): unknown =>
+    Array.isArray(list) ? list[index] : undefined;
   return boundaries.every((part, index) => {
-    const value: unknown = Array.isArray(values) ? values[index] : undefined;
+    const value = at(values.semantic, index);
     // A single material index applies to everything below it.
-    const material: unknown = Array.isArray(paint) ? paint[index] : paint;
+    const material = Array.isArray(values.material) ? values.material[index] : values.material;
+    const texture = at(values.texture, index);
     if (depth > 0) {
-      const inner = depth - 1;
-      return readFaces(part, value, material, inner, semantics, colors, vertices, out, dropped);
+      return readFaces(part, { semantic: value, material, texture }, depth - 1, source);
     }
     if (!Array.isArray(part)) return false;
     const rings: CityPoint[][] = [];
@@ -351,14 +441,18 @@ function readFaces(
     }
     // A ring of fewer than three points encloses nothing; without its exterior
     // ring, neither does the face.
-    const closed = rings.filter((ring) => ring.length >= 3);
-    dropped.shortRings += rings.length ? rings.length - closed.length : 1;
+    const kept = rings
+      .map((ring, position) => ({ ring, points: ring.length, position }))
+      .filter(({ points }) => points >= 3);
+    dropped.shortRings += rings.length ? rings.length - kept.length : 1;
     if (!rings[0] || rings[0].length < 3) return true;
     const semantic = typeof value === "number" ? semantics[value] : undefined;
+    const skin = readFaceTexture(texture, kept, appearance);
     out.push({
-      rings: closed,
+      rings: kept.map(({ ring }) => ring),
       semantic: isRecord(semantic) && typeof semantic.type === "string" ? semantic.type : null,
-      color: typeof material === "number" ? (colors[material] ?? null) : null,
+      color: typeof material === "number" ? (appearance.colors[material] ?? null) : null,
+      ...(skin ? { texture: skin } : {}),
     });
     return true;
   });
@@ -377,7 +471,7 @@ interface ReadGeometry {
 function readSurfaces(
   geometry: Json,
   vertices: (CityPoint | null)[],
-  materials: Materials,
+  appearance: Appearance,
 ): ReadGeometry | null {
   const type = geometry.type as string;
   if (!Object.hasOwn(SURFACE_DEPTH, type)) return null;
@@ -386,14 +480,19 @@ function readSurfaces(
   const dropped = { shortRings: 0 };
   const read = readFaces(
     geometry.boundaries,
-    semantics.values,
-    materialValues(geometry, materials),
+    {
+      semantic: semantics.values,
+      material: materialValues(geometry, appearance),
+      texture: themeEntry(geometry.texture, appearance.textureTheme)?.values,
+    },
     SURFACE_DEPTH[type],
-    Array.isArray(semantics.surfaces) ? semantics.surfaces : [],
-    materials.colors,
-    vertices,
-    faces,
-    dropped,
+    {
+      semantics: Array.isArray(semantics.surfaces) ? semantics.surfaces : [],
+      appearance,
+      vertices,
+      out: faces,
+      dropped,
+    },
   );
   if (!read || faces.length === 0) return null;
   return {
@@ -410,7 +509,7 @@ function readLod({ lod }: Json): string | null {
 function readGeometry(
   geometry: Json,
   vertices: (CityPoint | null)[],
-  materials: Materials,
+  appearance: Appearance,
 ): ReadGeometry | null {
   const lod = readLod(geometry);
   if (geometry.type === "MultiPoint") {
@@ -433,7 +532,7 @@ function readGeometry(
       incomplete: lines.length < geometry.boundaries.length,
     };
   }
-  return readSurfaces(geometry, vertices, materials);
+  return readSurfaces(geometry, vertices, appearance);
 }
 
 /** A read template, with how many points one instance of it places. */
@@ -450,7 +549,7 @@ function readTemplate(index: unknown, templates: Templates): ReadTemplate | null
     const shape = templates.shapes[key];
     const found =
       isRecord(shape) && typeof shape.type === "string"
-        ? readGeometry(shape, templates.vertices, templates.materials)
+        ? readGeometry(shape, templates.vertices, templates.appearance)
         : null;
     read = found && { ...found, size: pointCount(found.geometry) };
     templates.read.set(key, read);
@@ -539,7 +638,7 @@ function readObject(
     const instance = geometry.type === "GeometryInstance";
     const read = instance
       ? readInstance(geometry, vertices, templates)
-      : readGeometry(geometry, vertices, templates.materials);
+      : readGeometry(geometry, vertices, templates.appearance);
     if (!read) {
       if (instance) skipped.instances += 1;
       else skipped.invalidGeometries += 1;
@@ -591,10 +690,8 @@ export function parseCityJson(text: string): CityJsonModel {
       Array.isArray(document.appearance.textures) &&
       document.appearance.textures.length > 0,
   };
-  const templates = readTemplates(
-    document["geometry-templates"],
-    readMaterials(document.appearance),
-  );
+  const appearance = readAppearance(document.appearance);
+  const templates = readTemplates(document["geometry-templates"], appearance);
   const objects: CityObject[] = [];
   for (const [id, raw] of Object.entries(document.CityObjects)) {
     if (!isRecord(raw)) {
@@ -611,6 +708,9 @@ export function parseCityJson(text: string): CityJsonModel {
         ? metadata.referenceSystem.trim()
         : null,
     objects,
+    ...(appearance.textures.length
+      ? { textures: appearance.textures.map((item) => item ?? { image: "", wrap: null }) }
+      : {}),
     coordinatesLookGeographic:
       vertices.some(Boolean) &&
       vertices.every((vertex) => !vertex || looksGeographic(vertex)) &&

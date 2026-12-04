@@ -511,3 +511,61 @@ describe("parseCityGml", () => {
     );
   });
 });
+
+describe("CityGML textures", () => {
+  const SQUARE =
+    `<core:cityObjectMember><bldg:Building gml:id="b"><bldg:lod2MultiSurface><gml:MultiSurface>` +
+    `<gml:surfaceMember><gml:Polygon gml:id="face"><gml:exterior><gml:LinearRing gml:id="ring">` +
+    `<gml:posList srsDimension="3">0 0 0 1 0 0 1 1 0 0 0 0</gml:posList>` +
+    `</gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>` +
+    `</gml:MultiSurface></bldg:lod2MultiSurface></bldg:Building></core:cityObjectMember>`;
+  const texture = (parameterization: string) =>
+    `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>visual</app:theme>` +
+    `<app:surfaceDataMember><app:ParameterizedTexture>` +
+    `<app:imageURI>appearance/roof.jpg</app:imageURI><app:wrapMode>wrap</app:wrapMode>` +
+    `${parameterization}</app:ParameterizedTexture></app:surfaceDataMember>` +
+    `</app:Appearance></app:appearanceMember>`;
+  const check = (source: string) => {
+    const read = parseCityGml(source);
+    assert.deepEqual(read.textures, [{ image: "appearance/roof.jpg", wrap: "wrap" }]);
+    assert.deepEqual(read.objects[0].geometries[0].faces[0].texture, {
+      index: 0,
+      uv: [
+        [
+          [0, 0],
+          [3, 0],
+          [3, 3],
+        ],
+      ],
+    });
+  };
+
+  it("reads 2.0 coordinates that name their ring", () => {
+    check(
+      model(
+        SQUARE +
+          texture(
+            `<app:target uri="#face"><app:TexCoordList>` +
+              `<app:textureCoordinates ring="#ring">0 0 3 0 3 3 0 0</app:textureCoordinates>` +
+              `</app:TexCoordList></app:target>`,
+          ),
+      ),
+    );
+  });
+
+  it("reads 3.0 coordinates followed by their ring", () => {
+    check(
+      model(
+        SQUARE +
+          texture(
+            `<app:textureParameterization><app:TextureAssociation><app:target>#face</app:target>` +
+              `<app:textureParameterization><app:TexCoordList>` +
+              `<app:textureCoordinates>0 0 3 0 3 3 0 0</app:textureCoordinates>` +
+              `<app:ring>#ring</app:ring></app:TexCoordList></app:textureParameterization>` +
+              `</app:TextureAssociation></app:textureParameterization>`,
+          ),
+        "3.0",
+      ),
+    );
+  });
+});

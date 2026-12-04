@@ -1315,3 +1315,66 @@ describe("CityJSON materials", () => {
     assert.deepEqual(getFillColor(plain).slice(0, 3), [0, 0, 0]);
   });
 });
+
+describe("CityJSON textures", () => {
+  const square = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+    [0, 1, 0],
+  ];
+  const read = (values: unknown) =>
+    parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+        vertices: square,
+        appearance: {
+          textures: [{ type: "JPG", image: "appearance/wall.jpg", wrapMode: "wrap" }],
+          "vertices-texture": [
+            [0, 0],
+            [2, 0],
+            [2, 2],
+            [0, 2],
+          ],
+        },
+        CityObjects: {
+          a: {
+            type: "Building",
+            geometry: [
+              {
+                type: "MultiSurface",
+                lod: "2",
+                boundaries: [[[0, 1, 2, 3]]],
+                texture: { visual: { values } },
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+  it("keeps each point's texture coordinates", () => {
+    const model = read([[[0, 0, 1, 2, 3]]]);
+    assert.deepEqual(model.textures, [{ image: "appearance/wall.jpg", wrap: "wrap" }]);
+    assert.deepEqual(model.objects[0].geometries[0].faces[0].texture, {
+      index: 0,
+      uv: [
+        [
+          [0, 0],
+          [2, 0],
+          [2, 2],
+          [0, 2],
+        ],
+      ],
+    });
+  });
+
+  it("leaves a face untextured when its coordinates are incomplete", () => {
+    for (const values of [[[[null]]], [[[0, 0, 1, 2]]], [[[0, 0, 1, 2, 9]]], [[[5, 0, 1, 2, 3]]]]) {
+      const face = read(values).objects[0].geometries[0].faces[0];
+      assert.equal(face.texture, undefined);
+    }
+  });
+});
