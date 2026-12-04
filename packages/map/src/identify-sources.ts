@@ -2,6 +2,8 @@ import {
   ARCGIS_IMAGE_SERVICE_SOURCE_KIND,
   formatPixelValue,
   type GeoLibreLayer,
+  layerHasZCoordinates,
+  styleValue,
   isPlanetaryComputerLayer,
 } from "@geolibre/core";
 import { DEFAULT_IDENTIFY_ALL_LABELS, type MapCanvasIdentifyAllLabels } from "./identify-all-popup";
@@ -44,6 +46,30 @@ export interface GeoLibreDuckDBBridge {
     point: { x: number; y: number },
   ) => DuckDBIdentifyBridgeResult | null;
   setSelectedFeature?: (layerId: string, featureId: string | null) => void;
+}
+
+/** The deck.gl overlay's identify for vector layers drawn in 3D. */
+export interface GeoLibreElevation3dBridge {
+  identifyLayerAtPoint?: (
+    layerId: string,
+    point: { x: number; y: number },
+  ) => { featureId: string; properties: Record<string, unknown> } | null;
+}
+
+/** Whether layer sync hands this vector layer to deck.gl to draw in 3D. */
+export function isElevation3dVectorLayer(layer: GeoLibreLayer): boolean {
+  return (
+    layer.type === "geojson" &&
+    styleValue(layer.style, "elevation3dEnabled") === true &&
+    layerHasZCoordinates(layer)
+  );
+}
+
+export function elevation3dBridge(): GeoLibreElevation3dBridge | undefined {
+  return typeof window === "undefined"
+    ? undefined
+    : (window as Window & { __GEOLIBRE_ELEVATION_3D__?: GeoLibreElevation3dBridge })
+        .__GEOLIBRE_ELEVATION_3D__;
 }
 
 /** One band's value at an identified pixel, from the Time Slider bridge. */

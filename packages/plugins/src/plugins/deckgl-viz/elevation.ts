@@ -151,6 +151,29 @@ function splitPointFeatures(data: FeatureCollection): {
 }
 
 /**
+ * The identify result for an object deck.gl picked on a 3D elevation layer. The
+ * drawn features are copies (Z transformed, split into faces) that keep the
+ * source's `properties` object, which leads back to the source feature and its
+ * id.
+ *
+ * @param layer - The store layer that was picked.
+ * @param picked - The picked deck object.
+ * @returns The feature's id and properties, or null when it isn't a feature
+ *   (a point drawn as an icon carries no attributes).
+ */
+export function identifyElevation3dObject(
+  layer: GeoLibreLayer,
+  picked: unknown,
+): { featureId: string; properties: Record<string, unknown> } | null {
+  const properties = (picked as Feature | null | undefined)?.properties;
+  if (!properties) return null;
+  const features = materializeLayerGeoJson(layer, { cache: true })?.features ?? [];
+  const index = features.findIndex((feature) => feature.properties === properties);
+  if (index < 0) return null;
+  return { featureId: String(features[index].id ?? index), properties };
+}
+
+/**
  * Builds the deck.gl layers that render a Z-enabled vector layer in 3D. The
  * layer's regular symbology (fill/stroke color, stroke width, circle radius,
  * fill opacity) drives the deck styling so the Style panel keeps working, and

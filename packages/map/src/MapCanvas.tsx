@@ -39,6 +39,8 @@ import { isGlobeControlToggleClick } from "./globe-control-toggle";
 import { createGlobalIdentifyHitDeduper } from "./identify-all";
 import {
   duckDBBridge,
+  elevation3dBridge,
+  isElevation3dVectorLayer,
   fetchServiceIdentifyProperties,
   isAbortError,
   isBridgedRasterIdentifyLayer,
@@ -716,6 +718,18 @@ export const MapCanvas = memo(function MapCanvas({
           hits.push(hit);
         }
 
+        // Nor do vector layers drawn in 3D.
+        for (const candidate of eligibleLayers) {
+          if (!isElevation3dVectorLayer(candidate)) continue;
+          const result = elevation3dBridge()?.identifyLayerAtPoint?.(candidate.id, event.point);
+          if (!result) continue;
+          hits.push({
+            layer: candidate,
+            properties: result.properties,
+            featureId: result.featureId,
+          });
+        }
+
         // DuckDB query layers draw through deck.gl, so they own no MapLibre
         // style layer and never surface in queryRenderedFeatures. The plugin
         // bridge picks them the same way the single-layer path does.
@@ -1179,6 +1193,30 @@ export const MapCanvas = memo(function MapCanvas({
         );
         if (editRow) content.firstElementChild?.after(editRow);
         showIdentifyPopup(content);
+        return;
+      }
+
+      if (isElevation3dVectorLayer(layer)) {
+        const result = elevation3dBridge()?.identifyLayerAtPoint?.(layer.id, event.point);
+        if (!result) {
+          clearIdentifyResult();
+          return;
+        }
+        const content = createIdentifyPopupElement(
+          layer.name,
+          result.properties,
+          result.featureId,
+          { popup: layer.popup, fieldVisibility: layer.fieldVisibility, zoom: map.getZoom() },
+        );
+        const editRow = createIdentifyEditActionsElement(
+          layer,
+          result.featureId,
+          identifyEditActionsRef.current,
+          identifyAllLabels,
+          () => removeIdentifyPopup(),
+        );
+        if (editRow) content.firstElementChild?.after(editRow);
+        showResolvedHitPopup(content, result.featureId);
         return;
       }
 

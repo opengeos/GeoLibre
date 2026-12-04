@@ -7,10 +7,14 @@ import {
 import type { Layer } from "@deck.gl/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../../types";
 import { ensureMercatorProjection } from "../map-projection-utils";
-import { ensureSharedDeckOverlay, setSharedDeckLayers } from "../shared-deck-overlay";
+import {
+  ensureSharedDeckOverlay,
+  setSharedDeckLayers,
+  pickSharedDeckObject,
+} from "../shared-deck-overlay";
 import { isCesiumHost } from "../style-map";
 import { buildDiagramLayers, isDiagramLayer } from "./diagrams";
-import { buildElevation3dLayers, isElevation3dLayer } from "./elevation";
+import { buildElevation3dLayers, identifyElevation3dObject, isElevation3dLayer } from "./elevation";
 import { type DeckVizBuildContext, getDeckVizLayerDef } from "./registry";
 import { deckVizRows, isDeckVizLayer, readDeckVizConfig } from "./store-layer";
 
@@ -67,6 +71,19 @@ export function restoreDeckViz(app: GeoLibreAppAPI, active: boolean): void {
     return;
   }
   void ensureDeckVizOverlay(app);
+}
+
+// 3D elevation layers own no MapLibre style layer, so the map's Identify asks
+// for them through this bridge, as it does for DuckDB layers.
+if (typeof window !== "undefined") {
+  (window as Window & { __GEOLIBRE_ELEVATION_3D__?: unknown }).__GEOLIBRE_ELEVATION_3D__ =
+    Object.freeze({
+      identifyLayerAtPoint: (layerId: string, point: { x: number; y: number }) => {
+        const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
+        if (!layer || !isElevation3dLayer(layer)) return null;
+        return identifyElevation3dObject(layer, pickSharedDeckObject(layerId, point)?.object);
+      },
+    });
 }
 
 // Serialises concurrent setup calls (plugin activate() and the shell's restore
