@@ -54,8 +54,9 @@ estimated from HDOP.
       **Connect receiver**, or press **Scan for BLE receivers** to discover
       nearby Bluetooth Low Energy receivers advertising Nordic UART, u-blox SPS,
       or HM-10 serial services. Android asks for *Nearby devices* permission on
-      Android 12+ (or *Location* on Android 11 and older) the first time. Both
-      SPP and BLE receivers support NTRIP RTK corrections.
+      Android 12+ (or *Location* on Android 11 and older) the first time. SPP
+      receivers and BLE receivers with a writable characteristic accept NTRIP
+      RTK corrections.
     - **Desktop** (Windows, Linux, and Developer ID macOS): press **Scan for BLE
       receivers** to discover and connect to nearby BLE NMEA receivers natively.
 

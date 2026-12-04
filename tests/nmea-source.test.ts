@@ -540,29 +540,39 @@ describe("connectTcpNmea", () => {
 });
 
 describe("BLE NMEA profile UUID parity across TypeScript, Kotlin, and Rust", () => {
-  it("keeps service and notify UUIDs identical across all three implementations", () => {
+  it("keeps (service, notify) UUID pairs identical across all three implementations", () => {
     const repoRoot = fileURLToPath(new URL("..", import.meta.url));
     const kotlinSrc = readFileSync(
       `${repoRoot}apps/geolibre-desktop/src-tauri/plugins/tauri-plugin-gnss-bluetooth/android/src/main/java/BleNmea.kt`,
       "utf8",
-    ).toLowerCase();
+    );
     const rustSrc = readFileSync(
       `${repoRoot}apps/geolibre-desktop/src-tauri/src/gnss_ble.rs`,
       "utf8",
-    )
-      .toLowerCase()
-      .replaceAll("_", "");
+    );
 
-    for (const profile of BLE_NMEA_SERVICES) {
-      assert.ok(
-        kotlinSrc.includes(profile.service),
-        `BleNmea.kt missing service ${profile.service}`,
-      );
-      assert.ok(kotlinSrc.includes(profile.notify), `BleNmea.kt missing notify ${profile.notify}`);
-      const rustServiceHex = profile.service.replaceAll("-", "");
-      const rustNotifyHex = profile.notify.replaceAll("-", "");
-      assert.ok(rustSrc.includes(rustServiceHex), `gnss_ble.rs missing service ${profile.service}`);
-      assert.ok(rustSrc.includes(rustNotifyHex), `gnss_ble.rs missing notify ${profile.notify}`);
-    }
+    const expected = BLE_NMEA_SERVICES.map((p) => [
+      p.service.toLowerCase(),
+      p.notify.toLowerCase(),
+    ]);
+
+    const kotlinPairs = [
+      ...kotlinSrc.matchAll(
+        /BleNmeaProfile\([\s\S]*?serviceUuid\s*=\s*UUID\.fromString\("([^"]+)"\)[\s\S]*?notifyUuid\s*=\s*UUID\.fromString\("([^"]+)"\)/g,
+      ),
+    ].map(([, service, notify]) => [service.toLowerCase(), notify.toLowerCase()]);
+
+    const hexToUuid = (hex: string) => {
+      const clean = hex.toLowerCase().replaceAll("_", "");
+      return `${clean.slice(0, 8)}-${clean.slice(8, 12)}-${clean.slice(12, 16)}-${clean.slice(16, 20)}-${clean.slice(20)}`;
+    };
+    const rustPairs = [
+      ...rustSrc.matchAll(
+        /BleNmeaProfile\s*\{[\s\S]*?service_uuid:\s*Uuid::from_u128\(0x([0-9a-fA-F_]+)\)[\s\S]*?notify_uuid:\s*Uuid::from_u128\(0x([0-9a-fA-F_]+)\)/g,
+      ),
+    ].map(([, service, notify]) => [hexToUuid(service), hexToUuid(notify)]);
+
+    assert.deepEqual(kotlinPairs, expected);
+    assert.deepEqual(rustPairs, expected);
   });
 });

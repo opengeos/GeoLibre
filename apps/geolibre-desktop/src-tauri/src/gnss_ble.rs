@@ -108,9 +108,9 @@ struct ActiveBleConnection {
 /// Managed Tauri state for desktop BLE scanning and active notification streams.
 #[derive(Default)]
 pub struct GnssBleState {
-    /// Kept alive alongside cached `Peripheral` handles so platform adapters
-    /// (CoreBluetooth / WinRT) remain valid between scan and connect.
-    manager: Mutex<Option<Manager>>,
+    /// Initialized once and reused across scans so active `Peripheral` handles
+    /// stay valid on CoreBluetooth / WinRT even if the user rescans while streaming.
+    manager: tokio::sync::Mutex<Option<Arc<Manager>>>,
     discovered: Mutex<HashMap<String, Peripheral>>,
     connections: Arc<Mutex<HashMap<u32, ActiveBleConnection>>>,
     next_id: AtomicU32,
@@ -254,14 +254,20 @@ pub async fn gnss_ble_scan(
     }
     let _guard = FlagGuard(&state.scanning);
 
-    let manager = Manager::new().await.map_err(map_btleplug_error)?;
+    let manager = {
+        let mut guard = state.manager.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            Arc::clone(existing)
+        } else {
+            let created = Arc::new(Manager::new().await.map_err(map_btleplug_error)?);
+            *guard = Some(Arc::clone(&created));
+            created
+        }
+    };
     let adapters = manager.adapters().await.map_err(map_btleplug_error)?;
     let adapter = adapters.into_iter().next().ok_or_else(|| {
         GnssNativeError::new("UNAVAILABLE", "This device has no Bluetooth adapter.")
     })?;
-    if let Ok(mut guard) = state.manager.lock() {
-        *guard = Some(manager);
-    }
 
     let services: Vec<Uuid> = BLE_NMEA_PROFILES.iter().map(|p| p.service_uuid).collect();
     adapter
