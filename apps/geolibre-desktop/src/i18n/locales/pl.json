@@ -3464,7 +3464,7 @@
       "arcgisProjectionCustom": "Niestandardowy WKID…",
       "arcgisProjectionWkid": "Well-known ID (WKID)",
       "arcgisProjectionWkidHint": "Identyfikator rzutowanego układu współrzędnych Esri lub EPSG, np. 54099 (Spilhaus) lub 102017 (North Pole Lambert Azimuthal Equal Area).",
-      "arcgisProjectionWkidInvalid": "Wprowadź dodatni, pełny numer WKID inny niż Web Mercator (3857). Do tego czasu mapa zachowuje bieżącą projekcję.",
+      "arcgisProjectionWkidInvalid": "Wprowadź pełny numer WKID inny niż Web Mercator (3857). Do tego czasu mapa zachowuje bieżącą projekcję.",
       "arcgisProjections": {
         "spilhaus": "Spilhaus (World Ocean)",
         "equalEarth": "Equal Earth",
