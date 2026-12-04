@@ -22,10 +22,11 @@ class GeolocationProviderSelectionTest {
     }
 
     @Test
-    fun selectsGpsDirectlyForLowAccuracyWithoutNetworkProviderOnAndroid12Plus() {
-        // Android 12 AOSP FusedLocationProvider disables GPS at QUALITY_LOW_POWER.
-        // Without a network provider, low-accuracy requests must select GPS directly
-        // so de-Googled devices can still obtain a fix.
+    fun selectsGpsDirectlyWithoutNetworkProviderOnAndroid12PlusForBothAccuracies() {
+        // Android 12 AOSP FusedLocationProvider disables GPS at QUALITY_LOW_POWER,
+        // and Android downgrades coarse-only clients to QUALITY_LOW_POWER even
+        // when enableHighAccuracy is true. Preferring GPS directly when network
+        // is disabled guarantees fixes on both Android 12 and coarse-only clients.
         val providers = listOf("fused", "gps", "passive")
         assertEquals(
             "gps",
@@ -36,8 +37,12 @@ class GeolocationProviderSelectionTest {
             LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = false, sdkInt = 35),
         )
         assertEquals(
-            "fused",
+            "gps",
             LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = true, sdkInt = 31),
+        )
+        assertEquals(
+            "gps",
+            LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = true, sdkInt = 35),
         )
     }
 
@@ -47,6 +52,10 @@ class GeolocationProviderSelectionTest {
         assertEquals(
             "fused",
             LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = false, sdkInt = 31),
+        )
+        assertEquals(
+            "fused",
+            LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = true, sdkInt = 31),
         )
     }
 

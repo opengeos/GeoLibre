@@ -13,11 +13,11 @@ The GeoLibre-specific changes cover:
   build relies solely on AOSP and AndroidX APIs.
 - `android/src/main/java/LocationProviderPolicy.kt` and
   `android/src/test/java/GeolocationProviderSelectionTest.kt`: select enabled
-  platform location providers (`fused` on Android 12+ when high accuracy or
-  network is available, falling back directly to `gps` when no network provider
-  is enabled so Android 12 AOSP never suppresses GPS at `QUALITY_LOW_POWER`,
-  then `network` and `passive`) and request quality without Google Play
-  Services.
+  platform location providers (`fused` on Android 12+ when `network` is also
+  enabled, falling back directly to `gps` when `network` is unavailable so
+  Android 12 AOSP and coarse-only clients never hit the `fused` GNSS gate at
+  `QUALITY_LOW_POWER`, then `network` and `passive`) and request quality
+  without Google Play Services.
 - `android/src/main/java/Geolocation.kt`: replace `FusedLocationProviderClient`
   and `GoogleApiAvailability` with `LocationManager` / `LocationManagerCompat`
   and `LocationRequestCompat`; keep continuous watch cleanup separate from

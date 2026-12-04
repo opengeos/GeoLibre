@@ -21,12 +21,13 @@ internal object LocationProviderPolicy {
     /**
      * Choose the best enabled platform location provider without Google Play Services.
      *
-     * On Android 12+ (API 31+), the platform exposes AOSP's `"fused"` provider.
-     * For high-accuracy requests it runs under QUALITY_HIGH_ACCURACY and uses
-     * GNSS directly. For balanced/low-power requests without a network provider
-     * (for example de-Googled Android 12 devices with `["fused", "gps", "passive"]`),
-     * Android 12 AOSP fused disables GPS at QUALITY_LOW_POWER, so select `"gps"`
-     * directly instead of `"fused"` when `"network"` is unavailable.
+     * On Android 12+ (API 31+), prefer AOSP's `"fused"` provider only when the
+     * `"network"` provider is also enabled. When `"network"` is unavailable or
+     * disabled (for example on de-Googled devices with `["fused", "gps", "passive"]`),
+     * select `"gps"` directly for both high-accuracy and low-accuracy requests:
+     * Android 12 AOSP fused disables GPS at `QUALITY_LOW_POWER`, and Android
+     * downgrades coarse-only clients to `QUALITY_LOW_POWER` even when
+     * `enableHighAccuracy` is true.
      */
     fun selectProvider(
         enabledProviders: Collection<String>,
@@ -34,19 +35,20 @@ internal object LocationProviderPolicy {
         sdkInt: Int,
     ): String? {
         val networkEnabled = PROVIDER_NETWORK in enabledProviders
-        val candidates = if (enableHighAccuracy) {
+        val candidates = if (sdkInt >= ANDROID_S_API_LEVEL && networkEnabled) {
+            listOf(PROVIDER_FUSED, PROVIDER_GPS, PROVIDER_NETWORK, PROVIDER_PASSIVE)
+        } else if (enableHighAccuracy) {
             buildList {
-                if (sdkInt >= ANDROID_S_API_LEVEL) add(PROVIDER_FUSED)
                 add(PROVIDER_GPS)
+                if (sdkInt >= ANDROID_S_API_LEVEL) add(PROVIDER_FUSED)
                 add(PROVIDER_NETWORK)
                 add(PROVIDER_PASSIVE)
             }
         } else {
             buildList {
-                if (sdkInt >= ANDROID_S_API_LEVEL && networkEnabled) add(PROVIDER_FUSED)
                 add(PROVIDER_NETWORK)
                 add(PROVIDER_GPS)
-                if (sdkInt >= ANDROID_S_API_LEVEL && !networkEnabled) add(PROVIDER_FUSED)
+                if (sdkInt >= ANDROID_S_API_LEVEL) add(PROVIDER_FUSED)
                 add(PROVIDER_PASSIVE)
             }
         }

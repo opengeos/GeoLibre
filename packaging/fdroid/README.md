@@ -105,9 +105,9 @@ GMS-free geolocation plugin and `dependenciesInfo` changes has been published
   `3012000`).
 - **Changelogs:** Add `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`
   (plain text, 500 characters or fewer) for each release so F-Droid clients
-  display "What's new". `changelogs/3012000.txt` covers `v3.12.0`; add
-  `changelogs/3013000.txt` (or the matching version code) when cutting the
-  first release tag submitted to F-Droid.
+  display "What's new". `changelogs/3013000.txt` matches the target release in
+  `org.geolibre.app.yml`; update its highlights or rename it if the release
+  tag uses a different version code.
 - **SDK and NDK versions:** Keep the `ndk:` version and `pin-android-sdk.mjs`
   API level in `org.geolibre.app.yml` aligned with `.github/workflows/android.yml`.
 - **Multi-ABI builds:** The reference recipe builds `aarch64` (`arm64-v8a`),

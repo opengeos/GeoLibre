@@ -210,10 +210,20 @@ describe("F-Droid repository metadata invariants", () => {
 
   it("ships valid Fastlane metadata within F-Droid length limits", () => {
     const base = new URL("../fastlane/metadata/android/en-US/", import.meta.url);
+    const recipe = readFileSync(
+      new URL("../packaging/fdroid/org.geolibre.app.yml", import.meta.url),
+      "utf8",
+    );
+    const currentVersionCode = recipe.match(/^CurrentVersionCode:\s*(\d+)\s*$/m)?.[1];
+    assert.ok(currentVersionCode, "CurrentVersionCode missing from F-Droid recipe");
+
     const title = readFileSync(new URL("title.txt", base), "utf8").trim();
     const shortDesc = readFileSync(new URL("short_description.txt", base), "utf8").trim();
     const fullDesc = readFileSync(new URL("full_description.txt", base), "utf8").trim();
-    const changelog = readFileSync(new URL("changelogs/3012000.txt", base), "utf8").trim();
+    const changelog = readFileSync(
+      new URL(`changelogs/${currentVersionCode}.txt`, base),
+      "utf8",
+    ).trim();
 
     assert.equal(title, "GeoLibre");
     assert.ok(
@@ -242,11 +252,17 @@ describe("F-Droid repository metadata invariants", () => {
     // Recipe must not target pre-GMS-removal v3.12.0 or pipe curl into sh/bash.
     assert.doesNotMatch(recipe, /^\s*commit:\s*v3\.12\.0\s*$/m);
     assert.doesNotMatch(recipe, /curl\b.*\|\s*(?:ba)?sh/);
-    // wasm-pack rebuild must happen in build: (after fdroid scanner), not prebuild:.
+    // npm ci, tauri android init, and wasm-pack must run in build: (after fdroid scanner), not prebuild:.
     const prebuildSection = recipe.match(/prebuild:\n([\s\S]*?)\n\s*build:/)?.[1] ?? "";
     const buildSection = recipe.match(/\n\s*build:\n([\s\S]*?)\n\s*ndk:/)?.[1] ?? "";
-    assert.doesNotMatch(prebuildSection, /wasm-pack build/);
+    assert.doesNotMatch(prebuildSection, /npm ci|tauri android init|wasm-pack build/);
+    assert.match(buildSection, /npm ci/);
     assert.match(buildSection, /wasm-pack build/);
+    // Android RUSTFLAGS must not leak into wasm-pack build (wasm-ld rejects -z max-page-size).
+    assert.ok(
+      buildSection.indexOf("wasm-pack build") < buildSection.indexOf("export RUSTFLAGS="),
+      "export RUSTFLAGS must appear after wasm-pack build",
+    );
     // Directory-local commands in prebuild/build must stay isolated in subshells.
     assert.doesNotMatch(recipe, /^\s*-\s+cd\s+/m);
   });

@@ -30,6 +30,7 @@ public class Geolocation(private val context: Context) {
     private val locationManager =
         context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private var locationListener: LocationListenerCompat? = null
+    private val pendingOneShotLock = Any()
     private val pendingOneShotCancellations = mutableSetOf<() -> Unit>()
     private var gnssStatusCallback: GnssStatusCompat.Callback? = null
     private val satelliteListeners = mutableSetOf<(Int) -> Unit>()
@@ -129,11 +130,20 @@ public class Geolocation(private val context: Context) {
         return try {
             locationManager.getProviders(true)
         } catch (_: Exception) {
-            listOfNotNull(
-                LocationManager.GPS_PROVIDER.takeIf { isProviderEnabledSafe(it) },
-                LocationManager.NETWORK_PROVIDER.takeIf { isProviderEnabledSafe(it) },
-                LocationManager.PASSIVE_PROVIDER.takeIf { isProviderEnabledSafe(it) },
-            )
+            buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isProviderEnabledSafe(LocationManager.FUSED_PROVIDER)) {
+                    add(LocationManager.FUSED_PROVIDER)
+                }
+                if (isProviderEnabledSafe(LocationManager.GPS_PROVIDER)) {
+                    add(LocationManager.GPS_PROVIDER)
+                }
+                if (isProviderEnabledSafe(LocationManager.NETWORK_PROVIDER)) {
+                    add(LocationManager.NETWORK_PROVIDER)
+                }
+                if (isProviderEnabledSafe(LocationManager.PASSIVE_PROVIDER)) {
+                    add(LocationManager.PASSIVE_PROVIDER)
+                }
+            }
         }
     }
 
@@ -161,7 +171,11 @@ public class Geolocation(private val context: Context) {
         var cancel: (() -> Unit)? = null
 
         val deliverResult: (Location?) -> Unit = { location ->
-            cancel?.let { pendingOneShotCancellations.remove(it) }
+            cancel?.let { handle ->
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.remove(handle)
+                }
+            }
             if (settled.compareAndSet(false, true)) {
                 if (location == null) {
                     errorCallback("Location unavailable.")
@@ -183,7 +197,9 @@ public class Geolocation(private val context: Context) {
                     }
                 }
                 cancel = handle
-                pendingOneShotCancellations.add(handle)
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.add(handle)
+                }
                 val request = LocationRequest.Builder(0L)
                     .setQuality(quality)
                     .build()
@@ -197,7 +213,9 @@ public class Geolocation(private val context: Context) {
                     }
                 }
                 cancel = handle
-                pendingOneShotCancellations.add(handle)
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.add(handle)
+                }
                 LocationManagerCompat.getCurrentLocation(
                     locationManager,
                     provider,
@@ -207,12 +225,20 @@ public class Geolocation(private val context: Context) {
                 )
             }
         } catch (e: SecurityException) {
-            cancel?.let { pendingOneShotCancellations.remove(it) }
+            cancel?.let { handle ->
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.remove(handle)
+                }
+            }
             if (settled.compareAndSet(false, true)) {
                 errorCallback(e.message ?: "Location permission denied.")
             }
         } catch (e: IllegalArgumentException) {
-            cancel?.let { pendingOneShotCancellations.remove(it) }
+            cancel?.let { handle ->
+                synchronized(pendingOneShotLock) {
+                    pendingOneShotCancellations.remove(handle)
+                }
+            }
             if (settled.compareAndSet(false, true)) {
                 errorCallback(e.message ?: "Location unavailable.")
             }
@@ -221,12 +247,12 @@ public class Geolocation(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun requestLocationUpdates(enableHighAccuracy: Boolean, timeout: Long, successCallback: (location: Location) -> Unit, errorCallback: (error: String) -> Unit) {
+        clearLocationUpdates()
         if (!isLocationServicesEnabled()) {
             errorCallback("Location disabled.")
             return
         }
 
-        clearLocationUpdates()
         startGnssStatusUpdates()
 
         val enabledProviders = getEnabledProviders()
@@ -244,12 +270,6 @@ public class Geolocation(private val context: Context) {
         val quality = LocationProviderPolicy.qualityFor(enableHighAccuracy, networkEnabled)
         val interval = LocationProviderPolicy.sanitizeIntervalMillis(timeout)
 
-        val locationRequest = LocationRequestCompat.Builder(interval)
-            .setMinUpdateIntervalMillis(interval)
-            .setMaxUpdateDelayMillis(interval)
-            .setQuality(quality)
-            .build()
-
         val listener = object : LocationListenerCompat {
             override fun onLocationChanged(location: Location) {
                 successCallback(location)
@@ -257,6 +277,12 @@ public class Geolocation(private val context: Context) {
         }
 
         try {
+            val locationRequest = LocationRequestCompat.Builder(interval)
+                .setMinUpdateIntervalMillis(interval)
+                .setMaxUpdateDelayMillis(interval)
+                .setQuality(quality)
+                .build()
+
             LocationManagerCompat.requestLocationUpdates(
                 locationManager,
                 provider,
@@ -281,7 +307,10 @@ public class Geolocation(private val context: Context) {
             LocationManagerCompat.removeUpdates(locationManager, it)
             locationListener = null
         }
-        if (pendingOneShotCancellations.isEmpty()) {
+        val noPendingOneShots = synchronized(pendingOneShotLock) {
+            pendingOneShotCancellations.isEmpty()
+        }
+        if (noPendingOneShots) {
             stopGnssStatusUpdates()
         }
     }
@@ -292,8 +321,11 @@ public class Geolocation(private val context: Context) {
      * hang with an unresolved promise.
      */
     fun cancelPendingOneShots() {
-        val pending = pendingOneShotCancellations.toList()
-        pendingOneShotCancellations.clear()
+        val pending = synchronized(pendingOneShotLock) {
+            val copy = pendingOneShotCancellations.toList()
+            pendingOneShotCancellations.clear()
+            copy
+        }
         pending.forEach { it() }
         if (locationListener == null) {
             stopGnssStatusUpdates()

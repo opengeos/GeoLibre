@@ -38,6 +38,8 @@ Builds:
       - apt-get update
       - apt-get install -y build-essential libssl-dev openjdk-21-jdk-headless pkg-config
     prebuild:
+      # Install only build toolchains here so the source tree remains clean
+      # (no node_modules/*.wasm or generated gradle-wrapper.jar) during fdroid scanner.
       - $$rustup$$/rustup-init.sh -y --default-toolchain stable --profile minimal
       - export PATH="$HOME/.cargo/bin:$PATH"
       - rustup target add aarch64-linux-android wasm32-unknown-unknown
@@ -45,18 +47,18 @@ Builds:
       - export NVM_DIR="$HOME/.nvm"
       - mkdir -p "$NVM_DIR"
       - . $$nvm$$/nvm.sh && nvm install 22 && nvm use 22
+    build:
+      - export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+      - export NDK_HOME="$$NDK$$"
+      - export NVM_DIR="$HOME/.nvm"
       - export PATH="$HOME/.cargo/bin:$(. $$nvm$$/nvm.sh && dirname "$(which node)"):$PATH"
       - npm ci
       - (cd apps/geolibre-desktop && npx tauri android init && node ../../scripts/pin-android-sdk.mjs 36)
       - cp -r apps/geolibre-desktop/src-tauri/icons/android/. apps/geolibre-desktop/src-tauri/gen/android/app/src/main/res/
       - cp apps/geolibre-desktop/src-tauri/android/MainActivity.kt apps/geolibre-desktop/src-tauri/gen/android/app/src/main/java/org/geolibre/app/MainActivity.kt
-    build:
-      - export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
-      - export NDK_HOME="$$NDK$$"
-      - export NVM_DIR="$HOME/.nvm"
+      # Build laz-encoder WASM without Android-specific RUSTFLAGS (wasm-ld rejects -z max-page-size).
+      - (unset RUSTFLAGS; cd packages/plugins/src/plugins/point-cloud-annotation/laz-encoder/crate && wasm-pack build --target web --release --out-dir ../pkg-build && cp ../pkg-build/laz_encoder.js ../pkg-build/laz_encoder.d.ts ../pkg-build/laz_encoder_bg.wasm .. && rm -rf ../pkg-build target)
       - export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
-      - export PATH="$HOME/.cargo/bin:$(. $$nvm$$/nvm.sh && dirname "$(which node)"):$PATH"
-      - (cd packages/plugins/src/plugins/point-cloud-annotation/laz-encoder/crate && wasm-pack build --target web --release --out-dir ../pkg-build && cp ../pkg-build/laz_encoder.js ../pkg-build/laz_encoder.d.ts ../pkg-build/laz_encoder_bg.wasm .. && rm -rf ../pkg-build target)
       - (cd apps/geolibre-desktop && npx tauri android build --apk --split-per-abi --target aarch64)
     ndk: 27.3.13750724
 
