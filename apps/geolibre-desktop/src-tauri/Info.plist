@@ -12,5 +12,7 @@
 <dict>
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>GeoLibre uses Bluetooth to connect to external Bluetooth Low Energy GNSS/GPS receivers.</string>
 </dict>
 </plist>

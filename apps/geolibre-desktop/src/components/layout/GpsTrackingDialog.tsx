@@ -63,12 +63,14 @@ import type { NmeaStreamStats } from "../../lib/nmea";
 import {
   androidBluetoothNmeaSupported,
   bluetoothNmeaSupported,
+  desktopBleNmeaSupported,
   NMEA_BAUD_RATES,
   serialNmeaSupported,
-  type PairedBluetoothDevice,
+  tcpNmeaSupported,
 } from "../../lib/nmea-source";
 import { saveTextFileWithFallback } from "../../lib/tauri-io";
-import { AndroidBluetoothControls } from "./GpsBluetoothReceiverControls";
+import { AndroidBluetoothControls, DesktopBleControls } from "./GpsBluetoothReceiverControls";
+import { TcpReceiverControls } from "./GpsTcpReceiverControls";
 import { NtripControls } from "./GpsNtripControls";
 import { createGpsOverlay, type GpsOverlay } from "../../lib/gps-overlay";
 import { engineMarkerMap } from "../../lib/engine-style-map";
@@ -79,6 +81,7 @@ import {
   useGpsPositionSource,
   type PositionSource,
   type NmeaTransport,
+  type NmeaConnectTarget,
 } from "../../hooks/useGpsPositionSource";
 
 interface GpsTrackingDialogProps {
@@ -1018,7 +1021,7 @@ interface NmeaControlsProps {
   /** Device label while connected, null when not. */
   connectedLabel: string | null;
   stats: NmeaStreamStats | null;
-  onConnect: (transport: NmeaTransport, device?: PairedBluetoothDevice) => void;
+  onConnect: (transport: NmeaTransport, target?: NmeaConnectTarget) => void;
 }
 
 /**
@@ -1041,6 +1044,9 @@ function NmeaControls({
   const { t } = useTranslation();
   const serialOk = serialNmeaSupported();
   const bluetoothOk = bluetoothNmeaSupported();
+  const androidBtOk = androidBluetoothNmeaSupported();
+  const desktopBleOk = desktopBleNmeaSupported();
+  const tcpOk = tcpNmeaSupported();
 
   if (connectedLabel) {
     return (
@@ -1058,20 +1064,43 @@ function NmeaControls({
     );
   }
 
-  // The Android WebView has neither Web API, so the app reads receivers
-  // through the native plugin instead of showing two dead buttons.
-  if (androidBluetoothNmeaSupported()) {
+  // Packaged desktop/mobile apps expose native Bluetooth and/or TCP transports
+  // instead of browser Web Serial / Web Bluetooth APIs.
+  if (androidBtOk || desktopBleOk || tcpOk) {
     return (
-      <AndroidBluetoothControls
-        connecting={connecting === "android-bluetooth"}
-        disabled={connecting !== null}
-        onConnect={(device) => onConnect("android-bluetooth", device)}
-      />
+      <div className="space-y-3">
+        {androidBtOk && (
+          <AndroidBluetoothControls
+            connecting={connecting === "android-bluetooth"}
+            disabled={connecting !== null}
+            onConnect={(target) => onConnect("android-bluetooth", target)}
+          />
+        )}
+        {desktopBleOk && (
+          <DesktopBleControls
+            connecting={connecting === "desktop-ble"}
+            disabled={connecting !== null}
+            onConnect={(device) => onConnect("desktop-ble", device)}
+          />
+        )}
+        {tcpOk && (
+          <TcpReceiverControls
+            connecting={connecting === "tcp"}
+            disabled={connecting !== null}
+            onConnect={(config) => onConnect("tcp", config)}
+          />
+        )}
+      </div>
     );
   }
 
   if (!serialOk && !bluetoothOk) {
-    return <p className="text-xs text-muted-foreground">{t("gps.nmeaUnsupported")}</p>;
+    return (
+      <div className="space-y-1">
+        <p className="text-xs text-muted-foreground">{t("gps.nmeaUnsupported")}</p>
+        <p className="text-xs text-muted-foreground">{t("gps.nmeaTcpUnsupported")}</p>
+      </div>
+    );
   }
 
   return (
@@ -1120,6 +1149,7 @@ function NmeaControls({
       {!bluetoothOk && (
         <p className="text-xs text-muted-foreground">{t("gps.nmeaBluetoothUnsupported")}</p>
       )}
+      <p className="text-xs text-muted-foreground">{t("gps.nmeaTcpUnsupported")}</p>
     </div>
   );
 }

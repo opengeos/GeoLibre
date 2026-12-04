@@ -8,6 +8,52 @@ mod deep_links;
 mod deployment;
 mod desktop_updater;
 mod fs_util;
+mod gnss_tcp;
+// Native Bluetooth LE GNSS receivers for desktop builds (GeoLibre#3827).
+// Compiled out on mobile (Android uses tauri-plugin-gnss-bluetooth) and in the
+// Mac App Store (`mas`) build so no Bluetooth sandbox entitlement is needed.
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    feature = "desktop-ble",
+    not(feature = "mas")
+))]
+mod gnss_ble;
+#[cfg(not(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    feature = "desktop-ble",
+    not(feature = "mas")
+)))]
+mod gnss_ble {
+    use crate::gnss_tcp::{GnssNativeError, GnssStreamEvent};
+
+    const UNAVAILABLE: &str =
+        "Desktop Bluetooth LE GNSS receivers are not available in this build of GeoLibre.";
+
+    #[derive(Default)]
+    pub struct GnssBleState;
+
+    impl GnssBleState {
+        pub fn shutdown_all(&self) {}
+    }
+
+    #[tauri::command]
+    pub async fn gnss_ble_scan(_duration_ms: Option<u64>) -> Result<serde_json::Value, GnssNativeError> {
+        Err(GnssNativeError::new("UNAVAILABLE", UNAVAILABLE))
+    }
+
+    #[tauri::command]
+    pub async fn gnss_ble_connect(
+        _address: String,
+        _channel: tauri::ipc::Channel<GnssStreamEvent>,
+    ) -> Result<serde_json::Value, GnssNativeError> {
+        Err(GnssNativeError::new("UNAVAILABLE", UNAVAILABLE))
+    }
+
+    #[tauri::command]
+    pub fn gnss_ble_disconnect(_id: u32) -> Result<(), String> {
+        Ok(())
+    }
+}
 mod guarded_http;
 mod http_client;
 mod image_scope;
@@ -365,6 +411,11 @@ pub fn run() {
     // Pools for the in-process PostGIS tile renderer, created on first connect.
     let builder = builder.manage(postgis_tiles::PostgisTilesState::default());
 
+    // Live GNSS NMEA connections over TCP (all targets) and desktop BLE.
+    let builder = builder
+        .manage(gnss_tcp::GnssTcpState::default())
+        .manage(gnss_ble::GnssBleState::default());
+
     // The plugin bundles the asset read may serve from; external plugins are
     // compiled out of the MAS build, so the state goes with them.
     #[cfg(not(feature = "mas"))]
@@ -474,7 +525,12 @@ pub fn run() {
             postgis_tiles::postgis_tiles_list_sources,
             postgis_tiles::postgis_tiles_source_info,
             postgis_tiles::postgis_tiles_tile,
-            postgis_tiles::postgis_tiles_disconnect
+            postgis_tiles::postgis_tiles_disconnect,
+            gnss_tcp::gnss_tcp_connect,
+            gnss_tcp::gnss_tcp_disconnect,
+            gnss_ble::gnss_ble_scan,
+            gnss_ble::gnss_ble_connect,
+            gnss_ble::gnss_ble_disconnect
         ])
         // A new document in a webview hydrates credentials again, so give it
         // back its one startup read (secure_store.rs, issue #2858).
@@ -537,6 +593,15 @@ pub fn run() {
     app.run(|app, event| {
         #[cfg(all(feature = "mas", not(target_os = "macos")))]
         let _ = (&app, &event);
+        // Close any active GNSS TCP or BLE receiver streams on exit.
+        if let tauri::RunEvent::Exit = event {
+            if let Some(tcp) = app.try_state::<gnss_tcp::GnssTcpState>() {
+                tcp.shutdown_all();
+            }
+            if let Some(ble) = app.try_state::<gnss_ble::GnssBleState>() {
+                ble.shutdown_all();
+            }
+        }
         // Close the Live MCP listener and withdraw its discovery file.
         #[cfg(desktop)]
         if let tauri::RunEvent::Exit = event {

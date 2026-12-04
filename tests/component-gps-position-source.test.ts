@@ -349,3 +349,67 @@ it("releases a connection that finishes opening after unmount", async () => {
   assert.equal(late.closeCount(), 1);
   assert.equal(hook.fixes.length, 0);
 });
+
+it("connects TCP and desktop BLE transports through Tauri channels and delivers fixes", async () => {
+  const win = window as unknown as Record<string, unknown>;
+  const prevTauri = win.__TAURI_INTERNALS__;
+  const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+  const callbacks = new Map<number, (payload: unknown) => void>();
+  let nextCbId = 1;
+  let lastCbId = 0;
+
+  win.__TAURI_INTERNALS__ = {
+    transformCallback(callback: (payload: unknown) => void) {
+      const id = nextCbId++;
+      callbacks.set(id, callback);
+      lastCbId = id;
+      return id;
+    },
+    async invoke(cmd: string, args?: Record<string, unknown>) {
+      calls.push({ cmd, args });
+      if (cmd === "gnss_tcp_connect") return { id: 1, label: "127.0.0.1:2947" };
+      if (cmd === "gnss_ble_connect") return { id: 2, name: "ESP32 (Nordic UART)" };
+      return undefined;
+    },
+  };
+
+  try {
+    const hook = renderSource();
+    act(() => hook.result.current.changeSource("nmea"));
+    await act(async () =>
+      hook.result.current.connectNmea("tcp", { host: "127.0.0.1", port: 2947, gpsd: true }),
+    );
+    assert.equal(hook.result.current.tracking, true);
+    assert.equal(hook.result.current.nmeaLabel, "127.0.0.1:2947 (gpsd)");
+    const sentence = (payload: string) => `$${payload}*${nmeaChecksum(payload)}\r\n`;
+    const epoch = (time: string) =>
+      sentence(`GNGGA,${time},3557.5432,N,08355.1234,W,4,12,0.6,268.4,M,-33.2,M,1.0,0000`) +
+      sentence(`GNRMC,${time},A,3557.5432,N,08355.1234,W,4.5,187.3,010826,,,R`);
+    act(() => {
+      callbacks.get(lastCbId)?.({
+        index: 0,
+        message: { event: "data", data: epoch("174512.00") + epoch("174513.00") },
+      });
+    });
+    await waitFor(() => assert.equal(hook.fixes.length, 1));
+    assert.equal(hook.fixes[0].satellites, 12);
+
+    await act(async () =>
+      hook.result.current.connectNmea("desktop-ble", { address: "ble-1", name: "ESP32" }),
+    );
+    assert.equal(hook.result.current.nmeaLabel, "ESP32 (Nordic UART)");
+    assert.equal(
+      calls.some((c) => c.cmd === "gnss_tcp_disconnect"),
+      true,
+    );
+
+    await act(async () => hook.result.current.handleStop());
+    assert.equal(
+      calls.some((c) => c.cmd === "gnss_ble_disconnect"),
+      true,
+    );
+  } finally {
+    if (prevTauri === undefined) delete win.__TAURI_INTERNALS__;
+    else win.__TAURI_INTERNALS__ = prevTauri;
+  }
+});

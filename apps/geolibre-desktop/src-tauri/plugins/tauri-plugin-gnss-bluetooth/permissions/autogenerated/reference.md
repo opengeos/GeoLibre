@@ -1,10 +1,11 @@
 ## Default Permission
 
-List paired Bluetooth GNSS receivers, stream NMEA from one, and feed it NTRIP corrections.
+List paired Bluetooth GNSS receivers, scan for BLE receivers, stream NMEA from one, and feed it NTRIP corrections.
 
 #### This default permission set includes the following:
 
 - `allow-list-devices`
+- `allow-scan-le-devices`
 - `allow-connect`
 - `allow-disconnect`
 - `allow-start-corrections`
@@ -93,6 +94,32 @@ Enables the list_devices command without any pre-configured scope.
 <td>
 
 Denies the list_devices command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`gnss-bluetooth:allow-scan-le-devices`
+
+</td>
+<td>
+
+Enables the scan_le_devices command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`gnss-bluetooth:deny-scan-le-devices`
+
+</td>
+<td>
+
+Denies the scan_le_devices command without any pre-configured scope.
 
 </td>
 </tr>
