@@ -44,7 +44,8 @@ async function dropGeoJson(page: Page, name: string, text: string): Promise<void
 test("groups a layer and persists the folder across save and reopen", async ({ page }) => {
   // Two full app loads plus a save/reopen round trip: on CI this takes 44-58s
   // when it passes, so the default 60s budget fails it on a slower runner.
-  test.setTimeout(120_000);
+  // A timeout of 0 means none (`--debug`), which must stay unlimited.
+  if (test.info().timeout > 0) test.setTimeout(120_000);
   await page.addInitScript(() => {
     delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
     delete (window as unknown as Record<string, unknown>).showOpenFilePicker;
