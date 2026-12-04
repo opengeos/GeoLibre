@@ -6316,10 +6316,10 @@
       "full": "Pełny"
     },
     "inset": {
-      "topLeft": "Górny lewy",
-      "topRight": "Górny prawy",
-      "bottomLeft": "Dolny lewy",
-      "bottomRight": "Dolny prawy"
+      "topLeft": "Lewy górny",
+      "topRight": "Prawy górny",
+      "bottomLeft": "Lewy dolny",
+      "bottomRight": "Prawy dolny"
     },
     "slide": {
       "blank": "Pusty ekran",
@@ -6433,7 +6433,7 @@
     "endpointNotice": "Współrzędne punktów są wysyłane do serwera routingu ({{endpoint}}). Domyślnie jest to współdzielony publiczny serwer Valhalla (FOSSGIS) z limitami zapytań. Przy intensywnym użyciu wprowadź adres URL własnego serwera w polu \"Serwer routingu (Valhalla)\" powyżej.",
     "localNotice": "To narzędzie działa w przeglądarce na wybranej warstwie liniowej. Nic nie jest wysyłane do serwera routingu.",
     "consentRequired": "To narzędzie wysyła współrzędne punktów do serwera routingu. Otwórz je z menu Przetwarzanie, aby najpierw przejrzeć i zaakceptować informację o routingu.",
-    "styleFailed": "Nie udało się zastosować stylu dla \"{{name}}\": {{reason}}",
+    "styleFailed": "Nie udało się zastosować stylu dla „{{name}}”: {{reason}}",
     "cancelled": "Anulowano. Nic nie zostało dodane do mapy."
   },
   "statistics":   {
@@ -6736,7 +6736,7 @@
         "geoparquet": "GeoParquet (pobierz, zachowuje CRS)",
         "flatgeobuf": "FlatGeobuf (pobierz, zachowuje CRS)",
         "shapefile": "Shapefile (pobierz, zachowuje CRS)",
-        "projectedHint": "Zapisano w pobranych w docelowym CRS. Mapa wyświetla tylko EPSG:4326, więc wynik w układzie projekcyjnym nie jest dodawany jako warstwa."
+        "projectedHint": "Zapisano do folderu Pobrane w docelowym CRS. Mapa wyświetla tylko EPSG:4326, więc wynik w układzie projekcyjnym nie jest dodawany jako warstwa."
       },
       "filterBySource": "Filtruj wg źródła",
       "filterByCategory": "Filtruj wg kategorii",
@@ -11347,7 +11347,7 @@
     "legendError": "Nie udało się otworzyć legendy.",
     "csvError": "Nie udało się wyeksportować pliku CSV.",
     "recomputeTitle": "Przeskanuj raster i przebuduj tabelę klas",
-    "applyTitle": "Pokloruj raster według klas z tabeli",
+    "applyTitle": "Pokoloruj raster według klas z tabeli",
     "paletteTitle": "Przywróć kolory z osadzonej palety rastra",
     "legendTitle": "Wypełnij legendę na mapie klasami z tabeli",
     "csvTitle": "Eksportuj tabelę do pliku CSV",
