@@ -243,3 +243,48 @@ it("uses normalized names when finding a free GeoEditor field name", () => {
     ["height", "attribute", "attribute_1"],
   );
 });
+
+describe("AI Providers Anthropic plan hint", () => {
+  it("explains Live MCP on web without a Startup settings jump button", () => {
+    renderSettings();
+    const dialog = openAt("ai");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add profile" }));
+    const providerSelect = within(dialog).getByLabelText("Provider") as HTMLSelectElement;
+    fireEvent.change(providerSelect, { target: { value: "anthropic" } });
+
+    assert.match(dialog.textContent ?? "", /Using a Claude Pro or Max plan\?/);
+    const mcpLink = within(dialog).getByRole("link", { name: "MCP setup guide" });
+    assert.equal(mcpLink.getAttribute("href"), "https://geolibre.app/mcp/");
+    assert.equal(within(dialog).queryByRole("button", { name: "Open Startup settings" }), null);
+
+    fireEvent.change(providerSelect, { target: { value: "openai" } });
+    assert.doesNotMatch(dialog.textContent ?? "", /Using a Claude Pro or Max plan\?/);
+  });
+
+  it("jumps from Anthropic profile setup and editing to Startup settings on desktop", () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    try {
+      renderSettings();
+      const dialog = openAt("ai");
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Add profile" }));
+      const providerSelect = within(dialog).getByLabelText("Provider") as HTMLSelectElement;
+      fireEvent.change(providerSelect, { target: { value: "anthropic" } });
+
+      assert.match(dialog.textContent ?? "", /Allow AI agents to drive the map/);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save profile" }));
+
+      // Editing the saved Anthropic profile shows the same Live MCP pointer.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Edit" }));
+      assert.match(dialog.textContent ?? "", /Using a Claude Pro or Max plan\?/);
+      const openStartup = within(dialog).getByRole("button", { name: "Open Startup settings" });
+      fireEvent.click(openStartup);
+
+      assert.ok(headings(dialog).includes(i18n.t("settings.startup.title")));
+      assert.ok(within(dialog).getByRole("checkbox", { name: /Allow AI agents to drive the map/ }));
+    } finally {
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
+  });
+});

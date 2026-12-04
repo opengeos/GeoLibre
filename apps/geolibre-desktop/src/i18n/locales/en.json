@@ -4090,6 +4090,13 @@
         "usage": "Usage and connected apps",
         "revokeUnconfirmed": "Signed out here, but OpenAI didn't confirm ending the session. Disconnect GeoLibre in your ChatGPT settings to be sure.",
         "desktopOnly": "Sign in with ChatGPT is available in the GeoLibre desktop app."
+      },
+      "anthropic": {
+        "planTitle": "Using a Claude Pro or Max plan?",
+        "planDesktop": "Anthropic does not allow third-party apps to sign in with a Claude plan, so the in-app assistant requires an Anthropic API key. To drive the open map with your Claude plan instead, turn on \"Allow AI agents to drive the map\" in Settings → Startup and connect the GeoLibre MCP server from Claude Desktop or Claude Code.",
+        "planWeb": "Anthropic does not allow third-party apps to sign in with a Claude plan, so the in-app assistant requires an Anthropic API key. In the GeoLibre desktop app, you can drive the open map with your Claude plan from Claude Desktop or Claude Code using the GeoLibre MCP server.",
+        "openStartupSettings": "Open Startup settings",
+        "mcpDocs": "MCP setup guide"
       }
     },
     "geoEditor": {
