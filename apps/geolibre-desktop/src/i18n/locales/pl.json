@@ -1,5 +1,5 @@
 {
-  "fileDialogs":   {
+  "fileDialogs": {
     "dataImportError": "Nie można zaimportować wybranych plików.",
     "importedDataCopies_one": "Zaimportowano {{count}} plik do GeoLibre.",
     "importedDataCopies_other": "Zaimportowano {{count}} pliki do GeoLibre.",
@@ -8,7 +8,7 @@
     "shareClosedDescription": "Jeśli nie pojawiły się żadne miejsca docelowe udostępniania, możesz zamiast tego pobrać plik bezpośrednio.",
     "downloadInstead": "Pobierz zamiast tego"
   },
-  "mcpPreview":   {
+  "mcpPreview": {
     "content": {
       "pmtilesUnreadable": "to nie jest warstwa archiwum, którą ten podgląd potrafi odczytać",
       "layer": "Warstwa „{{name}}” ({{kind}}): {{reason}}.",
@@ -62,7 +62,7 @@
       "excessRangeBytes": "Serwer zwrócił więcej bajtów, niż zażądał podgląd."
     }
   },
-  "projectHistory":   {
+  "projectHistory": {
     "title": "Historia projektu",
     "description": "Przeglądaj automatycznie zapisane migawki przechowywane na tym urządzeniu.",
     "empty": "Nie ma jeszcze automatycznie zapisanych migawek.",
@@ -129,7 +129,7 @@
       "restoreLayerRedrawError": "Przywrócono „{{name}}”, ale nie można jej wyświetlić na mapie."
     }
   },
-  "browser":   {
+  "browser": {
     "title": "Przeglądarka",
     "services": "Usługi",
     "recent": "Ostatnie",
@@ -178,7 +178,7 @@
     "libraryLayerJoinsUnresolved_one": "Dodano warstwę, ale 1 zapisane złączenie nie mogło zostać ponownie zastosowane: warstwa, z którą się łączy, nie znajduje się w tym projekcie.",
     "libraryLayerJoinsUnresolved_other": "Dodano warstwę, ale {{count}} zapisane złączenia nie mogły zostać ponownie zastosowane: warstwy, z którymi się łączą, nie znajdują się w tym projekcie."
   },
-  "about":   {
+  "about": {
     "trigger": "O programie",
     "title": "O GeoLibre",
     "description": "GeoLibre to lekka platforma GIS typu cloud-native.",
@@ -193,7 +193,7 @@
     "githubRepository": "Repozytorium GitHub",
     "thirdPartyLicenses": "Licencje innych firm"
   },
-  "updates":   {
+  "updates": {
     "changelogTitle": "Co nowego",
     "noChangelog": "Informacje o wydaniu nie są dostępne. Szczegóły znajdziesz na stronie pobrań.",
     "stepsTitle": "Jak zaktualizować",
@@ -238,10 +238,10 @@
       "settingsHint": "Sprawdzanie aktualizacji możesz zmienić w Ustawienia → Aktualizacje."
     }
   },
-  "masBuild":   {
+  "masBuild": {
     "unavailable": "Ta funkcja jest niedostępna w wersji GeoLibre Desktop z Mac App Store."
   },
-  "bookmark":   {
+  "bookmark": {
     "captureStateLabel": "Dołącz pełny stan warstw (aktywne, nieaktywne i kolejność warstw)",
     "captureStateTooltip": "Dotyczy zakładki zapisywanej jako następna, a nie ustawienia globalnego. Pozostaw to włączone, aby później przywrócić dokładnie ten układ warstw.",
     "export": "Eksportuj",
@@ -250,7 +250,7 @@
     "newFolder": "Nowy folder",
     "defaultFolderName": "Folder"
   },
-  "managePlugins":   {
+  "managePlugins": {
     "failed": "Niepowodzenie",
     "failedToLoad": "Nie udało się załadować: {{message}}",
     "trust": {
@@ -323,10 +323,10 @@
     "reloadConflict": "Wtyczki „{{pluginId}}” nie można przeładować, ponieważ inne źródło już dostarcza ten identyfikator.",
     "reloadReactivateFailed": "Wtyczka „{{pluginId}}” została przeładowana, ale nie można jej ponownie aktywować."
   },
-  "viewState":   {
+  "viewState": {
     "panelTitle": "Informacje"
   },
-  "terrainMeasure":   {
+  "terrainMeasure": {
     "title": "Teren (3D)",
     "surfaceDistance": "Odległość po powierzchni",
     "surfaceArea": "Powierzchnia",
@@ -339,7 +339,7 @@
     "finalHeading": "Kurs końcowy",
     "bodyNote": "Mierzono na: {{body}} (przybliżenie sferyczne)"
   },
-  "statusBar":   {
+  "statusBar": {
     "coords": "Współrz.",
     "elevation": "Wys.",
     "elevationLong": "Wysokość",
@@ -363,7 +363,7 @@
     "autosaveUnavailable": "Autozapis wyłączony",
     "autosaveUnavailableDetail": "Autozapis jest wyłączony: ta przeglądarka blokuje magazyn lokalny (IndexedDB), jak robią to niektóre okna prywatne, więc historia projektu i odzyskiwanie po awarii nie są zapisywane. Zapisz projekt na dysku, aby zachować swoją pracę."
   },
-  "editOutbox":   {
+  "editOutbox": {
     "status_one": "{{count}} edycja do zsynchronizowania",
     "status_other": "{{count}} edycje do zsynchronizowania",
     "statusReview_one": "{{count}} edycja wymaga przeglądu",
@@ -440,12 +440,12 @@
       "reloaded": "Warstwa została ponownie załadowana z tabeli, ponieważ ostatnia synchronizacja nie mogła jej odświeżyć. Sprawdź ją i zapisz ponownie."
     }
   },
-  "fileNamePrompt":   {
+  "fileNamePrompt": {
     "title": "Zapisz plik jako",
     "description": "Wprowadź nazwę pliku. Plik zostanie pobrany do folderu pobrań Twojej przeglądarki.",
     "label": "Nazwa pliku"
   },
-  "contingentValues":   {
+  "contingentValues": {
     "violation": "{{fields}} nie są dozwoloną kombinacją w grupie pól {{group}}.",
     "retired": "{{fields}} to wycofana kombinacja w grupie pól {{group}}: istniejące rekordy mogą ją zachować, ale edycje nie mogą jej wprowadzić.",
     "advisory": "Wiersz {{row}}: {{fields}} nie są zalecaną kombinacją w grupie pól {{group}}.",
@@ -460,7 +460,7 @@
     "fitting": "Pasuje do pozostałych wartości",
     "others": "Inne wartości"
   },
-  "creationTemplatePrompt":   {
+  "creationTemplatePrompt": {
     "title": "Wybierz szablon obiektu",
     "description": "Warstwa {{layer}} udostępnia kilka szablonów nowych obiektów. Obiekty rysowane w tej sesji edycji powstają na podstawie wybranego szablonu.",
     "groupLabel": "Szablon obiektu",
@@ -472,7 +472,7 @@
     "editingNote": "Edycja istniejących obiektów nie używa szablonu. Aby użyć innego szablonu, zakończ tę sesję i rozpocznij nową.",
     "start": "Rozpocznij edycję"
   },
-  "newProject":   {
+  "newProject": {
     "basemapDescription": "Wybierz mapę podkładową OpenFreeMap lub Protomaps, puste tło albo adres URL stylu MapLibre.",
     "sectionOpenFreeMap": "OpenFreeMap",
     "sectionProtomaps": "Protomaps",
@@ -493,11 +493,11 @@
     "basemapLabel": "Mapa podkładowa",
     "create": "Utwórz"
   },
-  "cvdPreview":   {
+  "cvdPreview": {
     "badge": "Podgląd zaburzeń widzenia barw: {{mode}}",
     "turnOff": "Wyłącz podgląd zaburzeń widzenia barw"
   },
-  "basemapPicker":   {
+  "basemapPicker": {
     "title": "Zmień tło",
     "description": "Wybierz tło OpenFreeMap lub Protomaps, puste tło albo adres URL stylu MapLibre.",
     "descriptionNoProtomaps": "Wybierz tło OpenFreeMap, puste tło albo adres URL stylu MapLibre.",
@@ -509,14 +509,14 @@
     "sectionRegional": "Regionalne",
     "regionChina": "Chiny (中国)"
   },
-  "regionalBasemap":   {
+  "regionalBasemap": {
     "promptTitle": "Wczytać mapę podkładową z Chin kontynentalnych?",
     "promptDescription": "Ten projekt używa kafelków {{provider}} ({{name}}) serwowanych z Chin kontynentalnych. Wczytanie ich spowoduje wysyłanie zapytań o mapę na te serwery. Do czasu wyboru wyświetlana jest domyślna mapa podkładowa.",
     "load": "Wczytaj",
     "useDefault": "Użyj domyślnej mapy podkładowej",
     "blockedNotice": "Ten projekt używa mapy podkładowej serwowanej z Chin kontynentalnych, którą to wdrożenie wyłączyło. Zamiast niej wyświetlana jest domyślna mapa podkładowa."
   },
-  "planetSwitcher":   {
+  "planetSwitcher": {
     "label": "Ciało niebieskie",
     "earth": "Ziemia",
     "mercury": "Merkury",
@@ -531,7 +531,7 @@
     "pluto": "Pluton",
     "charon": "Charon"
   },
-  "common":   {
+  "common": {
     "pickColorFromScreen": "Wybierz kolor z ekranu",
     "save": "Zapisz",
     "cancel": "Anuluj",
@@ -544,7 +544,7 @@
     "done": "Gotowe",
     "openWebApp": "Otwórz aplikację internetową GeoLibre"
   },
-  "addData":   {
+  "addData": {
     "imdf": {
       "error": {
         "unreadable": "Nie można odczytać tego archiwum IMDF: {{reason}}",
@@ -1704,7 +1704,7 @@
       }
     }
   },
-  "offline":   {
+  "offline": {
     "title": "Pobierz obszar offline",
     "description": "Zapisz kafelki mapy bazowej bieżącego widoku mapy, aby ten obszar działał dalej bez połączenia sieciowego.",
     "noServiceWorker": "Pamięć podręczna offline wymaga zainstalowanej aplikacji webowej. Kafelki pobrane tutaj nie zostaną zapisane do użytku offline w tej wersji.",
@@ -1734,7 +1734,7 @@
     "timeoutHint": "Każde żądanie kafelka ma maksymalnie {{seconds}} s, zanim zostanie uznane za nieudane.",
     "timeoutDisabled": "Brak limitu czasu — żądania używają domyślnego ustawienia przeglądarki. Zwiększ je przy wolnych połączeniach."
   },
-  "offlineManager":   {
+  "offlineManager": {
     "title": "Zarządzaj obszarami offline",
     "description": "Przejrzyj pobrane obszary mapy bazowej do użytku offline, odśwież je lub usuń, aby odzyskać miejsce w pamięci.",
     "noServiceWorker": "Pamięć podręczna offline wymaga zainstalowanej aplikacji webowej. Odświeżanie obszarów nie zapisze kafelków do użytku offline w tej wersji.",
@@ -1754,7 +1754,7 @@
     "totalFootprint_other": "{{size}} w {{count}} obszarach",
     "deviceUsage": "Użyto {{usage}} z {{quota}}"
   },
-  "recordTour":   {
+  "recordTour": {
     "title": "Nagraj wycieczkę po mapie",
     "hint": "Przesuwaj i powiększaj mapę, a następnie utrwalaj każdy widok. Mapa pozostaje interaktywna, gdy ten panel jest otwarty.",
     "unsupported": "Ta przeglądarka nie może nagrywać obszaru mapy. Spróbuj użyć aktualnej wersji Chrome, Edge lub Firefox.",
@@ -1813,7 +1813,7 @@
     "recordError": "Nie udało się nagrać wycieczki. Spróbuj ponownie.",
     "saveError": "Nie udało się zapisać wideo. Spróbuj ponownie."
   },
-  "recordVideo":   {
+  "recordVideo": {
     "title": "Nagraj wideo",
     "hint": "Nagraj mapę na żywo jako wideo. Przesuwaj i powiększaj podczas nagrywania — każdy ruch jest rejestrowany. Ten panel i ramka zaznaczenia nie są częścią wideo.",
     "unsupported": "Ta przeglądarka nie może nagrywać obszaru mapy. Spróbuj użyć aktualnej wersji Chrome, Edge lub Firefox.",
@@ -1854,7 +1854,7 @@
     "recordError": "Nie udało się nagrać wideo. Spróbuj ponownie.",
     "saveError": "Nie udało się zapisać wideo. Spróbuj ponownie."
   },
-  "fieldCollection":   {
+  "fieldCollection": {
     "title": "Zbieranie danych terenowych",
     "description": "Rejestruj obserwacje punktowe, liniowe i poligonowe za pomocą własnego formularza. Umieść punkt przez GPS lub dotykając mapy, a linie i poligony rysuj wierzchołek po wierzchołku.",
     "captureDescription": "Zarejestruj lokalizację przez GPS lub na mapie, a następnie wypełnij formularz, aby ją zapisać.",
@@ -1936,7 +1936,7 @@
     "errorNumber": "Wprowadź prawidłową liczbę.",
     "errorChoice": "Wybierz jedną z wymienionych opcji."
   },
-  "gps":   {
+  "gps": {
     "title": "Śledzenie GPS",
     "description": "Przesyłaj swoją pozycję na mapę z tego urządzenia lub odbiornika NMEA, rejestruj dziennik trasy i rejestruj punkty w bieżącej lokalizacji.",
     "start": "Rozpocznij GPS",
@@ -2049,7 +2049,7 @@
       "simulation": "Symulowany"
     }
   },
-  "georeferencer":   {
+  "georeferencer": {
     "title": "Georeferencjonuj obraz",
     "description": "Przypnij obraz do mapy: wczytaj go, powiąż punkty obrazu z lokalizacjami na mapie, a następnie dodaj jako georeferencjonowaną nakładkę.",
     "loadImage": "Kliknij, aby wczytać obraz (PNG, JPG, TIFF)",
@@ -2091,7 +2091,7 @@
     "exported": "Wyeksportowano GeoTIFF.",
     "exportFailed": "Eksport GeoTIFF nie powiódł się. Szczegóły znajdziesz w konsoli."
   },
-  "collaborate":   {
+  "collaborate": {
     "title": "Współpraca na żywo",
     "description": "Udostępnij sesję na żywo, aby inni mogli widzieć i edytować tę mapę razem z Tobą w czasie rzeczywistym.",
     "displayName": "Twoja nazwa",
@@ -2164,7 +2164,7 @@
     "layerLockedRejected": "Ta zmiana nie została udostępniona, ponieważ gospodarz zablokował warstwę. Twoja mapa została zresetowana do wersji z sesji.",
     "viewOnlyLocalChange": "Masz w tej sesji dostęp tylko do odczytu, więc Twoje zmiany pozostają na Twoim ekranie i nie są udostępniane."
   },
-  "share":   {
+  "share": {
     "title": "Udostępnij projekt",
     "description": "Prześlij bieżący projekt do {{shareHost}} i uzyskaj link do udostępnienia.",
     "setupIntro": "Połącz swoje konto {{shareHost}} przed przesłaniem.",
@@ -2280,7 +2280,7 @@
     "readinessAdviceNotFound": "Zaktualizuj lub wymień źródło tej warstwy przed udostępnieniem.",
     "readinessAdviceLocal": "Przekształć je na źródło hostowane albo licz się z tym, że odbiorcy zobaczą pustą warstwę."
   },
-  "gallery":   {
+  "gallery": {
     "title": "Galeria projektów",
     "description": "Przeglądaj projekty publiczne udostępnione na {{shareHost}} i otwieraj je w GeoLibre.",
     "searchPlaceholder": "Filtruj wczytane projekty według tytułu, autora lub tagu",
@@ -2360,7 +2360,7 @@
     "transferDecline": "Odrzuć",
     "transferSlugConflictHint": "Masz już projekt pod tym adresem URL. Wybierz inną nazwę, a następnie zaakceptuj."
   },
-  "template":   {
+  "template": {
     "saveTitle": "Zapisz jako szablon",
     "saveDescription": "Zapisz ten projekt, wstępnie skonfigurowany jako szablon wielokrotnego użytku w swojej osobistej bibliotece.",
     "defaultName": "Szablon bez nazwy",
@@ -2372,11 +2372,11 @@
     "stripDataLayersDesc": "Zachowaj mapę bazową, grupy warstw, style, legendę, widżety i układ, ale usuń zawartość warstw danych.",
     "saveAction": "Zapisz w bibliotece szablonów"
   },
-  "language":   {
+  "language": {
     "label": "Język",
     "description": "Wybierz język używany w interfejsie."
   },
-  "printLayout":   {
+  "printLayout": {
     "title": "Układ wydruku",
     "description": "Skomponuj mapę gotową do wydruku z tytułem, legendą, paskiem skali i strzałką północy, a następnie wyeksportuj ją do PNG, PDF lub SVG.",
     "preview": "Podgląd",
@@ -2672,13 +2672,13 @@
       }
     }
   },
-  "kml":   {
+  "kml": {
     "importFailed": "Nie udało się zaimportować KML/KMZ.",
     "timeOverlayGroup": "Animacja nakładki czasowej",
     "dataUrlStyleUnsupported": "Nie można zastosować stylu do dokumentu KML.",
     "dataUrlNoImporter": "Nie udało się dodać {{name}} do mapy: brak dostępnego importera KML."
   },
-  "map":   {
+  "map": {
     "dataUrl3dTilesStyleUnsupported": "Nie można zastosować stylu do zbioru danych 3D Tiles.",
     "boundsRestricted": "Granice zablokowane",
     "boundsRestrictedTooltip": "Granice mapy są ograniczone. Możesz to zmienić w Ustawieniach.",
@@ -2755,7 +2755,7 @@
       "start": "Seria czasowa piksela"
     }
   },
-  "terrainSettings":   {
+  "terrainSettings": {
     "title": "Wyolbrzymienie rzeźby terenu",
     "description": "Dostosuj wyolbrzymienie pionowe terenu 3D. Wyższe wartości sprawiają, że wzgórza i góry wydają się bardziej strome.",
     "label": "Wyolbrzymienie pionowe",
@@ -2792,7 +2792,7 @@
     "reset": "Resetuj",
     "done": "Gotowe"
   },
-  "pixelTimeSeries":   {
+  "pixelTimeSeries": {
     "title": "Seria czasowa piksela",
     "empty": "Kliknij piksel na mapie, aby wykreślić jego wartość w czasie. Dodaj więcej pikseli, aby je porównać.",
     "band": "Pasmo",
@@ -2817,7 +2817,7 @@
     "exportCsv": "Eksportuj CSV",
     "exportGeoParquet": "Eksportuj GeoParquet"
   },
-  "auth":   {
+  "auth": {
     "unavailableTitle": "Logowanie jest niedostępne",
     "unavailableDescription": "GeoLibre nie mógł połączyć się z usługą logowania, więc nie może stwierdzić, czy jesteś zalogowany. Zwykle to chwilowy problem; jeśli będzie się utrzymywał, ustawienia uwierzytelniania tego wdrożenia mogą wymagać sprawdzenia.",
     "retry": "Spróbuj ponownie",
@@ -2827,7 +2827,7 @@
     "signOut": "Wyloguj się",
     "account": "Konto"
   },
-  "basemapExtract":   {
+  "basemapExtract": {
     "title": "Wyodrębnij mapę bazową offline",
     "source": "Źródło",
     "remotePmtiles": "Zdalne archiwum PMTiles",
@@ -2904,7 +2904,7 @@
     "unavailablePackages_one": "Jeden pakiet offline jest niedostępny. Otwórz Mapę bazową offline, aby go przejrzeć.",
     "unavailablePackages_other": "Niedostępnych pakietów offline: {{count}}. Otwórz Mapę bazową offline, aby je przejrzeć."
   },
-  "rasterSubset":   {
+  "rasterSubset": {
     "title": "Wyodrębnij podzbiór",
     "drawBbox": "Narysuj prostokąt ograniczający",
     "drawing": "Rysowanie…",
@@ -2937,7 +2937,7 @@
     "extracting": "Wyodrębnianie…",
     "success": "Podzbiór zapisany."
   },
-  "mapGrid":   {
+  "mapGrid": {
     "layers": "Warstwy",
     "layersLabel": "Widoczność warstw dla mapy {{number}}",
     "noLayers": "Brak warstw",
@@ -2953,7 +2953,7 @@
     "noArcgis": "Bez ArcGIS",
     "cesiumTokenHint": "Dodaj token Cesium Ion w <settingsLink>Ustawienia → Zmienne środowiskowe</settingsLink>, aby używać terenu i obrazów Ion"
   },
-  "renderer":   {
+  "renderer": {
     "basemap": "Mapa bazowa",
     "imagery": "Zobrazowania",
     "projectBasemap": "Mapa bazowa projektu",
@@ -2976,7 +2976,7 @@
     "arcgisImageFailed": "{{layer}}: nie udało się wczytać obrazu",
     "arcgisPluginLayer": "{{layer}}: rysowana przez wtyczkę, która nie obsługuje renderera ArcGIS"
   },
-  "mapContextMenu":   {
+  "mapContextMenu": {
     "copyCoordinatesHint": "Skopiuj współrzędne do schowka",
     "quickActions": "Szybkie akcje",
     "whatsHere": "Co tu jest?",
@@ -2988,7 +2988,7 @@
     "viewInGoogleMaps": "Otwórz w Mapach Google",
     "viewInGoogleEarth": "Otwórz w Google Earth"
   },
-  "quickAnalysis":   {
+  "quickAnalysis": {
     "menu": "Szybka analiza",
     "bufferHere": "Bufor {{distance}} tutaj",
     "bufferFeatures": "Bufor wszystkich obiektów o {{distance}}",
@@ -3024,7 +3024,7 @@
     "lineOfSightHere": "Linia widzenia stąd",
     "cogoHere": "Rozpocznij ciąg COGO tutaj"
   },
-  "cogo":   {
+  "cogo": {
     "title": "COGO i śledzenie",
     "close": "Zamknij COGO i śledzenie",
     "tolerance": "Tolerancja przyciągania: {{pixels}} px.",
@@ -3077,7 +3077,7 @@
       "savedLayer": "Zapisano jako nową warstwę."
     }
   },
-  "lineOfSight":   {
+  "lineOfSight": {
     "title": "Linia widzenia",
     "close": "Zamknij linię widzenia",
     "observerHeight": "Wysokość obserwatora (m)",
@@ -3108,7 +3108,7 @@
     "chartLabel": "Profil wysokościowy wzdłuż linii widzenia",
     "legend": "Kolory linii pokazują teren widoczny dla obserwatora (zielony) lub niewidoczny (czerwony); znacznik powyżej dotyczy wierzchołka celu."
   },
-  "navigation":   {
+  "navigation": {
     "title": "Nawigacja",
     "close": "Zamknij nawigację",
     "minimize": "Minimalizuj panel nawigacji",
@@ -3203,7 +3203,7 @@
       "arrived": "Dotarłeś do celu."
     }
   },
-  "knowledgeCard":   {
+  "knowledgeCard": {
     "title": "Informacje o miejscu",
     "loading": "Wyszukiwanie informacji o tym miejscu…",
     "empty": "Nie znaleziono artykułów Wikipedii w pobliżu tego miejsca.",
@@ -3214,7 +3214,7 @@
     "noticeTitle": "Karty wiedzy korzystają z Wikipedii",
     "noticeDesc": "Otwarcie karty wiedzy wysyła współrzędne klikniętego miejsca (oraz tytuł każdego otwartego artykułu o pobliskim miejscu) do publicznego API Wikipedii w celu pobrania podsumowania i zdjęcia — w tych zapytaniach Twoje współrzędne opuszczają urządzenie."
   },
-  "onboarding":   {
+  "onboarding": {
     "title": "Witamy w GeoLibre",
     "description": "Wybierz poziom doświadczenia, aby dostosować interfejs. Możesz to zmienić w każdej chwili w Ustawienia → Interfejs.",
     "level": {
@@ -3233,11 +3233,11 @@
     },
     "showEverything": "Pomiń — pokaż wszystko"
   },
-  "startup":   {
+  "startup": {
     "keychainWaitTitle": "Oczekiwanie na systemowy pęk kluczy…",
     "keychainWaitDetail": "GeoLibre wczytuje zapisane dane uwierzytelniające. Jeśli system wyświetlił prośbę o podanie hasła w celu odblokowania pęku kluczy, odpowiedz na nią, aby kontynuować. Okno to może znajdować się za tym oknem."
   },
-  "settings":   {
+  "settings": {
     "title": "Ustawienia",
     "description": "Skonfiguruj preferencje projektu i ustawienia środowiska.",
     "saveButton": "Zapisz ustawienia",
@@ -3847,7 +3847,7 @@
       }
     }
   },
-  "panel":   {
+  "panel": {
     "godsEyeView": {
       "description": "Wydarzenia na Ziemi na żywo, z uwzględnieniem czasu, pochodzące z publicznych źródeł danych.",
       "globeOnly": "Źródła na żywo są renderowane na globusie Cesium. Przełącz się na globus 3D, aby je wyświetlić.",
@@ -3939,7 +3939,7 @@
       }
     }
   },
-  "imageControl":   {
+  "imageControl": {
     "title": "Obraz",
     "description": "Wyświetlaj na mapie obrazy z adresów URL, na przykład logo, strzałkę północy lub legendę. Każdy obraz ma nagłówek, który można kliknąć, aby go zwinąć.",
     "listLabel": "Obrazy na mapie",
@@ -3978,7 +3978,7 @@
     "remove": "Usuń obraz",
     "addFailed": "Nie udało się dodać obrazu do mapy."
   },
-  "toolbar":   {
+  "toolbar": {
     "menu": {
       "project": "Projekt",
       "import": "Import",
@@ -5152,7 +5152,7 @@
     "sun.timeOfDay": "Pora dnia",
     "sun.title": "Słońce"
   },
-  "selection":   {
+  "selection": {
     "byExpressionTitle": "Zaznacz według wyrażenia",
     "byExpressionDescription": "Zaznacz pasujące obiekty albo zastosuj wyrażenie jako trwały filtr warstwy, który ukrywa niepasujące obiekty bez zmiany danych źródłowych.",
     "byLocationTitle": "Zaznacz według lokalizacji",
@@ -5188,7 +5188,7 @@
     "tooManyPairs": "To porównanie wymaga {{pairs}} testów par obiektów (limit: {{limit}}). Zamiast tego użyj ścieżki Przetwarzanie → GeoLibre → Wektor → Zaznacz według lokalizacji z silnikiem Sidecar.",
     "exportedLayerName": "{{name}} (zaznaczenie)"
   },
-  "loadEditorFeatures":   {
+  "loadEditorFeatures": {
     "menuItem": "Wczytaj obiekty do edytora…",
     "title": "Wczytaj obiekty do edytora",
     "collapse": "Zwiń panel",
@@ -5227,7 +5227,7 @@
     "saveChangesHint": "Zapisz tylko obiekty, które dodałeś, edytowałeś lub usunąłeś.",
     "saveAll": "Zapisz wszystko"
   },
-  "geocode":   {
+  "geocode": {
     "title": "Geokodowanie adresów",
     "description": "Przeprowadź geokodowanie pliku CSV z adresami do warstwy punktowej. Każdy dopasowany wiersz staje się punktem zawierającym oryginalne kolumny oraz obliczone współrzędne i wynik dopasowania.",
     "chooseFile": "Wybierz plik CSV",
@@ -5261,7 +5261,7 @@
     "authRequired": "Usługa geokodowania wymaga logowania, którego GeoLibre nie obsługuje.",
     "reverseClosePopup": "Zamknij okno popup"
   },
-  "graticule":   {
+  "graticule": {
     "title": "Linie siatki",
     "controlTitle": "Ustawienia linii siatki",
     "gridType": "Typ siatki",
@@ -5287,7 +5287,7 @@
     "labelColor": "Kolor etykiet",
     "labelSize": "Rozmiar etykiet"
   },
-  "dggridPlugin":   {
+  "dggridPlugin": {
     "title": "DGGRID",
     "controlTitle": "Ustawienia DGGRID",
     "cellType": "Typ komórki",
@@ -5320,7 +5320,7 @@
     "includeNeighbors": "Uwzględnij sąsiednie komórki wybranej komórki",
     "includeParents": "Uwzględnij komórkę nadrzędną wybranej komórki"
   },
-  "dggalPlugin":   {
+  "dggalPlugin": {
     "title": "DGGAL",
     "controlTitle": "Ustawienia DGGAL",
     "gridType": "Typ DGGS",
@@ -5348,7 +5348,7 @@
     "includeNeighbors": "Uwzględnij sąsiednie komórki wybranej komórki",
     "includeParents": "Uwzględnij komórki nadrzędne wybranej komórki"
   },
-  "olcPlugin":   {
+  "olcPlugin": {
     "title": "OLC",
     "controlTitle": "Ustawienia OLC",
     "autoResolution": "Rozdzielczość automatyczna",
@@ -5375,7 +5375,7 @@
     "includeNeighbors": "Uwzględnij sąsiednie komórki wybranej komórki",
     "includeParent": "Uwzględnij komórkę nadrzędną wybranej komórki"
   },
-  "geohashPlugin":   {
+  "geohashPlugin": {
     "title": "Geohash",
     "controlTitle": "Ustawienia Geohash",
     "autoResolution": "Rozdzielczość automatyczna",
@@ -5402,7 +5402,7 @@
     "includeNeighbors": "Dołącz sąsiednie komórki wybranej komórki",
     "includeParent": "Dołącz komórkę nadrzędną wybranej komórki"
   },
-  "tilecodePlugin":   {
+  "tilecodePlugin": {
     "title": "Tilecode",
     "controlTitle": "Ustawienia Tilecode",
     "autoResolution": "Rozdzielczość automatyczna",
@@ -5430,7 +5430,7 @@
     "includeNeighbors": "Dołącz sąsiednie kafelki wybranego kafelka",
     "includeParent": "Dołącz kafelek nadrzędny wybranego kafelka"
   },
-  "planetaryComputer":   {
+  "planetaryComputer": {
     "stacBrowser": "Przeglądaj w katalogach STAC",
     "stacBrowserTitle": "Otwórz tę kolekcję w panelu katalogów STAC, aby dodać chmury punktów, GeoParquet, Zarr i inne zasoby, których nie obsługuje kafelkowanie rastrowe",
     "timeSlider": "Animuj na suwaku czasu",
@@ -5446,7 +5446,7 @@
     "timeSliderNeedsDates": "Do utworzenia serii czasowej potrzebne są co najmniej dwa wyniki z różnymi datami.",
     "timeSliderUnavailable": "Suwak czasu jest niedostępny na tej mapie."
   },
-  "timelapse":   {
+  "timelapse": {
     "title": "Timelapse",
     "provider": "Źródło zobrazowań",
     "legend": "Legenda",
@@ -5464,7 +5464,7 @@
     "recordingUnsupported": "Nagrywanie canvas nie jest obsługiwane w tej przeglądarce.",
     "loadingTiles": "Ładowanie kafelków…"
   },
-  "mapillary":   {
+  "mapillary": {
     "title": "Mapillary",
     "hint": "Kliknij punkt zasięgu na mapie, aby wyświetlić obrazy z poziomu ulicy.",
     "noToken": "Do wczytania zasięgu i obrazów wymagany jest token dostępu Mapillary. Wklej go poniżej, aby rozpocząć.",
@@ -5477,7 +5477,7 @@
     "coverageLines": "Sekwencje Mapillary",
     "coveragePoints": "Obrazy Mapillary"
   },
-  "vantor":   {
+  "vantor": {
     "title": "Eksplorer STAC Vantor",
     "collapsePanel": "Zwiń panel",
     "openPanel": "Otwórz eksplorer STAC Vantor",
@@ -5541,7 +5541,7 @@
       "failed": "Nie udało się rozpocząć {{filename}}: {{message}}"
     }
   },
-  "openAerialMap":   {
+  "openAerialMap": {
     "hint": "Wyszukuj zobrazowania OpenAerialMap według widoku mapy, narysowanego pudełka lub współrzędnych.",
     "search": "Szukaj w tym widoku",
     "loadMore": "Załaduj więcej",
@@ -5587,7 +5587,7 @@
     "metaSource": "Źródłowy GeoTIFF",
     "metaRaw": "Surowe metadane"
   },
-  "arcgisHub":   {
+  "arcgisHub": {
     "hint": "Wyszukuj publiczne zbiory danych z ArcGIS Hub. Dodawaj obsługiwane warstwy do mapy lub pobieraj dane.",
     "searchPlaceholder": "Szukaj zbiorów danych ArcGIS Hub",
     "search": "Szukaj",
@@ -5617,13 +5617,13 @@
     "downloadError": "Nie udało się pobrać tego zbioru danych.",
     "details": "Szczegóły"
   },
-  "tennesseeGis":   {
+  "tennesseeGis": {
     "hint": "Przeglądaj i wyszukuj publiczne dane GIS stanu Tennessee (geodata.tn.gov). Dodawaj warstwy do mapy lub pobieraj dane.",
     "searchPlaceholder": "Szukaj danych GIS Tennessee",
     "noResults": "Nie znaleziono pasujących zbiorów danych Tennessee.",
     "searchError": "Nie udało się przeszukać portalu GIS Tennessee."
   },
-  "usStateGis":   {
+  "usStateGis": {
     "hint": "Wybierz stan, aby przeglądać i wyszukiwać jego publiczny portal danych GIS. Dodawaj warstwy do mapy lub pobieraj dane.",
     "searchPlaceholder": "Szukaj danych GIS stanu",
     "noResults": "Nie znaleziono pasujących zbiorów danych w tym portalu.",
@@ -5633,7 +5633,7 @@
     "chooseStateHint": "Wybierz stan, aby wyświetlić jego dane GIS.",
     "openPortal": "Otwórz portal"
   },
-  "usLocalGis":   {
+  "usLocalGis": {
     "hint": "Wybierz stan, a następnie miasto lub hrabstwo, aby przeglądać i wyszukiwać jego publiczny portal danych GIS. Dodawaj warstwy do mapy lub pobieraj dane.",
     "searchPlaceholder": "Szukaj danych GIS portalu",
     "noResults": "Nie znaleziono pasujących zbiorów danych w tym portalu.",
@@ -5643,7 +5643,7 @@
     "chooseStateHint": "Wybierz stan, a następnie miasto lub hrabstwo, aby wyświetlić jego dane GIS.",
     "openPortal": "Otwórz portal"
   },
-  "indiaGis":   {
+  "indiaGis": {
     "hint": "Wybierz region, a następnie portal, aby przeglądać otwarte dane GIS dla Indii. Dodawaj warstwy do mapy lub pobieraj dane.",
     "searchPlaceholder": "Szukaj zbiorów danych GIS Indii",
     "noResults": "Nie znaleziono pasujących zbiorów danych dla tego portalu.",
@@ -5653,7 +5653,7 @@
     "chooseRegionHint": "Wybierz region, a następnie portal, aby wyświetlić jego dane GIS.",
     "openPortal": "Otwórz portal"
   },
-  "usFederalGis":   {
+  "usFederalGis": {
     "hint": "Wybierz departament, a następnie agencję, aby przeglądać i wyszukiwać jej publiczne dane GIS. Dodawaj warstwy do mapy lub pobieraj dane.",
     "searchPlaceholder": "Szukaj danych GIS agencji",
     "noResults": "Nie znaleziono pasujących zbiorów danych dla tej agencji.",
@@ -5663,7 +5663,7 @@
     "chooseDepartmentHint": "Wybierz departament, a następnie agencję, aby wyświetlić jej dane GIS.",
     "openPortal": "Otwórz portal"
   },
-  "openDataCatalogs":   {
+  "openDataCatalogs": {
     "socrataHint": "Wyszukuj publiczne katalogi otwartych danych Socrata i dodawaj zbiory danych GeoJSON.",
     "ckanHint": "Przeszukuj katalog CKAN Humanitarian Data Exchange i dodawaj dostępne zasoby GeoJSON.",
     "searchPlaceholder": "Szukaj: {{name}}",
@@ -5681,7 +5681,7 @@
     "addError": "Nie udało się dodać zbioru danych.",
     "searchError": "Wyszukiwanie nie powiodło się."
   },
-  "stacPlugin":   {
+  "stacPlugin": {
     "title": "Katalogi STAC",
     "footprintLayerName": "Obrysy wyszukiwania STAC",
     "catalogSearch": "Znajdź publiczny katalog w STAC Index",
@@ -5811,7 +5811,7 @@
     "formatUnknown": "Nieznany format",
     "notAddable": "niedodawalne"
   },
-  "earthdataGis":   {
+  "earthdataGis": {
     "hint": "Przeszukuj NASA Earthdata GIS w poszukiwaniu usług obrazów, map i obiektów.",
     "searchPlaceholder": "Szukaj w Earthdata GIS…",
     "search": "Szukaj",
@@ -5889,7 +5889,7 @@
     "metaPortalItem": "Element portalu",
     "metaRaw": "Surowe metadane"
   },
-  "sourceCoop":   {
+  "sourceCoop": {
     "hint": "Szukaj w Source Cooperative otwartych danych geoprzestrzennych lub wprowadź identyfikator konta/produktu.",
     "searchPlaceholder": "Szukaj danych lub konto/produkt",
     "search": "Szukaj",
@@ -5929,7 +5929,7 @@
     "streamHint": "Ten plik ma {{size}}. „Dodaj” kopiuje go do pamięci; „Strumieniuj” odczytuje tylko widoczne części.",
     "tooLargeToOpen": "Ten plik ma {{size}} — jest za duży, aby otworzyć go w przeglądarce (limit {{limit}}). Pobierz go albo użyj podzielonej wersji tego zbioru danych."
   },
-  "huggingFace":   {
+  "huggingFace": {
     "browseTab": "Przeglądaj",
     "uploadTab": "Prześlij",
     "settingsTab": "Ustawienia",
@@ -6042,15 +6042,15 @@
     "engineTitiler": "Serwer TiTiler",
     "resetDefaults": "Przywróć ustawienia domyślne"
   },
-  "basemaps":   {
+  "basemaps": {
     "confirmStyleReplace_one": "Przełączenie na \"{{name}}\" zastąpi cały styl mapy i usunie dodaną przez Ciebie nakładkę mapy bazowej. Kontynuować?",
     "confirmStyleReplace_other": "Przełączenie na \"{{name}}\" zastąpi cały styl mapy i usunie {{count}} dodanych nakładek mapy bazowej. Kontynuować?"
   },
-  "geoEditorPlugin":   {
+  "geoEditorPlugin": {
     "attributePanelTitle": "Właściwości obiektu",
     "massingHeight": "Wysokość (m)"
   },
-  "annotations":   {
+  "annotations": {
     "toolbar": "Narzędzia adnotacji",
     "layerName": "Adnotacje",
     "elementsPanelTitle": "Elementy",
@@ -6095,7 +6095,7 @@
     "pinDescPlaceholder": "Opcjonalny opis…",
     "stickyNotePlaceholder": "Wpisz szczegóły notatki…"
   },
-  "dimensions":   {
+  "dimensions": {
     "toolbar": "Narzędzia wymiarowe",
     "layerName": "Wymiary",
     "tools": {
@@ -6117,7 +6117,7 @@
     "confirmClearAll_one": "Usunąć ten wymiar? Tej operacji nie można cofnąć.",
     "confirmClearAll_other": "Usunąć wszystkie wymiary ({{count}}) w tej warstwie? Tej operacji nie można cofnąć."
   },
-  "pythonConsole":   {
+  "pythonConsole": {
     "title": "Konsola Pythona",
     "resize": "Zmień rozmiar konsoli Pythona",
     "clear": "Wyczyść wynik",
@@ -6143,7 +6143,7 @@
     "discardChanges": "Odrzucić niezapisane zmiany w bieżącym skrypcie?",
     "editorPlaceholder": "Napisz tutaj wieloliniowy skrypt Pythona. Ctrl/Cmd+Enter uruchamia go (lub zaznaczenie) w konsoli; Tab wstawia wcięcie; Ctrl+Spacja autouzupełnia."
   },
-  "notebook":   {
+  "notebook": {
     "title": "Notatnik",
     "resize": "Zmień rozmiar panelu notatnika",
     "collapse": "Zwiń notatnik",
@@ -6154,7 +6154,7 @@
     "loading": "Ładowanie notatnika…",
     "loadFailed": "Nie udało się załadować notatnika."
   },
-  "dashboard":   {
+  "dashboard": {
     "title": "Panel",
     "resize": "Zmień rozmiar panelu",
     "collapse": "Zwiń panel",
@@ -6250,7 +6250,7 @@
       "save": "Zapisz"
     }
   },
-  "assistant":   {
+  "assistant": {
     "title": "Asystent AI",
     "resize": "Zmień rozmiar panelu asystenta",
     "clear": "Wyczyść rozmowę",
@@ -6299,7 +6299,7 @@
       "errorGeneric": "Nie udało się uruchomić komend głosowych. Sprawdź mikrofon i spróbuj ponownie."
     }
   },
-  "storymap":   {
+  "storymap": {
     "title": "Mapa narracyjna",
     "description": "Zbuduj opowieść z rozdziałów mapy. Prezentuj ją interaktywnie, zatrzymuj, aby eksplorować, i kontynuuj automatycznie.",
     "chapters": "Rozdziały ({{count}})",
@@ -6468,7 +6468,7 @@
       "unavailable": "Rysowanie na mapie jest niedostępne dla tego widoku."
     }
   },
-  "network":   {
+  "network": {
     "title": "Analiza sieciowa",
     "description": "Izochrony, obszary usług, macierze kosztów źródło–cel oraz wyznaczanie tras na własnych warstwach liniowych.",
     "heading": "Sieć",
@@ -6480,7 +6480,7 @@
     "styleFailed": "Nie udało się zastosować stylu dla „{{name}}”: {{reason}}",
     "cancelled": "Anulowano. Nic nie zostało dodane do mapy."
   },
-  "statistics":   {
+  "statistics": {
     "cancelled": "Anulowano",
     "title": "Statystyki przestrzenne",
     "description": "Autokorelacja przestrzenna, analiza hotspotów i miary gęstości. Wszystkie narzędzia działają po stronie klienta na warstwach GeoJSON.",
@@ -6489,7 +6489,7 @@
     "requiredFieldLegend": "Oznacza pole wymagane",
     "outputPlaceholder": "Wynik pojawi się tutaj."
   },
-  "processing":   {
+  "processing": {
     "filePicker": {
       "filePath": "Ścieżka pliku",
       "chooseFile": "Wybierz plik",
@@ -9425,7 +9425,7 @@
       "featureCollection": "GeoJSON FeatureCollection"
     }
   },
-  "segmentation":   {
+  "segmentation": {
     "title": "Segmentacja AI",
     "description": "Zamień zobrazowania w obiekty wektorowe za pomocą SAM3 (segment-geospatial). Wybierz GeoTIFF, opisz, co segmentować, a otrzymasz poligony jako nową warstwę.",
     "startServer": "Uruchom serwer",
@@ -9463,7 +9463,7 @@
       "stepStartServerDesktop": "Kliknij „Uruchom serwer” powyżej, aby go uruchomić, a następnie poczekaj kilka sekund, aż model będzie dostępny online."
     }
   },
-  "objectDetection":   {
+  "objectDetection": {
     "title": "Wykrywanie obiektów",
     "description": "Uruchom model YOLO wyeksportowany do ONNX na pliku GeoTIFF lub geotagowanym zdjęciu — w pełni w przeglądarce. Każda wykryta klasa jest dodawana jako osobna warstwa.",
     "hint": "Użyj wbudowanego modelu COCO (pobieranego i buforowanego raz) lub dostarcz własny model YOLOv5/v8/v11 ONNX. Wykrycia na GeoTIFF stają się georeferencyjnymi prostokątami. Wykrycia na zdjęciach stają się punktami w lokalizacji GPS aparatu, ponieważ zdjęcie nie definiuje obszaru na powierzchni ziemi.",
@@ -9496,7 +9496,7 @@
       "failed": "Wykrywanie nie powiodło się."
     }
   },
-  "segmentEverything":   {
+  "segmentEverything": {
     "title": "Segmentuj wszystko",
     "description": "Uruchom SlimSAM automatycznie na pliku GeoTIFF, w pełni w przeglądarce. Każdy wykryty obiekt staje się georeferencyjnym wielokątem dodanym jako jedna warstwa.",
     "hint": "Siatka punktów jest próbkowana na całym obrazie i segmentowana za pomocą SlimSAM (pobieranego i buforowanego raz). Bez kliknięć ani etykiet — gęstsze siatki znajdują więcej obiektów, ale zajmują więcej czasu.",
@@ -9519,7 +9519,7 @@
       "failed": "Segmentacja nie powiodła się."
     }
   },
-  "obia":   {
+  "obia": {
     "title": "Analiza obiektowa",
     "description": "Obiektowa analiza obrazów w przeglądarce: segmentuj obraz na obiekty obrazowe i pracuj z obiektami zamiast pojedynczymi pikselami.",
     "steps": {
@@ -9915,7 +9915,7 @@
       "cancelled": "Anulowano."
     }
   },
-  "pluginPanel":   {
+  "pluginPanel": {
     "expand": "Rozwiń panel",
     "collapse": "Zwiń panel",
     "close": "Zamknij panel",
@@ -9927,14 +9927,14 @@
     "detach": "Odłącz jako ruchomy panel",
     "collapsedLabel": "{{title}} (zwinięty)"
   },
-  "sharedRail":   {
+  "sharedRail": {
     "label": "Pasek boczny",
     "layers": "Warstwy",
     "style": "Styl",
     "expand": "Rozwiń {{title}}",
     "collapse": "Zwiń {{title}}"
   },
-  "attributeTable":   {
+  "attributeTable": {
     "serviceDomains": {
       "unresolvedDomain": "Usługa podaje tylko nazwę domeny pola {{field}}, więc serwer sprawdza jego wartości.",
       "subtypeFieldMissing": "Pole podtypu {{field}} usługi nie występuje na jej liście pól, więc serwer sprawdza wartości specyficzne dla podtypu.",
@@ -10131,7 +10131,7 @@
       "updatedCount": "Zaktualizowano {{count}} komórek w szkicach. Kliknij Zapisz, aby zatwierdzić."
     }
   },
-  "styleManager":   {
+  "styleManager": {
     "title": "Menedżer stylów",
     "description": "Zapisuj, przeglądaj i stosuj wielokrotnego użytku style, symbole, ustawienia etykiet oraz rampy kolorów w różnych warstwach i projektach.",
     "searchPlaceholder": "Szukaj stylów i tagów…",
@@ -10174,7 +10174,7 @@
     "exportSuccess": "Biblioteka stylów została wyeksportowana.",
     "noLayer": "Wybierz warstwę wektorową, aby zapisać lub zastosować style."
   },
-  "style":   {
+  "style": {
     "graduatedHistogram": {
       "ariaLabel": "Histogram rozkładu wartości atrybutu",
       "sampleCount": "n = {{count}}",
@@ -10855,7 +10855,7 @@
       "columnTaken": "„{{name}}” to już istniejąca kolumna atrybutu. Śledzenie nadpisałoby jej wartości."
     }
   },
-  "quickFilters":   {
+  "quickFilters": {
     "heading": "Szybkie filtry",
     "empty": "Brak filtrów. Dodaj jeden poniżej, aby zawęzić tę warstwę według dowolnego jej pola.",
     "addFilter": "Dodaj filtr…",
@@ -10909,7 +10909,7 @@
     "partialSampleHint": "Liczby i zakresy pochodzą z pierwszych {{inspected}} z {{total}} obiektów.",
     "layerFilteredHint": "Szybki filtr ukrywa część obiektów tej warstwy."
   },
-  "floorPicker":   {
+  "floorPicker": {
     "title": "Wybór piętra",
     "short": "Piętro",
     "all": "Wszystkie",
@@ -10928,11 +10928,11 @@
     "linkedHint_other": "{{count}} pięter wymienionych w wybieraku pięter na mapie.",
     "noLevels": "Nie znaleziono pięter w „{{field}}”. Wybierz pole zawierające liczbę lub poziom, np. „0” albo „-1;0”."
   },
-  "vectorExport":   {
+  "vectorExport": {
     "invalidKmlCoordinatesByPosition": "Eksport KML nie mógł zapisać obiektu {{position}}, ponieważ ma nieprawidłowe współrzędne.",
     "invalidKmlCoordinatesById": "Eksport KML nie mógł zapisać obiektu o identyfikatorze {{id}}, ponieważ ma nieprawidłowe współrzędne."
   },
-  "layers":   {
+  "layers": {
     "panelCollapsedLabel": "Warstwy (zwinięte)",
     "expand": "Rozwiń warstwy",
     "collapse": "Zwiń warstwy",
@@ -11231,14 +11231,14 @@
       "m15": "15 minut"
     }
   },
-  "timeSliderSymbology":   {
+  "timeSliderSymbology": {
     "bands": "Pasma",
     "bandsPlaceholder": "auto",
     "bandsHint": "Numery pasm liczone od 1, rozdzielone przecinkami (np. 4,3,2). Pozostaw puste, aby użyć domyślnego ustawienia renderera.",
     "bandsInvalid": "Wprowadź pełne numery pasm (co najmniej 1), rozdzielone przecinkami.",
     "colormapNone": "Brak (RGB / wielopasmowy)"
   },
-  "rasterSymbology":   {
+  "rasterSymbology": {
     "gamma": "Gamma",
     "min": "Min",
     "max": "Maks",
@@ -11297,7 +11297,7 @@
     "nodataOff": "Renderuj wszystkie piksele",
     "nodataCustom": "Wartość własna"
   },
-  "netcdfSymbology":   {
+  "netcdfSymbology": {
     "heading": "Symbolizacja NetCDF",
     "colorRampLabel": "Mapa kolorów",
     "reverse": "Odwróć mapę kolorów",
@@ -11306,7 +11306,7 @@
     "resetRange": "Resetuj do zakresu danych",
     "openCube": "Kostka 3D"
   },
-  "netcdfCube":   {
+  "netcdfCube": {
     "heading": "Kostka obrazu 3D",
     "close": "Zamknij",
     "settings": "Ustawienia",
@@ -11354,7 +11354,7 @@
       "noReadWindow": "Tej kostki nie można zaktualizować w miejscu. Przebuduj ją w Ustawieniach."
     }
   },
-  "netcdfProfile":   {
+  "netcdfProfile": {
     "heading": "Profil spektralny",
     "clear": "Wyczyść",
     "chartAria": "Próbkowane wartości pikseli wzdłuż osi pasm",
@@ -11367,12 +11367,12 @@
     "exportError": "Nie udało się wyeksportować wykresu.",
     "rasterFallbackName": "Raster"
   },
-  "netcdfIdentify":   {
+  "netcdfIdentify": {
     "noData": "brak danych",
     "coordinates": "dł. geogr., szer. geogr.",
     "cell": "wiersz, kolumna"
   },
-  "rasterAttributeTable":   {
+  "rasterAttributeTable": {
     "title": "Tabela atrybutów rastra",
     "resize": "Zmień rozmiar tabeli atrybutów rastra",
     "noRasterSelected": "Wybierz warstwę rastrową, aby wyświetlić jej tabelę atrybutów.",
@@ -11415,7 +11415,7 @@
     "rowColor": "Kolor dla wartości {{value}}",
     "rowLabel": "Etykieta dla wartości {{value}}"
   },
-  "raster":   {
+  "raster": {
     "filePickerLabel": "Rastry",
     "cogConverting": "Konwertowanie „{{name}}” na COG…",
     "cogConvertConfirm": "„{{name}}” to zwykły (paskowany) GeoTIFF, którego nie można wyświetlić bezpośrednio. Przekonwertować go teraz na GeoTIFF zoptymalizowany w chmurze (COG) i załadować?",
@@ -11437,10 +11437,10 @@
     "localRasterNotRestored_other": "Nie udało się przywrócić {{count}} lokalnych warstw rastrowych",
     "localRasterNotRestoredDesc": "Załadowano z pliku lokalnego: {{names}}. Projekt nie przechowuje danych rastrowych albo nie udało się odczytać pliku. Dodaj plik ponownie."
   },
-  "zarrPanel":   {
+  "zarrPanel": {
     "selectorUnmatched": "Nie znaleziono wartości selektora ({{values}}). Użyj wartości współrzędnej, daty z osi czasu lub indeksu."
   },
-  "attributeForm":   {
+  "attributeForm": {
     "error": {
       "required": "Wartość jest wymagana",
       "number": "Musi być liczbą",
@@ -11453,7 +11453,7 @@
       "constraint": "Warunek ograniczenia nie został spełniony"
     }
   },
-  "legendPanel":   {
+  "legendPanel": {
     "edit": "Edytuj legendę",
     "done": "Zakończ edycję",
     "close": "Zamknij legendę",
@@ -11498,14 +11498,14 @@
     "classification_one": "{{method}}, {{count}} klasa",
     "classification_other": "{{method}}, liczba klas: {{count}}"
   },
-  "errorBoundary":   {
+  "errorBoundary": {
     "title": "Coś poszło nie tak",
     "description": "GeoLibre napotkało nieoczekiwany błąd i nie może kontynuować. Twoja praca może być niezapisana — spróbuj ją odzyskać przed ponownym załadowaniem.",
     "tryAgain": "Spróbuj ponownie",
     "reload": "Przeładuj aplikację",
     "sectionFailed": "Nie udało się wyświetlić sekcji {{label}}. Pozostała część GeoLibre jest nadal dostępna."
   },
-  "commandPalette":   {
+  "commandPalette": {
     "title": "Paleta poleceń",
     "searchAllAria": "Szukaj poleceń, warstw, obiektów i miejsc",
     "searchPlaceholderAll": "Szukaj poleceń, warstw, obiektów i miejsc…",
@@ -11519,7 +11519,7 @@
     "placeClosestMatch": "Najbliższe dopasowanie: {{name}}",
     "placeNotFound": "Nie znaleziono miejsc dla „{{query}}”"
   },
-  "shortcuts":   {
+  "shortcuts": {
     "title": "Skróty klawiaturowe",
     "description": "Naciśnij {{shortcut}}, aby przeszukać wszystkie akcje w palecie poleceń.",
     "groupGeneral": "Ogólne",
@@ -11534,7 +11534,7 @@
       "tilt": "Przechyl"
     }
   },
-  "diagnostics":   {
+  "diagnostics": {
     "title": "Diagnostyka",
     "description": "Ostatnie żądania sieciowe, błędy MapLibre, ostrzeżenia konsoli i wyjątki czasu wykonania.",
     "countTotal_one": "Razem ({{count}})",
@@ -11560,7 +11560,7 @@
     "emptyNetwork": "Nie zarejestrowano diagnostyki sieciowej.",
     "emptyNetworkError": "Nie zarejestrowano diagnostyki błędów sieciowych."
   },
-  "notifications":   {
+  "notifications": {
     "nativeDocumentCopiesFailed": "Nie udało się przywrócić niektórych zaimportowanych plików. Otwórz nowy obszar roboczy lub zaimportuj odpowiednie pliki ponownie. Szczegóły znajdziesz w Diagnostyce.",
     "nativeDocumentCopiesInitFailed": "Nie udało się przywrócić dostępu do zaimportowanych plików. Uruchom GeoLibre ponownie, aby spróbować jeszcze raz. W międzyczasie możesz użyć pustego obszaru roboczego. Szczegóły znajdziesz w Diagnostyce.",
     "liveMcpEnableRetry": "Nie udało się włączyć dostępu Live MCP. Automatyczne ponawianie.",
@@ -11610,7 +11610,7 @@
     "languageCatalogFailed": "Nie udało się załadować tłumaczenia na język {{language}}, więc GeoLibre wyświetla język angielski.",
     "dataUrlLoadFailed": "Nie udało się załadować adresu URL danych."
   },
-  "shell":   {
+  "shell": {
     "workspaceTitle": "Obszar roboczy mapy GeoLibre",
     "webglContextLost": {
       "message": "Mapa utraciła kontekst graficzny",
@@ -11645,7 +11645,7 @@
       "statusBar": "Pasek stanu"
     }
   },
-  "attributeStats":   {
+  "attributeStats": {
     "title": "Statystyki pola",
     "description": "Statystyki podsumowujące dla pola w warstwie „{{layer}}”.",
     "noFields": "Ta warstwa nie ma pól do podsumowania.",
@@ -11675,7 +11675,7 @@
       "sum": "Suma"
     }
   },
-  "columnExplorer":   {
+  "columnExplorer": {
     "title": "Eksplorator kolumn",
     "description": "Typ, kompletność i rozkład każdego pola w warstwie „{{layer}}”.",
     "noFields": "Ta warstwa nie ma pól do eksploracji.",
@@ -11700,7 +11700,7 @@
     "noPopulated": "Brak wypełnionych wartości.",
     "moreValues": "+{{total}} więcej wartości"
   },
-  "comments":   {
+  "comments": {
     "title": "Komentarze",
     "addDialogTitle": "Dodaj komentarz recenzji",
     "addDialogDescription": "Opublikuj zakotwiczoną notatkę w tym projekcie do przeglądu zespołowego lub odniesienia offline.",
@@ -11753,7 +11753,7 @@
     "reply": "Odpowiedz",
     "replyPlaceholder": "Napisz odpowiedź…"
   },
-  "samgeoPlugin":   {
+  "samgeoPlugin": {
     "panelTitle": "Segmentacja SamGeo",
     "intro": "Segmentuj obrazy za pomocą SAM3, używając tekstu, punktów, ramki lub masek automatycznych.",
     "apiUrl": "Adres URL API SamGeo",
@@ -11808,7 +11808,7 @@
     "badResponse": "API SamGeo nie zwróciło kolekcji GeoJSON FeatureCollection.",
     "unknownProjection": "Wynik nie jest w układzie WGS84, a obraz nie ma czytelnego odwzorowania, więc nie można go umieścić na mapie. Użyj georeferowanego pliku GeoTIFF."
   },
-  "usgsNldi":   {
+  "usgsNldi": {
     "panelTitle": "USGS NLDI",
     "title": "Narzędzia sieciowe USGS NLDI",
     "hint": "Najpierw wybierz kierunek flowline i kliknij mapę. Następnie wybierz kierunek nawigacji, naciśnij podświetlony przycisk, aby załadować dostępne katalogi, wybierz katalog, taki jak streamgages czy wells, i naciśnij go ponownie, aby go nanieść na mapę.",
@@ -11869,7 +11869,7 @@
     "catalogNmwdiSt": "Lokalizacje wodne Nowego Meksyku",
     "catalogFlowlines": "Flowlines NHDPlus"
   },
-  "usgsDem":   {
+  "usgsDem": {
     "title": "USGS 3DEP",
     "hint": "Przeglądaj i ładuj modele wysokościowe USGS 3DEP na mapę.",
     "search": "Szukaj DEM",
@@ -11908,7 +11908,7 @@
     "errorQuadNotFound": "Nie znaleziono arkusza topograficznego 24K „{{quad}}” w stanie „{{state}}”.",
     "loadError": "Nie udało się załadować DEM: {{message}}"
   },
-  "plugin":   {
+  "plugin": {
     "geolibre-arcgis-portal": {
       "portalPlaceholder": "Adres URL portalu (puste dla ArcGIS Online)",
       "clientIdPlaceholder": "Identyfikator klienta OAuth",
@@ -12735,7 +12735,7 @@
       "openAtl03Title": "Odczytaj fotony tej granuli dla widoku mapy"
     }
   },
-  "arcgisService":   {
+  "arcgisService": {
     "errors": {
       "enterServiceUrl": "Wprowadź adres URL usługi ArcGIS.",
       "enterPortalItemId": "Wprowadź identyfikator elementu portalu ArcGIS.",
@@ -12775,7 +12775,7 @@
       "relatedKeyManaged": "Klucza powiązania rekordu powiązanego nie można zmieniać w tym miejscu."
     }
   },
-  "spaceborneLidar":   {
+  "spaceborneLidar": {
     "errors": {
       "notHdf5": "Nie można odczytać pliku jako HDF5. ({{detail}})",
       "unsupportedProduct": "Nieobsługiwany produkt ICESat-2 lub GEDI (znaleziono: {{found}}). Obsługiwane: ATL06, ATL08, GEDI L2A, GEDI L2B, GEDI L4A.",
@@ -12783,7 +12783,7 @@
       "noBeams": "Plik {{product}} nie zawiera wiązek z footprintami."
     }
   },
-  "alongTrackProfile":   {
+  "alongTrackProfile": {
     "menuItem": "Profil wzdłuż ścieżki",
     "heading": "Profil wzdłuż ścieżki",
     "close": "Zamknij profil",
@@ -12813,7 +12813,7 @@
     "tooltipDistance": "{{value}} km",
     "hint": "Kółko myszy – przybliżanie, przeciągnięcie – przesuwanie, kliknięcie – wybór footprinta."
   },
-  "attachments":   {
+  "attachments": {
     "title": "Załączniki",
     "openTitle": "Pokaż pliki przechowywane przez usługę ArcGIS dla wybranego rekordu",
     "openTitleNoRecord": "Wybierz jeden rekord zapisany w usłudze ArcGIS, aby pokazać jego załączniki",
@@ -12845,7 +12845,7 @@
     "notSent": "{{name}} nie został wysłany.",
     "fileFailed": "{{name}}: {{message}}"
   },
-  "relatedRecords":   {
+  "relatedRecords": {
     "title": "Rekordy powiązane",
     "openTitle": "Pokaż rekordy powiązane przez usługę ArcGIS z wybranym rekordem",
     "openTitleNoRecord": "Wybierz jeden rekord zapisany w usłudze ArcGIS, aby pokazać jego rekordy powiązane",
@@ -12884,7 +12884,7 @@
     "unchanged": "Nic się nie zmieniło, więc nic nie zostało wysłane.",
     "deleted": "Usunięto rekord powiązany {{id}}."
   },
-  "mobileShell":   {
+  "mobileShell": {
     "topBarLabel": "Mobilny pasek narzędzi",
     "bottomNavLabel": "Nawigacja obszaru roboczego",
     "resizeSheet": "Zmień rozmiar panelu",
