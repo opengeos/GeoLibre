@@ -258,48 +258,59 @@ function runFuzz(options: FuzzOptions): string | null {
     const log: string[] = [];
 
     for (let step = 0; step < options.steps; step++) {
-      const roll = rand();
-      let name: string;
-      if (roll < 0.2) {
-        name = "undo";
-        undo();
-        if (past.length) {
-          future.push(present);
-          present = past.pop()!;
+      let name = "?";
+      try {
+        const roll = rand();
+        if (roll < 0.2) {
+          name = "undo";
+          undo();
+          if (past.length) {
+            future.push(present);
+            present = past.pop()!;
+          }
+        } else if (roll < 0.32) {
+          name = "redo";
+          redo();
+          if (future.length) {
+            past.push(present);
+            present = future.pop()!;
+          }
+        } else {
+          const op = pickOp();
+          name = op.name;
+          const before = present;
+          const layersBefore = useAppStore.getState().layers;
+          const depthBefore = useAppStore.temporal.getState().pastStates.length;
+          if (!op.run()) {
+            log.push(`${name}(skipped)`);
+            continue;
+          }
+          const layersAfter = useAppStore.getState().layers;
+          // zundo records whenever a layer object changes identity, even for an
+          // update that sets the same value.
+          const storeChanged =
+            layersBefore.length !== layersAfter.length ||
+            layersBefore.some((layer, i) => layer !== layersAfter[i]);
+          // Compare depths, not the top entry: a coalesced edit rewrites the top
+          // entry in place. A push that also trims or hits zundo's limit of 100
+          // leaves the depth flat, so runs stay well under 100 steps and the
+          // trimming case runs without coalescing.
+          const storePushed = useAppStore.temporal.getState().pastStates.length > depthBefore;
+          // Without coalescing every change is its own step.
+          if (op.tracked && storeChanged && (options.coalesce ? storePushed : true)) {
+            past.push(before);
+          }
+          if (op.tracked && storeChanged) future.length = 0;
+          // A forward edit takes the store's result as the new present; the
+          // model checks it when a later undo or redo has to restore it.
+          present = snapshot();
         }
-      } else if (roll < 0.32) {
-        name = "redo";
-        redo();
-        if (future.length) {
-          past.push(present);
-          present = future.pop()!;
-        }
-      } else {
-        const op = pickOp();
-        name = op.name;
-        const before = present;
-        const layersBefore = useAppStore.getState().layers;
-        const depthBefore = useAppStore.temporal.getState().pastStates.length;
-        if (!op.run()) {
-          log.push(`${name}(skipped)`);
-          continue;
-        }
-        const layersAfter = useAppStore.getState().layers;
-        // zundo records whenever a layer object changes identity, even for an
-        // update that sets the same value.
-        const storeChanged =
-          layersBefore.length !== layersAfter.length ||
-          layersBefore.some((layer, i) => layer !== layersAfter[i]);
-        // Compare depths, not the top entry: a coalesced edit rewrites the top
-        // entry in place. A push that also trims or hits zundo's limit of 100
-        // leaves the depth flat, so runs stay well under 100 steps.
-        const storePushed = useAppStore.temporal.getState().pastStates.length > depthBefore;
-        // Without coalescing every change is its own step.
-        if (op.tracked && storeChanged && (options.coalesce ? storePushed : true)) {
-          past.push(before);
-        }
-        if (op.tracked && storeChanged) future.length = 0;
-        present = snapshot();
+      } catch (error) {
+        // Keep the seed and op log when the store throws.
+        return [
+          `seed ${options.seed}, run ${run}, step ${step} (${name}): threw ${String(error)}`,
+          `ops: ${log.join(" ")}`,
+        ].join("\n");
       }
       log.push(name);
       // Size trimming and the zundo limit drop the oldest steps.
