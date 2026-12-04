@@ -181,7 +181,7 @@
   "about":   {
     "trigger": "O programie",
     "title": "O GeoLibre",
-    "description": "GeoLibre to lekka platforma GIS natywna dla chmury.",
+    "description": "GeoLibre to lekka platforma GIS typu cloud-native.",
     "version": "Wersja",
     "checkForUpdates": "Sprawdź aktualizacje",
     "tryAgain": "Spróbuj ponownie",
