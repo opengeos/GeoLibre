@@ -8,18 +8,21 @@
  * The objects are the features of the model's members and the features nested in
  * them (parts, installations, rooms, group members). Thematic surfaces and their
  * openings are their object's faces. A geometry's level of detail is the one its
- * property names (`lod2Solid` is 2). A geometry given by a link (`xlink:href`)
+ * property names (`lod2Solid` is 2). An implicit geometry is its prototype placed
+ * by its matrix at its reference point. A geometry given by a link (`xlink:href`)
  * to one in the same file is read where the link stands, unless its object
  * already has it at that level.
  *
- * Not read yet, and reported in the warnings: implicit geometries and
- * appearance (materials and textures).
+ * Not read yet, and reported in the warnings: appearance (materials and
+ * textures), and implicit geometries kept in another file.
  *
  * Uses the global DOMParser (a browser API; tests install linkedom's).
  */
 import {
   CityJsonError,
   declaresCityGml,
+  MAX_INSTANCE_POINTS,
+  type CityGeometry,
   type CityFace,
   type CityJsonModel,
   type CityJsonSkipped,
@@ -199,9 +202,16 @@ interface Context {
   dimension: number;
 }
 
+interface Instance {
+  draft: Draft;
+  lod: string;
+  element: Element;
+}
+
 interface Reading {
   drafts: Draft[];
   links: Link[];
+  instances: Instance[];
   byId: Map<string, Element>;
   skipped: CityJsonSkipped;
   /** Numbers the objects that have no `gml:id`. */
@@ -363,8 +373,10 @@ function addWire(reading: Reading, draft: Draft, element: Element, context: Cont
 function walk(reading: Reading, element: Element, draft: Draft, context: Context): void {
   const name = nameOf(element);
   if (IGNORED_PROPERTIES.test(name)) return;
-  if (/^lod\dImplicitRepresentation$/.test(name)) {
-    reading.skipped.instances += 1;
+  const implicit = /^lod(\d)ImplicitRepresentation$/.exec(name);
+  if (implicit) {
+    // Placed once everything is read, as its prototype may be written later.
+    reading.instances.push({ draft, lod: implicit[1], element });
     return;
   }
   const level = /^lod(\d)/.exec(name);
@@ -449,6 +461,79 @@ function followLink(reading: Reading, link: Link): void {
   if (!found) reading.skipped.invalidGeometries += 1;
 }
 
+/** An element, or the one its `xlink:href` names. */
+function resolved(reading: Reading, element: Element): Element | undefined {
+  const href = attributeOf(element, "href");
+  if (href === undefined) return element;
+  return href.startsWith("#") ? reading.byId.get(href.slice(1)) : undefined;
+}
+
+/** The geometries of an implicit geometry's prototype, in its own coordinates. */
+function readPrototype(reading: Reading, element: Element, lod: string): CityGeometry | null {
+  const draft: Draft = {
+    object: { id: "", type: "", parents: [], attributes: {}, geometries: [] },
+    seen: new Map(),
+  };
+  const own: Reading = { ...reading, links: [] };
+  walk(own, element, draft, { lod, semantic: null, dimension: 3 });
+  for (const link of own.links) followLink(own, link);
+  return draft.object.geometries[0] ?? null;
+}
+
+/** Add each implicit geometry to its object: its prototype, transformed and moved. */
+function placeInstances(reading: Reading): void {
+  const prototypes = new Map<Element, CityGeometry | null>();
+  let budget = MAX_INSTANCE_POINTS;
+  for (const { draft, lod, element } of reading.instances) {
+    const written = findElement(element, "ImplicitGeometry");
+    const instance = written ?? resolved(reading, element);
+    const part = (name: string) =>
+      instance && childrenOf(instance).find((child) => nameOf(child) === name);
+    const matrix = numbers(part("transformationMatrix")?.textContent ?? null);
+    const point = part("referencePoint");
+    const position = point && findElement(point, "Point");
+    const reference = position ? readPositions(position, 3)?.[0] : undefined;
+    const relative = part("relativeGMLGeometry");
+    const shape =
+      relative &&
+      (attributeOf(relative, "href") === undefined
+        ? childrenOf(relative)[0]
+        : resolved(reading, relative));
+    let template: CityGeometry | null = null;
+    if (shape) {
+      if (!prototypes.has(shape)) prototypes.set(shape, readPrototype(reading, shape, lod));
+      template = prototypes.get(shape)!;
+    }
+    const affine =
+      matrix?.length === 16 && matrix.slice(12).every((value, index) => value === +(index === 3));
+    if (!template || !reference || !affine) {
+      reading.skipped.instances += 1;
+      continue;
+    }
+    const count = [...template.faces.flatMap((face) => face.rings), ...template.lines].reduce(
+      (sum, line) => sum + line.length,
+      template.points.length,
+    );
+    if (count > budget) {
+      reading.skipped.instances += 1;
+      continue;
+    }
+    budget -= count;
+    const m = matrix;
+    const place = ([x, y, z]: CityPoint): CityPoint => [
+      m[0] * x + m[1] * y + m[2] * z + m[3] + reference[0],
+      m[4] * x + m[5] * y + m[6] * z + m[7] + reference[1],
+      m[8] * x + m[9] * y + m[10] * z + m[11] + reference[2],
+    ];
+    const target = geometryAt(draft, lod);
+    for (const face of template.faces) {
+      target.faces.push({ ...face, rings: face.rings.map((ring) => ring.map(place)) });
+    }
+    for (const line of template.lines) target.lines.push(line.map(place));
+    for (const dot of template.points) target.points.push(place(dot));
+  }
+}
+
 /** The elements with a `gml:id`, the first of each id. */
 function indexIds(root: Element): Map<string, Element> {
   const byId = new Map<string, Element>();
@@ -519,6 +604,7 @@ export function parseCityGml(source: string): CityJsonModel {
   const reading: Reading = {
     drafts: [],
     links: [],
+    instances: [],
     byId: indexIds(root),
     skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
     unnamed: 0,
@@ -540,6 +626,7 @@ export function parseCityGml(source: string): CityJsonModel {
     else readObject(reading, element, parent, inherited);
   }
   for (const link of reading.links) followLink(reading, link);
+  placeInstances(reading);
 
   reading.skipped.textures = /<(?:[\w.-]+:)?(?:Parameterized|Georeferenced)Texture[\s>]/.test(text);
   if (/<(?:[\w.-]+:)?X3DMaterial[\s>]/.test(text)) reading.skipped.materials = true;

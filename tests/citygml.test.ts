@@ -189,6 +189,34 @@ describe("parseCityGml", () => {
     }
   });
 
+  it("places implicit geometries, from a prototype written once", () => {
+    const tree = (id: string, shape: string, x: number) =>
+      `<core:cityObjectMember><veg:SolitaryVegetationObject xmlns:veg="v" gml:id="${id}">` +
+      `<veg:lod3ImplicitRepresentation><core:ImplicitGeometry>` +
+      `<core:transformationMatrix>2 0 0 0 0 2 0 0 0 0 2 0 0 0 0 1</core:transformationMatrix>` +
+      `${shape}<core:referencePoint><gml:Point><gml:pos>${x} 20 3</gml:pos></gml:Point>` +
+      `</core:referencePoint></core:ImplicitGeometry></veg:lod3ImplicitRepresentation>` +
+      `</veg:SolitaryVegetationObject></core:cityObjectMember>`;
+    const written =
+      `<core:relativeGMLGeometry><gml:MultiSurface gml:id="shape"><gml:surfaceMember>` +
+      `${polygon("leaf", "0 0 0 1 0 0 0 0 1 0 0 0")}` +
+      `</gml:surfaceMember></gml:MultiSurface></core:relativeGMLGeometry>`;
+    const read = parseCityGml(
+      model(
+        tree("a", '<core:relativeGMLGeometry xlink:href="#shape"/>', 10) +
+          tree("b", written, 50) +
+          tree("c", '<core:relativeGMLGeometry xlink:href="#gone"/>', 90),
+      ),
+    );
+    assert.deepEqual(read.objects[0].geometries[0].faces[0].rings[0], [
+      [10, 20, 3],
+      [12, 20, 3],
+      [10, 20, 5],
+    ]);
+    assert.equal(read.objects[1].geometries[0].lod, "3");
+    assert.equal(read.skipped.instances, 1);
+  });
+
   it("rejects other documents and versions", () => {
     const code = (text: string) => {
       try {
