@@ -33,6 +33,7 @@ import {
   clearReactiveStatuses,
   executeDerivedLayer,
   executeReactivePlan,
+  findReactiveDependentLayers,
   getReactiveLayerStatus,
   subscribeReactiveStatus,
 } from "../apps/geolibre-desktop/src/lib/reactive-executor";
@@ -604,6 +605,27 @@ describe("Pillar 2: Reactive executor (multi-hop vector tools, AOI, SQL, model-g
     assert.ok(statusChanges >= 4);
     unsubscribe();
     clearReactiveStatuses();
+  });
+
+  it("lists the live layers computed directly or transitively from a layer", () => {
+    const empty: FeatureCollection = { type: "FeatureCollection", features: [] };
+    const derive = (id: string, name: string, toolId: string, input: string) =>
+      makeLayer(id, name, empty, {
+        derivation: { kind: "vector-tool", toolId, parameters: { layer: input } },
+      });
+    const src = makeLayer("src", "Cities", pointsFc);
+    const other = makeLayer("other", "Rivers", pointsFc);
+    const buf = derive("buf", "City Buffers", "buffer", "src");
+    const cen = derive("cen", "Buffer Centroids", "centroids", "buf");
+    const riverCen = derive("rcen", "River Centroids", "centroids", "other");
+    const layers = [cen, riverCen, buf, other, src];
+
+    const names = (id: string) => findReactiveDependentLayers(id, layers).map((l) => l.name);
+    // Project order, and the branch built on "Rivers" is not affected.
+    assert.deepEqual(names("src"), ["Buffer Centroids", "City Buffers"]);
+    assert.deepEqual(names("buf"), ["Buffer Centroids"]);
+    assert.deepEqual(names("cen"), []);
+    assert.deepEqual(names("other"), ["River Centroids"]);
   });
 
   it("errors instead of publishing an empty result when a vector-tool input layer was removed", async () => {

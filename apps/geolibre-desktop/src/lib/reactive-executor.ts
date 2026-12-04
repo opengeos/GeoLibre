@@ -8,6 +8,7 @@
 import type { FeatureCollection } from "geojson";
 import {
   DEFAULT_LAYER_STYLE,
+  buildReactiveDependencyGraph,
   coerceBoundParameterValue,
   extractDerivationDependencies,
   getEffectiveLayerDerivation,
@@ -66,6 +67,32 @@ export function getVectorToolLayerParamKeys(toolId: string): ReadonlySet<string>
   return new Set(
     tool.parameters.filter((p) => p.type === "layer" || p.type === "layers").map((p) => p.id),
   );
+}
+
+/**
+ * Live derived layers computed, directly or through other derived layers,
+ * from `layerId`, in project order. Removing `layerId` stops all of them
+ * updating, so the remove confirmation lists them.
+ */
+export function findReactiveDependentLayers(
+  layerId: string,
+  layers: readonly GeoLibreLayer[],
+  appParameters: readonly AppParameter[] = [],
+  models: readonly ProcessingModel[] = [],
+): GeoLibreLayer[] {
+  const graph = buildReactiveDependencyGraph(layers, appParameters, models, {
+    getToolLayerParamKeys: getVectorToolLayerParamKeys,
+  });
+  const dependents = new Set<string>();
+  const queue = [layerId];
+  for (let head = 0; head < queue.length; head++) {
+    for (const downstreamId of graph.dependentsByLayer.get(queue[head]) ?? []) {
+      if (downstreamId === layerId || dependents.has(downstreamId)) continue;
+      dependents.add(downstreamId);
+      queue.push(downstreamId);
+    }
+  }
+  return layers.filter((layer) => dependents.has(layer.id));
 }
 
 // ---------------------------------------------------------------------------

@@ -366,7 +366,9 @@ export function AppControlsPanel({
       aria-label={t("appControls.title")}
       className={`border-t bg-card/60 px-3 py-2 ${className}`}
     >
-      <div className="flex items-center justify-between gap-1">
+      {/* Wraps in a narrow panel so the badge and actions drop to their own
+          line instead of truncating the title to a letter. */}
+      <div className="flex flex-wrap items-center justify-between gap-1">
         <button
           type="button"
           className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-foreground hover:text-primary"
@@ -387,7 +389,7 @@ export function AppControlsPanel({
           )}
         </button>
 
-        <div className="flex items-center gap-1">
+        <div className="ms-auto flex shrink-0 items-center gap-1">
           {isComputing && (
             <span
               className="flex items-center gap-1 text-[10px] text-primary"
@@ -398,7 +400,7 @@ export function AppControlsPanel({
           )}
           {!isComputing && derivedCount > 0 && (
             <span
-              className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+              className="whitespace-nowrap rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
               title={t("appControls.liveLayersHint", { count: derivedCount })}
             >
               {t("appControls.liveBadge", { count: derivedCount })}

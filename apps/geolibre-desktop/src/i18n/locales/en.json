@@ -11673,6 +11673,8 @@
     "removeLayerConfirmTitle": "Remove layer?",
     "removeLayerConfirmBody": "This removes {{name}} from the project and map.",
     "thisLayerFallback": "this layer",
+    "removeLayerDependents_one": "{{names}} is computed from it and will stop updating.",
+    "removeLayerDependents_other": "{{names}} are computed from it and will stop updating.",
     "refreshingAuto": "Auto refreshing…",
     "refreshing": "Refreshing…",
     "refreshVectorControlError": "Could not refresh this layer. Try re-opening the Add vector layer panel.",
