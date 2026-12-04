@@ -53,10 +53,7 @@ describe("gnss-tcp config", () => {
     assert.equal(tcpNmeaConfigProblem(DEFAULT_TCP_NMEA_CONFIG), null);
     assert.equal(tcpNmeaConfigProblem({ host: "[::1]", port: 2947, gpsd: true }), null);
     assert.equal(tcpNmeaConfigProblem({ host: "  ", port: 2947, gpsd: false }), "tcpNeedsHost");
-    assert.equal(
-      tcpNmeaConfigProblem({ host: "127.0.0.1", port: 0, gpsd: false }),
-      "tcpBadPort",
-    );
+    assert.equal(tcpNmeaConfigProblem({ host: "127.0.0.1", port: 0, gpsd: false }), "tcpBadPort");
     assert.equal(
       tcpNmeaConfigProblem({ host: "127.0.0.1", port: 70000, gpsd: false }),
       "tcpBadPort",
@@ -69,14 +66,8 @@ describe("gnss-tcp config", () => {
       tcpNmeaConfigProblem({ host: "bad\nhost", port: 2947, gpsd: false }),
       "tcpBadCharacters",
     );
-    assert.equal(
-      tcpNmeaConfigProblem({ host: "::1", port: 2947, gpsd: false }),
-      "tcpBadHost",
-    );
-    assert.equal(
-      tcpNmeaConfigProblem({ host: "[]", port: 2947, gpsd: false }),
-      "tcpBadHost",
-    );
+    assert.equal(tcpNmeaConfigProblem({ host: "::1", port: 2947, gpsd: false }), "tcpBadHost");
+    assert.equal(tcpNmeaConfigProblem({ host: "[]", port: 2947, gpsd: false }), "tcpBadHost");
   });
 
   it("persists and reloads TCP settings with graceful fallback on corrupt storage", () => {
