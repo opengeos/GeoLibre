@@ -1286,7 +1286,6 @@
         "hulls_one": "{{count}} footprint is only the outline of its points.",
         "hulls_other": "{{count}} footprints are only the outline of their points.",
         "textures": "The file's textures are not shown yet.",
-        "materials": "The file's materials are not shown yet.",
         "invalidObjects_one": "{{count}} city object could not be read.",
         "invalidObjects_other": "{{count}} city objects could not be read.",
         "terrain_one": "{{count}} terrain object is only drawn as 3D surfaces.",

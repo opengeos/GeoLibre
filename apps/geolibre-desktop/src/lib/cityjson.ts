@@ -54,8 +54,6 @@ export interface CityJsonSkipped {
   /** Geometries left out, or read without some of their rings. */
   invalidGeometries: number;
   textures: boolean;
-  /** The file has materials this reader doesn't draw. */
-  materials?: boolean;
 }
 
 export interface CityJsonModel {
@@ -219,6 +217,12 @@ interface Materials {
   theme: string | null;
 }
 
+/** A color from a diffuse color and transparency, each 0 to 1. */
+export function materialColor([r, g, b]: CityPoint, transparency: number): CityColor {
+  const scale = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
+  return [scale(r), scale(g), scale(b), scale(1 - (transparency || 0))];
+}
+
 function readMaterials(appearance: unknown): Materials {
   const block = isRecord(appearance) ? appearance : {};
   const theme = block["default-theme-material"];
@@ -226,9 +230,7 @@ function readMaterials(appearance: unknown): Materials {
   return {
     colors: (Array.isArray(block.materials) ? block.materials : []).map((material) => {
       if (!isRecord(material) || !isTriple(material.diffuseColor)) return null;
-      const [r, g, b] = material.diffuseColor;
-      const transparency = Number(material.transparency ?? 0) || 0;
-      return [byte(r), byte(g), byte(b), byte(1 - transparency)];
+      return materialColor(material.diffuseColor, Number(material.transparency ?? 0));
     }),
     theme: typeof theme === "string" ? theme : null,
   };

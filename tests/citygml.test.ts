@@ -220,6 +220,19 @@ describe("parseCityGml", () => {
     assert.equal(read.skipped.instances, 1);
   });
 
+  it("colors faces from the materials of the first theme", () => {
+    const material = (theme: string, color: string, target: string) =>
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>${theme}</app:theme>` +
+      `<app:surfaceDataMember><app:X3DMaterial><app:diffuseColor>${color}</app:diffuseColor>` +
+      `<app:transparency>0.5</app:transparency><app:target>#${target}</app:target>` +
+      `</app:X3DMaterial></app:surfaceDataMember></app:Appearance></app:appearanceMember>`;
+    const read = parseCityGml(
+      model(BUILDING + material("summer", "1 0 0", "roof") + material("winter", "0 0 1", "wall")),
+    );
+    assert.deepEqual(read.objects[0].geometries[0].faces[0].color, [255, 0, 0, 128]);
+    assert.equal(read.objects[1].geometries[0].faces[0].color, null);
+  });
+
   it("rejects other documents and versions", () => {
     const code = (text: string) => {
       try {

@@ -8,19 +8,23 @@
  * The objects are the features of the model's members and the features nested in
  * them (parts, installations, rooms, group members). Thematic surfaces and their
  * openings are their object's faces. A geometry's level of detail is the one its
- * property names (`lod2Solid` is 2). An implicit geometry is its prototype placed
+ * property names (`lod2Solid` is 2). A face takes the diffuse color of the
+ * `X3DMaterial` that targets it or the nearest geometry holding it, from the
+ * file's first material theme. An implicit geometry is its prototype placed
  * by its matrix at its reference point. A geometry given by a link (`xlink:href`)
  * to one in the same file is read where the link stands, unless its object
  * already has it at that level.
  *
- * Not read yet, and reported in the warnings: appearance (materials and
- * textures), and implicit geometries kept in another file.
+ * Not read yet, and reported in the warnings: textures, and implicit geometries
+ * kept in another file.
  *
  * Uses the global DOMParser (a browser API; tests install linkedom's).
  */
 import {
   CityJsonError,
   declaresCityGml,
+  materialColor,
+  type CityColor,
   MAX_INSTANCE_POINTS,
   type CityGeometry,
   type CityFace,
@@ -200,6 +204,8 @@ interface Context {
   lod: string | null;
   semantic: string | null;
   dimension: number;
+  /** The color of a geometry that links here. */
+  color?: CityColor;
 }
 
 interface Instance {
@@ -213,6 +219,8 @@ interface Reading {
   links: Link[];
   instances: Instance[];
   byId: Map<string, Element>;
+  /** The geometry elements a material targets. */
+  colors: Map<Element, CityColor>;
   skipped: CityJsonSkipped;
   /** Numbers the objects that have no `gml:id`. */
   unnamed: number;
@@ -253,6 +261,16 @@ function geometryAt(draft: Draft, lod: string | null) {
   return geometry;
 }
 
+/** The color a material gives an element, itself or through what holds it. */
+function colorOf(reading: Reading, element: Element): CityColor | undefined {
+  if (reading.colors.size === 0) return undefined;
+  for (let node: Node | null = element; node?.nodeType === 1; node = node.parentNode) {
+    const color = reading.colors.get(node as Element);
+    if (color) return color;
+  }
+  return undefined;
+}
+
 function addFace(reading: Reading, draft: Draft, element: Element, context: Context): void {
   const key = context.lod ?? "";
   let seen = draft.seen.get(key);
@@ -266,7 +284,8 @@ function addFace(reading: Reading, draft: Draft, element: Element, context: Cont
   }
   // The face is kept without the hole, as CityJSON's are.
   if (read.holesLeftOut) reading.skipped.invalidGeometries += 1;
-  const face: CityFace = { rings: read.rings, semantic: context.semantic, color: null };
+  const color = colorOf(reading, element) ?? context.color ?? null;
+  const face: CityFace = { rings: read.rings, semantic: context.semantic, color };
   geometryAt(draft, context.lod).faces.push(face);
 }
 
@@ -433,10 +452,17 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
 function followLink(reading: Reading, link: Link): void {
   const visited = new Set<Element>();
   let found = false;
-  const visit = (element: Element, semantic: string | null, depth: number, inherited: number) => {
+  const visit = (
+    element: Element,
+    semantic: string | null,
+    depth: number,
+    inherited: number,
+    inheritedColor?: CityColor,
+  ) => {
+    const color = colorOf(reading, element) ?? inheritedColor;
     const name = nameOf(element);
     const dimension = Number(attributeOf(element, "srsDimension")) || inherited;
-    const context = { lod: link.lod, semantic, dimension };
+    const context = { lod: link.lod, semantic, dimension, color };
     if (FACE_ELEMENTS.has(name)) {
       found = true;
       addFace(reading, link.draft, element, context);
@@ -452,12 +478,12 @@ function followLink(reading: Reading, link: Link): void {
       const target = reading.byId.get(href.slice(1));
       if (target && !visited.has(target) && depth < MAX_LINK_DEPTH) {
         visited.add(target);
-        visit(target, semantic, depth + 1, dimension);
+        visit(target, semantic, depth + 1, dimension, color);
       }
       return;
     }
     for (const child of childrenOf(element)) {
-      visit(child, SEMANTIC_SURFACES.has(name) ? name : semantic, depth, dimension);
+      visit(child, SEMANTIC_SURFACES.has(name) ? name : semantic, depth, dimension, color);
     }
   };
   const target = reading.byId.get(link.target);
@@ -538,6 +564,43 @@ function placeInstances(reading: Reading): void {
   }
 }
 
+/**
+ * The colors the `X3DMaterial`s of the first theme give their targets. A
+ * material for back faces only is left out.
+ */
+function readColors(root: Element, byId: ReadonlyMap<string, Element>): Map<Element, CityColor> {
+  const colors = new Map<Element, CityColor>();
+  let chosen: string | undefined;
+  const stack = [root];
+  while (stack.length) {
+    const element = stack.pop()!;
+    const children = childrenOf(element);
+    if (nameOf(element) !== "Appearance") {
+      for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index]);
+      continue;
+    }
+    const theme = children.find((child) => nameOf(child) === "theme")?.textContent?.trim() ?? "";
+    for (const member of children) {
+      const material = childrenOf(member).find((child) => nameOf(child) === "X3DMaterial");
+      if (!material) continue;
+      chosen ??= theme;
+      if (theme !== chosen) continue;
+      const parts = childrenOf(material);
+      const value = (name: string) =>
+        parts.find((part) => nameOf(part) === name)?.textContent?.trim();
+      const diffuse = numbers(value("diffuseColor") ?? "0.8 0.8 0.8");
+      if (diffuse?.length !== 3 || /^(false|0)$/.test(value("isFront") ?? "")) continue;
+      const color = materialColor(diffuse as CityPoint, Number(value("transparency") ?? 0));
+      for (const part of parts) {
+        if (nameOf(part) !== "target") continue;
+        const target = byId.get((part.textContent ?? "").trim().replace(/^#/, ""));
+        if (target) colors.set(target, color);
+      }
+    }
+  }
+  return colors;
+}
+
 /** The elements with a `gml:id`, the first of each id. */
 function indexIds(root: Element): Map<string, Element> {
   const byId = new Map<string, Element>();
@@ -605,11 +668,13 @@ export function parseCityGml(source: string): CityJsonModel {
     throw new CityJsonError("gmlVersion", `Unsupported CityGML version "${version}".`);
   }
 
+  const byId = indexIds(root);
   const reading: Reading = {
     drafts: [],
     links: [],
     instances: [],
-    byId: indexIds(root),
+    byId,
+    colors: readColors(root, byId),
     skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
     unnamed: 0,
     ids: new Set(),
@@ -633,7 +698,6 @@ export function parseCityGml(source: string): CityJsonModel {
   placeInstances(reading);
 
   reading.skipped.textures = /<(?:[\w.-]+:)?(?:Parameterized|Georeferenced)Texture[\s>]/.test(text);
-  if (/<(?:[\w.-]+:)?X3DMaterial[\s>]/.test(text)) reading.skipped.materials = true;
 
   const objects = reading.drafts.map((draft) => draft.object);
   let geographic = true;

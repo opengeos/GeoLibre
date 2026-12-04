@@ -1286,7 +1286,6 @@
         "hulls_one": "{{count}} huella es solo el contorno de sus puntos.",
         "hulls_other": "{{count}} huellas son solo el contorno de sus puntos.",
         "textures": "Las texturas del archivo aún no se muestran.",
-        "materials": "Los materiales del archivo aún no se muestran.",
         "invalidObjects_one": "No se pudo leer {{count}} objeto urbano.",
         "invalidObjects_other": "No se pudieron leer {{count}} objetos urbanos.",
         "terrain_one": "{{count}} objeto de terreno solo se dibuja como superficies 3D.",
