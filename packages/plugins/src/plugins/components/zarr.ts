@@ -28,7 +28,7 @@ import {
   registerZarrStore,
   zarrRequestHeaders,
 } from "@geolibre/map/zarr-source";
-import { icechunkTimeAttributesReader } from "../stac-icechunk";
+import { icechunkTimeAttributesReader, repositoryOpenError } from "../stac-icechunk";
 import type {
   ZarrLayerControl,
   ZarrLayerControlOptions,
@@ -574,22 +574,30 @@ export async function addZarrRasterLayer(
   }
 
   let layerUrl = url;
+  // A repository add waits on the repository open and then on the add queue; a
+  // project opened during either wait must not receive the previous project's
+  // layer. Plain-URL adds keep their existing behavior.
+  let assertSameProject = () => {};
   // `icechunk: null` reads as absent, as every other optional option does.
   if (options.icechunk != null && !options.store) {
-    // A repository can take a while to open; a project opened meanwhile must
-    // not receive the previous project's layer.
     const generation = useAppStore.getState().projectGeneration;
+    assertSameProject = () => {
+      if (useAppStore.getState().projectGeneration !== generation) {
+        throw new Error("The project changed while the Icechunk layer was being added.");
+      }
+    };
     const repository = await icechunkRepositoryOptions(url, options.icechunk, options.headers);
-    if (useAppStore.getState().projectGeneration !== generation) {
-      throw new Error("The project changed while the Icechunk repository was opening.");
-    }
+    assertSameProject();
     options = { ...options, ...repository };
     layerUrl = repository.url;
   }
 
   if (isNativeZarrRenderer(app.getMapRenderer?.()))
     return addNativeArcgisZarrLayer({ ...options, url: layerUrl, variable });
-  return queueZarrAdd(() => addZarrLayerExclusively(app, options, layerUrl, variable));
+  return queueZarrAdd(() => {
+    assertSameProject();
+    return addZarrLayerExclusively(app, options, layerUrl, variable);
+  });
 }
 
 /**
@@ -637,7 +645,10 @@ async function icechunkRepositoryOptions(
   if (headers && Object.keys(headers).length) {
     throw new Error("Request headers are not supported for an Icechunk repository.");
   }
-  const store = await openIcechunkStore(repository, branch);
+  // Logged with its cause for the Diagnostics panel, as the STAC panel does.
+  const store = await openIcechunkStore(repository, branch).catch((error: unknown) => {
+    throw repositoryOpenError(error, `The Icechunk repository ${repository} could not be opened.`);
+  });
   return {
     // The url is only an identifier once a store is supplied; it carries the
     // branch so two branches of one repository are two layers, and so a saved
