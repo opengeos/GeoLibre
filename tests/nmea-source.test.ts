@@ -554,7 +554,10 @@ describe("BLE NMEA profile UUID parity across TypeScript, Kotlin, and Rust", () 
       .replaceAll("_", "");
 
     for (const profile of BLE_NMEA_SERVICES) {
-      assert.ok(kotlinSrc.includes(profile.service), `BleNmea.kt missing service ${profile.service}`);
+      assert.ok(
+        kotlinSrc.includes(profile.service),
+        `BleNmea.kt missing service ${profile.service}`,
+      );
       assert.ok(kotlinSrc.includes(profile.notify), `BleNmea.kt missing notify ${profile.notify}`);
       const rustServiceHex = profile.service.replaceAll("-", "");
       const rustNotifyHex = profile.notify.replaceAll("-", "");
