@@ -59,9 +59,7 @@ describe("AndroidBluetoothControls", () => {
       }),
     );
 
-    await waitFor(() =>
-      assert.ok(screen.getByRole("option", { name: "Classic Puck" })),
-    );
+    await waitFor(() => assert.ok(screen.getByRole("option", { name: "Classic Puck" })));
 
     // Connect paired classic device -> transport "spp".
     fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.nmeaConnectReceiver") }));
