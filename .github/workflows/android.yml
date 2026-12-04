@@ -180,12 +180,13 @@ jobs:
         env:
           VITE_GEE_OAUTH_CLIENT_ID: ${{ secrets.VITE_GEE_OAUTH_CLIENT_ID }}
 
-      - name: Test native document imports and geolocation policy
+      - name: Test native document imports, geolocation policy, and GNSS Bluetooth
         working-directory: apps/geolibre-desktop/src-tauri/gen/android
         run: >-
           ./gradlew
           :tauri-plugin-dialog:testDebugUnitTest --tests app.tauri.dialog.DocumentCopyBatchTest
           :tauri-plugin-geolocation:testDebugUnitTest --tests app.tauri.geolocation.GeolocationProviderSelectionTest
+          :tauri-plugin-gnss-bluetooth:testDebugUnitTest
 
       - name: Verify built APK package id
         # Second assertion, on the shipped bytes rather than the build script.

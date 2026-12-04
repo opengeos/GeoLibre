@@ -1,9 +1,10 @@
 "$schema" = "schemas/schema.json"
 
 [default]
-description = "List paired Bluetooth GNSS receivers, stream NMEA from one, and feed it NTRIP corrections."
+description = "List paired Bluetooth GNSS receivers, scan for BLE receivers, stream NMEA from one, and feed it NTRIP corrections."
 permissions = [
   "allow-list-devices",
+  "allow-scan-le-devices",
   "allow-connect",
   "allow-disconnect",
   "allow-start-corrections",

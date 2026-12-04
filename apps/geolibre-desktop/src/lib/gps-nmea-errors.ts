@@ -25,6 +25,10 @@ export function nmeaErrorText(err: NmeaError, t: TFunction): string {
       return t("gps.nmeaBluetoothBusy");
     case "not-paired":
       return t("gps.nmeaBluetoothNotPaired");
+    case "not-found":
+      return t("gps.nmeaBluetoothNotFound");
+    case "timeout":
+      return t("gps.nmeaTcpTimeout");
     default:
       return err.message;
   }

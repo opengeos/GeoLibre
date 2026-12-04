@@ -212,6 +212,7 @@ class NtripClient(
 ) {
   @Volatile private var stopped = false
   @Volatile private var socket: Socket? = null
+  @Volatile private var sinkError: String? = null
   private var thread: Thread? = null
   private var bytes = 0L
 
@@ -225,6 +226,12 @@ class NtripClient(
     thread?.interrupt()
   }
 
+  /** Report an asynchronous receiver write failure so the session errors and retries. */
+  fun failSink(reason: String) {
+    sinkError = reason
+    closeSocket()
+  }
+
   private fun closeSocket() {
     try {
       socket?.close()
@@ -236,14 +243,23 @@ class NtripClient(
     while (!stopped) {
       onStatus(NtripStatus("connecting", bytes))
       try {
+        sinkError = null
         session()
-        if (!stopped) onStatus(NtripStatus("error", bytes, "The caster closed the stream.", "FAILED"))
+        val asyncErr = sinkError
+        sinkError = null
+        if (!stopped) {
+          onStatus(NtripStatus("error", bytes, asyncErr ?: "The caster closed the stream.", "FAILED"))
+        }
       } catch (e: FatalNtripError) {
         if (!stopped) onStatus(NtripStatus("error", bytes, e.message, e.code))
         stopped = true
         break
       } catch (e: Exception) {
-        if (!stopped) onStatus(NtripStatus("error", bytes, e.message ?: e.javaClass.simpleName, "FAILED"))
+        val asyncErr = sinkError
+        sinkError = null
+        if (!stopped) {
+          onStatus(NtripStatus("error", bytes, asyncErr ?: e.message ?: e.javaClass.simpleName, "FAILED"))
+        }
       } finally {
         closeSocket()
       }

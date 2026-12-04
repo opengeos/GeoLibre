@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { nmeaChecksum } from "../apps/geolibre-desktop/src/lib/nmea";
 import type { GpsFix } from "../apps/geolibre-desktop/src/lib/gps-tracking";
 import {
+  BLE_NMEA_SERVICES,
   connectAndroidBluetoothNmea,
+  connectDesktopBleNmea,
   connectSerialNmea,
+  connectTcpNmea,
   listPairedBluetoothDevices,
+  scanAndroidBleDevices,
+  scanDesktopBleDevices,
   type NativeBluetoothBridge,
   NmeaError,
   serialNmeaSupported,
@@ -217,6 +224,12 @@ function fakeBridge(responses: Record<string, (args?: Record<string, unknown>) =
 const CONNECT = "plugin:gnss-bluetooth|connect";
 const DISCONNECT = "plugin:gnss-bluetooth|disconnect";
 const LIST = "plugin:gnss-bluetooth|list_devices";
+const SCAN_LE = "plugin:gnss-bluetooth|scan_le_devices";
+const DESKTOP_BLE_SCAN = "gnss_ble_scan";
+const DESKTOP_BLE_CONNECT = "gnss_ble_connect";
+const DESKTOP_BLE_DISCONNECT = "gnss_ble_disconnect";
+const TCP_CONNECT = "gnss_tcp_connect";
+const TCP_DISCONNECT = "gnss_tcp_disconnect";
 const receiver = { address: "00:11:22:33:44:55", name: "TX2" };
 
 describe("connectAndroidBluetoothNmea", () => {
@@ -231,6 +244,7 @@ describe("connectAndroidBluetoothNmea", () => {
     assert.equal(conn.label, "TX2 rover");
     assert.deepEqual(fake.calls[0].args, {
       address: receiver.address,
+      transport: "spp",
       channel: { id: "fake-channel" },
     });
     const stream = epoch("174512.00") + epoch("174513.00");
@@ -313,6 +327,9 @@ describe("connectAndroidBluetoothNmea", () => {
       ["UNAVAILABLE", "unavailable"],
       ["BUSY", "busy"],
       ["NOT_PAIRED", "not-paired"],
+      ["NOT_FOUND", "not-found"],
+      ["TIMEOUT", "timeout"],
+      ["UNSUPPORTED_DEVICE", "unsupported-device"],
       ["SOMETHING_ELSE", "failed"],
     ];
     for (const [nativeCode, code] of cases) {
@@ -324,6 +341,55 @@ describe("connectAndroidBluetoothNmea", () => {
         (err: unknown) => err instanceof NmeaError && err.code === code && err.message === "nope",
       );
     }
+  });
+
+  it("scans Android BLE receivers sorted by RSSI and connects with transport=ble", async () => {
+    const fake = fakeBridge({
+      [SCAN_LE]: () => ({
+        devices: [
+          { address: "AA:BB", name: "Weak rover", rssi: -82 },
+          { address: "CC:DD", name: "Strong rover", rssi: -48 },
+        ],
+      }),
+      [CONNECT]: () => ({ id: 9, name: "Strong rover (Nordic UART)", writable: true }),
+    });
+    const found = await scanAndroidBleDevices(4000, fake.bridge);
+    assert.deepEqual(fake.calls[0], { cmd: SCAN_LE, args: { durationMs: 4000 } });
+    assert.deepEqual(
+      found.map((d) => d.name),
+      ["Strong rover", "Weak rover"],
+    );
+
+    const fixes: GpsFix[] = [];
+    const conn = await connectAndroidBluetoothNmea(
+      { address: "CC:DD", name: "Strong rover", transport: "ble" },
+      { onFix: (f) => fixes.push(f), onError: () => {} },
+      fake.bridge,
+    );
+    assert.equal(conn.label, "Strong rover (Nordic UART)");
+    assert.ok(conn.corrections, "writable BLE receiver exposes NTRIP corrections");
+    assert.deepEqual(fake.calls[1].args, {
+      address: "CC:DD",
+      transport: "ble",
+      channel: { id: "fake-channel" },
+    });
+    fake.push({ event: "data", data: epoch("174512.00") + epoch("174513.00") });
+    assert.equal(fixes.length, 1);
+    await conn.close();
+    assert.deepEqual(fake.calls.at(-1), { cmd: DISCONNECT, args: { id: 9 } });
+  });
+
+  it("omits corrections when an Android BLE receiver has no writable characteristic", async () => {
+    const fake = fakeBridge({
+      [CONNECT]: () => ({ id: 10, name: "ReadOnly (Nordic UART)", writable: false }),
+    });
+    const conn = await connectAndroidBluetoothNmea(
+      { address: "EE:FF", name: "ReadOnly", transport: "ble" },
+      { onFix: () => {}, onError: () => {} },
+      fake.bridge,
+    );
+    assert.equal(conn.corrections, undefined);
+    await conn.close();
   });
 
   it("lists paired devices with classic receivers before BLE-only ones", async () => {
@@ -341,5 +407,172 @@ describe("connectAndroidBluetoothNmea", () => {
       devices.map((d) => d.name),
       ["Alpha rover", "Zed rover", "Watch"],
     );
+  });
+});
+
+describe("connectDesktopBleNmea", () => {
+  it("scans, connects, streams fixes, and disconnects cleanly", async () => {
+    const fake = fakeBridge({
+      [DESKTOP_BLE_SCAN]: () => ({
+        devices: [
+          { address: "id-2", name: "Far ESP32", rssi: -80 },
+          { address: "id-1", name: "Near ESP32", rssi: -55 },
+        ],
+      }),
+      [DESKTOP_BLE_CONNECT]: () => ({
+        id: 4,
+        name: "Near ESP32 (Nordic UART)",
+        serviceLabel: "Nordic UART",
+      }),
+    });
+    const scanned = await scanDesktopBleDevices(undefined, fake.bridge);
+    assert.deepEqual(fake.calls[0], { cmd: DESKTOP_BLE_SCAN, args: {} });
+    assert.deepEqual(
+      scanned.map((d) => d.address),
+      ["id-1", "id-2"],
+    );
+
+    const fixes: GpsFix[] = [];
+    const conn = await connectDesktopBleNmea(
+      scanned[0],
+      { onFix: (f) => fixes.push(f), onError: () => {} },
+      fake.bridge,
+    );
+    assert.equal(conn.label, "Near ESP32 (Nordic UART)");
+    assert.equal(conn.corrections, undefined);
+    fake.push({ event: "data", data: epoch("174512.00") + epoch("174513.00") });
+    assert.equal(fixes.length, 1);
+    await conn.close();
+    assert.deepEqual(fake.calls.at(-1), { cmd: DESKTOP_BLE_DISCONNECT, args: { id: 4 } });
+  });
+});
+
+describe("connectTcpNmea", () => {
+  it("normalizes host/port, passes gpsd flag, streams fixes, and disconnects", async () => {
+    const fake = fakeBridge({
+      [TCP_CONNECT]: () => ({ id: 12, label: "127.0.0.1:2947" }),
+    });
+    const fixes: GpsFix[] = [];
+    const conn = await connectTcpNmea(
+      { host: "tcp://127.0.0.1:2947/", port: 10110, gpsd: true },
+      { onFix: (f) => fixes.push(f), onError: () => {} },
+      fake.bridge,
+    );
+    assert.equal(conn.label, "127.0.0.1:2947 (gpsd)");
+    assert.deepEqual(fake.calls[0], {
+      cmd: TCP_CONNECT,
+      args: {
+        host: "127.0.0.1",
+        port: 2947,
+        gpsd: true,
+        channel: { id: "fake-channel" },
+      },
+    });
+    const stream = epoch("174512.00") + epoch("174513.00");
+    fake.push({ event: "data", data: stream.slice(0, 35) });
+    fake.push({ event: "data", data: stream.slice(35) });
+    assert.equal(fixes.length, 1);
+    await conn.close();
+    assert.deepEqual(fake.calls.at(-1), { cmd: TCP_DISCONNECT, args: { id: 12 } });
+  });
+
+  it("maps TCP timeouts, preserves connect/busy detail, and reports remote closes", async () => {
+    const failing = fakeBridge({
+      [TCP_CONNECT]: () => Promise.reject({ code: "TIMEOUT", message: "timed out" }),
+    });
+    await assert.rejects(
+      connectTcpNmea(
+        { host: "127.0.0.1", port: 10110, gpsd: false },
+        { onFix: () => {}, onError: () => {} },
+        failing.bridge,
+      ),
+      (err: unknown) => err instanceof NmeaError && err.code === "timeout",
+    );
+
+    const refused = fakeBridge({
+      [TCP_CONNECT]: () =>
+        Promise.reject({
+          code: "CONNECT_FAILED",
+          message: "Could not connect to 127.0.0.1:10110: Connection refused",
+        }),
+    });
+    await assert.rejects(
+      connectTcpNmea(
+        { host: "127.0.0.1", port: 10110, gpsd: false },
+        { onFix: () => {}, onError: () => {} },
+        refused.bridge,
+      ),
+      (err: unknown) =>
+        err instanceof NmeaError &&
+        err.code === "failed" &&
+        err.message.includes("Connection refused"),
+    );
+
+    const busy = fakeBridge({
+      [TCP_CONNECT]: () =>
+        Promise.reject({ code: "BUSY", message: "Too many open TCP GNSS connections." }),
+    });
+    await assert.rejects(
+      connectTcpNmea(
+        { host: "127.0.0.1", port: 10110, gpsd: false },
+        { onFix: () => {}, onError: () => {} },
+        busy.bridge,
+      ),
+      (err: unknown) =>
+        err instanceof NmeaError &&
+        err.code === "failed" &&
+        err.message.includes("Too many open TCP GNSS connections."),
+    );
+
+    const live = fakeBridge({
+      [TCP_CONNECT]: () => ({ id: 13, label: "127.0.0.1:10110" }),
+    });
+    const errors: NmeaError[] = [];
+    await connectTcpNmea(
+      { host: "127.0.0.1", port: 10110, gpsd: false },
+      { onFix: () => {}, onError: (e) => errors.push(e) },
+      live.bridge,
+    );
+    live.push({ event: "closed" });
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].code, "disconnected");
+  });
+});
+
+describe("BLE NMEA profile UUID parity across TypeScript, Kotlin, and Rust", () => {
+  it("keeps (service, notify) UUID pairs identical across all three implementations", () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    const kotlinSrc = readFileSync(
+      `${repoRoot}apps/geolibre-desktop/src-tauri/plugins/tauri-plugin-gnss-bluetooth/android/src/main/java/BleNmea.kt`,
+      "utf8",
+    );
+    const rustSrc = readFileSync(
+      `${repoRoot}apps/geolibre-desktop/src-tauri/src/gnss_ble.rs`,
+      "utf8",
+    );
+
+    const expected = BLE_NMEA_SERVICES.map((p) => [
+      p.service.toLowerCase(),
+      p.notify.toLowerCase(),
+    ]);
+
+    const kotlinPairs = [
+      ...kotlinSrc.matchAll(
+        /BleNmeaProfile\([\s\S]*?serviceUuid\s*=\s*UUID\.fromString\("([^"]+)"\)[\s\S]*?notifyUuid\s*=\s*UUID\.fromString\("([^"]+)"\)/g,
+      ),
+    ].map(([, service, notify]) => [service.toLowerCase(), notify.toLowerCase()]);
+
+    const hexToUuid = (hex: string) => {
+      const clean = hex.toLowerCase().replaceAll("_", "");
+      return `${clean.slice(0, 8)}-${clean.slice(8, 12)}-${clean.slice(12, 16)}-${clean.slice(16, 20)}-${clean.slice(20)}`;
+    };
+    const rustPairs = [
+      ...rustSrc.matchAll(
+        /BleNmeaProfile\s*\{[\s\S]*?service_uuid:\s*Uuid::from_u128\(0x([0-9a-fA-F_]+)\)[\s\S]*?notify_uuid:\s*Uuid::from_u128\(0x([0-9a-fA-F_]+)\)/g,
+      ),
+    ].map(([, service, notify]) => [hexToUuid(service), hexToUuid(notify)]);
+
+    assert.deepEqual(kotlinPairs, expected);
+    assert.deepEqual(rustPairs, expected);
   });
 });
