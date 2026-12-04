@@ -3,4 +3,3 @@ GeoLibre v3.12.0:
 - Ellipsoidal measurements and buffers using GeographicLib (WGS 84, Mars, Moon)
 - Export cropped feature images and masks as a ZIP
 - Time Slider feature-count histogram and GeoEditor Delete Ring tool
-- Removed Google Play Services dependency from Android geolocation for full compatibility with de-Googled devices

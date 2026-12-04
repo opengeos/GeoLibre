@@ -81,12 +81,21 @@ GMS-free geolocation plugin and `dependenciesInfo` changes has been published
    can serve F-Droid client users immediately while the `fdroiddata` source
    build review is in progress.
 
-4. **Reproducible Builds (optional follow-up).**
-   Once the source build is live in `fdroiddata`, F-Droid can compare its build
-   against the signed GitHub Release APK (`Binaries:` field) so users can verify
-   and upgrade seamlessly between GitHub Releases and F-Droid with the same
-   signing key. Note that Google Play builds are re-signed by Play App Signing
-   and remain on a separate signature.
+4. **Choose the signing strategy before the first F-Droid publication.**
+   Decide up front whether F-Droid should sign the app with F-Droid's own key
+   or publish reproducible builds using the GitHub Release signing key via the
+   `Binaries:` field:
+   - **F-Droid signing key (default):** simpler initial setup, but F-Droid
+     installs are not upgrade-compatible with GitHub Release APKs. Adding
+     `Binaries:` later will **not** give existing F-Droid installations seamless
+     in-place upgrades to the GitHub Release key; users would have to uninstall
+     and reinstall unless a separate signing-key migration is configured.
+   - **Reproducible builds (`Binaries:` from the first release):** F-Droid
+     verifies its source build against the signed GitHub Release APK and ships
+     the maintainer-signed binary, allowing seamless upgrades between GitHub
+     Releases and F-Droid from day one.
+   In either mode, Google Play builds are re-signed by Play App Signing and
+   remain on a separate signature.
 
 ## Maintenance notes per release
 
@@ -96,7 +105,9 @@ GMS-free geolocation plugin and `dependenciesInfo` changes has been published
   `3012000`).
 - **Changelogs:** Add `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`
   (plain text, 500 characters or fewer) for each release so F-Droid clients
-  display "What's new".
+  display "What's new". `changelogs/3012000.txt` covers `v3.12.0`; add
+  `changelogs/3013000.txt` (or the matching version code) when cutting the
+  first release tag submitted to F-Droid.
 - **SDK and NDK versions:** Keep the `ndk:` version and `pin-android-sdk.mjs`
   API level in `org.geolibre.app.yml` aligned with `.github/workflows/android.yml`.
 - **Multi-ABI builds:** The reference recipe builds `aarch64` (`arm64-v8a`),

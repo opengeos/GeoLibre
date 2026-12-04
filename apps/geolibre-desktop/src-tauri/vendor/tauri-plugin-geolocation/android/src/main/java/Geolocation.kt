@@ -19,6 +19,7 @@ import androidx.core.location.LocationManagerCompat
 import androidx.core.location.LocationRequestCompat
 import androidx.core.os.CancellationSignal as CompatCancellationSignal
 import app.tauri.Logger
+import java.util.concurrent.atomic.AtomicBoolean
 
 
 public class Geolocation(private val context: Context) {
@@ -155,48 +156,66 @@ public class Geolocation(private val context: Context) {
             return
         }
 
-        val networkEnabled = LocationManager.NETWORK_PROVIDER in enabledProviders
-        val quality = LocationProviderPolicy.qualityFor(enableHighAccuracy, networkEnabled)
         val executor = ContextCompat.getMainExecutor(context)
+        val settled = AtomicBoolean(false)
+        var cancel: (() -> Unit)? = null
+
+        val deliverResult: (Location?) -> Unit = { location ->
+            cancel?.let { pendingOneShotCancellations.remove(it) }
+            if (settled.compareAndSet(false, true)) {
+                if (location == null) {
+                    errorCallback("Location unavailable.")
+                } else {
+                    successCallback(location)
+                }
+            }
+        }
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val networkEnabled = LocationManager.NETWORK_PROVIDER in enabledProviders
+                val quality = LocationProviderPolicy.qualityFor(enableHighAccuracy, networkEnabled)
                 val signal = PlatformCancellationSignal()
-                val cancel: () -> Unit = { signal.cancel() }
-                pendingOneShotCancellations.add(cancel)
+                val handle: () -> Unit = {
+                    signal.cancel()
+                    if (settled.compareAndSet(false, true)) {
+                        errorCallback("Location request cancelled.")
+                    }
+                }
+                cancel = handle
+                pendingOneShotCancellations.add(handle)
                 val request = LocationRequest.Builder(0L)
                     .setQuality(quality)
                     .build()
-                locationManager.getCurrentLocation(provider, request, signal, executor) { location ->
-                    pendingOneShotCancellations.remove(cancel)
-                    if (location == null) {
-                        errorCallback("Location unavailable.")
-                    } else {
-                        successCallback(location)
-                    }
-                }
+                locationManager.getCurrentLocation(provider, request, signal, executor, deliverResult)
             } else {
                 val signal = CompatCancellationSignal()
-                val cancel: () -> Unit = { signal.cancel() }
-                pendingOneShotCancellations.add(cancel)
+                val handle: () -> Unit = {
+                    signal.cancel()
+                    if (settled.compareAndSet(false, true)) {
+                        errorCallback("Location request cancelled.")
+                    }
+                }
+                cancel = handle
+                pendingOneShotCancellations.add(handle)
                 LocationManagerCompat.getCurrentLocation(
                     locationManager,
                     provider,
                     signal,
                     executor,
-                ) { location ->
-                    pendingOneShotCancellations.remove(cancel)
-                    if (location == null) {
-                        errorCallback("Location unavailable.")
-                    } else {
-                        successCallback(location)
-                    }
-                }
+                    deliverResult,
+                )
             }
         } catch (e: SecurityException) {
-            errorCallback(e.message ?: "Location permission denied.")
+            cancel?.let { pendingOneShotCancellations.remove(it) }
+            if (settled.compareAndSet(false, true)) {
+                errorCallback(e.message ?: "Location permission denied.")
+            }
         } catch (e: IllegalArgumentException) {
-            errorCallback(e.message ?: "Location unavailable.")
+            cancel?.let { pendingOneShotCancellations.remove(it) }
+            if (settled.compareAndSet(false, true)) {
+                errorCallback(e.message ?: "Location unavailable.")
+            }
         }
     }
 
@@ -253,15 +272,32 @@ public class Geolocation(private val context: Context) {
         }
     }
 
+    /**
+     * Stop continuous watch updates without disturbing in-flight one-shot
+     * `getCurrentPosition` calls.
+     */
     fun clearLocationUpdates() {
         locationListener?.let {
             LocationManagerCompat.removeUpdates(locationManager, it)
             locationListener = null
         }
+        if (pendingOneShotCancellations.isEmpty()) {
+            stopGnssStatusUpdates()
+        }
+    }
+
+    /**
+     * Cancel any in-flight one-shot location requests (used during activity
+     * pause). Each cancellation settles its error callback so callers never
+     * hang with an unresolved promise.
+     */
+    fun cancelPendingOneShots() {
         val pending = pendingOneShotCancellations.toList()
         pendingOneShotCancellations.clear()
         pending.forEach { it() }
-        stopGnssStatusUpdates()
+        if (locationListener == null) {
+            stopGnssStatusUpdates()
+        }
     }
 
     fun stopGnssStatusUpdates() {

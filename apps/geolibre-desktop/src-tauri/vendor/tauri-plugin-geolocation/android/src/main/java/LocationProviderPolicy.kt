@@ -1,5 +1,3 @@
-// Copyright 2019-2023 Tauri Programme within The Commons Conservancy
-// SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
 package app.tauri.geolocation
@@ -23,16 +21,19 @@ internal object LocationProviderPolicy {
     /**
      * Choose the best enabled platform location provider without Google Play Services.
      *
-     * On Android 12+ (API 31+), the platform exposes AOSP's `"fused"` provider,
-     * which combines GNSS and network fixes (and delegates to GPS on de-Googled
-     * devices with no network location provider). On older releases, select GPS
-     * or network directly based on [enableHighAccuracy].
+     * On Android 12+ (API 31+), the platform exposes AOSP's `"fused"` provider.
+     * For high-accuracy requests it runs under QUALITY_HIGH_ACCURACY and uses
+     * GNSS directly. For balanced/low-power requests without a network provider
+     * (for example de-Googled Android 12 devices with `["fused", "gps", "passive"]`),
+     * Android 12 AOSP fused disables GPS at QUALITY_LOW_POWER, so select `"gps"`
+     * directly instead of `"fused"` when `"network"` is unavailable.
      */
     fun selectProvider(
         enabledProviders: Collection<String>,
         enableHighAccuracy: Boolean,
         sdkInt: Int,
     ): String? {
+        val networkEnabled = PROVIDER_NETWORK in enabledProviders
         val candidates = if (enableHighAccuracy) {
             buildList {
                 if (sdkInt >= ANDROID_S_API_LEVEL) add(PROVIDER_FUSED)
@@ -42,9 +43,10 @@ internal object LocationProviderPolicy {
             }
         } else {
             buildList {
-                if (sdkInt >= ANDROID_S_API_LEVEL) add(PROVIDER_FUSED)
+                if (sdkInt >= ANDROID_S_API_LEVEL && networkEnabled) add(PROVIDER_FUSED)
                 add(PROVIDER_NETWORK)
                 add(PROVIDER_GPS)
+                if (sdkInt >= ANDROID_S_API_LEVEL && !networkEnabled) add(PROVIDER_FUSED)
                 add(PROVIDER_PASSIVE)
             }
         }

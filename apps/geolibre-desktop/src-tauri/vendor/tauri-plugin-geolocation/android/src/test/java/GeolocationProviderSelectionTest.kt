@@ -1,5 +1,3 @@
-// Copyright 2019-2023 Tauri Programme within The Commons Conservancy
-// SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
 package app.tauri.geolocation
@@ -11,7 +9,7 @@ import org.junit.Test
 
 class GeolocationProviderSelectionTest {
     @Test
-    fun prefersAospFusedProviderOnAndroid12PlusWhenEnabled() {
+    fun prefersAospFusedProviderOnAndroid12PlusWhenNetworkIsEnabled() {
         val providers = listOf("fused", "gps", "network", "passive")
         assertEquals(
             "fused",
@@ -20,6 +18,35 @@ class GeolocationProviderSelectionTest {
         assertEquals(
             "fused",
             LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = false, sdkInt = 36),
+        )
+    }
+
+    @Test
+    fun selectsGpsDirectlyForLowAccuracyWithoutNetworkProviderOnAndroid12Plus() {
+        // Android 12 AOSP FusedLocationProvider disables GPS at QUALITY_LOW_POWER.
+        // Without a network provider, low-accuracy requests must select GPS directly
+        // so de-Googled devices can still obtain a fix.
+        val providers = listOf("fused", "gps", "passive")
+        assertEquals(
+            "gps",
+            LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = false, sdkInt = 31),
+        )
+        assertEquals(
+            "gps",
+            LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = false, sdkInt = 35),
+        )
+        assertEquals(
+            "fused",
+            LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = true, sdkInt = 31),
+        )
+    }
+
+    @Test
+    fun fallsBackToFusedOnAndroid12PlusWhenOnlyFusedAndPassiveAreEnabled() {
+        val providers = listOf("fused", "passive")
+        assertEquals(
+            "fused",
+            LocationProviderPolicy.selectProvider(providers, enableHighAccuracy = false, sdkInt = 31),
         )
     }
 

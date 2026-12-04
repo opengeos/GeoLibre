@@ -1,9 +1,10 @@
 # Reference F-Droid metadata recipe for submission to gitlab.com/fdroid/fdroiddata
 # (as metadata/org.geolibre.app.yml).
 #
-# Target the first release tag that includes the GMS-free geolocation plugin and
-# disabled DependencyInfoBlock (after v3.12.0), updating versionName,
-# versionCode (major * 1_000_000 + minor * 1_000 + patch), and commit to match.
+# Targets the first release tag after v3.12.0 that ships the GMS-free
+# geolocation plugin and disabled DependencyInfoBlock (expected v3.13.0).
+# Confirm versionName, versionCode (major * 1_000_000 + minor * 1_000 + patch),
+# and commit match the published tag before opening the fdroiddata Merge Request.
 # See packaging/fdroid/README.md for submission and verification steps.
 
 Categories:
@@ -24,38 +25,42 @@ RepoType: git
 Repo: https://github.com/opengeos/GeoLibre.git
 
 Builds:
-  - versionName: 3.12.0
-    versionCode: 3012000
-    commit: v3.12.0
+  - versionName: 3.13.0
+    versionCode: 3013000
+    commit: v3.13.0
     output: apps/geolibre-desktop/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk
+    srclibs:
+      - rustup@1.28.2
+      - nvm@v0.40.3
     rm:
       - packages/plugins/src/plugins/point-cloud-annotation/laz-encoder/laz_encoder_bg.wasm
     sudo:
       - apt-get update
-      - apt-get install -y build-essential curl libssl-dev openjdk-21-jdk-headless pkg-config
+      - apt-get install -y build-essential libssl-dev openjdk-21-jdk-headless pkg-config
     prebuild:
-      - curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+      - $$rustup$$/rustup-init.sh -y --default-toolchain stable --profile minimal
       - export PATH="$HOME/.cargo/bin:$PATH"
       - rustup target add aarch64-linux-android wasm32-unknown-unknown
-      - cargo install wasm-pack --locked
-      - curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
-      - . "$HOME/.nvm/nvm.sh" && nvm install 22 && nvm use 22
-      - export PATH="$HOME/.cargo/bin:$(. "$HOME/.nvm/nvm.sh" && dirname "$(which node)"):$PATH"
-      - cd packages/plugins/src/plugins/point-cloud-annotation/laz-encoder/crate && wasm-pack build --target web --release --out-dir ../pkg-build && cp ../pkg-build/laz_encoder.js ../pkg-build/laz_encoder.d.ts ../pkg-build/laz_encoder_bg.wasm .. && rm -rf ../pkg-build target
+      - cargo install wasm-pack --version 0.13.1 --locked
+      - export NVM_DIR="$HOME/.nvm"
+      - mkdir -p "$NVM_DIR"
+      - . $$nvm$$/nvm.sh && nvm install 22 && nvm use 22
+      - export PATH="$HOME/.cargo/bin:$(. $$nvm$$/nvm.sh && dirname "$(which node)"):$PATH"
       - npm ci
-      - cd apps/geolibre-desktop && npx tauri android init
-      - cd apps/geolibre-desktop && node ../../scripts/pin-android-sdk.mjs 36
+      - (cd apps/geolibre-desktop && npx tauri android init && node ../../scripts/pin-android-sdk.mjs 36)
       - cp -r apps/geolibre-desktop/src-tauri/icons/android/. apps/geolibre-desktop/src-tauri/gen/android/app/src/main/res/
       - cp apps/geolibre-desktop/src-tauri/android/MainActivity.kt apps/geolibre-desktop/src-tauri/gen/android/app/src/main/java/org/geolibre/app/MainActivity.kt
     build:
       - export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
       - export NDK_HOME="$$NDK$$"
+      - export NVM_DIR="$HOME/.nvm"
       - export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
-      - export PATH="$HOME/.cargo/bin:$(. "$HOME/.nvm/nvm.sh" && dirname "$(which node)"):$PATH"
-      - cd apps/geolibre-desktop && npx tauri android build --apk --split-per-abi --target aarch64
+      - export PATH="$HOME/.cargo/bin:$(. $$nvm$$/nvm.sh && dirname "$(which node)"):$PATH"
+      - (cd packages/plugins/src/plugins/point-cloud-annotation/laz-encoder/crate && wasm-pack build --target web --release --out-dir ../pkg-build && cp ../pkg-build/laz_encoder.js ../pkg-build/laz_encoder.d.ts ../pkg-build/laz_encoder_bg.wasm .. && rm -rf ../pkg-build target)
+      - (cd apps/geolibre-desktop && npx tauri android build --apk --split-per-abi --target aarch64)
     ndk: 27.3.13750724
 
 AutoUpdateMode: None
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
-CurrentVersion: 3.12.0
-CurrentVersionCode: 3012000
+CurrentVersion: 3.13.0
+CurrentVersionCode: 3013000

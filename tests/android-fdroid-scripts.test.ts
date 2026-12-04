@@ -239,5 +239,15 @@ describe("F-Droid repository metadata invariants", () => {
     assert.match(recipe, /^License: MIT$/m);
     assert.match(recipe, /^Repo: https:\/\/github\.com\/opengeos\/GeoLibre\.git$/m);
     assert.match(recipe, /pin-android-sdk\.mjs/);
+    // Recipe must not target pre-GMS-removal v3.12.0 or pipe curl into sh/bash.
+    assert.doesNotMatch(recipe, /^\s*commit:\s*v3\.12\.0\s*$/m);
+    assert.doesNotMatch(recipe, /curl\b.*\|\s*(?:ba)?sh/);
+    // wasm-pack rebuild must happen in build: (after fdroid scanner), not prebuild:.
+    const prebuildSection = recipe.match(/prebuild:\n([\s\S]*?)\n\s*build:/)?.[1] ?? "";
+    const buildSection = recipe.match(/\n\s*build:\n([\s\S]*?)\n\s*ndk:/)?.[1] ?? "";
+    assert.doesNotMatch(prebuildSection, /wasm-pack build/);
+    assert.match(buildSection, /wasm-pack build/);
+    // Directory-local commands in prebuild/build must stay isolated in subshells.
+    assert.doesNotMatch(recipe, /^\s*-\s+cd\s+/m);
   });
 });
