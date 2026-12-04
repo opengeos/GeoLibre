@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import { deflateRawSync } from "node:zlib";
+
+import { configureAndroidBuildGradle } from "../scripts/pin-android-sdk.mjs";
+import {
+  DEPENDENCY_INFO_BLOCK_ID,
+  inspectApkFossCompliance,
+  readApkSigningBlockIds,
+} from "../scripts/verify-android-apk-foss.mjs";
+
+const SAMPLE_GRADLE = `android {
+    compileSdk = 35
+    namespace = "org.geolibre.app"
+    defaultConfig {
+        applicationId = "org.geolibre.app"
+        minSdk = 24
+        targetSdk = 35
+    }
+}
+`;
+
+interface SyntheticZipEntry {
+  name: string;
+  data: Buffer;
+  compress?: boolean;
+}
+
+interface SigningBlockEntry {
+  id: number;
+  value: Buffer;
+}
+
+/** Build a minimal valid ZIP/APK buffer with optional APK Signing Block pairs. */
+function buildSyntheticApk(
+  entries: SyntheticZipEntry[],
+  signingPairs: SigningBlockEntry[] = [],
+): Buffer {
+  const localChunks: Buffer[] = [];
+  const cdChunks: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    const method = entry.compress ? 8 : 0;
+    const payload = entry.compress ? deflateRawSync(entry.data) : entry.data;
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(entry.data.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+
+    localChunks.push(localHeader, nameBuf, payload);
+
+    const cdHeader = Buffer.alloc(46);
+    cdHeader.writeUInt32LE(0x02014b50, 0);
+    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(method, 10);
+    cdHeader.writeUInt32LE(payload.length, 20);
+    cdHeader.writeUInt32LE(entry.data.length, 24);
+    cdHeader.writeUInt16LE(nameBuf.length, 28);
+    cdHeader.writeUInt32LE(offset, 42);
+    cdChunks.push(cdHeader, nameBuf);
+
+    offset += localHeader.length + nameBuf.length + payload.length;
+  }
+
+  let signingBlock = Buffer.alloc(0);
+  if (signingPairs.length > 0) {
+    const pairBuffers = signingPairs.map((pair) => {
+      const pairLen = BigInt(4 + pair.value.length);
+      const header = Buffer.alloc(12);
+      header.writeBigUInt64LE(pairLen, 0);
+      header.writeUInt32LE(pair.id, 8);
+      return Buffer.concat([header, pair.value]);
+    });
+    const pairsData = Buffer.concat(pairBuffers);
+    const sizeOfBlock = BigInt(pairsData.length + 8 + 16);
+    const leadingSize = Buffer.alloc(8);
+    leadingSize.writeBigUInt64LE(sizeOfBlock, 0);
+    const trailingSize = Buffer.alloc(8);
+    trailingSize.writeBigUInt64LE(sizeOfBlock, 0);
+    const magic = Buffer.from("APK Sig Block 42", "ascii");
+    signingBlock = Buffer.concat([leadingSize, pairsData, trailingSize, magic]);
+  }
+
+  const cdOffset = offset + signingBlock.length;
+  const cdBuffer = Buffer.concat(cdChunks);
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuffer.length, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+
+  return Buffer.concat([...localChunks, signingBlock, cdBuffer, eocd]);
+}
+
+describe("configureAndroidBuildGradle", () => {
+  it("pins compileSdk and targetSdk and disables dependenciesInfo", () => {
+    const result = configureAndroidBuildGradle(SAMPLE_GRADLE, 36);
+    assert.match(result, /compileSdk = 36/);
+    assert.match(result, /targetSdk = 36/);
+    assert.match(result, /dependenciesInfo \{/);
+    assert.match(result, /includeInApk = false/);
+    assert.match(result, /includeInBundle = false/);
+  });
+
+  it("is idempotent and overwrites an existing enabled dependenciesInfo block", () => {
+    const first = configureAndroidBuildGradle(SAMPLE_GRADLE, 36);
+    const second = configureAndroidBuildGradle(first, 36);
+    assert.equal(second, first);
+
+    const enabled = SAMPLE_GRADLE.replace(
+      "android {\n",
+      "android {\n    dependenciesInfo {\n        includeInApk = true\n        includeInBundle = true\n    }\n",
+    );
+    const fixed = configureAndroidBuildGradle(enabled, 36);
+    assert.match(fixed, /includeInApk = false/);
+    assert.match(fixed, /includeInBundle = false/);
+    assert.doesNotMatch(fixed, /includeInApk = true/);
+  });
+
+  it("rejects invalid API levels or missing SDK declarations", () => {
+    assert.throws(() => configureAndroidBuildGradle(SAMPLE_GRADLE, 21), /API level/);
+    assert.throws(
+      () => configureAndroidBuildGradle("android { compileSdk = 35 }", 36),
+      /compileSdk and one targetSdk/,
+    );
+  });
+});
+
+describe("verify-android-apk-foss", () => {
+  it("passes a clean signed APK with deflated DEX and APK Signature Scheme v2", () => {
+    const apk = buildSyntheticApk(
+      [
+        { name: "AndroidManifest.xml", data: Buffer.from("manifest"), compress: true },
+        {
+          name: "classes.dex",
+          data: Buffer.from(
+            "dex\n035\0Lorg/geolibre/app/MainActivity;\0Landroidx/core/location/LocationManagerCompat;",
+          ),
+          compress: true,
+        },
+      ],
+      [{ id: 0x7109871a, value: Buffer.from("v2-signature") }],
+    );
+
+    assert.deepEqual(readApkSigningBlockIds(apk), [0x7109871a]);
+    const report = inspectApkFossCompliance(apk);
+    assert.equal(report.dexCount, 1);
+    assert.deepEqual(report.violations, []);
+  });
+
+  it("flags an APK carrying Google Play DependencyInfoBlock (0x504b4453)", () => {
+    const apk = buildSyntheticApk(
+      [{ name: "classes.dex", data: Buffer.from("Lorg/geolibre/app/MainActivity;") }],
+      [
+        { id: 0x7109871a, value: Buffer.from("v2-signature") },
+        { id: DEPENDENCY_INFO_BLOCK_ID, value: Buffer.from("encrypted-deps") },
+      ],
+    );
+
+    const report = inspectApkFossCompliance(apk);
+    assert.equal(report.violations.length, 1);
+    assert.match(report.violations[0], /DependencyInfoBlock/);
+  });
+
+  it("flags proprietary Google Play Services or Firebase classes in secondary DEX files", () => {
+    const apk = buildSyntheticApk([
+      { name: "classes.dex", data: Buffer.from("Lorg/geolibre/app/MainActivity;") },
+      {
+        name: "classes2.dex",
+        data: Buffer.from("Lcom/google/android/gms/location/FusedLocationProviderClient;"),
+        compress: true,
+      },
+    ]);
+
+    const report = inspectApkFossCompliance(apk);
+    assert.equal(report.violations.length, 1);
+    assert.match(report.violations[0], /classes2\.dex.*Lcom\/google\/android\/gms\//);
+  });
+
+  it("refuses to pass vacuously when no classes*.dex is present", () => {
+    const apk = buildSyntheticApk([{ name: "AndroidManifest.xml", data: Buffer.from("manifest") }]);
+    const report = inspectApkFossCompliance(apk);
+    assert.equal(report.dexCount, 0);
+    assert.equal(report.violations.length, 1);
+    assert.match(report.violations[0], /no classes\*\.dex/);
+  });
+});
+
+describe("F-Droid repository metadata invariants", () => {
+  it("keeps the vendored geolocation plugin free of Google Play Services", () => {
+    const gradle = readFileSync(
+      new URL(
+        "../apps/geolibre-desktop/src-tauri/vendor/tauri-plugin-geolocation/android/build.gradle.kts",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    assert.doesNotMatch(gradle, /com\.google\.android\.gms|play-services/);
+  });
+
+  it("ships valid Fastlane metadata within F-Droid length limits", () => {
+    const base = new URL("../fastlane/metadata/android/en-US/", import.meta.url);
+    const title = readFileSync(new URL("title.txt", base), "utf8").trim();
+    const shortDesc = readFileSync(new URL("short_description.txt", base), "utf8").trim();
+    const fullDesc = readFileSync(new URL("full_description.txt", base), "utf8").trim();
+    const changelog = readFileSync(new URL("changelogs/3012000.txt", base), "utf8").trim();
+
+    assert.equal(title, "GeoLibre");
+    assert.ok(
+      shortDesc.length > 0 && shortDesc.length <= 80,
+      `short_description length ${shortDesc.length}`,
+    );
+    assert.ok(
+      fullDesc.length > 0 && fullDesc.length <= 4000,
+      `full_description length ${fullDesc.length}`,
+    );
+    assert.ok(
+      changelog.length > 0 && changelog.length <= 500,
+      `changelog length ${changelog.length}`,
+    );
+    assert.equal(existsSync(new URL("images/icon.png", base)), true);
+  });
+
+  it("ships the reference F-Droid build recipe", () => {
+    const recipe = readFileSync(
+      new URL("../packaging/fdroid/org.geolibre.app.yml", import.meta.url),
+      "utf8",
+    );
+    assert.match(recipe, /^License: MIT$/m);
+    assert.match(recipe, /^Repo: https:\/\/github\.com\/opengeos\/GeoLibre\.git$/m);
+    assert.match(recipe, /pin-android-sdk\.mjs/);
+  });
+});

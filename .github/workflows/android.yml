@@ -122,7 +122,7 @@ jobs:
         working-directory: apps/geolibre-desktop
         run: npx tauri android init
 
-      - name: Align generated Android SDK levels
+      - name: Align generated Android SDK levels and disable DependencyInfoBlock
         working-directory: apps/geolibre-desktop
         run: node ../../scripts/pin-android-sdk.mjs
 
@@ -180,9 +180,12 @@ jobs:
         env:
           VITE_GEE_OAUTH_CLIENT_ID: ${{ secrets.VITE_GEE_OAUTH_CLIENT_ID }}
 
-      - name: Test native document imports
+      - name: Test native document imports and geolocation policy
         working-directory: apps/geolibre-desktop/src-tauri/gen/android
-        run: ./gradlew :tauri-plugin-dialog:testDebugUnitTest --tests app.tauri.dialog.DocumentCopyBatchTest
+        run: >-
+          ./gradlew
+          :tauri-plugin-dialog:testDebugUnitTest --tests app.tauri.dialog.DocumentCopyBatchTest
+          :tauri-plugin-geolocation:testDebugUnitTest --tests app.tauri.geolocation.GeolocationProviderSelectionTest
 
       - name: Verify built APK package id
         # Second assertion, on the shipped bytes rather than the build script.
@@ -561,6 +564,13 @@ jobs:
           # so a downstream always() step can never read signed=release on a
           # failure.
           echo "signed=$sign_mode" >> "$GITHUB_OUTPUT"
+
+      - name: Verify APKs are FOSS-clean (F-Droid)
+        # Assert that shipped APKs contain neither Google Play's encrypted
+        # DependencyInfoBlock (0x504b4453) nor proprietary Google Play Services,
+        # Firebase, or Play Core DEX classes, which break de-Googled devices
+        # and block F-Droid / IzzyOnDroid inclusion.
+        run: node scripts/verify-android-apk-foss.mjs "$RUNNER_TEMP"/apks/*.apk
 
       - name: Upload signed APKs
         uses: actions/upload-artifact@v7

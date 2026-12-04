@@ -1,0 +1,106 @@
+# F-Droid packaging (`org.geolibre.app`)
+
+This directory holds the reference metadata recipe and submission guide for
+publishing the GeoLibre Android app to [F-Droid](https://f-droid.org/) (via
+[`fdroid/fdroiddata`](https://gitlab.com/fdroid/fdroiddata)) and compatible
+FOSS repositories such as [IzzyOnDroid](https://apt.izzysoft.de/fdroid/).
+
+## What is already prepared in this repository
+
+1. **No proprietary Android dependencies.** The vendored
+   `tauri-plugin-geolocation` (`apps/geolibre-desktop/src-tauri/vendor/tauri-plugin-geolocation`)
+   uses Android's standard AOSP `LocationManager` / `LocationManagerCompat` APIs
+   instead of `com.google.android.gms:play-services-location`. GPS, GNSS
+   satellite counts, and Field Collection work on de-Googled Android devices
+   (GrapheneOS, LineageOS without microG, CalyxOS) as well as standard devices.
+2. **No Google Play `DependencyInfoBlock`.** `scripts/pin-android-sdk.mjs` adds
+   `dependenciesInfo { includeInApk = false; includeInBundle = false }` to the
+   generated `app/build.gradle.kts`, preventing AGP from embedding the encrypted
+   `0x504b4453` Play signing block.
+3. **CI FOSS verification.** `.github/workflows/android.yml` runs
+   `scripts/verify-android-apk-foss.mjs` on every built release APK to assert
+   that no `DependencyInfoBlock` and no `com.google.android.gms`,
+   `com.google.firebase`, or `com.google.android.play.core` DEX classes are
+   present, and executes the geolocation plugin's Kotlin unit tests.
+4. **Fastlane metadata.** Store listing text, icon, and per-release changelogs
+   live in `fastlane/metadata/android/en-US/`, which F-Droid ingests directly
+   from the tagged Git commit.
+5. **Reference build recipe.** [`org.geolibre.app.yml`](org.geolibre.app.yml)
+   follows the `fdroiddata` schema, removes and rebuilds the committed
+   `laz_encoder_bg.wasm` from its Rust source under `crate/`, and builds the
+   unsigned release APK from source.
+
+## Files
+
+- [`org.geolibre.app.yml`](org.geolibre.app.yml): reference `fdroiddata`
+  metadata file (`metadata/org.geolibre.app.yml` in `fdroid/fdroiddata`).
+- [`fastlane/metadata/android/en-US/`](../../fastlane/metadata/android/en-US/):
+  F-Droid app title, descriptions, 512x512 icon, and release changelogs
+  (`changelogs/<versionCode>.txt`). Add phone or tablet screenshots under
+  `images/phoneScreenshots/` and `images/sevenInchScreenshots/` (PNG/JPEG,
+  named `1.png`, `2.png`, etc.) when updating store artwork.
+
+## Submitting to F-Droid (one-time maintainer setup)
+
+F-Droid builds apps from tagged source commits on its own build servers and
+signs them with F-Droid's release key. Wait until a release tag containing the
+GMS-free geolocation plugin and `dependenciesInfo` changes has been published
+(any tag after `v3.12.0`).
+
+1. **Test the recipe locally with `fdroidserver`** (recommended before opening
+   a Merge Request):
+
+   ```bash
+   # Inside a checkout of https://gitlab.com/fdroid/fdroiddata
+   cp /path/to/GeoLibre/packaging/fdroid/org.geolibre.app.yml metadata/org.geolibre.app.yml
+   # Update versionName, versionCode, and commit to the target release tag
+   fdroid readmeta
+   fdroid lint org.geolibre.app
+   fdroid build --verbose --test --stop org.geolibre.app
+   ```
+
+   If F-Droid's buildserver strips the generated Gradle wrapper JAR during
+   `scanner`, adjust the recipe to invoke the buildserver's system `gradle` (or
+   document the exact Gradle version pinned by Tauri's generated
+   `gradle-wrapper.properties`).
+
+2. **Open a Merge Request on `fdroid/fdroiddata`:**
+   - Fork <https://gitlab.com/fdroid/fdroiddata>.
+   - Add `metadata/org.geolibre.app.yml` updated to the released tag.
+   - Open a Merge Request following F-Droid's RFP / inclusion checklist.
+   - Note for reviewers on **AntiFeatures**: GeoLibre runs offline with local
+     geospatial files and open basemaps, and does not embed trackers or
+     proprietary SDKs. Optional user-initiated features (third-party basemap
+     tiles, geocoders, AI providers, Earth Engine) connect to external services;
+     reviewers may decide whether `NonFreeNet` applies.
+
+3. **Optional: IzzyOnDroid fast-track.**
+   [IzzyOnDroid](https://gitlab.com/IzzyOnDroid/repo) indexes signed GitHub
+   Release APKs directly (provided they are free of proprietary libraries and
+   `DependencyInfoBlock`, both enforced by `verify-android-apk-foss.mjs`). This
+   can serve F-Droid client users immediately while the `fdroiddata` source
+   build review is in progress.
+
+4. **Reproducible Builds (optional follow-up).**
+   Once the source build is live in `fdroiddata`, F-Droid can compare its build
+   against the signed GitHub Release APK (`Binaries:` field) so users can verify
+   and upgrade seamlessly between GitHub Releases and F-Droid with the same
+   signing key. Note that Google Play builds are re-signed by Play App Signing
+   and remain on a separate signature.
+
+## Maintenance notes per release
+
+- **Version code formula:** Tauri derives `tauri.android.versionCode` from the
+  semantic version in `apps/geolibre-desktop/src-tauri/tauri.conf.json` as
+  `major * 1_000_000 + minor * 1_000 + patch` (for example, `3.12.0` becomes
+  `3012000`).
+- **Changelogs:** Add `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`
+  (plain text, 500 characters or fewer) for each release so F-Droid clients
+  display "What's new".
+- **SDK and NDK versions:** Keep the `ndk:` version and `pin-android-sdk.mjs`
+  API level in `org.geolibre.app.yml` aligned with `.github/workflows/android.yml`.
+- **Multi-ABI builds:** The reference recipe builds `aarch64` (`arm64-v8a`),
+  which covers nearly all modern Android phones while keeping APK size around
+  40 MB. To ship `armeabi-v7a` or `x86_64` alongside `arm64-v8a` in F-Droid,
+  either build a universal APK (`npx tauri android build --apk`) or add per-ABI
+  `Builds:` blocks with distinct `versionCode` offsets.

@@ -1,13 +1,24 @@
 # GeoLibre vendor patch
 
 This directory is based on `tauri-plugin-geolocation` 2.3.2 from crates.io.
-GeoLibre vendors it because the upstream Android bridge does not expose the
-number of GNSS satellites used in a location fix.
+GeoLibre vendors it for two Android reasons: upstream does not expose the
+number of GNSS satellites used in a location fix, and upstream links
+`com.google.android.gms:play-services-location`, which fails on de-Googled
+Android devices and blocks F-Droid inclusion.
 
 The GeoLibre-specific delta is intentionally limited to:
 
-- `android/src/main/java/Geolocation.kt`: observe `GnssStatusCompat`, timestamp
-  the observation so stale metadata is not paired with a fused fix, and notify
+- `android/build.gradle.kts`: remove the proprietary
+  `com.google.android.gms:play-services-location` dependency so the Android
+  build relies solely on AOSP and AndroidX APIs.
+- `android/src/main/java/LocationProviderPolicy.kt` and
+  `android/src/test/java/GeolocationProviderSelectionTest.kt`: select enabled
+  platform location providers (`fused` on Android 12+, falling back to `gps`,
+  `network`, and `passive`) and request quality without Google Play Services.
+- `android/src/main/java/Geolocation.kt`: replace `FusedLocationProviderClient`
+  and `GoogleApiAvailability` with `LocationManager` / `LocationManagerCompat`
+  and `LocationRequestCompat`; observe `GnssStatusCompat`, timestamp the
+  observation so stale metadata is not paired with a fused fix, and notify
   one-shot callers when a satellite count becomes available.
 - `android/src/main/java/GeolocationPlugin.kt`: include `satellites` in native
   coordinates, briefly race GNSS metadata against a timeout, and unregister
