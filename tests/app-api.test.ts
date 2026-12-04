@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { tool } from "@strands-agents/sdk";
 import { z } from "zod";
@@ -10,6 +11,7 @@ import {
   useAppStore,
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
+import { createPMTilesStoreLayer, remotePMTilesArchive } from "@geolibre/map/pmtiles-layer";
 import { tileRequestHeadersFor } from "@geolibre/map/tile-request-headers";
 import { createAppAPI, type AppApiHost } from "../apps/geolibre-desktop/src/lib/app-api";
 import { GEOMETRY_EDIT_QUEUE_WAIT_MS } from "../apps/geolibre-desktop/src/lib/geometry-edit-session";
@@ -1552,6 +1554,157 @@ describe("plugin app API layers", () => {
       mapboxDefault,
       "mapbox://styles/example/style",
     ]);
+  });
+});
+
+describe("plugin app API PMTiles archives", () => {
+  // A z0-4 raster archive (see tests/pmtiles-extract.test.ts).
+  const raster = new Uint8Array(
+    readFileSync(fileURLToPath(new URL("./fixtures/mini.pmtiles", import.meta.url))),
+  );
+  const archiveUrl = "https://tiles.example.org/archives/boundary.pmtiles";
+  let requests: Array<{ url: string; headers: Headers }> = [];
+
+  /** Serve `bytes` at every URL with Range semantics, or 401 without `required` headers. */
+  function serve(bytes: Uint8Array, required: Record<string, string> = {}): void {
+    mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      requests.push({ url: String(input), headers });
+      if (Object.entries(required).some(([name, value]) => headers.get(name) !== value)) {
+        return new Response(null, { status: 401 });
+      }
+      const [, start, end] = /bytes=(\d+)-(\d+)/.exec(headers.get("range") ?? "") ?? [];
+      const last = Math.min(Number(end), bytes.length - 1);
+      return new Response(bytes.slice(Number(start), last + 1), {
+        status: 206,
+        headers: { "content-range": `bytes ${start}-${last}/${bytes.length}` },
+      });
+    });
+  }
+
+  beforeEach(() => {
+    useAppStore.getState().newProject({ name: "App API PMTiles" });
+    requests = [];
+  });
+  afterEach(() => mock.restoreAll());
+
+  it("sends a PMTiles layer's request headers with every read of its archive", async () => {
+    serve(raster, { "X-XSRF-TOKEN": "first" });
+    const api = createAppAPI(undefined, fakeHost().host);
+    // As Add Data → PMTiles adds it.
+    const layer = createPMTilesStoreLayer({
+      id: "boundary",
+      name: "Boundary",
+      url: archiveUrl,
+      tileType: "raster",
+      sourceLayers: [],
+    });
+    useAppStore.getState().addLayer(layer);
+    assert.equal(api.setLayerRequestHeaders(layer.id, { "X-XSRF-TOKEN": "first" }), true);
+    assert.equal(
+      JSON.stringify(useAppStore.getState().layers).includes("first"),
+      false,
+      "headers never reach the store or a saved project",
+    );
+
+    // The renderers read through the shared archive, built like this.
+    const archive = remotePMTilesArchive(archiveUrl);
+    await archive.getHeader();
+    assert.ok(requests.length > 0);
+    assert.ok(requests.every(({ headers }) => headers.get("x-xsrf-token") === "first"));
+    assert.equal(requests.at(-1)?.url, archiveUrl);
+
+    // A token refresh reaches the next read without reloading the layer.
+    mock.restoreAll();
+    serve(raster, { "X-XSRF-TOKEN": "second" });
+    assert.equal(api.setLayerRequestHeaders(layer.id, { "X-XSRF-TOKEN": "second" }), true);
+    await archive.getMetadata();
+    assert.equal(requests.at(-1)?.headers.get("x-xsrf-token"), "second");
+
+    api.removeLayer(layer.id);
+    assert.equal(tileRequestHeadersFor(archiveUrl), undefined);
+  });
+
+  it("reads an archive again once the headers it was missing are set", async () => {
+    serve(raster, { Authorization: "Bearer token" });
+    const archive = remotePMTilesArchive(archiveUrl);
+    // As for a reopened project: the archive is read before the plugin sets its headers.
+    await assert.rejects(archive.getHeader(), /401/);
+
+    const api = createAppAPI(undefined, fakeHost().host);
+    api.setUrlRequestHeaders("https://tiles.example.org/archives/", {
+      Authorization: "Bearer token",
+    });
+    try {
+      assert.equal((await archive.getHeader()).maxZoom, 4);
+    } finally {
+      api.setUrlRequestHeaders("https://tiles.example.org/archives/", null);
+    }
+  });
+
+  it("reads an S3 archive again after a failed read", async () => {
+    // As for a private bucket read before its credentials are entered.
+    serve(raster, { Authorization: "Bearer token" });
+    const archive = remotePMTilesArchive("s3://example-bucket/archives/boundary.pmtiles");
+    await assert.rejects(archive.getHeader(), /403|401/);
+
+    mock.restoreAll();
+    serve(raster);
+    assert.equal((await archive.getHeader()).maxZoom, 4);
+  });
+
+  it("sends no headers for an archive without a server", () => {
+    const api = createAppAPI(undefined, fakeHost().host);
+    const layer = createPMTilesStoreLayer({
+      id: "extract",
+      name: "Extract",
+      url: "pmtiles://extract.pmtiles",
+      tileType: "raster",
+      sourceLayers: [],
+    });
+    useAppStore.getState().addLayer(layer);
+    assert.equal(api.setLayerRequestHeaders(layer.id, { Authorization: "Bearer token" }), false);
+
+    // The Python builder stores an archive's URL without `pmtiles://`.
+    for (const url of ["/data/extract.pmtiles", "s3://example-bucket/extract.pmtiles"]) {
+      const bare = { ...layer, id: url, source: { ...layer.source, url }, sourcePath: url };
+      useAppStore.getState().addLayer(bare);
+      assert.equal(api.setLayerRequestHeaders(bare.id, { Authorization: "Bearer token" }), false);
+    }
+
+    // An https URL in a bucket GeoLibre signs for is read through its signed URL, without them.
+    registerS3UrlSigner({
+      covers: (bucket) => bucket === "private",
+      connections: () => [],
+      presign: async () => ({ href: "https://private.s3.amazonaws.com/x", expiresAt: 0 }),
+    });
+    try {
+      const url = "https://private.s3.amazonaws.com/extract.pmtiles";
+      const signed = { ...layer, id: "signed", source: { ...layer.source, url }, sourcePath: url };
+      useAppStore.getState().addLayer(signed);
+      assert.equal(api.setLayerRequestHeaders(signed.id, { Authorization: "Bearer token" }), false);
+    } finally {
+      registerS3UrlSigner(null);
+    }
+  });
+
+  it("keeps each read's own headers when the token changes mid-read", async () => {
+    serve(raster);
+    const api = createAppAPI(undefined, fakeHost().host);
+    const prefix = "https://tiles.example.org/archives/";
+    const archive = remotePMTilesArchive(archiveUrl);
+    try {
+      api.setUrlRequestHeaders(prefix, { "X-XSRF-TOKEN": "first" });
+      const first = archive.getHeader();
+      api.setUrlRequestHeaders(prefix, { "X-XSRF-TOKEN": "second" });
+      const second = archive.getMetadata();
+      await Promise.all([first, second]);
+    } finally {
+      api.setUrlRequestHeaders(prefix, null);
+    }
+    // The header read started before the change, so it went out with the first token.
+    assert.equal(requests[0]?.headers.get("x-xsrf-token"), "first");
+    assert.equal(requests.at(-1)?.headers.get("x-xsrf-token"), "second");
   });
 });
 

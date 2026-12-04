@@ -1,4 +1,6 @@
-import { useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import { isCredentialedS3Url, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import { stripPMTilesProtocol } from "@geolibre/map/pmtiles-layer";
+import { isHttpUrl } from "./file-io/paths";
 import {
   clearTileRequestHeaders,
   isScopedTileUrlPrefix,
@@ -94,17 +96,24 @@ export function validateRequestHeaders(method: string, headers: unknown): Record
 }
 
 /**
- * The URL prefixes a tile layer's requests start with: its tile templates and
- * its TileJSON URL.
+ * The URL prefixes a tile layer's requests start with: its tile templates, its
+ * TileJSON URL, or the URL its PMTiles archive is read from.
  *
  * @param layer - A store layer.
  * @returns The prefixes, empty when the layer has no tile endpoint.
  */
-export function layerTileUrlPrefixes(layer: Pick<GeoLibreLayer, "source">): string[] {
+export function layerTileUrlPrefixes(layer: Pick<GeoLibreLayer, "type" | "source">): string[] {
   const tiles = Array.isArray(layer.source.tiles) ? layer.source.tiles : [];
-  const urls = [...tiles, layer.source.url].filter(
-    (url): url is string => typeof url === "string" && url.length > 0,
-  );
+  const urls = [...tiles, layer.source.url]
+    .filter((url): url is string => typeof url === "string" && url.length > 0)
+    .flatMap((url) => {
+      const archiveUrl = stripPMTilesProtocol(url);
+      // An archive in memory, on disk or signed for S3 is read without these headers.
+      const isArchive = layer.type === "pmtiles" || archiveUrl !== url;
+      return !isArchive || (isHttpUrl(archiveUrl) && !isCredentialedS3Url(archiveUrl))
+        ? [archiveUrl]
+        : [];
+    });
   return [...new Set(urls.map(tileUrlPrefix))];
 }
 
@@ -157,7 +166,7 @@ function dropHeadersWithTheirLayers(): void {
  */
 export function registerLayerRequestHeaders(
   method: string,
-  layer: Pick<GeoLibreLayer, "id" | "source">,
+  layer: Pick<GeoLibreLayer, "id" | "type" | "source">,
   headers: Record<string, string> | null,
 ): boolean {
   const prefixes = layerTileUrlPrefixes(layer);

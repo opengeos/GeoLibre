@@ -9,7 +9,7 @@ import {
   type DecompressFunc,
   type Source,
 } from "pmtiles";
-import { PMTILES_PROTOCOL, remotePMTilesArchive } from "./pmtiles-layer";
+import { PMTILES_PROTOCOL, remotePMTilesArchive, stripPMTilesProtocol } from "./pmtiles-layer";
 
 // The process-wide `pmtiles://` archive registry.
 //
@@ -206,10 +206,4 @@ function isMapLibreProtocolRegistered(): boolean {
       }
     ).REGISTERED_PROTOCOLS?.[PMTILES_PROTOCOL],
   );
-}
-
-function stripPMTilesProtocol(url: string): string {
-  return url.startsWith(`${PMTILES_PROTOCOL}://`)
-    ? url.slice(`${PMTILES_PROTOCOL}://`.length)
-    : url;
 }
