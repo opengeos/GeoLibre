@@ -451,8 +451,28 @@ describe("addZarrRasterLayer with an Icechunk repository (#3831)", () => {
         variable: "t",
         icechunk: { branch: 7 as unknown as string },
       }),
-      /branch/i,
+      /branch must be a string/,
     );
+  });
+
+  it("does not add a repository's layer to a project opened while it was opening", async () => {
+    installStubModule();
+    let open!: (reader: ZarrKeyReader) => void;
+    void shareRepositoryOpen(
+      repositoryKey("https://example.org/slow", "main"),
+      () => new Promise<ZarrKeyReader>((resolve) => (open = resolve)),
+    );
+    addCalls.length = 0;
+    const adding = addZarrRasterLayer(app, {
+      url: "https://example.org/slow",
+      variable: "t",
+      icechunk: {},
+    });
+    useAppStore.getState().newProject();
+    open({ get: async () => undefined });
+    await assert.rejects(adding, /project changed/);
+    assert.equal(addCalls.length, 0);
+    assert.equal(useAppStore.getState().layers.length, 0);
   });
 
   it("rejects an empty branch, request headers, and a non-HTTP URL before reading", async () => {

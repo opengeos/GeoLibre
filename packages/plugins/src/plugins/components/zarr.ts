@@ -574,8 +574,15 @@ export async function addZarrRasterLayer(
   }
 
   let layerUrl = url;
+  // `icechunk: null` reads as absent, as every other optional option does.
   if (options.icechunk && !options.store) {
+    // A repository can take a while to open; a project opened meanwhile must
+    // not receive the previous project's layer.
+    const generation = useAppStore.getState().projectGeneration;
     const repository = await icechunkRepositoryOptions(url, options.icechunk, options.headers);
+    if (useAppStore.getState().projectGeneration !== generation) {
+      throw new Error("The project changed while the Icechunk repository was opening.");
+    }
     options = { ...options, ...repository };
     layerUrl = repository.url;
   }
@@ -608,7 +615,8 @@ async function icechunkRepositoryOptions(
   }
   // Untyped JS plugins call this too: null means the default, other non-strings are refused.
   const requested: unknown = icechunk.branch ?? DEFAULT_ICECHUNK_BRANCH;
-  const branch = typeof requested === "string" ? requested.trim() : "";
+  if (typeof requested !== "string") throw new Error("An Icechunk branch must be a string.");
+  const branch = requested.trim();
   if (!branch) throw new Error("An Icechunk branch must not be empty.");
   // The repository reader fetches without them, so a private repository would
   // fail with a confusing 403 rather than this message.
