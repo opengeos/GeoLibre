@@ -811,7 +811,7 @@
       },
       "cityjson": {
         "label": "Añadir capa CityJSON o CityGML",
-        "description": "Importa un modelo de ciudad CityJSON 1.1/2.0 o CityGML 1.0/2.0 como superficies 3D o huellas extruidas."
+        "description": "Importa un modelo de ciudad CityJSON 1.1/2.0 o CityGML 1.0–3.0 como superficies 3D o huellas extruidas."
       },
       "indoorgml": {
         "label": "Añadir capa IndoorGML",
@@ -1309,7 +1309,7 @@
         "nothingToDraw": "Este archivo no tiene geometría para dibujar.",
         "xml": "El archivo no es XML bien formado.",
         "notCityGml": "El archivo no es un modelo CityGML.",
-        "gmlVersion": "Solo se admiten CityGML 1.0 y 2.0."
+        "gmlVersion": "Solo se admiten CityGML 1.0, 2.0 y 3.0."
       }
     },
     "indoorgml": {

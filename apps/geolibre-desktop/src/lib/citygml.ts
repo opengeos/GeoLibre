@@ -1,5 +1,5 @@
 /**
- * CityGML 1.0 and 2.0 reader (https://www.ogc.org/standards/citygml/).
+ * CityGML 1.0, 2.0 and 3.0 reader (https://www.ogc.org/standards/citygml/).
  *
  * It reads a document into the same city model as `cityjson.ts`, so everything
  * that draws a city model draws both formats. Coordinates stay in the document's
@@ -58,6 +58,27 @@ const CHILD_PROPERTIES = new Set([
   "trafficArea",
   "auxiliaryTrafficArea",
   "reliefComponent",
+  // 3.0's names.
+  "buildingPart",
+  "bridgePart",
+  "tunnelPart",
+  "buildingInstallation",
+  "bridgeInstallation",
+  "tunnelInstallation",
+  "buildingConstructiveElement",
+  "bridgeConstructiveElement",
+  "tunnelConstructiveElement",
+  "buildingRoom",
+  "buildingSubdivision",
+  "bridgeRoom",
+  "hollowSpace",
+  "buildingFurniture",
+  "bridgeFurniture",
+  "tunnelFurniture",
+  "trafficSpace",
+  "auxiliaryTrafficSpace",
+  "section",
+  "intersection",
 ]);
 
 /** The surfaces whose faces carry their name as semantic. */
@@ -73,6 +94,10 @@ const SEMANTIC_SURFACES = new Set([
   "OuterFloorSurface",
   "Window",
   "Door",
+  "WindowSurface",
+  "DoorSurface",
+  "TrafficArea",
+  "AuxiliaryTrafficArea",
   "WaterSurface",
   "WaterGroundSurface",
   "WaterClosureSurface",
@@ -89,7 +114,8 @@ const IGNORED_PROPERTIES =
 const NUMERIC_PROPERTIES =
   /^(measuredHeight|storeysAboveGround|storeysBelowGround|yearOfConstruction|yearOfDemolition)$/;
 
-const GENERIC_ATTRIBUTE = /^(string|int|double|date|uri|measure)Attribute$|^genericAttributeSet$/;
+const GENERIC_ATTRIBUTE =
+  /^(string|int|double|date|uri|measure|code)Attribute$|^genericAttribute(Set)?$/i;
 
 /** Most links followed while resolving one geometry, so a crafted chain ends. */
 const MAX_LINK_DEPTH = 16;
@@ -300,17 +326,25 @@ function addAttribute(attributes: Record<string, unknown>, name: string, value: 
 
 function readGenericAttribute(element: Element, attributes: Record<string, unknown>): void {
   const kind = nameOf(element);
-  if (kind === "genericAttributeSet") {
+  // 3.0 wraps each in `genericAttribute`, and names it with an element.
+  if (kind === "genericAttribute") {
+    for (const child of childrenOf(element)) readGenericAttribute(child, attributes);
+    return;
+  }
+  if (kind === "genericAttributeSet" || kind === "GenericAttributeSet") {
     for (const child of childrenOf(element)) {
       if (GENERIC_ATTRIBUTE.test(nameOf(child))) readGenericAttribute(child, attributes);
     }
     return;
   }
-  const name = attributeOf(element, "name");
-  const value = childrenOf(element).find((child) => nameOf(child) === "value");
+  const parts = childrenOf(element);
+  const name =
+    attributeOf(element, "name") ??
+    parts.find((child) => nameOf(child) === "name")?.textContent?.trim();
+  const value = parts.find((child) => nameOf(child) === "value");
   if (!name || !value) return;
   const text = (value.textContent ?? "").trim();
-  const numeric = /^(int|double|measure)/.test(kind) && text !== "" && Number.isFinite(+text);
+  const numeric = /^(int|double|measure)/i.test(kind) && text !== "" && Number.isFinite(+text);
   addAttribute(attributes, name, numeric ? Number(text) : text);
 }
 
@@ -411,7 +445,11 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
 
   if (CHILD_PROPERTIES.has(name)) {
     const members = childrenOf(element);
-    for (const child of members) readObject(reading, child, draft, next);
+    for (const child of members) {
+      // 3.0 puts a group's member inside a `Role`.
+      if (nameOf(child) === "Role") walk(reading, child, draft, next);
+      else readObject(reading, child, draft, next);
+    }
     // A member written as a link is read where its object is defined.
     const link = attributeOf(element, "href");
     if (members.length === 0 && link !== undefined) {
@@ -523,7 +561,7 @@ function placeInstances(reading: Reading): void {
     const point = part("referencePoint");
     const position = point && findElement(point, "Point");
     const reference = position ? readPositions(position, 3)?.[0] : undefined;
-    const relative = part("relativeGMLGeometry");
+    const relative = part("relativeGMLGeometry") ?? part("relativeGeometry");
     const shape =
       relative &&
       (attributeOf(relative, "href") === undefined
@@ -645,7 +683,7 @@ function firstSrsName(root: Element): string | undefined {
  *
  * @param text - The document.
  * @returns The city model, in the document's coordinates and axis order.
- * @throws {CityJsonError} When the text is not a CityGML 1.0 or 2.0 model.
+ * @throws {CityJsonError} When the text is not a CityGML 1.0, 2.0 or 3.0 model.
  */
 export function parseCityGml(source: string): CityJsonModel {
   // An XML declaration must come first, so anything before it is dropped.
@@ -664,7 +702,7 @@ export function parseCityGml(source: string): CityJsonModel {
   if (nameOf(root) !== "CityModel" || version === undefined) {
     throw new CityJsonError("notCityGml", "The file is not a CityGML model.");
   }
-  if (version !== "1.0" && version !== "2.0") {
+  if (version !== "1.0" && version !== "2.0" && version !== "3.0") {
     throw new CityJsonError("gmlVersion", `Unsupported CityGML version "${version}".`);
   }
 

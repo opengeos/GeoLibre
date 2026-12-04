@@ -3,6 +3,7 @@ import { before, describe, it } from "node:test";
 import { DOMParser } from "linkedom";
 import { type CityJsonError, isCityModelFile } from "../apps/geolibre-desktop/src/lib/cityjson";
 import { parseCityGml } from "../apps/geolibre-desktop/src/lib/citygml";
+import { cityJsonEpsgCode } from "../apps/geolibre-desktop/src/lib/cityjson-crs";
 import { orientCityGml } from "../apps/geolibre-desktop/src/lib/citygml-crs";
 import { buildCityJsonLayers } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
 import type { TFunction } from "i18next";
@@ -43,6 +44,36 @@ const BUILDING = `<core:cityObjectMember><bldg:Building gml:id="b">
     </gml:surfaceMember></gml:MultiSurface></bldg:lod1MultiSurface>
   </bldg:BuildingPart></bldg:consistsOfBuildingPart>
 </bldg:Building></core:cityObjectMember>`;
+
+describe("parseCityGml with CityGML 3.0", () => {
+  const read = () =>
+    parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="b">` +
+          `<core:genericAttribute><gen:IntAttribute><gen:name>floors</gen:name>` +
+          `<gen:value>2</gen:value></gen:IntAttribute></core:genericAttribute>` +
+          `<core:boundary><bldg:WallSurface><con:fillingSurface xmlns:con="c"><con:WindowSurface>` +
+          `<core:lod3MultiSurface><gml:MultiSurface><gml:surfaceMember>` +
+          `${polygon("window", "0 0 0 1 0 0 1 0 1 0 0 0")}` +
+          `</gml:surfaceMember></gml:MultiSurface></core:lod3MultiSurface>` +
+          `</con:WindowSurface></con:fillingSurface></bldg:WallSurface></core:boundary>` +
+          `<bldg:buildingRoom><bldg:BuildingRoom gml:id="room"/></bldg:buildingRoom>` +
+          `</bldg:Building></core:cityObjectMember>`,
+        "3.0",
+      ),
+    );
+
+  it("reads wrapped generic attributes, openings and rooms", () => {
+    const [building, room] = read().objects;
+    assert.equal(building.attributes.floors, 2);
+    assert.equal(building.geometries[0].faces[0].semantic, "WindowSurface");
+    assert.deepEqual(room.parents, ["b"]);
+  });
+
+  it("knows the German names of ETRS89 / UTM", () => {
+    assert.equal(cityJsonEpsgCode("urn:adv:crs:ETRS89_UTM32*DE_DHHN92_NH"), 25832);
+  });
+});
 
 describe("parseCityGml", () => {
   it("reads objects, attributes, semantics and parts", () => {
@@ -243,7 +274,7 @@ describe("parseCityGml", () => {
       return null;
     };
     assert.equal(code("<FeatureCollection/>"), "notCityGml");
-    assert.equal(code(model("", "3.0")), "gmlVersion");
+    assert.equal(code(model("", "4.0")), "gmlVersion");
   });
 
   it("swaps the axes of a geographic system named by URN", async () => {
@@ -320,11 +351,11 @@ describe("parseCityGml", () => {
     const unused = `xmlns:other="http://www.opengis.net/citygml/3.0"`;
     const two = model("").replace("<core:CityModel ", `<core:CityModel ${unused} `);
     assert.equal(parseCityGml(two).version, "2.0");
-    const three = model("", "3.0").replace(
-      "<core:CityModel ",
-      `<core:CityModel xmlns:old="http://www.opengis.net/citygml/2.0" `,
-    );
-    assert.throws(() => parseCityGml(three), { code: "gmlVersion" });
+    const old = `xmlns:old="http://www.opengis.net/citygml/2.0"`;
+    const three = model("", "3.0").replace("<core:CityModel ", `<core:CityModel ${old} `);
+    assert.equal(parseCityGml(three).version, "3.0");
+    const four = model("", "4.0").replace("<core:CityModel ", `<core:CityModel ${old} `);
+    assert.throws(() => parseCityGml(four), { code: "gmlVersion" });
   });
 
   it("takes the coordinate system from the elements, not from a comment", async () => {
