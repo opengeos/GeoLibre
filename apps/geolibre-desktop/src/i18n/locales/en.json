@@ -2215,7 +2215,7 @@
     "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "Refresh paired devices",
     "nmeaConnectReceiver": "Connect receiver",
-    "nmeaAndroidBluetoothHint": "Pick a receiver paired in Android's Bluetooth settings (classic SPP or paired BLE), or scan for nearby Bluetooth LE receivers (Nordic UART, u-blox SPS, HM-10). Both support NTRIP RTK corrections.",
+    "nmeaAndroidBluetoothHint": "Pick a receiver paired in Android's Bluetooth settings (classic SPP or paired BLE), or scan for nearby Bluetooth LE receivers (Nordic UART, u-blox SPS, HM-10). Receivers with a writable channel support NTRIP RTK corrections.",
     "nmeaBleTitle": "Bluetooth LE receiver",
     "nmeaBleScan": "Scan for BLE receivers",
     "nmeaBleScanning": "Scanning for BLE receivers…",

@@ -123,44 +123,109 @@ class SpsCreditTracker(private val refillThreshold: Int = UBLOX_SPS_CREDIT_REFIL
   }
 }
 
+/** Kind of serialized GATT write tracked by [BleWriteQueue]. */
+enum class BleWriteKind {
+  DATA,
+  SPS_CREDITS,
+}
+
+private data class QueuedDataChunk(
+  val sessionToken: Long,
+  val payload: ByteArray,
+)
+
+private data class PendingDispatch(
+  val kind: BleWriteKind,
+  val sessionToken: Long,
+  val payload: ByteArray,
+)
+
 /**
- * Serialized GATT write queue. Android's `BluetoothGatt.writeCharacteristic()`
- * allows only one write in flight at a time and drops concurrent calls, so
- * NTRIP RTCM frames are chunked and fed through this queue one callback at a
- * time. Bounded to [maxPendingChunks] so a slow link drops stale oldest chunks
- * instead of accumulating unbounded memory (newer RTK corrections supersede
- * older epochs). On a write failure, remaining queued continuation chunks are
- * cleared and [onWriteError] is notified so the correction session can recover.
+ * Serialized GATT write scheduler for both NTRIP correction slices ([BleWriteKind.DATA])
+ * and u-blox SPS RX credit refills ([BleWriteKind.SPS_CREDITS]).
+ *
+ * Android's `BluetoothGatt.writeCharacteristic()` allows only one write in flight
+ * at a time across the whole GATT connection, so credit refills and correction
+ * slices share one slot:
+ * - Credit refills take priority and can run even while FIFO writes wait for
+ *   peer TX credits.
+ * - Correction writes carry a [sessionToken] so replacing an NTRIP session
+ *   discards stale pending chunks and prevents an in-flight failure from being
+ *   attributed to the new session.
+ * - Exceeding [maxPendingChunks] is treated as a stream discontinuity (clears
+ *   queued slices and notifies [onWriteError]) rather than dropping the middle
+ *   of an RTCM frame.
+ * - When [useSpsTxCredits] is true, each FIFO correction slice consumes one
+ *   peer TX credit granted via [onPeerCreditsGranted].
  */
 class BleWriteQueue(
   private val maxPendingChunks: Int = 256,
-  private val onWriteError: (() -> Unit)? = null,
-  private val performWrite: (ByteArray) -> Boolean,
+  private val useSpsTxCredits: Boolean = false,
+  initialPeerTxCredits: Int = 0,
+  private val onWriteError: ((sessionToken: Long, reason: String) -> Unit)? = null,
+  private val onCreditError: ((reason: String) -> Unit)? = null,
+  private val performWrite: (BleWriteKind, ByteArray) -> Boolean,
 ) {
   private val lock = Any()
-  private val pending = ArrayDeque<ByteArray>()
-  private var inFlight = false
+  private val pendingData = ArrayDeque<QueuedDataChunk>()
+  private var pendingCreditGrants = 0
+  private var peerTxCredits = initialPeerTxCredits.coerceAtLeast(0)
+  private var activeSessionToken = 0L
+  private var inFlight: PendingDispatch? = null
   private var closed = false
 
-  fun enqueue(chunks: List<ByteArray>) {
-    if (chunks.isEmpty()) return
-    val first: ByteArray? = synchronized(lock) {
+  /** Discard pending data chunks from any previous correction session and switch to [sessionToken]. */
+  fun resetCorrectionSession(sessionToken: Long) {
+    synchronized(lock) {
+      activeSessionToken = sessionToken
+      pendingData.clear()
+    }
+  }
+
+  /** Queue an SPS RX credit refill, prioritized ahead of FIFO correction writes. */
+  fun scheduleCreditGrant(amount: Int) {
+    if (amount <= 0) return
+    val next: PendingDispatch? = synchronized(lock) {
       if (closed) return
-      for (chunk in chunks) {
-        if (chunk.isEmpty()) continue
-        while (pending.size >= maxPendingChunks) {
-          pending.removeFirst()
-        }
-        pending.addLast(chunk)
-      }
-      if (!inFlight && pending.isNotEmpty()) {
-        inFlight = true
-        pending.removeFirst()
-      } else {
+      pendingCreditGrants += amount
+      takeNextLocked()
+    }
+    if (next != null) dispatch(next)
+  }
+
+  /** Record TX credits granted by the SPS peripheral and resume queued FIFO writes if possible. */
+  fun onPeerCreditsGranted(delta: Int) {
+    if (delta <= 0) return
+    val next: PendingDispatch? = synchronized(lock) {
+      if (closed) return
+      peerTxCredits += delta
+      takeNextLocked()
+    }
+    if (next != null) dispatch(next)
+  }
+
+  fun enqueue(chunks: List<ByteArray>, sessionToken: Long = activeSessionToken) {
+    val nonEmpty = chunks.filter { it.isNotEmpty() }
+    if (nonEmpty.isEmpty()) return
+    var overflowed = false
+    val next: PendingDispatch? = synchronized(lock) {
+      if (closed || sessionToken != activeSessionToken) return
+      if (pendingData.size + nonEmpty.size > maxPendingChunks) {
+        pendingData.clear()
+        overflowed = true
         null
+      } else {
+        for (chunk in nonEmpty) {
+          pendingData.addLast(QueuedDataChunk(sessionToken, chunk))
+        }
+        takeNextLocked()
       }
     }
-    if (first != null) dispatch(first)
+    if (overflowed) {
+      onWriteError?.invoke(sessionToken, "Bluetooth LE write buffer overflow; restarting corrections.")
+      return
+    }
+    if (next != null) dispatch(next)
   }
 
   /**
@@ -168,23 +233,38 @@ class BleWriteQueue(
    * when Android reports a non-`GATT_SUCCESS` status so queued continuation slices
    * are aborted rather than streaming a truncated RTCM frame.
    */
-  fun onWriteComplete(success: Boolean = true) {
-    if (!success) {
-      val shouldNotify = synchronized(lock) {
-        inFlight = false
-        pending.clear()
-        !closed
+  fun onWriteComplete(
+    kind: BleWriteKind = BleWriteKind.DATA,
+    success: Boolean = true,
+    errorReason: String = "Bluetooth LE write failed.",
+  ) {
+    var dataError: Pair<Long, String>? = null
+    var creditError: String? = null
+    val next: PendingDispatch? = synchronized(lock) {
+      val completed = inFlight
+      if (completed == null || completed.kind != kind) {
+        return
       }
-      if (shouldNotify) onWriteError?.invoke()
+      inFlight = null
+      if (!success) {
+        if (kind == BleWriteKind.SPS_CREDITS) {
+          pendingCreditGrants = 0
+          if (!closed) creditError = errorReason
+          return@synchronized null
+        }
+        if (completed.sessionToken == activeSessionToken) {
+          pendingData.clear()
+          if (!closed) dataError = completed.sessionToken to errorReason
+        }
+      }
+      takeNextLocked()
+    }
+    if (creditError != null) {
+      onCreditError?.invoke(creditError!!)
       return
     }
-    val next: ByteArray? = synchronized(lock) {
-      if (closed || pending.isEmpty()) {
-        inFlight = false
-        null
-      } else {
-        pending.removeFirst()
-      }
+    if (dataError != null) {
+      onWriteError?.invoke(dataError!!.first, dataError!!.second)
     }
     if (next != null) dispatch(next)
   }
@@ -192,23 +272,65 @@ class BleWriteQueue(
   fun close() {
     synchronized(lock) {
       closed = true
-      inFlight = false
-      pending.clear()
+      inFlight = null
+      pendingData.clear()
+      pendingCreditGrants = 0
     }
   }
 
-  private fun dispatch(initial: ByteArray) {
-    val accepted = try {
-      performWrite(initial)
-    } catch (_: Exception) {
-      false
+  private fun takeNextLocked(): PendingDispatch? {
+    if (closed || inFlight != null) return null
+    if (pendingCreditGrants > 0) {
+      val grant = minOf(pendingCreditGrants, 127)
+      pendingCreditGrants -= grant
+      return PendingDispatch(BleWriteKind.SPS_CREDITS, 0L, byteArrayOf(grant.toByte())).also {
+        inFlight = it
+      }
     }
-    if (accepted) return
-    val shouldNotify = synchronized(lock) {
-      inFlight = false
-      pending.clear()
-      !closed
+    if (pendingData.isEmpty()) return null
+    if (useSpsTxCredits && peerTxCredits <= 0) return null
+    val item = pendingData.removeFirst()
+    if (useSpsTxCredits) peerTxCredits -= 1
+    return PendingDispatch(BleWriteKind.DATA, item.sessionToken, item.payload).also {
+      inFlight = it
     }
-    if (shouldNotify) onWriteError?.invoke()
+  }
+
+  private fun dispatch(initial: PendingDispatch) {
+    var current: PendingDispatch? = initial
+    while (current != null) {
+      val accepted = try {
+        performWrite(current.kind, current.payload)
+      } catch (_: Exception) {
+        false
+      }
+      if (accepted) return
+
+      var dataError: Pair<Long, String>? = null
+      var creditError: String? = null
+      val failed = current
+      current = synchronized(lock) {
+        inFlight = null
+        if (failed.kind == BleWriteKind.SPS_CREDITS) {
+          pendingCreditGrants = 0
+          if (!closed) creditError = "Failed to write u-blox SPS credits."
+          return@synchronized null
+        }
+        if (failed.sessionToken == activeSessionToken) {
+          pendingData.clear()
+          if (!closed) {
+            dataError = failed.sessionToken to "Bluetooth LE correction write was rejected."
+          }
+        }
+        takeNextLocked()
+      }
+      if (creditError != null) {
+        onCreditError?.invoke(creditError!!)
+        return
+      }
+      if (dataError != null) {
+        onWriteError?.invoke(dataError!!.first, dataError!!.second)
+      }
+    }
   }
 }

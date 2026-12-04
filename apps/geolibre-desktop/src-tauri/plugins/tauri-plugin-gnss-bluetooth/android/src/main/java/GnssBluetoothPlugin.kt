@@ -52,6 +52,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** The well-known Serial Port Profile service UUID every SPP GNSS receiver exposes. */
@@ -112,14 +113,15 @@ class StartCorrectionsArgs {
 /** Underlying Bluetooth link owned by a [Connection] (classic SPP or BLE GATT). */
 private interface ReceiverTransport {
   val canWrite: Boolean
-  fun write(bytes: ByteArray, count: Int)
+  fun resetCorrectionSession(sessionToken: Long) {}
+  fun write(bytes: ByteArray, count: Int, sessionToken: Long)
   fun close()
 }
 
 private class SppTransport(val socket: BluetoothSocket) : ReceiverTransport {
   override val canWrite: Boolean = true
 
-  override fun write(bytes: ByteArray, count: Int) {
+  override fun write(bytes: ByteArray, count: Int, sessionToken: Long) {
     val out = socket.outputStream
     synchronized(this) {
       out.write(bytes, 0, count)
@@ -150,51 +152,59 @@ private class BleTransport(
   private val writeChar: BluetoothGattCharacteristic?,
   private val creditsChar: BluetoothGattCharacteristic?,
   private val mtu: AtomicInteger,
-  private val onWriteFailure: (String) -> Unit,
+  initialPeerTxCredits: Int,
+  private val onWriteFailure: (sessionToken: Long, reason: String) -> Unit,
+  private val onCreditFailure: (reason: String) -> Unit,
 ) : ReceiverTransport {
-  @Volatile private var lastWriteError: String? = null
   private val spsCredits = if (creditsChar != null) SpsCreditTracker() else null
   private val writeQueue = BleWriteQueue(
-    onWriteError = {
-      val reason = lastWriteError ?: "Bluetooth LE correction write failed."
-      onWriteFailure(reason)
-    },
-  ) { chunk -> writeChunk(chunk) }
+    useSpsTxCredits = creditsChar != null,
+    initialPeerTxCredits = initialPeerTxCredits,
+    onWriteError = onWriteFailure,
+    onCreditError = onCreditFailure,
+  ) { kind, payload ->
+    val characteristic = when (kind) {
+      BleWriteKind.SPS_CREDITS -> creditsChar
+      BleWriteKind.DATA -> writeChar
+    } ?: return@BleWriteQueue false
+    writeCharacteristicBytes(gatt, characteristic, payload)
+  }
 
   override val canWrite: Boolean
     get() = isWritableCharacteristic(writeChar)
 
-  override fun write(bytes: ByteArray, count: Int) {
+  override fun resetCorrectionSession(sessionToken: Long) {
+    writeQueue.resetCorrectionSession(sessionToken)
+  }
+
+  override fun write(bytes: ByteArray, count: Int, sessionToken: Long) {
     if (!canWrite) throw IOException("This BLE receiver has no writable characteristic.")
-    val priorError = lastWriteError
-    if (priorError != null) {
-      lastWriteError = null
-      throw IOException(priorError)
-    }
     val chunks = chunkForMtu(bytes, count, mtu.get())
-    writeQueue.enqueue(chunks)
+    writeQueue.enqueue(chunks, sessionToken)
   }
 
-  fun onWriteComplete(status: Int) {
+  fun onWriteComplete(kind: BleWriteKind, status: Int) {
     if (status == BluetoothGatt.GATT_SUCCESS) {
-      writeQueue.onWriteComplete(success = true)
+      writeQueue.onWriteComplete(kind, success = true)
     } else {
-      lastWriteError = "Bluetooth LE correction write failed (status $status)."
-      writeQueue.onWriteComplete(success = false)
+      val reason = if (kind == BleWriteKind.SPS_CREDITS) {
+        "u-blox SPS credit write failed (status $status)."
+      } else {
+        "Bluetooth LE correction write failed (status $status)."
+      }
+      writeQueue.onWriteComplete(kind, success = false, errorReason = reason)
     }
   }
 
-  /** Replenish u-blox SPS RX credits once a batch of FIFO notifications has arrived. */
+  /** Replenish u-blox SPS RX credits through the serialized GATT write scheduler. */
   fun onNotificationReceived() {
-    val credits = creditsChar ?: return
     val grant = spsCredits?.onPacketReceived() ?: 0
-    if (grant <= 0) return
-    writeCharacteristicBytes(gatt, credits, byteArrayOf(grant.coerceAtMost(127).toByte()))
+    if (grant > 0) writeQueue.scheduleCreditGrant(grant)
   }
 
-  private fun writeChunk(chunk: ByteArray): Boolean {
-    val characteristic = writeChar ?: return false
-    return writeCharacteristicBytes(gatt, characteristic, chunk)
+  /** Record peer TX credits granted on the SPS Credits characteristic. */
+  fun onPeerCreditsGranted(delta: Int) {
+    writeQueue.onPeerCreditsGranted(delta)
   }
 
   override fun close() {
@@ -241,10 +251,14 @@ private class Connection(val transport: ReceiverTransport, val channel: Channel)
   val gga = GgaTracker()
   /** The NTRIP session feeding this receiver corrections, if one is running. */
   @Volatile var ntrip: NtripClient? = null
+  @Volatile var activeCorrectionToken: Long = 0L
+  private val correctionSeq = AtomicLong(0L)
 
-  /** Write correction bytes to the receiver. */
-  fun write(bytes: ByteArray, count: Int) {
-    transport.write(bytes, count)
+  fun nextCorrectionToken(): Long = correctionSeq.incrementAndGet()
+
+  /** Write correction bytes to the receiver for [sessionToken]. */
+  fun write(bytes: ByteArray, count: Int, sessionToken: Long) {
+    transport.write(bytes, count, sessionToken)
   }
 
   /** Serializes starting, stopping and closing, apart from the write lock. */
@@ -254,20 +268,31 @@ private class Connection(val transport: ReceiverTransport, val channel: Channel)
    * Replace the running session with [client] and start it, unless the
    * receiver has closed meanwhile; false then, and the client never runs.
    */
-  fun startCorrections(client: NtripClient): Boolean {
+  fun startCorrections(client: NtripClient, sessionToken: Long): Boolean {
     synchronized(lifecycle) {
       if (closed) return false
       ntrip?.stop()
+      activeCorrectionToken = sessionToken
+      transport.resetCorrectionSession(sessionToken)
       ntrip = client
       client.start()
       return true
     }
   }
 
+  fun failCorrectionSession(sessionToken: Long, reason: String) {
+    val target = synchronized(lifecycle) {
+      if (closed || activeCorrectionToken != sessionToken) null else ntrip
+    }
+    target?.failSink(reason)
+  }
+
   fun stopCorrections() {
     synchronized(lifecycle) {
       ntrip?.stop()
       ntrip = null
+      activeCorrectionToken = 0L
+      transport.resetCorrectionSession(0L)
     }
   }
 
@@ -661,6 +686,23 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
     val notifyCharRef = AtomicReference<BluetoothGattCharacteristic?>(null)
     val writeCharRef = AtomicReference<BluetoothGattCharacteristic?>(null)
     val creditsCharRef = AtomicReference<BluetoothGattCharacteristic?>(null)
+    val initialPeerTxCredits = AtomicInteger(0)
+
+    fun closeActiveConnectionWithError(errorMessage: String?) {
+      val id = connectionIdRef.get()
+      val connection = connectionRef.get()
+      if (id != null && connection != null) {
+        connections.remove(id)
+        val wasClosedByUser = connection.closed
+        connection.close()
+        if (!wasClosedByUser) {
+          val event = JSObject()
+          event.put("event", "closed")
+          if (errorMessage != null) event.put("error", errorMessage)
+          connection.channel.send(event)
+        }
+      }
+    }
 
     fun releasePendingGatt() {
       val g = gattRef.get() ?: return
@@ -703,7 +745,11 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         writeChar = writeCharRef.get(),
         creditsChar = creditsCharRef.get(),
         mtu = mtu,
-        onWriteFailure = { reason -> connectionRef.get()?.ntrip?.failSink(reason) },
+        initialPeerTxCredits = initialPeerTxCredits.get(),
+        onWriteFailure = { sessionToken, reason ->
+          connectionRef.get()?.failCorrectionSession(sessionToken, reason)
+        },
+        onCreditFailure = { reason -> closeActiveConnectionWithError(reason) },
       )
       val connection = Connection(transport, args.channel)
       val id = nextId.getAndIncrement()
@@ -801,21 +847,9 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
           )
           return
         }
-        val id = connectionIdRef.get()
-        val connection = connectionRef.get()
-        if (id != null && connection != null) {
-          connections.remove(id)
-          val wasClosedByUser = connection.closed
-          connection.close()
-          if (!wasClosedByUser) {
-            val event = JSObject()
-            event.put("event", "closed")
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-              event.put("error", "Bluetooth LE link closed (status $status).")
-            }
-            connection.channel.send(event)
-          }
-        }
+        closeActiveConnectionWithError(
+          if (status != BluetoothGatt.GATT_SUCCESS) "Bluetooth LE link closed (status $status)." else null,
+        )
       }
 
       override fun onMtuChanged(gatt: BluetoothGatt, negotiatedMtu: Int, status: Int) {
@@ -857,7 +891,13 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         val creditsChar = match.profile.creditsUuid?.let { service.getCharacteristic(it) }
         creditsCharRef.set(creditsChar)
 
-        enableCharacteristicNotifications(gatt, notifyChar, "NMEA notifications")
+        if (creditsChar != null) {
+          // Per u-blox SPS Figure 5, subscribe to Credits CCCD before FIFO CCCD
+          // so unbonded receivers enter credit-controlled flow-control mode.
+          enableCharacteristicNotifications(gatt, creditsChar, "u-blox SPS credits")
+        } else {
+          enableCharacteristicNotifications(gatt, notifyChar, "NMEA notifications")
+        }
       }
 
       override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
@@ -869,12 +909,15 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val match = matchedProfileRef.get() ?: return
         val creditsChar = creditsCharRef.get()
-        if (descriptor.characteristic?.uuid == notifyCharRef.get()?.uuid && creditsChar != null) {
-          // Credit-controlled u-blox SPS: subscribe to Credits CCCD before granting initial credits.
-          enableCharacteristicNotifications(gatt, creditsChar, "u-blox SPS credits")
+        val notifyChar = notifyCharRef.get() ?: return
+        if (creditsChar != null && descriptor.characteristic?.uuid == creditsChar.uuid) {
+          // Step 2 of u-blox SPS handshake: subscribe to FIFO CCCD after Credits CCCD.
+          enableCharacteristicNotifications(gatt, notifyChar, "NMEA notifications")
           return
         }
-        if (creditsChar != null && descriptor.characteristic?.uuid == creditsChar.uuid) {
+        if (creditsChar != null && descriptor.characteristic?.uuid == notifyChar.uuid) {
+          // Step 3 of u-blox SPS handshake: send initial RX credits, then wait
+          // for the peripheral's Credits notification confirming peer acceptance.
           if (!writeCharacteristicBytes(gatt, creditsChar, byteArrayOf(UBLOX_SPS_INITIAL_CREDITS))) {
             failConnect("Could not grant initial u-blox SPS credits.", "CONNECT_FAILED")
           }
@@ -883,13 +926,38 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         completeConnect(gatt, match)
       }
 
+      fun handleCreditsNotification(gatt: BluetoothGatt, value: ByteArray) {
+        if (value.isEmpty()) return
+        val creditByte = value[0]
+        if (!settled.get()) {
+          if (creditByte < 0) {
+            // u-blox SPS uses 0xFF (-1) to reject or close the session.
+            failConnect("The u-blox SPS receiver rejected the connection.", "CONNECT_FAILED")
+            return
+          }
+          if (creditByte > 0) {
+            initialPeerTxCredits.addAndGet(creditByte.toInt())
+            val match = matchedProfileRef.get()
+            if (match != null) completeConnect(gatt, match)
+          }
+          return
+        }
+        if (creditByte < 0) {
+          closeActiveConnectionWithError("The u-blox SPS receiver closed the session.")
+        } else if (creditByte > 0) {
+          bleTransportRef.get()?.onPeerCreditsGranted(creditByte.toInt())
+        }
+      }
+
       // API 33+ callback; do NOT call super, which would also fire the deprecated 2-arg overload.
       override fun onCharacteristicChanged(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray,
       ) {
-        if (characteristic.uuid == notifyCharRef.get()?.uuid) {
+        if (characteristic.uuid == creditsCharRef.get()?.uuid) {
+          handleCreditsNotification(gatt, value)
+        } else if (characteristic.uuid == notifyCharRef.get()?.uuid) {
           deliverNotification(value)
         }
       }
@@ -901,8 +969,10 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         characteristic: BluetoothGattCharacteristic,
       ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
-        if (characteristic.uuid == notifyCharRef.get()?.uuid) {
-          val value = characteristic.value ?: return
+        val value = characteristic.value ?: return
+        if (characteristic.uuid == creditsCharRef.get()?.uuid) {
+          handleCreditsNotification(gatt, value)
+        } else if (characteristic.uuid == notifyCharRef.get()?.uuid) {
           deliverNotification(value)
         }
       }
@@ -912,17 +982,19 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         characteristic: BluetoothGattCharacteristic,
         status: Int,
       ) {
-        if (!settled.get() && characteristic.uuid == creditsCharRef.get()?.uuid) {
-          if (status != BluetoothGatt.GATT_SUCCESS) {
-            failConnect("Could not grant initial u-blox SPS credits (status $status).", "CONNECT_FAILED")
+        if (characteristic.uuid == creditsCharRef.get()?.uuid) {
+          if (!settled.get()) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+              failConnect("Could not grant initial u-blox SPS credits (status $status).", "CONNECT_FAILED")
+            }
+            // Wait for peer Credits notification in handleCreditsNotification before completing connect.
             return
           }
-          val match = matchedProfileRef.get()
-          if (match != null) completeConnect(gatt, match)
+          bleTransportRef.get()?.onWriteComplete(BleWriteKind.SPS_CREDITS, status)
           return
         }
         if (characteristic.uuid == writeCharRef.get()?.uuid) {
-          bleTransportRef.get()?.onWriteComplete(status)
+          bleTransportRef.get()?.onWriteComplete(BleWriteKind.DATA, status)
         }
       }
     }
@@ -1085,10 +1157,11 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
       tls = args.tls,
       ggaIntervalSec = args.ggaIntervalSec,
     )
+    val sessionToken = connection.nextCorrectionToken()
     lateinit var client: NtripClient
     client = NtripClient(
       config,
-      sink = { bytes, count -> connection.write(bytes, count) },
+      sink = { bytes, count -> connection.write(bytes, count, sessionToken) },
       gga = connection.gga,
       onStatus = { status ->
         // A replaced or stopped session must not report over its successor;
@@ -1104,7 +1177,7 @@ class GnssBluetoothPlugin(private val activity: Activity) : Plugin(activity) {
         }
       },
     )
-    if (!connection.startCorrections(client)) {
+    if (!connection.startCorrections(client, sessionToken)) {
       invoke.reject("The receiver is not connected.", "NOT_CONNECTED")
       return
     }

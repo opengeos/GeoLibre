@@ -384,7 +384,35 @@ pub async fn gnss_ble_connect(
         ));
     };
 
+    // Open the notification stream before subscribing or granting SPS credits
+    // so early packets emitted right after subscription cannot be missed.
+    let mut notifications = match peripheral.notifications().await {
+        Ok(stream) => stream,
+        Err(err) => {
+            disconnect_best_effort(&peripheral).await;
+            return Err(GnssNativeError::new(
+                "CONNECT_FAILED",
+                format!("Could not open notification stream: {err}"),
+            ));
+        }
+    };
+
+    // Per u-blox SPS Figure 5, Credits CCCD must be enabled BEFORE FIFO CCCD
+    // on unbonded receivers so the server selects credit-controlled mode.
+    if let Some(ref credits) = credits_char {
+        if let Err(err) = peripheral.subscribe(credits).await {
+            disconnect_best_effort(&peripheral).await;
+            return Err(GnssNativeError::new(
+                "CONNECT_FAILED",
+                format!("Could not subscribe to u-blox SPS credits: {err}"),
+            ));
+        }
+    }
+
     if let Err(err) = peripheral.subscribe(&notify_char).await {
+        if let Some(ref credits) = credits_char {
+            let _ = peripheral.unsubscribe(credits).await;
+        }
         disconnect_best_effort(&peripheral).await;
         return Err(GnssNativeError::new(
             "CONNECT_FAILED",
@@ -392,17 +420,7 @@ pub async fn gnss_ble_connect(
         ));
     }
 
-    // Credit-controlled u-blox SPS receivers hold FIFO notifications until the
-    // central subscribes to the Credits characteristic and grants initial RX credits.
     if let Some(ref credits) = credits_char {
-        if let Err(err) = peripheral.subscribe(credits).await {
-            let _ = peripheral.unsubscribe(&notify_char).await;
-            disconnect_best_effort(&peripheral).await;
-            return Err(GnssNativeError::new(
-                "CONNECT_FAILED",
-                format!("Could not subscribe to u-blox SPS credits: {err}"),
-            ));
-        }
         if let Err(err) = peripheral
             .write(
                 credits,
@@ -411,8 +429,8 @@ pub async fn gnss_ble_connect(
             )
             .await
         {
-            let _ = peripheral.unsubscribe(credits).await;
             let _ = peripheral.unsubscribe(&notify_char).await;
+            let _ = peripheral.unsubscribe(credits).await;
             disconnect_best_effort(&peripheral).await;
             return Err(GnssNativeError::new(
                 "CONNECT_FAILED",
@@ -420,21 +438,6 @@ pub async fn gnss_ble_connect(
             ));
         }
     }
-
-    let mut notifications = match peripheral.notifications().await {
-        Ok(stream) => stream,
-        Err(err) => {
-            if let Some(ref credits) = credits_char {
-                let _ = peripheral.unsubscribe(credits).await;
-            }
-            let _ = peripheral.unsubscribe(&notify_char).await;
-            disconnect_best_effort(&peripheral).await;
-            return Err(GnssNativeError::new(
-                "CONNECT_FAILED",
-                format!("Could not open notification stream: {err}"),
-            ));
-        }
-    };
 
     let id = state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -464,9 +467,11 @@ pub async fn gnss_ble_connect(
     }
 
     let notify_uuid = notify_char.uuid;
+    let credits_uuid = credits_char.as_ref().map(|c| c.uuid);
     let connections = Arc::clone(&state.connections);
     tauri::async_runtime::spawn(async move {
         let mut user_closed = false;
+        let mut failure: Option<String> = None;
         let mut sps_packets_since_refill: u8 = 0;
         loop {
             if *shutdown_rx.borrow() {
@@ -482,6 +487,14 @@ pub async fn gnss_ble_connect(
                 item = notifications.next() => {
                     match item {
                         Some(notif) => {
+                            if Some(notif.uuid) == credits_uuid {
+                                // Per u-blox SPS spec, 0xFF (-1) closes/rejects the session.
+                                if notif.value.first() == Some(&0xFF) {
+                                    failure = Some("The u-blox SPS receiver closed the session.".to_string());
+                                    break;
+                                }
+                                continue;
+                            }
                             if notif.uuid != notify_uuid || notif.value.is_empty() {
                                 continue;
                             }
@@ -489,13 +502,26 @@ pub async fn gnss_ble_connect(
                                 sps_packets_since_refill = sps_packets_since_refill.saturating_add(1);
                                 if sps_packets_since_refill >= UBLOX_SPS_CREDIT_REFILL {
                                     sps_packets_since_refill = 0;
-                                    let _ = peripheral
-                                        .write(
+                                    match tokio::time::timeout(
+                                        DISCONNECT_TIMEOUT,
+                                        peripheral.write(
                                             credits,
                                             &[UBLOX_SPS_CREDIT_REFILL],
                                             credits_write_type(credits),
-                                        )
-                                        .await;
+                                        ),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(())) => {}
+                                        Ok(Err(err)) => {
+                                            failure = Some(format!("Failed to replenish u-blox SPS credits: {err}"));
+                                            break;
+                                        }
+                                        Err(_) => {
+                                            failure = Some("Timed out replenishing u-blox SPS credits.".to_string());
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                             if channel
@@ -528,7 +554,7 @@ pub async fn gnss_ble_connect(
             cvar.notify_all();
         }
         if !user_closed {
-            let _ = channel.send(GnssStreamEvent::Closed { error: None });
+            let _ = channel.send(GnssStreamEvent::Closed { error: failure });
         }
     });
 

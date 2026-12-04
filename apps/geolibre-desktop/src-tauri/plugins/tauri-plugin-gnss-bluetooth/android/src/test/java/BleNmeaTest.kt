@@ -86,7 +86,7 @@ class BleNmeaTest {
   @Test
   fun writeQueueSerializesWritesUntilCompletionCallback() {
     val sent = mutableListOf<ByteArray>()
-    val queue = BleWriteQueue { chunk ->
+    val queue = BleWriteQueue { _, chunk ->
       sent.add(chunk)
       true
     }
@@ -107,37 +107,89 @@ class BleNmeaTest {
   }
 
   @Test
-  fun writeQueueAbortsContinuationOnWriteFailureAndDropsOldestOnOverflow() {
+  fun writeQueueAbortsContinuationOnWriteFailureAndOverflowAndIsolatesReplacedSessions() {
     val sent = mutableListOf<Int>()
-    var errors = 0
-    val queue = BleWriteQueue(maxPendingChunks = 2, onWriteError = { errors += 1 }) { chunk ->
+    val errors = mutableListOf<Long>()
+    val queue = BleWriteQueue(
+      maxPendingChunks = 2,
+      onWriteError = { token, _ -> errors.add(token) },
+    ) { _, chunk ->
       val v = chunk[0].toInt()
       sent.add(v)
       v != 99
     }
+    queue.resetCorrectionSession(1L)
     // Synchronous write failure clears remaining continuation slices and signals error.
-    queue.enqueue(listOf(byteArrayOf(99), byteArrayOf(2)))
+    queue.enqueue(listOf(byteArrayOf(99), byteArrayOf(2)), sessionToken = 1L)
     assertEquals(listOf(99), sent)
-    assertEquals(1, errors)
+    assertEquals(listOf(1L), errors)
 
     // Asynchronous GATT failure also stops sending queued continuation slices.
-    queue.enqueue(listOf(byteArrayOf(1), byteArrayOf(2)))
+    queue.enqueue(listOf(byteArrayOf(1), byteArrayOf(2)), sessionToken = 1L)
     assertEquals(listOf(99, 1), sent)
-    queue.onWriteComplete(success = false)
+    queue.onWriteComplete(BleWriteKind.DATA, success = false)
     assertEquals(listOf(99, 1), sent)
-    assertEquals(2, errors)
+    assertEquals(listOf(1L, 1L), errors)
 
-    // While chunk 10 is in flight, enqueue 3 chunks with cap 2 -> 11 is evicted, keeping 12 and 13.
-    queue.enqueue(listOf(byteArrayOf(10)))
-    queue.enqueue(listOf(byteArrayOf(11), byteArrayOf(12), byteArrayOf(13)))
-    queue.onWriteComplete(success = true)
-    queue.onWriteComplete(success = true)
-    queue.onWriteComplete(success = true)
-    assertEquals(listOf(99, 1, 10, 12, 13), sent)
+    // Replacing session A with session B while A is in flight discards A's pending work
+    // and suppresses A's late failure callback without failing B.
+    queue.enqueue(listOf(byteArrayOf(10), byteArrayOf(11)), sessionToken = 1L)
+    queue.resetCorrectionSession(2L)
+    queue.enqueue(listOf(byteArrayOf(20)), sessionToken = 2L)
+    queue.onWriteComplete(BleWriteKind.DATA, success = false)
+    assertEquals(listOf(1L, 1L), errors)
+    assertEquals(listOf(99, 1, 10, 20), sent)
+
+    // Queue overflow signals stream discontinuity instead of forwarding a truncated tail.
+    queue.enqueue(listOf(byteArrayOf(21), byteArrayOf(22), byteArrayOf(23)), sessionToken = 2L)
+    assertEquals(listOf(1L, 1L, 2L), errors)
+    queue.onWriteComplete(BleWriteKind.DATA, success = true)
+    assertEquals(listOf(99, 1, 10, 20), sent)
 
     queue.close()
-    queue.enqueue(listOf(byteArrayOf(14)))
-    assertEquals(listOf(99, 1, 10, 12, 13), sent)
+    queue.enqueue(listOf(byteArrayOf(24)), sessionToken = 2L)
+    assertEquals(listOf(99, 1, 10, 20), sent)
+  }
+
+  @Test
+  fun writeQueuePrioritizesSpsCreditsAndGatesFifoOnPeerTxCredits() {
+    val events = mutableListOf<Pair<BleWriteKind, Int>>()
+    val creditErrors = mutableListOf<String>()
+    val queue = BleWriteQueue(
+      useSpsTxCredits = true,
+      initialPeerTxCredits = 1,
+      onCreditError = { creditErrors.add(it) },
+    ) { kind, payload ->
+      events.add(kind to (payload[0].toInt() and 0xff))
+      true
+    }
+    queue.resetCorrectionSession(1L)
+    // Two FIFO packets queued with only 1 peer TX credit: first sends immediately, second waits.
+    queue.enqueue(listOf(byteArrayOf(10), byteArrayOf(20)), sessionToken = 1L)
+    assertEquals(listOf(BleWriteKind.DATA to 10), events)
+
+    // Schedule an SPS RX credit refill while FIFO packet 10 is in flight; refill runs next
+    // even though peer TX credits are now 0.
+    queue.scheduleCreditGrant(8)
+    queue.onWriteComplete(BleWriteKind.DATA, success = true)
+    assertEquals(listOf(BleWriteKind.DATA to 10, BleWriteKind.SPS_CREDITS to 8), events)
+
+    // Complete the credit refill; FIFO packet 20 stays queued until the peer grants a TX credit.
+    queue.onWriteComplete(BleWriteKind.SPS_CREDITS, success = true)
+    assertEquals(2, events.size)
+
+    queue.onPeerCreditsGranted(1)
+    assertEquals(
+      listOf(BleWriteKind.DATA to 10, BleWriteKind.SPS_CREDITS to 8, BleWriteKind.DATA to 20),
+      events,
+    )
+    queue.onWriteComplete(BleWriteKind.DATA, success = true)
+    assertTrue(creditErrors.isEmpty())
+
+    // Credit refill completion failure invokes onCreditError.
+    queue.scheduleCreditGrant(8)
+    queue.onWriteComplete(BleWriteKind.SPS_CREDITS, success = false, errorReason = "gatt err")
+    assertEquals(listOf("gatt err"), creditErrors)
   }
 
   @Test
