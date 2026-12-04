@@ -64,6 +64,11 @@ providers in **Settings → AI Providers**:
   without sending your key and keeps models that accept tools and return text.
   Set `TRUSTEDROUTER_MODEL` to choose a different default.
 - **Custom** covers any OpenAI-compatible endpoint — LiteLLM, vLLM, Groq, Together, a local server, etc. — via its chat-completions API.
+- **Anthropic** requires an `ANTHROPIC_API_KEY` from the Anthropic Console.
+  Anthropic does not allow third-party apps to sign in with a Claude Pro or Max
+  subscription; to use your Claude plan with an open GeoLibre desktop map
+  instead, turn on **Settings → Startup → Allow AI agents to drive the map**
+  and connect the [MCP server](../mcp.md) from Claude Desktop or Claude Code.
 - **ChatGPT (sign in)** uses your ChatGPT plan instead of an API key, through
   OpenAI's [Sign in with ChatGPT for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source).
   See [Signing in with ChatGPT](#signing-in-with-chatgpt-desktop).

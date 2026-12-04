@@ -61,6 +61,7 @@ import { useRightPanelState } from "../../hooks/useRightPanels";
 import type { ThemeMode } from "../../hooks/useThemeMode";
 import { getDeploymentPolicyRevision } from "../../lib/deployment-env";
 import { isTauri } from "../../lib/is-tauri";
+import { isDesktopRuntime } from "../../lib/is-mobile";
 import { applyRightPanelVisibility } from "../../lib/persisted-right-panel";
 import { THEME_SCHEMES, type ThemeScheme } from "../../lib/theme-schemes";
 import {
@@ -1085,6 +1086,16 @@ export function SettingsDialog({
                     setEditingProfileId={setEditingProfileId}
                     isCreatingProfile={isCreatingProfile}
                     setIsCreatingProfile={setIsCreatingProfile}
+                    onOpenStartupSettings={
+                      isDesktopRuntime() && isSectionVisible("startup")
+                        ? () => {
+                            setEditingProfileId(null);
+                            setIsCreatingProfile(false);
+                            setSection("startup");
+                            setError(null);
+                          }
+                        : undefined
+                    }
                   />
                 ) : null}
                 {effectiveSection === "cloudStorage" ? <CloudStorageSettingsSection /> : null}

@@ -167,3 +167,6 @@ export const PROVIDER_DOCS_URL: Partial<Record<AssistantProviderId, string>> = {
   ollama: "https://ollama.com/download",
   bedrock: "https://docs.aws.amazon.com/bedrock/latest/userguide/getting-started.html",
 };
+
+/** Setup documentation for driving the open desktop map through GeoLibre's MCP server. */
+export const MCP_DOCS_URL = "https://geolibre.app/mcp/";

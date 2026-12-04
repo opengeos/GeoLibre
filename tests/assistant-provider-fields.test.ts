@@ -7,6 +7,7 @@ import {
   type RuntimeEnv,
 } from "../apps/geolibre-desktop/src/lib/assistant/provider";
 import {
+  MCP_DOCS_URL,
   PROVIDER_DOCS_URL,
   PROVIDER_FIELDS,
   type ProviderField,
@@ -124,5 +125,6 @@ describe("PROVIDER_FIELDS", () => {
     for (const url of Object.values(PROVIDER_DOCS_URL)) {
       assert.match(url, /^https:\/\//);
     }
+    assert.match(MCP_DOCS_URL, /^https:\/\//);
   });
 });
