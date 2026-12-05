@@ -166,8 +166,9 @@ export function CityJsonSource() {
       collection: FeatureCollection<Geometry | null>,
       style: Partial<GeoLibreLayer["style"]>,
     ) => {
-      if (!collection.features.some((feature) => feature.geometry)) return;
       const geojson = convertCollection(collection, convert) as FeatureCollection;
+      // After converting: a position that isn't finite drops its geometry.
+      if (!geojson.features.some((feature) => feature.geometry)) return;
       const base = createBaseLayer(
         name,
         "geojson",

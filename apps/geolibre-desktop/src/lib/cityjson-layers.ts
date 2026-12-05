@@ -38,7 +38,10 @@ const STANDING_TYPES = new Set([
 /** Parts whose volumes stand for their parent's. */
 const PART_TYPES = new Set(["BuildingPart", "BridgePart"]);
 
-/** Faces beyond this are not merged, so that source of the footprint is skipped. */
+/**
+ * A footprint source with more faces than this is not merged: the next source is
+ * tried, and the convex hull comes last.
+ */
 const MAX_UNION_FACES = 5000;
 /**
  * Ancestors followed from one object, nearest first and groups last at each
@@ -236,24 +239,39 @@ function widen(range: Range | undefined, [low, high]: Range): Range {
   return range ? [Math.min(range[0], low), Math.max(range[1], high)] : [low, high];
 }
 
+/** Every object's parent links with the groups last, ordered once for the whole model. */
+function orderedParents(byId: ReadonlyMap<string, CityObject>): Map<string, string[]> {
+  const isGroup = (id: string) => byId.get(id)?.type === "CityObjectGroup";
+  return new Map(
+    [...byId.values()].map(({ id, parents }) => [
+      id,
+      [...parents.filter((parent) => !isGroup(parent)), ...parents.filter(isGroup)],
+    ]),
+  );
+}
+
 /** An object's ancestors, each once. */
-function ancestorsOf(object: CityObject, byId: ReadonlyMap<string, CityObject>): CityObject[] {
+function ancestorsOf(
+  object: CityObject,
+  byId: ReadonlyMap<string, CityObject>,
+  links: ReadonlyMap<string, readonly string[]>,
+): CityObject[] {
   const seen = new Set([object.id]);
   const out: CityObject[] = [];
   const queue: string[] = [];
-  const isGroup = (id: string) => Number(byId.get(id)?.type === "CityObjectGroup");
   // Added one by one: a long list spread into `push` overflows the stack.
-  const enqueue = (parents: readonly string[]) => {
-    const next = parents.slice(0, MAX_PARENT_LINKS - queue.length);
-    for (const id of next.sort((a, b) => isGroup(a) - isGroup(b))) queue.push(id);
+  const enqueue = (id: string) => {
+    for (const parent of links.get(id)!.slice(0, MAX_PARENT_LINKS - queue.length)) {
+      queue.push(parent);
+    }
   };
-  enqueue(object.parents);
+  enqueue(object.id);
   for (let index = 0; index < queue.length && out.length < MAX_ANCESTORS; index += 1) {
     const parent = byId.get(queue[index]);
     if (!parent || seen.has(parent.id)) continue;
     seen.add(parent.id);
     out.push(parent);
-    enqueue(parent.parents);
+    enqueue(parent.id);
   }
   return out;
 }
@@ -338,7 +356,10 @@ export function cityJsonFeatures(
   ),
 ): CityJsonFeatures {
   const byId = new Map(model.objects.map((object) => [object.id, object]));
-  const ancestors = new Map(model.objects.map((object) => [object.id, ancestorsOf(object, byId)]));
+  const links = orderedParents(byId);
+  const ancestors = new Map(
+    model.objects.map((object) => [object.id, ancestorsOf(object, byId, links)]),
+  );
 
   // Heights: each object's own points, passed up to everything it is part of.
   const ranges = new Map<string, Range>();

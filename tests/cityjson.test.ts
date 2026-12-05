@@ -257,8 +257,8 @@ describe("CityJSON object hierarchy", () => {
     assert.equal(built.volumes.features.length + built.flat.features.length, 2);
   });
 
-  it("reaches a building listed after many groups", () => {
-    const groups = Array.from({ length: 40 }, (_, index) => `g${index}`);
+  it("reaches a building listed after more groups than the link limit", () => {
+    const groups = Array.from({ length: 300 }, (_, index) => `g${index}`);
     const objects: Record<string, unknown> = {
       b: { type: "Building" },
       p: { type: "BuildingPart", parents: [...groups, "b"], geometry: [solid] },
