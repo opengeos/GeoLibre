@@ -8,6 +8,7 @@ import {
 } from "../apps/geolibre-desktop/src/lib/cityjson-crs";
 import {
   cityJsonFeatures,
+  cityJsonFeaturesInSlices,
   mergeFootprints,
 } from "../apps/geolibre-desktop/src/lib/cityjson-layers";
 
@@ -129,6 +130,43 @@ describe("parseCityJson input checks", () => {
     assert.equal(model.skipped.invalidGeometries, 1);
     assert.equal(model.objects[0].geometries[0].faces.length, 1);
     assert.equal(model.objects[0].geometries[0].faces[0].rings.length, 1);
+  });
+});
+
+describe("cityJsonFeaturesInSlices", () => {
+  const model = () =>
+    parseCityJson(
+      doc({
+        a: { type: "Building", geometry: [solid] },
+        b: { type: "Building", geometry: [solid] },
+      }),
+    );
+
+  it("builds the same features, reporting progress", async () => {
+    const steps: string[] = [];
+    const built = await cityJsonFeaturesInSlices(model(), {
+      sliceMs: 0,
+      onProgress: (done, total) => steps.push(`${done}/${total}`),
+    });
+    assert.deepEqual(built, cityJsonFeatures(model()));
+    assert.deepEqual(steps, ["0/2", "1/2", "2/2", "2/2"]);
+  });
+
+  it("stops between two objects when cancelled", async () => {
+    const controller = new AbortController();
+    const steps: number[] = [];
+    await assert.rejects(
+      cityJsonFeaturesInSlices(model(), {
+        signal: controller.signal,
+        sliceMs: 0,
+        onProgress: (done) => {
+          steps.push(done);
+          if (done === 1) controller.abort();
+        },
+      }),
+      { name: "AbortError" },
+    );
+    assert.deepEqual(steps, [0, 1]);
   });
 });
 

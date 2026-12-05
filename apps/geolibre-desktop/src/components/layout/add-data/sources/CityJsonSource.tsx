@@ -3,7 +3,7 @@ import { getLayerBounds } from "@geolibre/map";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import type { FeatureCollection, Geometry } from "geojson";
 import { FileUp } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CityJsonError, parseCityJson, type CityJsonModel } from "../../../../lib/cityjson";
 import {
@@ -11,7 +11,7 @@ import {
   cityJsonEpsgCode,
   convertCollection,
 } from "../../../../lib/cityjson-crs";
-import { cityJsonFeatures } from "../../../../lib/cityjson-layers";
+import { cityJsonFeaturesInSlices } from "../../../../lib/cityjson-layers";
 import {
   FileTooLargeError,
   openLocalDataFileWithFallback,
@@ -51,6 +51,9 @@ export function CityJsonSource() {
   const [url, setUrl] = useState("");
   const [selectedFile, setSelectedFile] = useState<SelectedCityJson | null>(null);
   const [sourceCrs, setSourceCrs] = useState("");
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const parse = (text: string): CityJsonModel => {
     try {
@@ -90,7 +93,7 @@ export function CityJsonSource() {
     }
   };
 
-  const readSource = async (): Promise<SelectedCityJson> => {
+  const readSource = async (signal: AbortSignal): Promise<SelectedCityJson> => {
     if (mode === "file") {
       if (!selectedFile) throw new Error(t("addData.cityjson.error.chooseFile"));
       return selectedFile;
@@ -105,7 +108,7 @@ export function CityJsonSource() {
       throw new Error(t("addData.cityjson.error.url"));
     }
     const path = sourceUrl.toString();
-    const response = await fetch(proxyFeedRequestUrl(path));
+    const response = await fetch(proxyFeedRequestUrl(path), { signal });
     if (!response.ok) {
       throw new Error(t("addData.common.requestFailed", { status: response.status }));
     }
@@ -121,8 +124,9 @@ export function CityJsonSource() {
     return { path, model: parse(new TextDecoder().decode(bytes)) };
   };
 
-  const handleSubmit = source.runSubmit(async () => {
-    const { path, model } = await readSource();
+  const addCityModel = async (signal: AbortSignal) => {
+    const { path, model } = await readSource(signal);
+    signal.throwIfAborted();
     const crs = sourceCrs.trim() || model.referenceSystem;
     let code = 4326;
     if (crs) {
@@ -134,15 +138,25 @@ export function CityJsonSource() {
     }
     const convert = await cityJsonConverter(code);
     if (!convert) throw new Error(t("addData.cityjson.error.unknownCrs", { crs }));
-    const built = cityJsonFeatures(model);
+    const built = await cityJsonFeaturesInSlices(model, {
+      signal,
+      onProgress: (done, total) => setProgress({ done, total }),
+    });
     if (model.skipped.instances || model.skipped.pointsAndLines || model.skipped.terrain) {
       console.warn("[CityJSON] Not drawn:", model.skipped);
+    }
+    if (model.skipped.invalidObjects) {
+      console.warn(`[CityJSON] ${model.skipped.invalidObjects} city objects could not be read.`);
     }
     if (model.skipped.invalidGeometries) {
       console.warn(`[CityJSON] ${model.skipped.invalidGeometries} geometries could not be read.`);
     }
     if (built.hulls) {
       console.warn(`[CityJSON] ${built.hulls} footprints are the convex hull of their points.`);
+    }
+
+    if (built.partials) {
+      console.warn(`[CityJSON] ${built.partials} footprints are incomplete.`);
     }
 
     const baseName = source.layerName.trim() || defaultName;
@@ -203,6 +217,19 @@ export function CityJsonSource() {
       if (bounds) source.shell.mapControllerRef.current?.fitBounds(bounds);
     }
     source.shell.closeDialog();
+  };
+
+  const handleSubmit = source.runSubmit(async () => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      await addCityModel(controller.signal);
+    } catch (error) {
+      // Cancelling isn't a failure to report.
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      setProgress(null);
+    }
   });
 
   return (
@@ -258,6 +285,19 @@ export function CityJsonSource() {
         {selectedFile ? (
           <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-xs">
             {t("addData.cityjson.summary", { count: selectedFile.model.objects.length })}
+          </div>
+        ) : null}
+
+        {source.isSubmitting ? (
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span role="status">
+              {progress
+                ? t("addData.cityjson.progress", { done: progress.done, total: progress.total })
+                : t("addData.cityjson.reading")}
+            </span>
+            <Button type="button" variant="outline" onClick={() => abortRef.current?.abort()}>
+              {t("addData.cityjson.stop")}
+            </Button>
           </div>
         ) : null}
 

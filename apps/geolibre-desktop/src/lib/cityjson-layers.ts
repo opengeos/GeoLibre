@@ -191,7 +191,7 @@ function lodRank(lod: string | null): number {
   return lod !== null && /^\d(\.\d)?$/.test(lod) ? Number(lod) : -1;
 }
 
-interface FootprintResult {
+export interface FootprintResult {
   geometry: Footprint | null;
   lod: string | null;
   hull: boolean;
@@ -278,13 +278,65 @@ function properties(
   return out;
 }
 
+/** How long footprints are merged before other work gets a turn, in milliseconds. */
+const SLICE_MS = 40;
+
+export interface SliceOptions {
+  /** Stops the build between two objects, rejecting with the signal's reason. */
+  signal?: AbortSignal;
+  /** Called before each pause and once at the end, with the objects done so far. */
+  onProgress?: (done: number, total: number) => void;
+  /** How long to work between pauses, in milliseconds. */
+  sliceMs?: number;
+}
+
+/**
+ * {@link cityJsonFeatures} for the UI thread: footprints, the slow part, are
+ * merged in slices with a pause after each, so the page can repaint and the
+ * build can be cancelled. One object's footprint is never split.
+ *
+ * @param model - The parsed model.
+ * @param options - Cancellation, progress and slice length.
+ * @returns The extruded and flat features.
+ */
+export async function cityJsonFeaturesInSlices(
+  model: CityJsonModel,
+  { signal, onProgress, sliceMs = SLICE_MS }: SliceOptions = {},
+): Promise<CityJsonFeatures> {
+  const footprints = new Map<string, FootprintResult>();
+  const total = model.objects.length;
+  const pause = async (done: number) => {
+    onProgress?.(done, total);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    signal?.throwIfAborted();
+  };
+  // Before any work, so the progress shows and an early cancel counts.
+  await pause(0);
+  let started = Date.now();
+  for (const [index, object] of model.objects.entries()) {
+    footprints.set(object.id, footprintOf(object));
+    if (Date.now() - started >= sliceMs) {
+      await pause(index + 1);
+      started = Date.now();
+    }
+  }
+  onProgress?.(total, total);
+  return cityJsonFeatures(model, footprints);
+}
+
 /**
  * Build the footprint features of a city model, in the model's coordinates.
  *
  * @param model - The parsed model.
+ * @param footprints - Footprints already built, by object id.
  * @returns The extruded and flat features.
  */
-export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
+export function cityJsonFeatures(
+  model: CityJsonModel,
+  footprints: ReadonlyMap<string, FootprintResult> = new Map(
+    model.objects.map((object) => [object.id, footprintOf(object)]),
+  ),
+): CityJsonFeatures {
   const byId = new Map(model.objects.map((object) => [object.id, object]));
   const ancestors = new Map(model.objects.map((object) => [object.id, ancestorsOf(object, byId)]));
 
@@ -304,8 +356,6 @@ export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
       ranges.set(target.id, widen(ranges.get(target.id), own));
     }
   }
-
-  const footprints = new Map(model.objects.map((object) => [object.id, footprintOf(object)]));
 
   // An outline whose volume is in its parts stays flat, or it would hide them.
   // Parts nest, so a part's volume counts for everything above it through parts.

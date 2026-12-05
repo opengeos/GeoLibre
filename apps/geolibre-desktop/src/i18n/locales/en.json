@@ -1243,6 +1243,9 @@
       "urlPlaceholder": "https://example.com/model.city.json",
       "summary_one": "{{count}} city object.",
       "summary_other": "{{count}} city objects.",
+      "reading": "Reading the model…",
+      "progress": "Building footprints: {{done}} of {{total}} objects.",
+      "stop": "Stop",
       "crs": "Source CRS",
       "crsHelp": "Leave blank to use the coordinate system the file names. Enter an EPSG code when it names none or the wrong one.",
       "layer": {

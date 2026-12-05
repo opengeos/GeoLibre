@@ -1243,6 +1243,9 @@
       "urlPlaceholder": "https://example.com/model.city.json",
       "summary_one": "{{count}} objeto de ciudad.",
       "summary_other": "{{count}} objetos de ciudad.",
+      "reading": "Leyendo el modelo…",
+      "progress": "Construyendo huellas: {{done}} de {{total}} objetos.",
+      "stop": "Detener",
       "crs": "CRS de origen",
       "crsHelp": "Déjelo en blanco para usar el sistema de coordenadas que indica el archivo. Introduzca un código EPSG cuando no indique ninguno o sea erróneo.",
       "layer": {
