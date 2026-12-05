@@ -261,6 +261,12 @@ export function buildElevation3dLayers(
         filled: true,
         stroked: true,
         extruded: false,
+        // The faces of a city model are planar: triangulate each in its own
+        // plane, or walls would have no area and draw nothing. Other polygons
+        // keep the XY triangulation, which fills them even when they aren't.
+        ...(layer.metadata?.sourceKind === "cityjson"
+          ? { _subLayerProps: { "polygons-fill": { _full3d: true } } }
+          : {}),
         getFillColor: selected.size > 0 ? featureFill : fillColor,
         getLineColor:
           selected.size > 0

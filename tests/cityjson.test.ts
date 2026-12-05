@@ -16,6 +16,10 @@ import {
   mergeFootprints,
 } from "../apps/geolibre-desktop/src/lib/cityjson-layers";
 import { extrusionBaseValue, extrusionHeightValue, type LayerStyle } from "../packages/core/src";
+import {
+  cityJsonSurfaces,
+  cityJsonSurfacesInSlices,
+} from "../apps/geolibre-desktop/src/lib/cityjson-surfaces";
 
 /** A 10 x 10 box from z 0 to 5: vertices 0-3 on the ground, 4-7 on top. */
 const VERTICES = [
@@ -83,7 +87,6 @@ describe("parseCityJson", () => {
   it("counts what it leaves out and bad indexes", () => {
     const model = parseCityJson(
       doc({
-        t: { type: "TINRelief" },
         o: {
           type: "Building",
           geometry: [
@@ -97,7 +100,6 @@ describe("parseCityJson", () => {
     assert.deepEqual(model.skipped, {
       instances: 1,
       pointsAndLines: 1,
-      terrain: 1,
       invalidObjects: 0,
       invalidGeometries: 1,
       appearance: false,
@@ -254,6 +256,17 @@ describe("CityJSON extrusion", () => {
     const built = cityJsonFeatures(parseCityJson(doc(objects)));
     const building = built.flat.features.find((feature) => feature.id === "b");
     assert.equal(building?.properties?.z_max, 15);
+  });
+});
+
+describe("cityJsonSurfacesInSlices", () => {
+  const model = () => parseCityJson(doc({ a: { type: "Building", geometry: [solid] } }));
+
+  it("builds the same surfaces, and stops when cancelled", async () => {
+    assert.deepEqual(await cityJsonSurfacesInSlices(model()), cityJsonSurfaces(model()));
+    await assert.rejects(cityJsonSurfacesInSlices(model(), { signal: AbortSignal.abort() }), {
+      name: "AbortError",
+    });
   });
 });
 
@@ -520,6 +533,63 @@ describe("cityJsonFeatures", () => {
   });
 });
 
+describe("cityJsonSurfaces", () => {
+  it("splits faces by semantics, measured from the model's lowest point", () => {
+    const geometry = {
+      type: "MultiSurface",
+      lod: "2",
+      boundaries: [GROUND, ROOF, WALL],
+      semantics: {
+        surfaces: [{ type: "GroundSurface" }, { type: "RoofSurface" }, { type: "WallSurface" }],
+        values: [0, 1, 2],
+      },
+    };
+    const surfaces = cityJsonSurfaces(
+      parseCityJson(doc({ b: { type: "Building", geometry: [geometry] } })),
+    );
+    const heights = (kind: "roof" | "wall" | "ground") => {
+      const shape = surfaces[kind].features[0].geometry;
+      assert.equal(shape?.type, "MultiPolygon");
+      return (shape as { coordinates: number[][][][] }).coordinates[0][0].map((p) => p[2]);
+    };
+    assert.deepEqual(heights("ground"), [0, 0, 0, 0, 0]);
+    assert.deepEqual(heights("roof"), [5, 5, 5, 5, 5]);
+    assert.deepEqual(heights("wall"), [0, 0, 5, 5, 0]);
+    assert.equal(surfaces.other.features.length, 0);
+  });
+
+  it("draws only the highest level of detail", () => {
+    const low = { type: "MultiSurface", lod: "1", boundaries: [GROUND, WALL] };
+    const high = { type: "MultiSurface", lod: "2.2", boundaries: [ROOF] };
+    const surfaces = cityJsonSurfaces(
+      parseCityJson(doc({ b: { type: "Building", geometry: [low, high] } })),
+    );
+    const shape = surfaces.other.features[0].geometry as { coordinates: unknown[] };
+    assert.equal(shape.coordinates.length, 1);
+    assert.equal(surfaces.other.features[0].properties?.lod, "2.2");
+  });
+});
+
+describe("cityJsonSurfaces scene heights", () => {
+  it("keeps the height differences between objects, terrain and water", () => {
+    const low = { type: "MultiSurface", lod: "1", boundaries: [GROUND] };
+    const high = { type: "CompositeSurface", lod: "1", boundaries: [ROOF] };
+    const model = parseCityJson(
+      doc({
+        w: { type: "WaterBody", geometry: [low] },
+        t: { type: "TINRelief", geometry: [high] },
+      }),
+    );
+    const surfaces = cityJsonSurfaces(model);
+    const first = (kind: "water" | "terrain") =>
+      (surfaces[kind].features[0].geometry as { coordinates: number[][][][] }).coordinates[0][0][0];
+    assert.equal(first("water")[2], 0);
+    assert.equal(first("terrain")[2], 5);
+    const built = cityJsonFeatures(model);
+    assert.equal(built.volumes.features.length + built.flat.features.length, 1);
+  });
+});
+
 describe("CityJSON coordinate systems", () => {
   it("reads EPSG names by their horizontal part", () => {
     assert.equal(cityJsonEpsgCode("https://www.opengis.net/def/crs/EPSG/0/7415"), 28992);
@@ -606,5 +676,23 @@ describe("CityJSON coordinate systems", () => {
     );
     assert.deepEqual(converted.features[0].geometry, { type: "Point", coordinates: [2, 3] });
     assert.equal(converted.features[1].geometry, null);
+  });
+});
+
+describe("CityJSON refined outlines", () => {
+  it("leaves out a LoD 0.2 outline when parts carry the volume", () => {
+    const outline = { type: "MultiSurface", lod: "0.2", boundaries: [[[0, 1, 2, 3]]] };
+    const surfaces = cityJsonSurfaces(
+      parseCityJson(
+        doc({
+          b: { type: "Building", children: ["p"], geometry: [outline] },
+          p: { type: "BuildingPart", parents: ["b"], geometry: [solid] },
+        }),
+      ),
+    );
+    const ids = Object.values(surfaces).flatMap((layer) =>
+      layer.features.map((item) => item.properties?.id),
+    );
+    assert.deepEqual([...new Set(ids)], ["p"]);
   });
 });
