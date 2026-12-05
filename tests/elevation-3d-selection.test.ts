@@ -6,7 +6,11 @@ import {
   identifyElevation3dObject,
 } from "../packages/plugins/src/plugins/deckgl-viz/elevation";
 
-const build = (features: Record<string, unknown>[], selected: string[] = []) => {
+const build = (
+  features: Record<string, unknown>[],
+  selected: string[] = [],
+  metadata: Record<string, unknown> = {},
+) => {
   const props: Record<string, unknown>[] = [];
   class FakeLayer {
     constructor(given: Record<string, unknown>) {
@@ -18,7 +22,7 @@ const build = (features: Record<string, unknown>[], selected: string[] = []) => 
     id: "l",
     type: "geojson",
     opacity: 1,
-    metadata: {},
+    metadata,
     geojson: { type: "FeatureCollection", features },
     style: { fillColor: "#000000", fillOpacity: 1, strokeColor: "#000000", strokeWidth: 1 },
   } as unknown as Parameters<typeof identifyElevation3dObject>[0];
@@ -62,19 +66,19 @@ const feature = (geometry: unknown, properties: unknown) => ({
 });
 
 describe("3D polygon faces", () => {
-  it("triangulates each polygon in its own plane, so walls have area", () => {
-    const wall = {
-      type: "Polygon",
-      coordinates: [
-        [
-          [0, 0, 0],
-          [1, 0, 0],
-          [1, 0, 5],
-          [0, 0, 0],
-        ],
+  const wall = {
+    type: "Polygon",
+    coordinates: [
+      [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 0, 5],
+        [0, 0, 0],
       ],
-    };
-    const { props } = build([feature(wall, {})]);
+    ],
+  };
+  it("triangulates each city model face in its own plane, so walls have area", () => {
+    const { props } = build([feature(wall, {})], [], { sourceKind: "cityjson" });
     // Built by deck.gl itself: it ignores a sublayer id it doesn't use.
     const layer = new GeoJsonLayer(props) as unknown as DeckInternals;
     layer.internalState = {};
@@ -88,6 +92,11 @@ describe("3D polygon faces", () => {
       .flat(Infinity)
       .find((sublayer) => (sublayer as DeckSublayer | null)?.id === "l-polygons-fill");
     assert.equal((fill as DeckSublayer | undefined)?.props._full3d, true);
+  });
+
+  it("keeps the XY triangulation for other layers, whose polygons may not be planar", () => {
+    const { props } = build([feature(wall, {})]);
+    assert.equal(props._subLayerProps, undefined);
   });
 });
 
