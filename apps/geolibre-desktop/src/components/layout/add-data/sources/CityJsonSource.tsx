@@ -3,7 +3,7 @@ import { FileUp } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ResponseLimitError } from "../../../../lib/bounded-response";
-import { exceedsByteLimit, type CityJsonModel } from "../../../../lib/cityjson";
+import { CITYJSON_MAX_BYTES, exceedsByteLimit, type CityJsonModel } from "../../../../lib/cityjson";
 import type { CityJsonDisplay } from "../../../../lib/cityjson-import";
 import {
   FileTooLargeError,
@@ -11,7 +11,6 @@ import {
 } from "../../../../lib/file-io/file-dialogs";
 import {
   buildCityJsonLayers,
-  CITYJSON_MAX_BYTES,
   cityLayerName,
   notifyCityJsonWarnings,
   readCityJson,

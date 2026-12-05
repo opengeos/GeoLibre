@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import type { TFunction } from "i18next";
-import {
-  CITYJSON_MAX_BYTES,
-  importCityJsonDrops,
-} from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
+import { importCityJsonDrops } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
+import { CITYJSON_MAX_BYTES } from "../apps/geolibre-desktop/src/lib/cityjson";
 import { useAppStore } from "../packages/core/src";
 
 const t = ((key: string) => key) as unknown as TFunction;

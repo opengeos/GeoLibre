@@ -28,8 +28,6 @@ import {
 import { notify } from "../../../lib/notify";
 import { createBaseLayer, layerNameFromPath } from "./helpers";
 
-export { CITYJSON_MAX_BYTES };
-
 /** `rotterdam.city.json` becomes `rotterdam`. */
 export function cityLayerName(path: string, fallback: string): string {
   return layerNameFromPath(path, fallback).replace(/\.city$/i, "") || fallback;
