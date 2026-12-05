@@ -1819,6 +1819,10 @@ describe("plugin app API PMTiles archives", () => {
       /options.visible must be a boolean/,
     );
     await assert.rejects(
+      api.addPMTilesLayer("Imagery", archiveUrl, { beforeLayerId: 42 as unknown as string }),
+      /options.beforeLayerId must be a string/,
+    );
+    await assert.rejects(
       api.addPMTilesLayer("Imagery", archiveUrl, { sourceLayers: ["a"] }),
       /for a vector archive/,
     );

@@ -89,6 +89,9 @@ export async function addPluginPMTilesLayer(
   if (visible !== undefined && typeof visible !== "boolean") {
     throw new Error(`${METHOD}: options.visible must be a boolean.`);
   }
+  if (beforeLayerId !== undefined && typeof beforeLayerId !== "string") {
+    throw new Error(`${METHOD}: options.beforeLayerId must be a string.`);
+  }
   if (
     style !== undefined &&
     (typeof style !== "object" || style === null || Array.isArray(style))
