@@ -1270,6 +1270,8 @@
       },
       "warning": {
         "title": "Notas sobre {{name}}",
+        "titleMany_one": "Notas sobre {{count}} modelo urbano",
+        "titleMany_other": "Notas sobre {{count}} modelos urbanos",
         "instances_one": "No se pudo ubicar {{count}} instancia de geometría.",
         "instances_other": "No se pudieron ubicar {{count}} instancias de geometría.",
         "pointsAndLines_one": "{{count}} geometría de puntos o líneas aún no se dibuja.",

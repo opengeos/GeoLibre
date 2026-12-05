@@ -104,6 +104,20 @@ export function notifyCityJsonWarnings(name: string, warnings: string[], t: TFun
   });
 }
 
+/** Tell what was left out of several models, in one notification so none is pushed away. */
+function notifyDropWarnings(
+  notes: readonly { name: string; warnings: string[] }[],
+  t: TFunction,
+): void {
+  if (notes.length < 2) {
+    for (const { name, warnings } of notes) notifyCityJsonWarnings(name, warnings, t);
+    return;
+  }
+  notify.warning(t("addData.cityjson.warning.titleMany", { count: notes.length }), {
+    description: notes.map(({ name, warnings }) => `${name}: ${warnings.join(" ")}`).join(" "),
+  });
+}
+
 /** Zoom to new city layers, unless the preference is off. */
 export function zoomToCityLayers(layers: GeoLibreLayer[], map: MapEngine | null): void {
   if (!shouldZoomToNewLayers()) return;
@@ -126,7 +140,8 @@ export interface DroppedCityJson {
 
 /**
  * Add dropped CityJSON files as 3D surfaces. A file that fails is reported and
- * does not stop the others.
+ * does not stop the others. Opening or creating a project meanwhile ends the
+ * import, so nothing lands in a project it wasn't dropped on.
  *
  * @param files - The files.
  * @param options - The map to zoom, where failures go, and the translator.
@@ -139,6 +154,9 @@ export async function importCityJsonDrops(
   const { map, onError, t } = options;
   const added: GeoLibreLayer[] = [];
   const failures: string[] = [];
+  const notes: { name: string; warnings: string[] }[] = [];
+  const project = useAppStore.getState().projectLoadCount;
+  const replaced = () => useAppStore.getState().projectLoadCount !== project;
   for (const file of files) {
     const fileName = file.path.split(/[/\\]/).pop() || file.path;
     try {
@@ -153,13 +171,16 @@ export async function importCityJsonDrops(
         { path: file.path, name, t },
         { display: "surfaces" },
       );
+      if (replaced()) return 0;
       for (const layer of layers) useAppStore.getState().addLayer(layer);
       added.push(...layers);
-      notifyCityJsonWarnings(name, warnings, t);
+      if (warnings.length) notes.push({ name, warnings });
     } catch (error) {
       failures.push(`${fileName}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  if (replaced()) return 0;
+  notifyDropWarnings(notes, t);
   if (failures.length) onError(failures.join(" "));
   if (added.length) {
     try {

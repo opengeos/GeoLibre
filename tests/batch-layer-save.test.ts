@@ -73,12 +73,19 @@ it("never offers to write a CityJSON layer over its source file", async () => {
       useAppStore.setState({ layers: [city] });
       assert.equal(canWriteEditsToSource(city), false, sourcePath);
       assert.deepEqual(listWritableLayerCandidates([city]), []);
+      let writes = 0;
       const result = await writeLayerEditsToSource(city, {
         map: undefined,
         t,
-        deps: { writeLocalGeojson: async () => assert.fail("the model is not overwritten") },
+        deps: {
+          resolveGeojson: async () => sampleFeatureCollection,
+          writeLocalGeojson: async () => {
+            writes++;
+          },
+        },
       });
       assert.equal(result.status, "error", sourcePath);
+      assert.equal(writes, 0, sourcePath);
     }
   } finally {
     if (originalTauri) Object.defineProperty(window, "__TAURI_INTERNALS__", originalTauri);

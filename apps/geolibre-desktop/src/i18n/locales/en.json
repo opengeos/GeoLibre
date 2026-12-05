@@ -1270,6 +1270,8 @@
       },
       "warning": {
         "title": "Notes on {{name}}",
+        "titleMany_one": "Notes on {{count}} city model",
+        "titleMany_other": "Notes on {{count}} city models",
         "instances_one": "{{count}} geometry instance could not be placed.",
         "instances_other": "{{count}} geometry instances could not be placed.",
         "pointsAndLines_one": "{{count}} point or line geometry is not drawn yet.",

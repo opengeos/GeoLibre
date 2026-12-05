@@ -3,6 +3,7 @@ import { beforeEach, describe, it } from "node:test";
 import type { TFunction } from "i18next";
 import { importCityJsonDrops } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
 import { CITYJSON_MAX_BYTES } from "../apps/geolibre-desktop/src/lib/cityjson";
+import { useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
 import { useAppStore } from "../packages/core/src";
 
 const t = ((key: string) => key) as unknown as TFunction;
@@ -73,5 +74,38 @@ describe("importCityJsonDrops", () => {
     );
     assert.equal(count, 1);
     assert.deepEqual(errors, []);
+  });
+
+  it("tells about several models in one notification", async () => {
+    useNotificationStore.setState({ notifications: [] });
+    const file = (path: string) => ({ path, size: () => text.length, read: async () => text });
+    await importCityJsonDrops([file("a.city.json"), file("b.city.json")], {
+      map: null,
+      onError: (message) => assert.fail(message),
+      t,
+    });
+    const shown = useNotificationStore.getState().notifications;
+    assert.deepEqual(
+      shown.map((item) => item.message),
+      ["addData.cityjson.warning.titleMany"],
+    );
+  });
+
+  it("adds nothing once another project replaced the open one", async () => {
+    const count = await importCityJsonDrops(
+      [
+        {
+          path: "a.city.json",
+          size: () => text.length,
+          read: async () => {
+            useAppStore.getState().newProject();
+            return text;
+          },
+        },
+      ],
+      { map: null, onError: (message) => assert.fail(message), t },
+    );
+    assert.equal(count, 0);
+    assert.equal(useAppStore.getState().layers.length, 0);
   });
 });

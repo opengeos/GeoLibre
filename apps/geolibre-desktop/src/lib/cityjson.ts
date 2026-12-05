@@ -136,7 +136,11 @@ export async function isCityJsonFile(
     const length = Math.min(total, CITYJSON_SNIFF_BYTES);
     for (const offset of new Set([0, total - length])) {
       const sample = new TextDecoder().decode(await read(offset, length));
-      if (/"type"\s*:\s*"CityJSON"/.test(sample)) return true;
+      const city = sample.search(/"type"\s*:\s*"CityJSON"/);
+      // A collection that opens as GeoJSON stays GeoJSON, whatever it quotes later.
+      const collection = offset === 0 ? sample.search(/"type"\s*:\s*"FeatureCollection"/) : -1;
+      if (collection >= 0 && (city < 0 || collection < city)) return false;
+      if (city >= 0) return true;
     }
   } catch {
     return false;

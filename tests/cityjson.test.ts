@@ -971,3 +971,20 @@ describe("isCityJsonPath", () => {
     assert.ok(await isCityJsonPath("a.city.json", access, 100));
   });
 });
+
+describe("CityJSON sniffing of plain .json", () => {
+  const check = (text: string) => {
+    const bytes = new TextEncoder().encode(text);
+    return isCityJsonFile(
+      "a.json",
+      () => bytes.length,
+      async (offset, length) => bytes.subarray(offset, offset + length),
+    );
+  };
+
+  it("leaves a GeoJSON collection that quotes a CityJSON type", async () => {
+    const quoted = '"properties":{"type":"CityJSON"}';
+    assert.equal(await check(`{"type":"FeatureCollection","features":[{${quoted}}]}`), false);
+    assert.equal(await check('{"type":"CityJSON","note":{"type":"FeatureCollection"}}'), true);
+  });
+});
