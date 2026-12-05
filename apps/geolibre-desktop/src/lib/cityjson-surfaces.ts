@@ -93,7 +93,8 @@ function surfaceBuilder(model: CityJsonModel) {
     if (!detail) return;
     // A flat outline of an object whose volume is in its parts would only
     // cover their ground.
-    if (standsInParts.has(object.id) && lodRank(detail.lod) === 0) return;
+    const rank = lodRank(detail.lod);
+    if (standsInParts.has(object.id) && rank >= 0 && rank < 1) return;
     const range = ranges.get(object.id)!;
     const ground = grounds.get(object.id)!;
     const polygons: Partial<Record<CitySurfaceKind, Position[][][]>> = {};

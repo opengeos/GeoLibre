@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { GeoJsonLayer } from "@deck.gl/layers";
 import {
   buildElevation3dLayers,
   identifyElevation3dObject,
@@ -29,6 +30,23 @@ const build = (features: Record<string, unknown>[], selected: string[] = []) => 
   return { layer, props: props[0] };
 };
 
+/** The lifecycle steps deck.gl runs to build a composite layer's sublayers. */
+interface DeckInternals {
+  props: unknown;
+  internalState: object;
+  context: object;
+  state: object;
+  setState: (next: object) => void;
+  initializeState: () => void;
+  updateState: (params: object) => void;
+  renderLayers: () => unknown;
+}
+
+interface DeckSublayer {
+  id: string;
+  props: { _full3d?: boolean };
+}
+
 const line = (z: number) => ({
   type: "LineString",
   coordinates: [
@@ -57,7 +75,19 @@ describe("3D polygon faces", () => {
       ],
     };
     const { props } = build([feature(wall, {})]);
-    assert.deepEqual(props._subLayerProps, { "polygons-fill": { _full3d: true } });
+    // Built by deck.gl itself: it ignores a sublayer id it doesn't use.
+    const layer = new GeoJsonLayer(props) as unknown as DeckInternals;
+    layer.internalState = {};
+    layer.state = {};
+    layer.context = {};
+    // No deck instance to schedule a redraw on.
+    layer.setState = (next) => Object.assign(layer.state, next);
+    layer.initializeState();
+    layer.updateState({ props: layer.props, oldProps: {}, changeFlags: { dataChanged: true } });
+    const fill = [layer.renderLayers()]
+      .flat(Infinity)
+      .find((sublayer) => (sublayer as DeckSublayer | null)?.id === "l-polygons-fill");
+    assert.equal((fill as DeckSublayer | undefined)?.props._full3d, true);
   });
 });
 

@@ -76,6 +76,20 @@ describe("buildCityJsonImport", () => {
     });
   });
 
+  for (const display of ["surfaces", "footprints"] as const) {
+    it(`sees a cancel made while converting ${display}`, async () => {
+      const controller = new AbortController();
+      // The last progress call comes right before the conversion.
+      const onProgress = (done: number, total: number) => {
+        if (done === total) setTimeout(() => controller.abort(), 0);
+      };
+      await assert.rejects(
+        buildCityJsonImport(model(), { display, signal: controller.signal, onProgress }),
+        { name: "AbortError" },
+      );
+    });
+  }
+
   it("builds nothing once cancelled", async () => {
     await assert.rejects(
       buildCityJsonImport(model(), { display: "surfaces", signal: AbortSignal.abort() }),

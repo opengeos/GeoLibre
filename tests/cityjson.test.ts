@@ -678,3 +678,21 @@ describe("CityJSON coordinate systems", () => {
     assert.equal(converted.features[1].geometry, null);
   });
 });
+
+describe("CityJSON refined outlines", () => {
+  it("leaves out a LoD 0.2 outline when parts carry the volume", () => {
+    const outline = { type: "MultiSurface", lod: "0.2", boundaries: [[[0, 1, 2, 3]]] };
+    const surfaces = cityJsonSurfaces(
+      parseCityJson(
+        doc({
+          b: { type: "Building", children: ["p"], geometry: [outline] },
+          p: { type: "BuildingPart", parents: ["b"], geometry: [solid] },
+        }),
+      ),
+    );
+    const ids = Object.values(surfaces).flatMap((layer) =>
+      layer.features.map((item) => item.properties?.id),
+    );
+    assert.deepEqual([...new Set(ids)], ["p"]);
+  });
+});

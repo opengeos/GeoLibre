@@ -144,6 +144,9 @@ export async function buildCityJsonImport(
     add("flat", built.flat, {});
     add("volumes", built.volumes, CITYJSON_VOLUME_STYLE);
   }
+  // Converting blocks: a cancel made meanwhile is only seen after another pause.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  slices.signal?.throwIfAborted();
   if (layers.length === 0) throw new CityJsonImportError("nothingToDraw");
   return { code, assumedLongitudeLatitude: assumed, layers, hulls, partials, terrainLeftOut };
 }
