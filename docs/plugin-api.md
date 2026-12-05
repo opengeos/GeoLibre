@@ -193,6 +193,11 @@ export interface GeoLibreAppAPI {
     url: string,
     options: GeoLibreVectorTileLayerOptions
   ) => string;
+  addPMTilesLayer?: (
+    name: string,
+    url: string,
+    options?: GeoLibrePMTilesLayerOptions
+  ) => Promise<string>;
   setLayerRequestHeaders?: (
     layerId: string,
     headers: Record<string, string> | null
@@ -1194,9 +1199,40 @@ const layerId = app.addVectorTileLayer?.("Sites", "https://tiles.example.org/sit
 
 The URL must be absolute HTTP(S), and a template needs all three of `{z}`, `{x}` and `{y}`, written in lowercase (a URL with none is read as TileJSON). Other placeholders such as `{s}` or `{-y}` aren't recognized; for a TMS tileset, serve or rewrite an XYZ template. It throws when that isn't so, `name` is blank or not a string, `sourceLayers` is missing, empty or holds a blank name, `bounds` is not four numbers, the zoom range is out of bounds or inverted, or `opacity` is outside 0–1. The layer's `metadata.sourceKind` is `"plugin-vector-tiles"`; metadata keys GeoLibre uses to decide how a layer is drawn (`sourceKind`, `customLayerType`, `nativeLayerIds`, `sourceIds`, `sourceId`, `externalNativeLayer`, `externalDeckLayer`, `controlOwnsPaint`, `nativeFillExtrusion`) are dropped from `options.metadata`. With a TileJSON URL, MapLibre reads the zoom range from the TileJSON, so `minzoom` and `maxzoom` throw there; `bounds` is still kept as the extent **Zoom to layer** uses. `bounds` must lie within ±180° and ±90° with `west` ≤ `east` and `south` ≤ `north` (an extent can't cross the antimeridian). Tiles are drawn on MapLibre, Mapbox and the ArcGIS renderer, and draped on the Cesium globe, like other vector tile layers.
 
+### PMTiles layers
+
+`addPMTilesLayer` adds a layer that draws a remote [PMTiles](https://docs.protomaps.com/pmtiles/) archive, vector or raster, read with HTTP range requests. It resolves with the layer's id once it has read the archive's header and metadata. The layer is the kind **Add Data → PMTiles** adds: it appears in the Layers panel, takes the Style panel's controls, and persists with the project, and it is drawn on MapLibre, the Cesium globe and the ArcGIS renderer. GeoLibre reads the tile type, zoom range and extent from the archive, so a plugin passes only the URL. Add Data splits a vector archive into one layer per source layer; `addPMTilesLayer` adds one layer that draws every source layer it names, so the plugin has one id to style, hide or remove.
+
+```typescript
+export interface GeoLibrePMTilesLayerOptions {
+  sourceLayers?: string[]; // vector only; default: every layer in the archive's metadata
+  visible?: boolean; // default true
+  opacity?: number; // default 1
+  style?: Partial<LayerStyle>; // merged over the default style
+  beforeLayerId?: string; // insert beneath this layer
+  metadata?: Record<string, unknown>; // provenance merged into layer.metadata
+  headers?: Record<string, string>; // sent with the archive's range requests; see below
+}
+
+const layerId = await app.addPMTilesLayer?.(
+  "Project boundary",
+  "https://tiles.example.org/boundaries/site-42.pmtiles",
+  { sourceLayers: ["boundary"], style: { fillColor: "#0f766e", fillOpacity: 0.2 } },
+);
+if (layerId) app.fitLayer?.(layerId);
+```
+
+A relative URL, such as `tiles/site-42.pmtiles` for an archive on the app's own host, resolves against the page. The resolved URL must use HTTP(S), and GeoLibre accepts and strips a leading `pmtiles://` prefix. Use an absolute URL for remote archives in the desktop app. The project saves the absolute URL, including its query string. GeoLibre rejects URLs containing a username or password. Keep tokens and signatures out of the URL. Use HTTPS and pass HTTP credentials in `options.headers`, which GeoLibre holds in memory for the session. GeoLibre rejects nonempty `options.headers` for archives it signs for S3.
+
+For vector archives, `sourceLayers` defaults to all `vector_layers` in the archive metadata. Explicit names must match those metadata entries exactly, including spaces. If the metadata lists no source layers, supply the names explicitly. Omitting them in that case rejects the call. Omit `sourceLayers` for raster archives. If two names generate the same style-layer ID, such as `a/b` and `a_2Fb`, add them in separate calls.
+
+GeoLibre merges `style` over its defaults after discarding unknown fields and incorrectly typed values. Out-of-range fill opacity and negative circle radii use the defaults. The outline takes `fillColor` unless `strokeColor` is set. Use this option to style the layer as it is added. `importLayerStyle` supports other layer formats.
+
+The call also rejects a blank or non-string `name`, an unreadable archive, invalid options, or a project switch while it reads the archive. The layer's `metadata.sourceKind` is `"pmtiles-url"`. GeoLibre removes the same render-routing keys as `addVectorTileLayer`, plus `controlArchiveId`, from `options.metadata`. The ArcGIS renderer supports MVT vector archives. An MLT archive can be added to the project for use in a renderer that supports it.
+
 ### Authenticated tile requests
 
-A tile service that needs the signed-in user (an `Authorization` header, an API key header) can't take credentials in the tile URL without leaking them into the saved project. Pass `headers` to `addVectorTileLayer`, or call `setLayerRequestHeaders` for any tile layer (from `addVectorTileLayer`, `addTileLayer`, `addWmtsLayer` or Add Data), and GeoLibre adds them to the requests whose URL starts with the layer's tile template up to its first `{`, or with its TileJSON URL. A PMTiles layer's headers go with every range request for its archive URL.
+A tile service that needs the signed-in user (an `Authorization` header, an API key header) can't take credentials in the tile URL without leaking them into the saved project. Pass `headers` to `addVectorTileLayer` or `addPMTilesLayer`, or call `setLayerRequestHeaders` for any tile layer (from `addVectorTileLayer`, `addPMTilesLayer`, `addTileLayer`, `addWmtsLayer` or Add Data), and GeoLibre adds them to the requests whose URL starts with the layer's tile template up to its first `{`, or with its TileJSON URL. MapLibre, Cesium and ArcGIS send the headers with PMTiles range requests through GeoLibre's shared reader. Archives that GeoLibre signs for S3 use their signed URLs. When layers share an archive URL, the most recently set layer headers apply to its shared range requests.
 
 ```typescript
 const layerId = app.addVectorTileLayer?.("Sites", tilesUrl, {

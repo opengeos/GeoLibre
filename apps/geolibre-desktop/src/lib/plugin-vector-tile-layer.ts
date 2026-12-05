@@ -60,17 +60,24 @@ function validateUrl(value: unknown): { url: string; isTemplate: boolean } {
   return { url, isTemplate: placeholderCount > 0 };
 }
 
-/** Require one or more non-blank source layer names, returned trimmed and once each. */
-function validateSourceLayers(value: unknown): string[] {
+/** Require distinct, non-blank source layer names. PMTiles archive names can include spaces. */
+export function validateSourceLayers(
+  method: string,
+  value: unknown,
+  options: { preserveWhitespace?: boolean } = {},
+): string[] {
   const requested: unknown[] = Array.isArray(value) ? value : [];
   const sourceLayers = requested.filter(
     (sourceLayer): sourceLayer is string =>
       typeof sourceLayer === "string" && sourceLayer.trim() !== "",
   );
   if (sourceLayers.length === 0 || sourceLayers.length !== requested.length) {
-    throw new Error(`${METHOD}: options.sourceLayers must list one or more source layer names.`);
+    throw new Error(`${method}: options.sourceLayers must list one or more source layer names.`);
   }
-  return [...new Set(sourceLayers.map((sourceLayer) => sourceLayer.trim()))];
+  const names = options.preserveWhitespace
+    ? sourceLayers
+    : sourceLayers.map((sourceLayer) => sourceLayer.trim());
+  return [...new Set(names)];
 }
 
 /**
@@ -98,9 +105,9 @@ function validateBounds(value: unknown): void {
 }
 
 /** Require an opacity from 0 to 1 when one is given. */
-function validateOpacity(value: unknown): void {
+export function validateOpacity(method: string, value: unknown): void {
   if (value !== undefined && (typeof value !== "number" || !(value >= 0 && value <= 1))) {
-    throw new Error(`${METHOD}: options.opacity must be a number from 0 to 1.`);
+    throw new Error(`${method}: options.opacity must be a number from 0 to 1.`);
   }
 }
 
@@ -127,7 +134,7 @@ function validateZoomRange(minzoom: unknown, maxzoom: unknown): void {
  * @param metadata - Validated plugin metadata, if any.
  * @returns A copy without {@link RENDER_ROUTING_METADATA_KEYS}.
  */
-function withoutRenderRouting(
+export function withoutRenderRouting(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
   const kept = { ...metadata };
@@ -170,7 +177,7 @@ export function addPluginVectorTileLayer(
     metadata: requestedMetadata,
     headers: requestedHeaders,
   } = options ?? ({} as Partial<GeoLibreVectorTileLayerOptions>);
-  const sourceLayers = validateSourceLayers(requestedSourceLayers);
+  const sourceLayers = validateSourceLayers(METHOD, requestedSourceLayers);
   validateBounds(bounds);
   validateZoomRange(minzoom, maxzoom);
   // MapLibre reads a TileJSON tileset's zoom range from the TileJSON itself.
@@ -179,7 +186,7 @@ export function addPluginVectorTileLayer(
       `${METHOD}: options.minzoom and maxzoom apply to a tile URL template; a TileJSON URL sets its own zoom range.`,
     );
   }
-  validateOpacity(opacity);
+  validateOpacity(METHOD, opacity);
   const metadata = pluginLayerMetadata(METHOD, requestedMetadata);
   const headers =
     requestedHeaders === undefined ? null : validateRequestHeaders(METHOD, requestedHeaders);

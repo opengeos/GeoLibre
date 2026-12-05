@@ -14,9 +14,11 @@ interface TileRequestHeaderEntry {
   urlPrefixes: readonly string[];
   headers: Readonly<Record<string, string>>;
   fallback: boolean;
+  revision: number;
 }
 
 const entries = new Map<string, TileRequestHeaderEntry>();
+let revision = 0;
 
 // A TileJSON URL is fetched as a "Source"; its tiles as "Tile".
 const AUTHENTICATED_RESOURCE_TYPES: ReadonlySet<string> = new Set(["Tile", "Source"]);
@@ -88,6 +90,7 @@ export function setTileRequestHeaders(
     urlPrefixes: [...prefixes],
     headers: { ...headers },
     fallback: options.fallback === true,
+    revision: ++revision,
   });
 }
 
@@ -118,25 +121,32 @@ export function clearTileRequestHeadersWhere(shouldClear: (key: string) => boole
  * on equally long prefixes, a non-fallback registration beats a fallback one.
  *
  * @param url - The request URL.
+ * @param options - PMTiles reads prefer the most recently set headers when
+ *   matching prefixes and fallback priority are equal.
  * @returns The headers to send, or undefined when none apply.
  */
-export function tileRequestHeadersFor(url: string): Record<string, string> | undefined {
+export function tileRequestHeadersFor(
+  url: string,
+  options: { preferNewest?: boolean } = {},
+): Record<string, string> | undefined {
   let bestLength = -1;
-  let bestIsFallback = true;
-  let best: Readonly<Record<string, string>> | undefined;
-  for (const { urlPrefixes, headers, fallback } of entries.values()) {
-    for (const prefix of urlPrefixes) {
+  let best: TileRequestHeaderEntry | undefined;
+  for (const entry of entries.values()) {
+    for (const prefix of entry.urlPrefixes) {
       if (!url.startsWith(prefix)) continue;
-      const beatsBest =
-        prefix.length > bestLength || (prefix.length === bestLength && bestIsFallback && !fallback);
-      if (beatsBest) {
+      const beatsTie =
+        best &&
+        ((best.fallback && !entry.fallback) ||
+          (options.preferNewest &&
+            best.fallback === entry.fallback &&
+            entry.revision > best.revision));
+      if (prefix.length > bestLength || (prefix.length === bestLength && beatsTie)) {
         bestLength = prefix.length;
-        bestIsFallback = fallback;
-        best = headers;
+        best = entry;
       }
     }
   }
-  return best ? { ...best } : undefined;
+  return best ? { ...best.headers } : undefined;
 }
 
 /**
