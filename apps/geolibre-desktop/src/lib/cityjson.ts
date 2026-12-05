@@ -9,8 +9,8 @@
  * A geometry instance is read as its template placed by its matrix at its
  * reference point.
  *
- * Not read yet, and reported in the warnings: point and line geometries and
- * appearance (materials and textures).
+ * Not read yet, and reported in the warnings: appearance (materials and
+ * textures).
  */
 
 /** A vertex: X, Y, Z. */
@@ -23,11 +23,13 @@ export interface CityFace {
   semantic: string | null;
 }
 
-/** The faces of one surface or solid geometry. */
+/** One geometry: the faces of a surface or solid, or its lines or points. */
 export interface CityGeometry {
   /** The level of detail as the file writes it, e.g. `"2.2"`. */
   lod: string | null;
   faces: CityFace[];
+  lines: CityPoint[][];
+  points: CityPoint[];
 }
 
 export interface CityObject {
@@ -42,7 +44,6 @@ export interface CityObject {
 export interface CityJsonSkipped {
   /** Geometry instances that couldn't be placed. */
   instances: number;
-  pointsAndLines: number;
   /** Entries of `CityObjects` that aren't objects. */
   invalidObjects: number;
   /** Geometries left out, or read without some of their rings. */
@@ -282,15 +283,15 @@ function readFaces(
   });
 }
 
-/** A geometry as read, and whether some of its rings had to be left out. */
+/** A geometry as read, and whether some of its rings or lines had to be left out. */
 interface ReadGeometry {
   geometry: CityGeometry;
   incomplete: boolean;
 }
 
 /**
- * A surface or solid geometry's faces, or null when it can't be read or has no
- * face to draw.
+ * A surface or solid geometry's faces, or null when it isn't one, can't be read
+ * or has no face to draw.
  */
 function readSurfaces(geometry: Json, vertices: (CityPoint | null)[]): ReadGeometry | null {
   const type = geometry.type as string;
@@ -308,46 +309,74 @@ function readSurfaces(geometry: Json, vertices: (CityPoint | null)[]): ReadGeome
     dropped,
   );
   if (!read || faces.length === 0) return null;
-  const lod = geometry.lod;
   return {
-    geometry: {
-      lod: typeof lod === "string" || typeof lod === "number" ? String(lod) : null,
-      faces,
-    },
+    geometry: { lod: readLod(geometry), faces, lines: [], points: [] },
     incomplete: dropped.shortRings > 0,
   };
 }
 
-/** A read template, with how many points one instance of it places. */
-interface ReadTemplate extends ReadGeometry {
-  points: number;
+function readLod({ lod }: Json): string | null {
+  return typeof lod === "string" || typeof lod === "number" ? String(lod) : null;
 }
 
-/** A template's faces, or null when the index names no readable surface geometry. */
+/** Any geometry but an instance, or null when it can't be read or draws nothing. */
+function readGeometry(geometry: Json, vertices: (CityPoint | null)[]): ReadGeometry | null {
+  const lod = readLod(geometry);
+  if (geometry.type === "MultiPoint") {
+    const points = readRing(geometry.boundaries, vertices);
+    if (!points?.length) return null;
+    return { geometry: { lod, faces: [], lines: [], points }, incomplete: false };
+  }
+  if (geometry.type === "MultiLineString") {
+    if (!Array.isArray(geometry.boundaries)) return null;
+    const lines: CityPoint[][] = [];
+    for (const raw of geometry.boundaries) {
+      const line = readRing(raw, vertices);
+      if (!line) return null;
+      // A single point draws no line.
+      if (line.length > 1) lines.push(line);
+    }
+    if (lines.length === 0) return null;
+    return {
+      geometry: { lod, faces: [], lines, points: [] },
+      incomplete: lines.length < geometry.boundaries.length,
+    };
+  }
+  return readSurfaces(geometry, vertices);
+}
+
+/** A read template, with how many points one instance of it places. */
+interface ReadTemplate extends ReadGeometry {
+  size: number;
+}
+
+/** A template as read, or null when the index names no readable geometry. */
 function readTemplate(index: unknown, templates: Templates): ReadTemplate | null {
   if (!Number.isInteger(index)) return null;
   const key = index as number;
   let read = templates.read.get(key);
   if (read === undefined) {
     const shape = templates.shapes[key];
-    const surfaces =
+    const found =
       isRecord(shape) && typeof shape.type === "string"
-        ? readSurfaces(shape, templates.vertices)
+        ? readGeometry(shape, templates.vertices)
         : null;
-    read = surfaces && {
-      ...surfaces,
-      points: surfaces.geometry.faces.reduce(
-        (sum, face) => sum + face.rings.reduce((points, ring) => points + ring.length, 0),
-        0,
-      ),
-    };
+    read = found && { ...found, size: pointCount(found.geometry) };
     templates.read.set(key, read);
   }
   return read;
 }
 
+/** How many points a geometry holds. */
+function pointCount({ faces, lines, points }: CityGeometry): number {
+  return [...faces.flatMap((face) => face.rings), ...lines].reduce(
+    (sum, line) => sum + line.length,
+    points.length,
+  );
+}
+
 /**
- * A geometry instance's faces: its template transformed by its row-major 4x4
+ * A geometry instance: its template transformed by its row-major 4x4
  * matrix and moved to its reference point. The level of detail is the
  * template's. Null when it can't be placed.
  */
@@ -371,10 +400,10 @@ function readInstance(
     return null;
   }
   const template = readTemplate(instance.template, templates);
-  if (!template || template.points > templates.budget) return null;
-  const { lod, faces } = template.geometry;
+  if (!template || template.size > templates.budget) return null;
+  const { lod, faces, lines, points } = template.geometry;
   // Spent even if the placement overflows below: the work is what is bounded.
-  templates.budget -= template.points;
+  templates.budget -= template.size;
   const m = matrix as number[];
   let finite = true;
   let beyondDegrees = false;
@@ -389,13 +418,18 @@ function readInstance(
     beyondDegrees ||= !looksGeographic(point);
     return point;
   };
-  const placed = faces.map((face) => ({
-    semantic: face.semantic,
-    rings: face.rings.map((ring) => ring.map(place)),
-  }));
+  const placed = {
+    lod,
+    faces: faces.map((face) => ({
+      semantic: face.semantic,
+      rings: face.rings.map((ring) => ring.map(place)),
+    })),
+    lines: lines.map((line) => line.map(place)),
+    points: points.map(place),
+  };
   if (!finite) return null;
   templates.beyondDegrees ||= beyondDegrees;
-  return { geometry: { lod, faces: placed }, incomplete: template.incomplete };
+  return { geometry: placed, incomplete: template.incomplete };
 }
 
 function readObject(
@@ -411,14 +445,10 @@ function readObject(
       skipped.invalidGeometries += 1;
       continue;
     }
-    if (geometry.type === "MultiPoint" || geometry.type === "MultiLineString") {
-      skipped.pointsAndLines += 1;
-      continue;
-    }
     const instance = geometry.type === "GeometryInstance";
     const read = instance
       ? readInstance(geometry, vertices, templates)
-      : readSurfaces(geometry, vertices);
+      : readGeometry(geometry, vertices);
     if (!read) {
       if (instance) skipped.instances += 1;
       else skipped.invalidGeometries += 1;
@@ -463,7 +493,6 @@ export function parseCityJson(text: string): CityJsonModel {
   const vertices = readVertices(document.vertices, document.transform);
   const skipped: CityJsonSkipped = {
     instances: 0,
-    pointsAndLines: 0,
     invalidObjects: 0,
     invalidGeometries: 0,
     appearance: isRecord(document.appearance) && Object.keys(document.appearance).length > 0,

@@ -1,10 +1,11 @@
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { FileUp } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ResponseLimitError } from "../../../../lib/bounded-response";
 import { CITYJSON_MAX_BYTES, exceedsByteLimit, type CityJsonModel } from "../../../../lib/cityjson";
 import type { CityJsonDisplay } from "../../../../lib/cityjson-import";
+import { cityJsonLods } from "../../../../lib/cityjson-surfaces";
 import {
   FileTooLargeError,
   openLocalDataFileWithFallback,
@@ -41,6 +42,12 @@ export function CityJsonSource() {
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => () => abortRef.current?.abort(), []);
+  const [lod, setLod] = useState("");
+  // The dialog renders on every progress step: walk the model once.
+  const lods = useMemo(
+    () => (selectedFile ? cityJsonLods(selectedFile.model) : []),
+    [selectedFile],
+  );
 
   const handleChooseFile = async () => {
     source.setError(null);
@@ -52,6 +59,7 @@ export function CityJsonSource() {
         maxBytes: CITYJSON_MAX_BYTES,
       });
       if (!result) return;
+      setLod("");
       if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
       if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
         throw new Error(t("addData.cityjson.error.tooLarge"));
@@ -117,6 +125,8 @@ export function CityJsonSource() {
       { path, name, t },
       {
         display,
+        // A level left from another file must not apply to this one.
+        lod: lods.includes(lod) ? lod : undefined,
         crs: sourceCrs,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
@@ -228,6 +238,21 @@ export function CityJsonSource() {
             <option value="footprints">{t("addData.cityjson.displayFootprints")}</option>
           </Select>
         </div>
+
+        {display === "surfaces" && lods.length > 1 ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="cityjson-lod">{t("addData.cityjson.lod")}</Label>
+            <Select id="cityjson-lod" value={lod} onChange={(event) => setLod(event.target.value)}>
+              <option value="">{t("addData.cityjson.lodHighest")}</option>
+              {lods.map((item) => (
+                <option key={item} value={item}>
+                  {t("addData.cityjson.lodValue", { lod: item })}
+                </option>
+              ))}
+            </Select>
+            <p className="text-xs text-muted-foreground">{t("addData.cityjson.lodHelp")}</p>
+          </div>
+        ) : null}
 
         <div className="space-y-1.5">
           <Label htmlFor="cityjson-crs">{t("addData.cityjson.crs")}</Label>

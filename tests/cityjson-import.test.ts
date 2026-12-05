@@ -54,6 +54,44 @@ describe("buildCityJsonImport", () => {
     assert.ok(built.layers.every((layer) => layer.metadata.shadeFaces === true));
   });
 
+  it("adds line and point layers, in 3D only beside the surfaces", async () => {
+    const wired = parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+        vertices: [
+          [0, 0, 0],
+          [1, 1, 1],
+        ],
+        CityObjects: {
+          a: {
+            type: "GenericCityObject",
+            geometry: [
+              { type: "MultiLineString", boundaries: [[0, 1]] },
+              { type: "MultiPoint", boundaries: [1] },
+            ],
+          },
+        },
+      }),
+    );
+    for (const display of ["surfaces", "footprints"] as const) {
+      const built = await buildCityJsonImport(wired, { display });
+      assert.deepEqual(
+        built.layers.map((layer) => [layer.kind, layer.style.elevation3dEnabled]),
+        [
+          ["lines", display === "surfaces"],
+          ["points", display === "surfaces"],
+        ],
+      );
+    }
+  });
+
+  it("draws the chosen level of detail and records it", async () => {
+    const built = await buildCityJsonImport(model(), { display: "surfaces", lod: "2" });
+    assert.ok(built.layers.every((layer) => layer.metadata.cityJsonLod === "2"));
+  });
+
   it("builds extruded footprints", async () => {
     const built = await buildCityJsonImport(model(), { display: "footprints" });
     const [layer] = built.layers;
@@ -111,11 +149,11 @@ describe("cityJsonNotices", () => {
     assert.deepEqual(cityJsonNotices(model().skipped, built), [{ kind: "assumedCrs", count: 1 }]);
     assert.deepEqual(
       cityJsonNotices(
-        { ...model().skipped, pointsAndLines: 2, appearance: true },
+        { ...model().skipped, instances: 2, appearance: true },
         { ...nothing, terrainLeftOut: 3 },
       ),
       [
-        { kind: "pointsAndLines", count: 2 },
+        { kind: "instances", count: 2 },
         { kind: "terrain", count: 3 },
         { kind: "appearance", count: 1 },
       ],
