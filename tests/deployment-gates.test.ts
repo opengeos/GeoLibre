@@ -145,6 +145,7 @@ describe("projectMenuItemCapability", () => {
     for (const id of [
       "project.share",
       "project.exportHtml",
+      "project.exportLightweightHtml",
       "project.exportLayerStyles",
       "project.exportLayers",
       "project.exportGeojsonZip",

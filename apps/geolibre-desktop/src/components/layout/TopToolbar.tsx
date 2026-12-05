@@ -34,7 +34,7 @@ import { openSimplifyInterface, useToolbarCommands } from "../../hooks/toolbar/u
 import { useToolbarDialogs } from "../../hooks/toolbar/useToolbarDialogs";
 import { resolveAppName } from "../../lib/app-name";
 import { useDeploymentPolicyRevision } from "../../hooks/useDeploymentPolicy";
-import { IS_MAS_BUILD } from "../../lib/build-flags";
+import { IS_MAS_BUILD, NO_EXTERNAL_CDN } from "../../lib/build-flags";
 import { googleEarthUrl, googleMapsUrl } from "../../lib/external-map-links";
 import { isMobile } from "../../lib/is-mobile";
 import { resolveShareHost } from "../../lib/share-geolibre";
@@ -411,6 +411,9 @@ export function TopToolbar({
             onSaveAsTemplate={() => projectFiles.handleSaveAsTemplate()}
             onShare={() => dialogs.setShareDialogOpen(true)}
             onExportHtml={() => void projectFiles.handleExportHtml()}
+            onExportLightweightHtml={
+              NO_EXTERNAL_CDN ? undefined : () => void projectFiles.handleExportLightweightHtml()
+            }
             onExportLayerStyles={() => void projectFiles.handleExportLayerStyles()}
             onExportLayers={() => void projectFiles.handleExportLayers()}
             onExportGeojsonZip={() => void projectFiles.handleExportGeojsonZip()}

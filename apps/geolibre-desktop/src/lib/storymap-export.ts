@@ -99,7 +99,7 @@ interface ExportPopupRow {
 }
 
 /** Per-feature popup content, indexed like the layer's features. */
-interface ExportFeaturePopup {
+export interface ExportFeaturePopup {
   /** Click popup title, body text, and rows; absent when click is off. */
   t?: string;
   b?: string;
@@ -134,7 +134,7 @@ interface InlineLayerExport {
  * an empty string to MapLibre yields a blank page (#936); a valid blank style
  * lets the inlined raster basemap and overlays render on top.
  */
-const BLANK_EXPORT_STYLE: Record<string, unknown> = {
+export const BLANK_EXPORT_STYLE: Record<string, unknown> = {
   version: 8,
   sources: {},
   layers: [
@@ -364,7 +364,7 @@ export function buildStoryMapHtml(options: StoryMapExportOptions): string {
  * @returns The layer with excluded properties removed, or the same layer when
  *   it has no inline features or no excluded fields.
  */
-function withoutExcludedFields(layer: GeoLibreLayer): GeoLibreLayer {
+export function withoutExcludedFields(layer: GeoLibreLayer): GeoLibreLayer {
   if (!layer.fieldVisibility) return layer;
   const hasExcluded = Object.values(layer.fieldVisibility).some((v) => v === "excluded");
   if (!hasExcluded) return layer;
@@ -403,7 +403,7 @@ export function storyExportCandidates(
 }
 
 /** The export's style image id for a layer's baked marker sprite. */
-function markerImageId(layerId: string): string {
+export function markerImageId(layerId: string): string {
   return `geolibre-story-marker-${layerId}`;
 }
 
@@ -442,7 +442,7 @@ function exportPopupRow(row: PopupRow): ExportPopupRow {
  *   language), since the content is resolved once rather than per view.
  * @returns Popup content per feature index, or `null` when there is none.
  */
-function buildLayerPopups(
+export function buildLayerPopups(
   layer: GeoLibreLayer,
   context: { zoom: number; locale?: string },
 ): ExportFeaturePopup[] | null {
@@ -497,7 +497,7 @@ function buildLayerPopups(
  * opener cannot terminate the script element early or start a comment, which
  * would let crafted project content inject markup into the exported page.
  */
-function jsonForScript(value: unknown, space?: number): string {
+export function jsonForScript(value: unknown, space?: number): string {
   return JSON.stringify(value, null, space).replace(/<\//g, "<\\/").replace(/<!--/g, "<\\!--");
 }
 
@@ -512,7 +512,7 @@ const STORY_LABEL_LAYER_SUFFIX = "::label";
  * style has no text layer whose font they could borrow. MapLibre's demo font
  * server serves the page's fallback "Noto Sans Regular" stack.
  */
-const STORY_LABEL_GLYPHS_URL = "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf";
+export const STORY_LABEL_GLYPHS_URL = "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf";
 
 /**
  * Seed the opacity paint properties an exported layer fades.
@@ -529,7 +529,7 @@ const STORY_LABEL_GLYPHS_URL = "https://demotiles.maplibre.org/font/{fontstack}/
  * @param entry The exported layer's opacity inputs.
  * @returns A copy of `paint` with the opacity properties seeded.
  */
-function seedOpacity(
+export function seedOpacity(
   paint: Record<string, unknown>,
   props: string[],
   entry: Pick<InlineLayerExport, "layerOpacity" | "chapterZeroOpacity">,
@@ -601,7 +601,7 @@ function storyOutlineColor(style: GeoLibreLayer["style"]): unknown {
   return `rgba(${r}, ${g}, ${b}, ${opacity})`;
 }
 
-function opacityProperties(type: string): string[] {
+export function opacityProperties(type: string): string[] {
   switch (type) {
     case "fill":
       return ["fill-opacity"];
@@ -631,7 +631,7 @@ function opacityProperties(type: string): string[] {
  * @param layer The project layer.
  * @param markerImage The layer's baked marker sprite, when it has one.
  */
-function buildInlineLayer(
+export function buildInlineLayer(
   layer: GeoLibreLayer,
   markerImage?: StoryMarkerImage,
 ): {
@@ -954,7 +954,136 @@ function buildLabelSpec(layer: GeoLibreLayer): Record<string, unknown> | null {
  * SRI hash of the pinned `@geomatico/maplibre-cog-protocol@0.10.0` UMD build the
  * exported page loads for COG layers; update both together.
  */
-const COG_PROTOCOL_SRI = "sha384-t1PE7x+ltzMRnLBdPzuY56UPewCP9ZGEFqEuaEa579Mq61Q0psO4LM+lNUFP5WqP";
+export const COG_PROTOCOL_SRI =
+  "sha384-t1PE7x+ltzMRnLBdPzuY56UPewCP9ZGEFqEuaEa579Mq61Q0psO4LM+lNUFP5WqP";
+
+/**
+ * Page script shared by the exported MapLibre pages (story map and lightweight
+ * HTML export): `addLabelLayer` adds a layer's text labels with a font the
+ * basemap already serves glyphs for. Reads `map` and `config.labelGlyphs`.
+ */
+export const EXPORT_LABEL_RUNTIME = `        // Labels borrow a font the basemap style already serves glyphs for (as
+        // the live map does), falling back to Noto Sans on a public glyph server
+        // when the basemap has no text layers (e.g. a blank or raster basemap).
+        // resolveLabelFont mirrors resolveTextFontFromStyleLayers in
+        // @geolibre/map's text-font.ts; keep the two in step.
+        var labelFont = null;
+        function addLabelLayer(spec) {
+            if (!labelFont) {
+                var style = map.getStyle();
+                labelFont = resolveLabelFont(style.layers) || ['Noto Sans Regular'];
+                // Swap the glyphs only when no basemap label reads them (or there
+                // are none), so a basemap label on a default or data-driven font
+                // keeps its glyph source.
+                var basemapText = (style.layers || []).some(function (layer) {
+                    return layer.type === 'symbol' && layer.layout && layer.layout['text-field'];
+                });
+                if (!style.glyphs || !basemapText) map.setGlyphs(config.labelGlyphs);
+            }
+            spec.layout['text-font'] = labelFont;
+            map.addLayer(spec);
+        }
+        function resolveLabelFont(layers) {
+            var operators = ['literal', 'get', 'has', 'at', 'in', 'case', 'match', 'coalesce', 'step', 'interpolate', 'let', 'var', 'concat', 'to-string', 'string', 'array', 'format'];
+            for (var i = 0; i < (layers || []).length; i++) {
+                var layer = layers[i];
+                if (layer.type !== 'symbol' || !layer.layout || !layer.layout['text-field']) continue;
+                var font = layer.layout['text-font'];
+                if (!Array.isArray(font)) continue;
+                var fonts = font[0] === 'literal' && Array.isArray(font[1]) ? font[1] : font;
+                if (fonts.length > 0 && fonts.every(function (f) { return typeof f === 'string'; }) && operators.indexOf(fonts[0]) === -1) return fonts;
+            }
+            return null;
+        }
+`;
+
+/**
+ * Page script shared by the exported MapLibre pages: `setupPopups` draws the
+ * feature popups and hover tooltips resolved at export time. Reads `map` and
+ * `config.popups`.
+ */
+export const EXPORT_POPUP_RUNTIME = `        // Feature popups and hover tooltips, from content resolved at export
+        // time (#2597). Everything is drawn as text; image and link URLs were
+        // validated as http(s) or inline raster images before export.
+        function popupRows(parent, rows, properties) {
+            (rows || []).forEach(function (row) {
+                var line = document.createElement('div'); line.className = 'sm-popup-row';
+                var label = document.createElement('span'); label.className = 'sm-popup-label'; label.textContent = row.l;
+                var value = document.createElement('span'); value.className = 'sm-popup-value';
+                // A "p" row was validated as an inline raster image at export.
+                var src = row.u || (row.p && properties && typeof properties[row.p] === 'string' ? properties[row.p].trim() : '');
+                if (row.k === 'image' && src) {
+                    var img = document.createElement('img'); img.src = src; img.alt = row.l; img.loading = 'lazy';
+                    value.appendChild(img);
+                } else if (row.k === 'link' && row.u) {
+                    var a = document.createElement('a'); a.href = row.u; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = row.v;
+                    value.appendChild(a);
+                } else {
+                    value.textContent = row.v;
+                }
+                line.appendChild(label); line.appendChild(value); parent.appendChild(line);
+            });
+        }
+        function popupElement(title, body, rows, properties) {
+            var root = document.createElement('div'); root.className = 'sm-popup';
+            var heading = document.createElement('div'); heading.className = 'sm-popup-title'; heading.textContent = title;
+            root.appendChild(heading);
+            if (body) { var b = document.createElement('div'); b.className = 'sm-popup-body'; b.textContent = body; root.appendChild(b); }
+            popupRows(root, rows, properties);
+            return root;
+        }
+        function popupAt(layerId, feature) {
+            var list = config.popups[layerId];
+            return list && feature && typeof feature.id === 'number' ? list[feature.id] : null;
+        }
+        function setupPopups() {
+            var ids = Object.keys(config.popups || {}).filter(function (id) { return map.getLayer(id); });
+            if (ids.length === 0) return;
+            var tooltip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: 'sm-tooltip', offset: 12 });
+            map.on('click', function (e) {
+                var hits = map.queryRenderedFeatures(e.point, { layers: ids });
+                for (var i = 0; i < hits.length; i++) {
+                    var entry = popupAt(hits[i].layer.id, hits[i]);
+                    if (entry && entry.t !== undefined) {
+                        tooltip.remove();
+                        new maplibregl.Popup({ maxWidth: '320px' }).setLngLat(e.lngLat).setDOMContent(popupElement(entry.t, entry.b, entry.r, hits[i].properties)).addTo(map);
+                        return;
+                    }
+                }
+            });
+            map.on('mousemove', function (e) {
+                var hits = map.queryRenderedFeatures(e.point, { layers: ids });
+                var entry = null;
+                for (var i = 0; i < hits.length && !entry; i++) {
+                    var candidate = popupAt(hits[i].layer.id, hits[i]);
+                    if (candidate && (candidate.ht !== undefined || candidate.t !== undefined)) entry = candidate;
+                }
+                map.getCanvas().style.cursor = entry ? 'pointer' : '';
+                if (entry && entry.ht !== undefined) {
+                    tooltip.setLngLat(e.lngLat).setDOMContent(popupElement(entry.ht, null, entry.hr)).addTo(map);
+                } else {
+                    tooltip.remove();
+                }
+            });
+            // Moving straight onto a chapter card fires no further map
+            // mousemove, so clear the tooltip when the pointer leaves the map.
+            map.on('mouseout', function () {
+                map.getCanvas().style.cursor = '';
+                tooltip.remove();
+            });
+        }
+`;
+
+/** Styles for {@link EXPORT_POPUP_RUNTIME}'s popups and tooltips. */
+export const EXPORT_POPUP_CSS = `        .sm-popup { font-size: 12px; line-height: 1.4; max-width: 300px; color: #222; }
+        .sm-popup-title { font-weight: 600; margin: 0 16px 6px 0; }
+        .sm-popup-body { white-space: pre-wrap; }
+        .sm-popup-row { display: flex; gap: 6px; padding: 2px 0; border-top: 1px solid rgba(127,127,127,0.2); }
+        .sm-popup-label { flex: 0 0 40%; color: #666; overflow-wrap: anywhere; }
+        .sm-popup-value { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+        .sm-popup-value img { display: block; max-width: 100%; max-height: 200px; border-radius: 2px; }
+        .sm-tooltip .maplibregl-popup-content { pointer-events: none; }
+`;
 
 function renderTemplate(
   config: Record<string, unknown>,
@@ -1047,15 +1176,7 @@ function renderTemplate(
            scrolling still move the page. */
         #story { pointer-events: none; }
         #header, #footer, .sm-card { pointer-events: auto; }
-        .sm-popup { font-size: 12px; line-height: 1.4; max-width: 300px; color: #222; }
-        .sm-popup-title { font-weight: 600; margin: 0 16px 6px 0; }
-        .sm-popup-body { white-space: pre-wrap; }
-        .sm-popup-row { display: flex; gap: 6px; padding: 2px 0; border-top: 1px solid rgba(127,127,127,0.2); }
-        .sm-popup-label { flex: 0 0 40%; color: #666; overflow-wrap: anywhere; }
-        .sm-popup-value { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-        .sm-popup-value img { display: block; max-width: 100%; max-height: 200px; border-radius: 2px; }
-        .sm-tooltip .maplibregl-popup-content { pointer-events: none; }
-        .inset-marker { width: 12px; height: 12px; background-color: #ff6b6b; border: 2px solid white; border-radius: 50%; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3); }
+${EXPORT_POPUP_CSS}        .inset-marker { width: 12px; height: 12px; background-color: #ff6b6b; border: 2px solid white; border-radius: 50%; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3); }
     </style>
 </head>
 
@@ -1112,40 +1233,7 @@ function renderTemplate(
             fadeLayer(layer.layer, layer.opacity, layer.duration);
             fadeLayer(layer.layer + config.labelLayerSuffix, layer.opacity, layer.duration);
         }
-        // Labels borrow a font the basemap style already serves glyphs for (as
-        // the live map does), falling back to Noto Sans on a public glyph server
-        // when the basemap has no text layers (e.g. a blank or raster basemap).
-        // resolveLabelFont mirrors resolveTextFontFromStyleLayers in
-        // @geolibre/map's text-font.ts; keep the two in step.
-        var labelFont = null;
-        function addLabelLayer(spec) {
-            if (!labelFont) {
-                var style = map.getStyle();
-                labelFont = resolveLabelFont(style.layers) || ['Noto Sans Regular'];
-                // Swap the glyphs only when no basemap label reads them (or there
-                // are none), so a basemap label on a default or data-driven font
-                // keeps its glyph source.
-                var basemapText = (style.layers || []).some(function (layer) {
-                    return layer.type === 'symbol' && layer.layout && layer.layout['text-field'];
-                });
-                if (!style.glyphs || !basemapText) map.setGlyphs(config.labelGlyphs);
-            }
-            spec.layout['text-font'] = labelFont;
-            map.addLayer(spec);
-        }
-        function resolveLabelFont(layers) {
-            var operators = ['literal', 'get', 'has', 'at', 'in', 'case', 'match', 'coalesce', 'step', 'interpolate', 'let', 'var', 'concat', 'to-string', 'string', 'array', 'format'];
-            for (var i = 0; i < (layers || []).length; i++) {
-                var layer = layers[i];
-                if (layer.type !== 'symbol' || !layer.layout || !layer.layout['text-field']) continue;
-                var font = layer.layout['text-font'];
-                if (!Array.isArray(font)) continue;
-                var fonts = font[0] === 'literal' && Array.isArray(font[1]) ? font[1] : font;
-                if (fonts.length > 0 && fonts.every(function (f) { return typeof f === 'string'; }) && operators.indexOf(fonts[0]) === -1) return fonts;
-            }
-            return null;
-        }
-
+${EXPORT_LABEL_RUNTIME}
         var story = document.getElementById('story');
         var features = document.createElement('div');
         features.setAttribute('id', 'features');
@@ -1346,77 +1434,7 @@ function renderTemplate(
             if (config.startSlide === 'global') marker.getElement().style.visibility = 'hidden';
         }
 
-        // Feature popups and hover tooltips, from content resolved at export
-        // time (#2597). Everything is drawn as text; image and link URLs were
-        // validated as http(s) or inline raster images before export.
-        function popupRows(parent, rows, properties) {
-            (rows || []).forEach(function (row) {
-                var line = document.createElement('div'); line.className = 'sm-popup-row';
-                var label = document.createElement('span'); label.className = 'sm-popup-label'; label.textContent = row.l;
-                var value = document.createElement('span'); value.className = 'sm-popup-value';
-                // A "p" row was validated as an inline raster image at export.
-                var src = row.u || (row.p && properties && typeof properties[row.p] === 'string' ? properties[row.p].trim() : '');
-                if (row.k === 'image' && src) {
-                    var img = document.createElement('img'); img.src = src; img.alt = row.l; img.loading = 'lazy';
-                    value.appendChild(img);
-                } else if (row.k === 'link' && row.u) {
-                    var a = document.createElement('a'); a.href = row.u; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = row.v;
-                    value.appendChild(a);
-                } else {
-                    value.textContent = row.v;
-                }
-                line.appendChild(label); line.appendChild(value); parent.appendChild(line);
-            });
-        }
-        function popupElement(title, body, rows, properties) {
-            var root = document.createElement('div'); root.className = 'sm-popup';
-            var heading = document.createElement('div'); heading.className = 'sm-popup-title'; heading.textContent = title;
-            root.appendChild(heading);
-            if (body) { var b = document.createElement('div'); b.className = 'sm-popup-body'; b.textContent = body; root.appendChild(b); }
-            popupRows(root, rows, properties);
-            return root;
-        }
-        function popupAt(layerId, feature) {
-            var list = config.popups[layerId];
-            return list && feature && typeof feature.id === 'number' ? list[feature.id] : null;
-        }
-        function setupPopups() {
-            var ids = Object.keys(config.popups || {}).filter(function (id) { return map.getLayer(id); });
-            if (ids.length === 0) return;
-            var tooltip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: 'sm-tooltip', offset: 12 });
-            map.on('click', function (e) {
-                var hits = map.queryRenderedFeatures(e.point, { layers: ids });
-                for (var i = 0; i < hits.length; i++) {
-                    var entry = popupAt(hits[i].layer.id, hits[i]);
-                    if (entry && entry.t !== undefined) {
-                        tooltip.remove();
-                        new maplibregl.Popup({ maxWidth: '320px' }).setLngLat(e.lngLat).setDOMContent(popupElement(entry.t, entry.b, entry.r, hits[i].properties)).addTo(map);
-                        return;
-                    }
-                }
-            });
-            map.on('mousemove', function (e) {
-                var hits = map.queryRenderedFeatures(e.point, { layers: ids });
-                var entry = null;
-                for (var i = 0; i < hits.length && !entry; i++) {
-                    var candidate = popupAt(hits[i].layer.id, hits[i]);
-                    if (candidate && (candidate.ht !== undefined || candidate.t !== undefined)) entry = candidate;
-                }
-                map.getCanvas().style.cursor = entry ? 'pointer' : '';
-                if (entry && entry.ht !== undefined) {
-                    tooltip.setLngLat(e.lngLat).setDOMContent(popupElement(entry.ht, null, entry.hr)).addTo(map);
-                } else {
-                    tooltip.remove();
-                }
-            });
-            // Moving straight onto a chapter card fires no further map
-            // mousemove, so clear the tooltip when the pointer leaves the map.
-            map.on('mouseout', function () {
-                map.getCanvas().style.cursor = '';
-                tooltip.remove();
-            });
-        }
-
+${EXPORT_POPUP_RUNTIME}
         var scroller = scrollama();
         var cameraToken = 0;
         // Set once the start slide is initialized synchronously on load, so the
@@ -1564,6 +1582,6 @@ ${inlineLayerScript}
 `;
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
