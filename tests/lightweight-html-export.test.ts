@@ -47,6 +47,37 @@ function project(layers: GeoLibreLayer[], patch: Partial<GeoLibreProject> = {}):
   };
 }
 
+function legendEntry(patch: Partial<AutoLegendEntry>): AutoLegendEntry {
+  return {
+    id: "services",
+    name: "Services",
+    defaultName: "Services",
+    shape: "circle",
+    headerSwatch: { color: "#123456" },
+    rows: [],
+    gradient: null,
+    opacity: 1,
+    custom: false,
+    standalone: false,
+    hidden: false,
+    ...patch,
+  };
+}
+
+/** The addProjectLayer spec of a layer in the page, parsed back. */
+function layerSpec(html: string, id: string): Record<string, unknown> | undefined {
+  const line = html
+    .split("\n")
+    .map((text) => text.trim())
+    .find((text) => text.startsWith("addProjectLayer(") && text.includes(`"id":"${id}"`));
+  return line
+    ? (JSON.parse(line.slice("addProjectLayer(".length, line.lastIndexOf(", "))) as Record<
+        string,
+        unknown
+      >)
+    : undefined;
+}
+
 /** The page's config object, parsed back from its inline script. */
 function pageConfig(html: string): Record<string, unknown> {
   const match = /var config = (\{[\s\S]*?\});\n {4}<\/script>/.exec(html);
@@ -130,6 +161,93 @@ describe("buildLightweightHtml", () => {
     assert.ok(line("everywhere").endsWith(", null);"));
   });
 
+  it("keeps legend entries only for the layers the page draws", () => {
+    const pmtiles: GeoLibreLayer = {
+      ...pointLayer("tiles"),
+      name: "Vector tiles",
+      type: "pmtiles",
+      geojson: undefined,
+      source: { url: "pmtiles://https://example.com/a.pmtiles" },
+    };
+    const { html } = buildLightweightHtml({
+      project: project([pmtiles, pointLayer("services")]),
+      title: "Padova",
+      legend: {
+        title: "Legenda",
+        entries: [
+          legendEntry({ id: "tiles", name: "Vector tiles" }),
+          legendEntry({ id: "services", name: "Services" }),
+          legendEntry({ id: "custom:1", name: "Note", standalone: true }),
+        ],
+        low: "Basso",
+        high: "Alto",
+      },
+    });
+    const legend = pageConfig(html).legend as { entries: { name: string }[] };
+    assert.deepEqual(
+      legend.entries.map((entry) => entry.name),
+      ["Services", "Note"],
+    );
+  });
+
+  it("folds group visibility and opacity into the layers", () => {
+    const { html } = buildLightweightHtml({
+      project: project(
+        [
+          pointLayer("in-hidden-group", { groupId: "hidden" }),
+          pointLayer("in-faded-group", { groupId: "faded" }),
+        ],
+        {
+          layerGroups: [
+            { id: "hidden", name: "Hidden", collapsed: false, visible: false, opacity: 1 },
+            { id: "faded", name: "Faded", collapsed: false, visible: true, opacity: 0.4 },
+          ],
+        },
+      ),
+      title: "Padova",
+    });
+    assert.equal(layerSpec(html, "in-hidden-group"), undefined, "a hidden group hides its layers");
+    const paint = layerSpec(html, "in-faded-group")?.paint as Record<string, number>;
+    assert.ok(paint["circle-opacity"] <= 0.4, "group opacity multiplies the layer's");
+  });
+
+  it("applies the layer's authored filter to the drawn features", () => {
+    const filter = ["==", ["get", "name"], "Padova"];
+    const { html } = buildLightweightHtml({
+      project: project([pointLayer("filtered", { filterExpression: filter }), pointLayer("all")]),
+      title: "Padova",
+    });
+    assert.deepEqual(layerSpec(html, "filtered")?.filter, filter);
+    assert.equal(layerSpec(html, "all")?.filter, undefined);
+  });
+
+  it("gives layers without a popup config the default click popup", () => {
+    const { html } = buildLightweightHtml({
+      project: project([pointLayer("default"), pointLayer("off", { popup: { click: false } })]),
+      title: "Padova",
+    });
+    const popups = pageConfig(html).popups as Record<string, { t?: string; r?: unknown[] }[]>;
+    assert.equal(popups.default?.[0]?.t !== undefined, true, "default layers open a popup");
+    assert.ok((popups.default?.[0]?.r ?? []).length > 0, "with the feature's fields");
+    assert.equal(popups.off, undefined, "click: false keeps it off");
+  });
+
+  it("opens click popups only on the project's Identify layers", () => {
+    const build = (identify: string | string[] | null) =>
+      pageConfig(
+        buildLightweightHtml({
+          project: project([pointLayer("hexagons"), pointLayer("boundary")], {
+            interaction: { identify },
+          }),
+          title: "Padova",
+        }).html,
+      ).popups as Record<string, unknown>;
+    assert.deepEqual(Object.keys(build(["hexagons"])), ["hexagons"]);
+    assert.deepEqual(Object.keys(build("boundary")), ["boundary"]);
+    assert.deepEqual(Object.keys(build("all")).sort(), ["boundary", "hexagons"]);
+    assert.deepEqual(Object.keys(build(null)), [], "identify off opens none");
+  });
+
   it("falls back to a blank style when the basemap is hidden", () => {
     const { html } = buildLightweightHtml({
       project: project([pointLayer("services")], { basemapVisible: false }),
@@ -159,9 +277,9 @@ describe("buildLightweightHtml", () => {
       title: "<b>Padova</b>",
       legend: {
         title: evil,
-        entries: [
-          { name: evil, shape: "circle", color: "#f00", rows: [], gradient: null, opacity: 1 },
-        ],
+        entries: [legendEntry({ id: "services", name: evil })],
+        low: "Low",
+        high: "High",
       },
     });
     assert.ok(html.includes("<title>&lt;b&gt;Padova&lt;/b&gt;</title>"));
@@ -179,7 +297,7 @@ describe("buildLightweightHtml", () => {
     const { html } = buildLightweightHtml({
       project: project([pointLayer("services")]),
       title: "Padova",
-      legend: { title: "Legenda", entries: [] },
+      legend: { title: "Legenda", entries: [], low: "Basso", high: "Alto" },
     });
     assert.equal(pageConfig(html).legend, null);
   });

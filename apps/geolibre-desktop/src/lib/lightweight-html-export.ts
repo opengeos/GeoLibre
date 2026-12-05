@@ -4,12 +4,16 @@
 // layer, popup and label builders, so both pages draw layers the same way.
 
 import {
+  applyGroupEffects,
+  compileLayerFilters,
   documentLocale,
   excludeHiddenFieldsFromProject,
   redactCredentials,
+  ruleBasedVisibilityFilter,
   styleValue,
   type GeoLibreLayer,
   type GeoLibreProject,
+  type LayerGroup,
   type MapProjection,
 } from "@geolibre/core";
 import type { AutoLegendEntry } from "./auto-legend";
@@ -66,8 +70,12 @@ export interface LightweightHtmlExportOptions {
   title: string;
   /** Marker sprites baked by the caller, keyed by layer id (see the story map export). */
   markerImages?: Record<string, StoryMarkerImage>;
-  /** Legend entries the page draws, from {@link lightweightLegendEntries}. */
-  legend?: { title: string; entries: LightweightLegendEntry[] };
+  /**
+   * The app's legend (from `buildAutoLegend` over the group-folded layers).
+   * The page keeps only the entries of the layers it draws, so a layer it
+   * leaves out never shows in its legend.
+   */
+  legend?: { title: string; entries: AutoLegendEntry[]; low: string; high: string };
   /** The page's `lang` attribute (the app's interface language). */
   lang?: string;
 }
@@ -78,9 +86,15 @@ export interface LightweightHtmlExportResult {
   skippedLayers: string[];
 }
 
-/** The layers the lightweight export draws: the visible ones, bottom to top. */
-export function lightweightExportCandidates(layers: GeoLibreLayer[]): GeoLibreLayer[] {
-  return layers.filter((layer) => layer.visible);
+/**
+ * The layers the lightweight export tries to draw: the visible ones, bottom to
+ * top, with their groups' visibility and opacity folded in as the map does.
+ */
+export function lightweightExportCandidates(
+  layers: GeoLibreLayer[],
+  groups: LayerGroup[] = [],
+): GeoLibreLayer[] {
+  return applyGroupEffects(layers, groups).filter((layer) => layer.visible);
 }
 
 /**
@@ -160,14 +174,19 @@ export function buildLightweightHtml(
   let usesCog = false;
 
   // Store order is bottom to top, and each addLayer goes on top of the last.
-  for (const candidate of lightweightExportCandidates(project.layers)) {
+  const drawnLayerIds = new Set<string>();
+  for (const candidate of lightweightExportCandidates(project.layers, project.layerGroups ?? [])) {
     const layer = withoutExcludedFields(candidate);
     const built = buildInlineLayer(layer, markerImages[layer.id]);
     if (!built) {
       skippedLayers.push(layer.name);
       continue;
     }
-    const layerPopups = buildLayerPopups(layer, popupContext);
+    drawnLayerIds.add(layer.id);
+    const layerPopups = buildLayerPopups(
+      withPagePopup(layer, project.interaction?.identify),
+      popupContext,
+    );
     if (layerPopups) {
       popups[layer.id] = layerPopups;
       // Popups look features up by index, so let MapLibre number them.
@@ -190,6 +209,7 @@ export function buildLightweightHtml(
       id: layer.id,
       source: sourceId,
       ...layerZoomRange(layer),
+      ...layerFeatureFilter(layer),
       paint: seedOpacity(
         built.layerSpec.paint as Record<string, unknown>,
         opacityProperties(built.layerSpec.type as string),
@@ -234,7 +254,7 @@ export function buildLightweightHtml(
     labelGlyphs: STORY_LABEL_GLYPHS_URL,
     markerImages: usedMarkerImages,
     popups,
-    legend: options.legend && options.legend.entries.length > 0 ? options.legend : null,
+    legend: pageLegend(options.legend, drawnLayerIds),
   };
 
   return {
@@ -245,6 +265,50 @@ export function buildLightweightHtml(
     }),
     skippedLayers,
   };
+}
+
+/**
+ * The layer with the popup the page should give it. No popup config means the
+ * app's default, a click popup with every field (the story map, by contrast,
+ * shows popups only where the author set them up). A layer the project's
+ * Identify target leaves out opens no click popup, as in the app; its hover
+ * tooltip, a separate setting, stays.
+ */
+function withPagePopup(
+  layer: GeoLibreLayer,
+  identify: string | string[] | null | undefined,
+): GeoLibreLayer {
+  const identifiable =
+    identify === undefined ||
+    identify === "all" ||
+    (Array.isArray(identify) ? identify.includes(layer.id) : identify === layer.id);
+  const popup = layer.popup ?? {};
+  return { ...layer, popup: identifiable ? popup : { ...popup, click: false } };
+}
+
+/** The page's legend: the entries of the drawn layers, or null when none is left. */
+function pageLegend(
+  legend: LightweightHtmlExportOptions["legend"],
+  drawnLayerIds: ReadonlySet<string>,
+): { title: string; entries: LightweightLegendEntry[] } | null {
+  if (!legend) return null;
+  const entries = lightweightLegendEntries(legend.entries, drawnLayerIds, legend);
+  return entries.length > 0 ? { title: legend.title, entries } : null;
+}
+
+/**
+ * The per-feature filter the live map applies to a vector layer: the rule-based
+ * renderer's hidden else rule and the layer's authored and quick filters, as
+ * `buildMapboxStyle` folds them into its label layer. Left out when there is
+ * none. A filter does not renumber features, so popup lookups stay valid.
+ */
+function layerFeatureFilter(layer: GeoLibreLayer): { filter?: unknown[] } {
+  if (layer.type !== "geojson") return {};
+  const filters = [ruleBasedVisibilityFilter(layer.style), compileLayerFilters(layer)].filter(
+    (filter): filter is unknown[] => filter !== null,
+  );
+  if (filters.length === 0) return {};
+  return { filter: filters.length === 1 ? filters[0] : ["all", ...filters] };
 }
 
 /**

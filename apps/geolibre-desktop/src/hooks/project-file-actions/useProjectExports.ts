@@ -1,4 +1,5 @@
 import {
+  applyGroupEffects,
   DEFAULT_LEGEND_CONFIG,
   DEFAULT_PROJECT_NAME,
   extractLayerStyleEntries,
@@ -28,7 +29,6 @@ import { buildProjectHtml, viewerChromeParams } from "../../lib/html-export";
 import {
   buildLightweightHtml,
   lightweightExportCandidates,
-  lightweightLegendEntries,
 } from "../../lib/lightweight-html-export";
 import { isLayersPanelCollapsed } from "../../lib/layer-panel-collapse";
 import { pickLayerStylesFile } from "../../lib/layer-style-files";
@@ -198,24 +198,28 @@ export function useProjectExports({
       }
       const { project, defaultProjectName } = await buildEmbeddedProject(projectName);
       if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
-      const candidates = lightweightExportCandidates(project.layers);
-      const legend = buildAutoLegend(project.layers, project.legend ?? DEFAULT_LEGEND_CONFIG, {
-        locale: i18n.language,
-        resolveColormapColors: colormapColors,
-      });
+      const groups = project.layerGroups ?? [];
+      // The legend reads the group-folded layers, so its opacities match the
+      // page; the export keeps only the entries of the layers it draws.
+      const legend = buildAutoLegend(
+        applyGroupEffects(project.layers, groups),
+        project.legend ?? DEFAULT_LEGEND_CONFIG,
+        { locale: i18n.language, resolveColormapColors: colormapColors },
+      );
       const { html, skippedLayers } = buildLightweightHtml({
         project,
         title: defaultProjectName,
         lang: i18n.language,
         // Marker sprites need a canvas, so they are baked here, as the story
         // map export does.
-        markerImages: await bakeStoryMarkerImages(candidates),
+        markerImages: await bakeStoryMarkerImages(
+          lightweightExportCandidates(project.layers, groups),
+        ),
         legend: {
           title: project.legend?.title || DEFAULT_LEGEND_CONFIG.title,
-          entries: lightweightLegendEntries(legend, new Set(candidates.map((layer) => layer.id)), {
-            low: t("legendPanel.low"),
-            high: t("legendPanel.high"),
-          }),
+          entries: legend,
+          low: t("legendPanel.low"),
+          high: t("legendPanel.high"),
         },
       });
       const savedPath = await saveTextFileWithFallback(html, {
