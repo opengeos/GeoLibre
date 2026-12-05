@@ -7,6 +7,8 @@
  * the faces marked `GroundSurface` (highest level of detail), the union of the
  * faces of the highest level of detail, or the convex hull of its points.
  *
+ * Faces that can't be merged with the rest are left out of the footprint.
+ *
  * Every feature carries `z_min`, `z_max` and `height` (its children's heights
  * included), and `base_height`, how far its lowest point is above the lowest
  * point of the topmost object it is part of.
@@ -50,10 +52,12 @@ type CityFeature = Feature<Footprint | null>;
 export interface CityJsonFeatures {
   /** Objects to draw extruded. */
   volumes: FeatureCollection<Footprint | null>;
-  /** Objects to draw flat: ground surfaces, interiors and outlines of parts. */
+  /** Objects to draw flat: every other type, and outlines whose volume is in their parts. */
   flat: FeatureCollection<Footprint | null>;
   /** Objects whose footprint is a convex hull because faces couldn't be merged. */
   hulls: number;
+  /** Objects whose footprint leaves out some faces that couldn't be merged. */
+  partials: number;
 }
 
 /** Twice the signed XY area of a ring: positive when counter-clockwise. */
@@ -89,25 +93,65 @@ function polygonRings(face: CityFace): Position[][] | null {
     });
 }
 
-/** The faces merged into one footprint, or null when they cover nothing or can't be merged. */
-function mergeFaces(faces: readonly CityFace[]): Footprint | null {
-  if (faces.length > MAX_UNION_FACES) return null;
+type Unite = (polygons: Footprint[]) => Footprint | null;
+
+const uniteAll: Unite = (polygons) =>
+  union({
+    type: "FeatureCollection",
+    features: polygons.map((geometry) => ({ type: "Feature", properties: {}, geometry })),
+  })?.geometry ?? null;
+
+interface Merged {
+  geometry: Footprint | null;
+  /** True when some polygon could not be merged and was left out. */
+  partial: boolean;
+}
+
+/**
+ * Merge polygons into one footprint. When they can't be merged all at once, they
+ * are merged by halves, so one bad polygon costs only itself and the work stays
+ * close to linear.
+ *
+ * @param polygons - The polygons, at least one.
+ * @param unite - The union; throws or returns null when it can't merge.
+ * @returns The footprint and whether anything was left out.
+ */
+export function mergeFootprints(polygons: Footprint[], unite: Unite = uniteAll): Merged {
+  const attempt = (items: Footprint[]) => {
+    try {
+      return unite(items);
+    } catch {
+      return null;
+    }
+  };
+  if (polygons.length === 1) return { geometry: polygons[0], partial: false };
+  const whole = attempt(polygons);
+  if (whole) return { geometry: whole, partial: false };
+  let partial = false;
+  const byHalves = (items: Footprint[]): Footprint | null => {
+    // A polygon the union can't read on its own is the bad one.
+    if (items.length === 1) return attempt([items[0], items[0]]);
+    const middle = Math.ceil(items.length / 2);
+    const halves = [byHalves(items.slice(0, middle)), byHalves(items.slice(middle))];
+    const found = halves.filter((half): half is Footprint => half !== null);
+    if (found.length < 2) {
+      partial = true;
+      return found[0] ?? null;
+    }
+    const joined = attempt(found);
+    if (!joined) partial = true;
+    return joined ?? found[0];
+  };
+  return { geometry: byHalves(polygons), partial };
+}
+
+/** The faces merged into one footprint, empty when they cover nothing or can't be merged. */
+function mergeFaces(faces: readonly CityFace[]): Merged {
+  const none: Merged = { geometry: null, partial: false };
+  if (faces.length > MAX_UNION_FACES) return none;
   const polygons = faces.map(polygonRings).filter((rings): rings is Position[][] => rings !== null);
-  if (polygons.length === 0) return null;
-  if (polygons.length === 1) return { type: "Polygon", coordinates: polygons[0] };
-  try {
-    const merged = union({
-      type: "FeatureCollection",
-      features: polygons.map((coordinates) => ({
-        type: "Feature",
-        properties: {},
-        geometry: { type: "Polygon", coordinates },
-      })),
-    });
-    return merged?.geometry ?? null;
-  } catch {
-    return null;
-  }
+  if (polygons.length === 0) return none;
+  return mergeFootprints(polygons.map((coordinates) => ({ type: "Polygon", coordinates })));
 }
 
 /** The convex hull of the points in XY, or null when they cover no area. */
@@ -140,13 +184,14 @@ interface FootprintResult {
   geometry: Footprint | null;
   lod: string | null;
   hull: boolean;
+  partial: boolean;
 }
 
 function footprintOf(object: CityObject): FootprintResult {
   const geometries = [...object.geometries]
     .filter((geometry) => geometry.faces.length > 0)
     .sort((a, b) => lodRank(b.lod) - lodRank(a.lod));
-  if (geometries.length === 0) return { geometry: null, lod: null, hull: false };
+  if (geometries.length === 0) return { geometry: null, lod: null, hull: false, partial: false };
   const atRank = (rank: number) => geometries.filter((item) => lodRank(item.lod) === rank);
   const ground = (faces: CityFace[]) => faces.filter((face) => face.semantic === "GroundSurface");
   const withGround = geometries.find((item) => ground(item.faces).length > 0);
@@ -166,12 +211,12 @@ function footprintOf(object: CityObject): FootprintResult {
   }
   sources.push([highest[0].lod, highest.flatMap((item) => item.faces)]);
   for (const [lod, faces] of sources) {
-    const geometry = mergeFaces(faces);
-    if (geometry) return { geometry, lod, hull: false };
+    const { geometry, partial } = mergeFaces(faces);
+    if (geometry) return { geometry, lod, hull: false, partial };
   }
   const points = highest.flatMap((item) => item.faces.flatMap((face) => face.rings.flat()));
   const hull = convexHull(points);
-  return { geometry: hull, lod: highest[0].lod, hull: hull !== null };
+  return { geometry: hull, lod: highest[0].lod, hull: hull !== null, partial: false };
 }
 
 type Range = [number, number];
@@ -246,21 +291,30 @@ export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
   const footprints = new Map(model.objects.map((object) => [object.id, footprintOf(object)]));
 
   // An outline whose volume is in its parts stays flat, or it would hide them.
+  // Parts nest, so a part's volume counts for everything above it through parts.
   const standsInParts = new Set<string>();
   for (const object of model.objects) {
     const range = ranges.get(object.id);
     const hasVolume = footprints.get(object.id)!.geometry && range && range[1] > range[0];
-    if (PART_TYPES.has(object.type) && hasVolume) {
-      for (const parent of object.parents) standsInParts.add(parent);
+    if (!PART_TYPES.has(object.type) || !hasVolume) continue;
+    const queue = [...object.parents];
+    while (queue.length) {
+      const id = queue.pop()!;
+      if (standsInParts.has(id)) continue;
+      standsInParts.add(id);
+      const parent = byId.get(id);
+      if (parent && PART_TYPES.has(parent.type)) queue.push(...parent.parents);
     }
   }
 
   const volumes: CityFeature[] = [];
   const flat: CityFeature[] = [];
   let hulls = 0;
+  let partials = 0;
   for (const object of model.objects) {
     const footprint = footprints.get(object.id)!;
     if (footprint.hull) hulls += 1;
+    if (footprint.partial) partials += 1;
     const range = ranges.get(object.id);
     // A group's members are not parts of the group.
     let ground = range?.[0];
@@ -292,5 +346,6 @@ export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
     volumes: { type: "FeatureCollection", features: volumes },
     flat: { type: "FeatureCollection", features: flat },
     hulls,
+    partials,
   };
 }

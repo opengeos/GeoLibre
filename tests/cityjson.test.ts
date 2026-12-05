@@ -6,7 +6,10 @@ import {
   cityJsonEpsgCode,
   convertCollection,
 } from "../apps/geolibre-desktop/src/lib/cityjson-crs";
-import { cityJsonFeatures } from "../apps/geolibre-desktop/src/lib/cityjson-layers";
+import {
+  cityJsonFeatures,
+  mergeFootprints,
+} from "../apps/geolibre-desktop/src/lib/cityjson-layers";
 
 /** A 10 x 10 box from z 0 to 5: vertices 0-3 on the ground, 4-7 on top. */
 const VERTICES = [
@@ -101,11 +104,22 @@ describe("parseCityJson input checks", () => {
     assert.equal(parseCityJson(doc({}, { version: "2.0.1" })).version, "2.0.1");
   });
 
-  it("drops vertices the transform overflows", () => {
+  it("drops a geometry that uses a vertex the transform overflows", () => {
     const transform = { scale: [1, 1, 1e308], translate: [0, 0, 0] };
     const model = parseCityJson(doc({ b: { type: "Building", geometry: [solid] } }, { transform }));
     assert.equal(model.skipped.invalidGeometries, 1);
     assert.deepEqual(model.objects[0].geometries, []);
+  });
+
+  it("counts a geometry with an empty face", () => {
+    const surfaces = { type: "MultiSurface", lod: "2", boundaries: [[], ROOF] };
+    const model = parseCityJson(doc({ b: { type: "Building", geometry: [surfaces] } }));
+    assert.equal(model.skipped.invalidGeometries, 1);
+    assert.equal(model.objects[0].geometries[0].faces.length, 1);
+  });
+
+  it("does not call a document without vertices geographic", () => {
+    assert.equal(parseCityJson(doc({}, { vertices: [] })).coordinatesLookGeographic, false);
   });
 
   it("counts a geometry with short rings and keeps its other faces", () => {
@@ -146,6 +160,49 @@ describe("cityJsonFeatures", () => {
       ),
     );
     assert.ok(built.volumes.features.some((feature) => feature.id === "b"));
+  });
+
+  it("keeps a building flat over a part nested under an empty part", () => {
+    const built = cityJsonFeatures(
+      parseCityJson(
+        doc({
+          b: { type: "Building", children: ["p"], geometry: [solid] },
+          p: { type: "BuildingPart", parents: ["b"], children: ["q"], geometry: [] },
+          q: { type: "BuildingPart", parents: ["p"], geometry: [solid] },
+        }),
+      ),
+    );
+    assert.ok(built.flat.features.some((feature) => feature.id === "b"));
+    assert.ok(built.volumes.features.some((feature) => feature.id === "q"));
+  });
+
+  it("leaves out only the polygon that can't be merged", () => {
+    const square = (x: number) => ({
+      type: "Polygon" as const,
+      coordinates: [
+        [
+          [x, 0],
+          [x + 1, 0],
+          [x + 1, 1],
+          [x, 0],
+        ],
+      ],
+    });
+    const bad = square(99);
+    const merged = mergeFootprints([square(0), bad, square(2)], (items) => {
+      if (items.includes(bad)) throw new Error("cannot merge");
+      return {
+        type: "MultiPolygon",
+        coordinates: items.flatMap((item) =>
+          item.type === "Polygon" ? [item.coordinates] : item.coordinates,
+        ),
+      };
+    });
+    assert.equal(merged.partial, true);
+    assert.equal(merged.geometry?.type, "MultiPolygon");
+    const xs = JSON.stringify(merged.geometry?.coordinates);
+    assert.ok(xs.includes("[2,0]"), "the good polygons stay");
+    assert.ok(!xs.includes("[99,0]"), "the bad one is left out");
   });
 
   it("falls back to a convex hull when no face covers ground", () => {

@@ -117,7 +117,8 @@ function readRing(raw: unknown, vertices: (CityPoint | null)[]): CityPoint[] | n
 /**
  * Collect the faces of `boundaries`, surfaces nested `depth` levels deep, with
  * their semantic `values` alongside. Returns false when the nesting or an index
- * is invalid. Rings too short to enclose anything are left out and tallied.
+ * is invalid. Rings too short to enclose anything, and faces without rings, are
+ * left out and tallied.
  */
 function readFaces(
   boundaries: unknown,
@@ -142,7 +143,7 @@ function readFaces(
     // A ring of fewer than three points encloses nothing; without its exterior
     // ring, neither does the face.
     const closed = rings.filter((ring) => ring.length >= 3);
-    dropped.shortRings += rings.length - closed.length;
+    dropped.shortRings += rings.length ? rings.length - closed.length : 1;
     if (!rings[0] || rings[0].length < 3) return true;
     const semantic = typeof value === "number" ? semantics[value] : undefined;
     out.push({
@@ -259,9 +260,11 @@ export function parseCityJson(text: string): CityJsonModel {
         ? metadata.referenceSystem.trim()
         : null,
     objects,
-    coordinatesLookGeographic: vertices.every(
-      (vertex) => !vertex || (Math.abs(vertex[0]) <= 180 && Math.abs(vertex[1]) <= 90),
-    ),
+    coordinatesLookGeographic:
+      vertices.some((vertex) => vertex !== null) &&
+      vertices.every(
+        (vertex) => !vertex || (Math.abs(vertex[0]) <= 180 && Math.abs(vertex[1]) <= 90),
+      ),
     skipped,
   };
 }
