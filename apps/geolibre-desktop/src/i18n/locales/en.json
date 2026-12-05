@@ -5205,6 +5205,7 @@
       "exportHtmlFileNamePlaceholder": "my-map.html",
       "exportLightweightHtmlAsTitle": "Export as lightweight HTML",
       "lightweightHtmlSkipped": "The lightweight page leaves out layers it cannot draw: {{names}}. Use Export as HTML to keep them.",
+      "lightweightHtmlUnclustered": "The lightweight page draws clustered layers as individual points: {{names}}. Use Export as HTML to keep the clusters.",
       "exportLayerStylesEllipsis": "Export layer styles…",
       "exportLayerStylesAsTitle": "Export layer styles",
       "exportLayerStylesAsDesc": "Enter a file name. The styles file will download to your browser's downloads folder when you click Save.",

@@ -206,7 +206,7 @@ export function useProjectExports({
         project.legend ?? DEFAULT_LEGEND_CONFIG,
         { locale: i18n.language, resolveColormapColors: colormapColors },
       );
-      const { html, skippedLayers } = buildLightweightHtml({
+      const { html, skippedLayers, unclusteredLayers } = buildLightweightHtml({
         project,
         title: defaultProjectName,
         lang: i18n.language,
@@ -237,6 +237,11 @@ export function useProjectExports({
       if (skippedLayers.length > 0) {
         notify.warning(
           t("toolbar.item.lightweightHtmlSkipped", { names: skippedLayers.join(", ") }),
+        );
+      }
+      if (unclusteredLayers.length > 0) {
+        notify.warning(
+          t("toolbar.item.lightweightHtmlUnclustered", { names: unclusteredLayers.join(", ") }),
         );
       }
       return true;

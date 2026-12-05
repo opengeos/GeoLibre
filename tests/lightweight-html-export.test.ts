@@ -217,8 +217,124 @@ describe("buildLightweightHtml", () => {
       project: project([pointLayer("filtered", { filterExpression: filter }), pointLayer("all")]),
       title: "Padova",
     });
-    assert.deepEqual(layerSpec(html, "filtered")?.filter, filter);
-    assert.equal(layerSpec(html, "all")?.filter, undefined);
+    // Each render layer is also filtered to its geometry, as on the live map.
+    const filtered = layerSpec(html, "filtered")?.filter as unknown[];
+    assert.equal(filtered[0], "all");
+    assert.ok(
+      filtered.some((part) => JSON.stringify(part) === JSON.stringify(filter)),
+      "the authored filter is kept",
+    );
+    assert.ok(!JSON.stringify(layerSpec(html, "all")?.filter).includes("Padova"));
+  });
+
+  it("draws a polygon's outline as its own line layer, as the map does", () => {
+    const square = (x: number) => ({
+      type: "Feature" as const,
+      properties: { name: `Lot ${x}` },
+      geometry: {
+        type: "Polygon" as const,
+        coordinates: [
+          [
+            [x, 45],
+            [x + 0.01, 45],
+            [x + 0.01, 45.01],
+            [x, 45.01],
+            [x, 45],
+          ],
+        ],
+      },
+    });
+    const { html } = buildLightweightHtml({
+      project: project([
+        pointLayer("boundary", {
+          // An outline-only boundary: no fill, a thick dashed stroke.
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            fillOpacity: 0,
+            strokeColor: "#dc2626",
+            strokeWidth: 5,
+            strokeDash: [2, 2],
+          },
+          geojson: { type: "FeatureCollection", features: [square(11.87)] },
+        }),
+      ]),
+      title: "Padova",
+    });
+    assert.equal(layerSpec(html, "boundary")?.type, "fill");
+    const outline = layerSpec(html, "boundary::line");
+    assert.equal(outline?.type, "line", "the outline is drawn even with no fill");
+    const paint = outline?.paint as Record<string, unknown>;
+    assert.equal(paint["line-width"], 5);
+    assert.ok(paint["line-dasharray"], "the dash survives");
+    assert.ok(html.indexOf('"id":"boundary"') < html.indexOf('"id":"boundary::line"'));
+    // Clicking the outline opens the boundary's popup.
+    assert.deepEqual(pageConfig(html).popupLayers, { "boundary::line": "boundary" });
+  });
+
+  it("draws a heatmap layer as a heatmap", () => {
+    const { html } = buildLightweightHtml({
+      project: project([
+        pointLayer("incidents", {
+          style: {
+            ...DEFAULT_LAYER_STYLE,
+            pointRenderer: "heatmap",
+            labels: { ...DEFAULT_LAYER_STYLE.labels, enabled: true, field: "name" },
+          },
+        }),
+      ]),
+      title: "Padova",
+    });
+    assert.equal(layerSpec(html, "incidents")?.type, "heatmap");
+    assert.ok(!html.includes('"type":"circle"'), "no plain circles");
+    assert.ok(!html.includes("addLabelLayer({"), "the map shows no labels on a heatmap");
+  });
+
+  it("draws a clustered layer as points and reports it", () => {
+    const { html, unclusteredLayers } = buildLightweightHtml({
+      project: project([
+        pointLayer("stops", {
+          name: "Bus stops",
+          style: { ...DEFAULT_LAYER_STYLE, pointRenderer: "cluster" },
+        }),
+        pointLayer("plain"),
+      ]),
+      title: "Padova",
+    });
+    assert.equal(layerSpec(html, "stops")?.type, "circle");
+    assert.deepEqual(unclusteredLayers, ["Bus stops"]);
+  });
+
+  it("draws every geometry of a layer that mixes them", () => {
+    const { html } = buildLightweightHtml({
+      project: project([
+        pointLayer("mixed", {
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                properties: {},
+                geometry: { type: "Point", coordinates: [11.88, 45.41] },
+              },
+              {
+                type: "Feature",
+                properties: {},
+                geometry: {
+                  type: "LineString",
+                  coordinates: [
+                    [11.87, 45.4],
+                    [11.89, 45.42],
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      ]),
+      title: "Padova",
+    });
+    assert.equal(layerSpec(html, "mixed")?.type, "line");
+    assert.equal(layerSpec(html, "mixed::circle")?.type, "circle");
   });
 
   it("gives layers without a popup config the default click popup", () => {

@@ -1,15 +1,16 @@
 // "Export as lightweight HTML": a standalone page that draws the project with
 // MapLibre GL JS directly, instead of loading the whole GeoLibre app in an
-// iframe as "Export as HTML" does (#3813). It reuses the story map export's
-// layer, popup and label builders, so both pages draw layers the same way.
+// iframe as "Export as HTML" does (#3813). Vector layers are drawn with the
+// layers the Mapbox style export builds from the live map's paint builders;
+// sources, rasters, popups and labels come from the story map export.
 
+import type { FeatureCollection } from "geojson";
+import { buildMapboxStyle } from "@geolibre/map/style-export";
 import {
   applyGroupEffects,
-  compileLayerFilters,
   documentLocale,
   excludeHiddenFieldsFromProject,
   redactCredentials,
-  ruleBasedVisibilityFilter,
   styleValue,
   type GeoLibreLayer,
   type GeoLibreProject,
@@ -84,6 +85,8 @@ export interface LightweightHtmlExportResult {
   html: string;
   /** Names of visible layers the page cannot draw (and so leaves out). */
   skippedLayers: string[];
+  /** Names of clustered point layers the page draws as individual points. */
+  unclusteredLayers: string[];
 }
 
 /**
@@ -168,7 +171,11 @@ export function buildLightweightHtml(
   const popupContext = { zoom: view.zoom, locale: documentLocale() };
 
   const skippedLayers: string[] = [];
+  const unclusteredLayers: string[] = [];
   const popups: Record<string, ExportFeaturePopup[]> = {};
+  // A layer drawn as several MapLibre layers (a polygon's fill and outline)
+  // keeps its popups under its own id; the others point to it.
+  const popupLayers: Record<string, string> = {};
   const usedMarkerImages: Record<string, { url: string; pixelRatio: number }> = {};
   const layerScript: string[] = [];
   let usesCog = false;
@@ -204,23 +211,21 @@ export function buildLightweightHtml(
     }
     const opacity = { layerOpacity: layer.opacity };
     const sourceId = `${layer.id}-source`;
-    const spec = {
-      ...built.layerSpec,
-      id: layer.id,
-      source: sourceId,
-      ...layerZoomRange(layer),
-      ...layerFeatureFilter(layer),
-      paint: seedOpacity(
-        built.layerSpec.paint as Record<string, unknown>,
-        opacityProperties(built.layerSpec.type as string),
-        opacity,
-      ),
-    };
     layerScript.push(
       `            map.addSource(${jsonForScript(sourceId)}, ${jsonForScript(built.source)});`,
-      // Below the basemap layer the app draws it under, when the style has it.
-      `            addProjectLayer(${jsonForScript(spec)}, ${jsonForScript(layer.beforeId ?? null)});`,
     );
+    const rendered = renderLayers(layer, built, image);
+    if (rendered.unclustered) unclusteredLayers.push(layer.name);
+    rendered.specs.forEach((renderSpec, index) => {
+      // The first keeps the layer's id, so popups and tests can find it.
+      const id = index === 0 ? layer.id : `${layer.id}::${renderSpec.type as string}`;
+      if (index > 0 && layerPopups) popupLayers[id] = layer.id;
+      const spec = { ...renderSpec, id, source: sourceId };
+      layerScript.push(
+        // Below the basemap layer the app draws it under, when the style has it.
+        `            addProjectLayer(${jsonForScript(spec)}, ${jsonForScript(layer.beforeId ?? null)});`,
+      );
+    });
     if (built.labelSpec) {
       const labelSpec = {
         ...built.labelSpec,
@@ -254,6 +259,7 @@ export function buildLightweightHtml(
     labelGlyphs: STORY_LABEL_GLYPHS_URL,
     markerImages: usedMarkerImages,
     popups,
+    popupLayers,
     legend: pageLegend(options.legend, drawnLayerIds),
   };
 
@@ -264,7 +270,77 @@ export function buildLightweightHtml(
       usesCog,
     }),
     skippedLayers,
+    unclusteredLayers,
   };
+}
+
+/**
+ * The MapLibre layers (without `id` and `source`) that draw a project layer on
+ * the page, bottom to top.
+ *
+ * A vector layer gets the render layers the Mapbox style export builds from the
+ * live map's paint builders: a polygon's fill and its outline line, lines, and
+ * circles or a heatmap for points, each filtered to its geometry, the layer's
+ * filters and zoom window. So a thick or dashed outline, an outline-only
+ * boundary, a heatmap and a layer that mixes geometries look as they do in the
+ * app. A baked marker sprite replaces the circles. Clustering needs a
+ * clustered source, which would renumber the features the popups look up, so a
+ * clustered layer is drawn as plain points and reported.
+ *
+ * A raster layer is drawn with its single raster layer.
+ */
+function renderLayers(
+  layer: GeoLibreLayer,
+  built: NonNullable<ReturnType<typeof buildInlineLayer>>,
+  markerImage: StoryMarkerImage | undefined,
+): { specs: Record<string, unknown>[]; unclustered: boolean } {
+  const opacity = { layerOpacity: layer.opacity };
+  const data = built.source.type === "geojson" ? (built.source.data as FeatureCollection) : null;
+  if (layer.type !== "geojson" || !data) {
+    return {
+      specs: [
+        {
+          ...built.layerSpec,
+          ...layerZoomRange(layer),
+          paint: seedOpacity(
+            built.layerSpec.paint as Record<string, unknown>,
+            opacityProperties(built.layerSpec.type as string),
+            opacity,
+          ),
+        },
+      ],
+      unclustered: false,
+    };
+  }
+  // The paint builders take the layer opacity (group opacity folded in).
+  const { style } = buildMapboxStyle({ ...layer, visible: true }, data);
+  const specs: Record<string, unknown>[] = [];
+  for (const styleLayer of style.layers as unknown as Record<string, unknown>[]) {
+    const { id: _id, source: _source, layout, ...spec } = styleLayer;
+    const { visibility: _visibility, ...restLayout } = (layout ?? {}) as Record<string, unknown>;
+    // Labels are added on their own, with a font the basemap serves.
+    if (spec.type === "symbol" && restLayout["text-field"] !== undefined) continue;
+    if (spec.type === "circle" && built.layerSpec.type === "symbol" && markerImage) {
+      specs.push({
+        ...built.layerSpec,
+        ...(spec.minzoom !== undefined ? { minzoom: spec.minzoom } : {}),
+        ...(spec.maxzoom !== undefined ? { maxzoom: spec.maxzoom } : {}),
+        ...(spec.filter !== undefined ? { filter: spec.filter } : {}),
+        paint: seedOpacity(
+          built.layerSpec.paint as Record<string, unknown>,
+          opacityProperties("symbol"),
+          opacity,
+        ),
+      });
+      continue;
+    }
+    specs.push(Object.keys(restLayout).length > 0 ? { ...spec, layout: restLayout } : spec);
+  }
+  const unclustered =
+    styleValue(layer.style, "pointRenderer") === "cluster" &&
+    specs.length > 0 &&
+    specs.every((spec) => spec.type === "circle" || spec.type === "symbol");
+  return { specs, unclustered };
 }
 
 /**
@@ -297,23 +373,9 @@ function pageLegend(
 }
 
 /**
- * The per-feature filter the live map applies to a vector layer: the rule-based
- * renderer's hidden else rule and the layer's authored and quick filters, as
- * `buildMapboxStyle` folds them into its label layer. Left out when there is
- * none. A filter does not renumber features, so popup lookups stay valid.
- */
-function layerFeatureFilter(layer: GeoLibreLayer): { filter?: unknown[] } {
-  if (layer.type !== "geojson") return {};
-  const filters = [ruleBasedVisibilityFilter(layer.style), compileLayerFilters(layer)].filter(
-    (filter): filter is unknown[] => filter !== null,
-  );
-  if (filters.length === 0) return {};
-  return { filter: filters.length === 1 ? filters[0] : ["all", ...filters] };
-}
-
-/**
- * The layer's zoom window (Style panel "Visible from/to zoom") as MapLibre
- * `minzoom`/`maxzoom`, left out when it spans the whole [0, 24] range.
+ * A raster layer's zoom window (Style panel "Visible from/to zoom") as MapLibre
+ * `minzoom`/`maxzoom`, left out when it spans the whole [0, 24] range. Vector
+ * layers get theirs from the style export.
  */
 function layerZoomRange(layer: GeoLibreLayer): { minzoom?: number; maxzoom?: number } {
   const clamp = (value: number, fallback: number) =>
