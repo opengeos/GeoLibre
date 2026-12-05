@@ -1269,7 +1269,7 @@
         "flat": "{{name}} surfaces"
       },
       "warning": {
-        "title": "Parts of {{name}} are not shown",
+        "title": "Notes on {{name}}",
         "instances_one": "{{count}} geometry instance could not be placed.",
         "instances_other": "{{count}} geometry instances could not be placed.",
         "pointsAndLines_one": "{{count}} point or line geometry is not drawn yet.",

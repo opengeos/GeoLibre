@@ -14,7 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isCityJsonFile } from "../../lib/cityjson";
+import { CITYJSON_MAX_BYTES, isCityJsonFile, isCityJsonPath } from "../../lib/cityjson";
 import { localFileSizeBytes, readLocalFileRange } from "../../lib/file-io/local-fs";
 import { importGeoPackageDrops } from "../../lib/geopackage-drop";
 import { readableDropPaths } from "../../lib/sandbox-drop";
@@ -195,10 +195,14 @@ export function useFileDrop({
             // vector loader would read it as GeoJSON.
             const cityPaths: string[] = [];
             for (const path of offer.unclaimed) {
-              const isCity = await isCityJsonFile(
+              const isCity = await isCityJsonPath(
                 path,
-                () => localFileSizeBytes(path),
-                (offset, length) => readLocalFileRange(path, offset, length),
+                {
+                  size: () => localFileSizeBytes(path),
+                  range: (offset, length) => readLocalFileRange(path, offset, length),
+                  bytes: () => readLocalFileBytes(path),
+                },
+                CITYJSON_MAX_BYTES,
               );
               if (isCity) cityPaths.push(path);
             }

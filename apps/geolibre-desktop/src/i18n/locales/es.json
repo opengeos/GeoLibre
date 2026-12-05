@@ -1269,7 +1269,7 @@
         "flat": "Superficies de {{name}}"
       },
       "warning": {
-        "title": "Partes de {{name}} no se muestran",
+        "title": "Notas sobre {{name}}",
         "instances_one": "No se pudo ubicar {{count}} instancia de geometría.",
         "instances_other": "No se pudieron ubicar {{count}} instancias de geometría.",
         "pointsAndLines_one": "{{count}} geometría de puntos o líneas aún no se dibuja.",

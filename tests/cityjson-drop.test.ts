@@ -58,4 +58,22 @@ describe("importCityJsonDrops", () => {
     ]);
     assert.equal(zoomed.length, 1);
   });
+
+  it("keeps the layers when zooming to them fails", async () => {
+    const errors: string[] = [];
+    const count = await importCityJsonDrops(
+      [{ path: "a.city.json", size: () => text.length, read: async () => text }],
+      {
+        map: {
+          fitBounds: () => {
+            throw new Error("no map");
+          },
+        } as never,
+        onError: (message) => errors.push(message),
+        t,
+      },
+    );
+    assert.equal(count, 1);
+    assert.deepEqual(errors, []);
+  });
 });

@@ -6,6 +6,7 @@ import {
   exceedsByteLimit,
   isCityJsonFile,
   isCityJsonFileName,
+  isCityJsonPath,
   parseCityJson,
 } from "../apps/geolibre-desktop/src/lib/cityjson";
 import {
@@ -923,5 +924,50 @@ describe("CityJSON bridge and tunnel types", () => {
     );
     assert.equal(surfaces.bridge.features.length, 6);
     assert.equal(surfaces.tunnel.features.length, 6);
+  });
+});
+
+describe("isCityJsonPath", () => {
+  const content = new TextEncoder().encode('{"type":"CityJSON"}');
+  const denied = async (): Promise<never> => {
+    throw new Error("forbidden path");
+  };
+  const range = async (offset: number, length: number) => content.subarray(offset, offset + length);
+  const counted = () => {
+    const reads = { whole: 0 };
+    const bytes = async () => {
+      reads.whole += 1;
+      return content;
+    };
+    return { reads, bytes };
+  };
+
+  it("reads only ranges when it can", async () => {
+    const size = async () => content.length;
+    assert.ok(await isCityJsonPath("a.json", { size, range, bytes: denied }, 100));
+  });
+
+  it("reads the whole file once when the size or a range is denied", async () => {
+    for (const access of [
+      { size: async () => undefined, range: denied },
+      { size: async () => content.length, range: denied },
+    ]) {
+      const { reads, bytes } = counted();
+      assert.ok(await isCityJsonPath("a.json", { ...access, bytes }, 100));
+      assert.equal(reads.whole, 1);
+    }
+  });
+
+  it("does not read whole a file known to be too large", async () => {
+    const { reads, bytes } = counted();
+    const access = { size: async () => 101, range: denied, bytes };
+    assert.equal(await isCityJsonPath("a.json", access, 100), false);
+    assert.equal(reads.whole, 0);
+  });
+
+  it("leaves other files unread", async () => {
+    const access = { size: denied, range: denied, bytes: denied };
+    assert.equal(await isCityJsonPath("a.geojson", access, 100), false);
+    assert.ok(await isCityJsonPath("a.city.json", access, 100));
   });
 });

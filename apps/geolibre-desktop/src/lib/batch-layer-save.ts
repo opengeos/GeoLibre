@@ -35,6 +35,7 @@ import type { Map as MapLibreMap } from "maplibre-gl";
 import { mapServerSavedViewMetadata } from "./saved-view-metadata";
 import {
   canWriteEditsToSource,
+  isConvertedFromSource,
   isMssqlEditableLayer,
   isPostgisEditableLayer,
 } from "../components/panels/layer-panel/layer-panel-utils";
@@ -216,6 +217,7 @@ export function canCollaboratorEditLayer(
 
 /** Classify a writable layer's backing source, or return null if not writable. */
 export function writableLayerSourceKind(layer: GeoLibreLayer): WritableLayerSourceKind | null {
+  if (isConvertedFromSource(layer)) return null;
   if (isArcGISWritableLayer(layer)) return "arcgis";
   if (isMssqlEditableLayer(layer)) return "mssql";
   if (isPostgisEditableLayer(layer)) return "postgis";
@@ -438,7 +440,10 @@ export async function writeLayerEditsToSource(
   if (!currentBeforeCommit) {
     return { status: "error", message: t("layers.saveEditsError"), silent: true };
   }
-  if (isTauri() && !isDesktopRuntime() && !canWriteEditsToSource(currentBeforeCommit)) {
+  if (
+    isConvertedFromSource(currentBeforeCommit) ||
+    (isTauri() && !isDesktopRuntime() && !canWriteEditsToSource(currentBeforeCommit))
+  ) {
     return { status: "error", message: t("layers.saveEditsError"), silent: true };
   }
   if (

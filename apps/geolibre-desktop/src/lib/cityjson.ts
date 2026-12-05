@@ -68,6 +68,52 @@ export function isCityJsonFileName(name: string): boolean {
 /** How much of each end of a `.json` file is searched for the CityJSON type. */
 export const CITYJSON_SNIFF_BYTES = 64 * 1024;
 
+/** The largest CityJSON file that is read. */
+export const CITYJSON_MAX_BYTES = 200 * 1024 * 1024;
+
+/** How to read a local file by its path. */
+export interface LocalFileAccess {
+  /** The size in bytes, or undefined when the metadata can't be read. */
+  size: () => Promise<number | undefined>;
+  range: (offset: number, length: number) => Promise<Uint8Array>;
+  /** The whole file, by a route that also reaches paths the others are denied. */
+  bytes: () => Promise<Uint8Array>;
+}
+
+/**
+ * {@link isCityJsonFile} for a file on disk. When its size or a range of it is
+ * denied, the whole file is read once instead, unless it is known to be over
+ * `maxBytes`.
+ *
+ * @param name - The file name or path.
+ * @param access - The reads.
+ * @param maxBytes - The largest file read whole.
+ * @returns Whether it is CityJSON.
+ */
+export function isCityJsonPath(
+  name: string,
+  access: LocalFileAccess,
+  maxBytes: number,
+): Promise<boolean> {
+  let known: number | undefined;
+  let whole: Promise<Uint8Array> | undefined;
+  const readWhole = () => (whole ??= access.bytes());
+  return isCityJsonFile(
+    name,
+    async () => (known = (await access.size()) ?? (await readWhole()).byteLength),
+    async (offset, length) => {
+      if (!whole) {
+        try {
+          return await access.range(offset, length);
+        } catch (error) {
+          if (known !== undefined && known > maxBytes) throw error;
+        }
+      }
+      return (await readWhole()).subarray(offset, offset + length);
+    },
+  );
+}
+
 /**
  * Whether a file is CityJSON: by its name, or for a plain `.json`, by the type
  * it declares near its start or its end (writers that sort keys put it last).

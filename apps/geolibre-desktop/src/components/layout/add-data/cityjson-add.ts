@@ -16,6 +16,7 @@ import {
   exceedsByteLimit,
   parseCityJson,
   type CityJsonModel,
+  CITYJSON_MAX_BYTES,
 } from "../../../lib/cityjson";
 import {
   buildCityJsonImport,
@@ -27,7 +28,7 @@ import {
 import { notify } from "../../../lib/notify";
 import { createBaseLayer, layerNameFromPath } from "./helpers";
 
-export const CITYJSON_MAX_BYTES = 200 * 1024 * 1024;
+export { CITYJSON_MAX_BYTES };
 
 /** `rotterdam.city.json` becomes `rotterdam`. */
 export function cityLayerName(path: string, fallback: string): string {
@@ -144,7 +145,7 @@ export async function importCityJsonDrops(
     const fileName = file.path.split(/[/\\]/).pop() || file.path;
     try {
       const tooLarge = () => new Error(t("addData.cityjson.error.tooLarge"));
-      // Before reading, so an oversized file never reaches memory.
+      // Before reading when the size is known, so an oversized file never reaches memory.
       if (((await file.size()) ?? 0) > CITYJSON_MAX_BYTES) throw tooLarge();
       const text = await file.read();
       if (exceedsByteLimit(text, CITYJSON_MAX_BYTES)) throw tooLarge();
@@ -162,6 +163,13 @@ export async function importCityJsonDrops(
     }
   }
   if (failures.length) onError(failures.join(" "));
-  if (added.length) zoomToCityLayers(added, map);
+  if (added.length) {
+    try {
+      zoomToCityLayers(added, map);
+    } catch (error) {
+      // The layers are in: a failed zoom must not stop the rest of the drop.
+      console.warn("[GeoLibre] Could not zoom to the dropped city model.", error);
+    }
+  }
   return added.length;
 }
