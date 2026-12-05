@@ -39,7 +39,7 @@ before you invest time in a pull request.
   (`rust-toolchain.toml` selects the stable channel CI uses)
 - Linux only: `webkit2gtk` and `libayatana-appindicator` (see the
   [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/))
-- **Python** 3.10 or newer for [pre-commit](https://pre-commit.com/) (the
+- **Python** 3.11 or newer for [pre-commit](https://pre-commit.com/) (the
   commit hooks below) and, if you work on the backend, the conversion sidecar
   and its tests
 
