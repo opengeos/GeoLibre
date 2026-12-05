@@ -76,7 +76,9 @@ export function CityJsonSource() {
       if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
       setSelectedFile({ path: result.path, model: parse(result.text) });
       source.setLayerName((current) =>
-        current.trim() && current !== defaultName ? current : cityLayerName(result.path, defaultName),
+        current.trim() && current !== defaultName
+          ? current
+          : cityLayerName(result.path, defaultName),
       );
     } catch (error) {
       setSelectedFile(null);
