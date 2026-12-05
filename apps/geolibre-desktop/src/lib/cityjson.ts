@@ -85,7 +85,7 @@ const SURFACE_DEPTH: Record<string, number> = {
  * Most points all instances of a document may place together, so a small file
  * can't repeat a large template without bound.
  */
-const MAX_INSTANCE_POINTS = 5_000_000;
+const MAX_INSTANCE_POINTS = 1_000_000;
 
 type Json = Record<string, unknown>;
 
