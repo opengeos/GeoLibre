@@ -81,6 +81,7 @@ const FULL_REGISTRY_IDS = [
   "add.geopdf",
   "add.landxml",
   "add.indoorgml",
+  "add.cityjson",
   "add.mbtiles",
   "add.xyz",
   "add.wms",

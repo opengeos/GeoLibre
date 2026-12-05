@@ -292,6 +292,18 @@
           "markdownDescription": "Denies the list_devices command without any pre-configured scope."
         },
         {
+          "description": "Enables the scan_le_devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scan-le-devices",
+          "markdownDescription": "Enables the scan_le_devices command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scan_le_devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scan-le-devices",
+          "markdownDescription": "Denies the scan_le_devices command without any pre-configured scope."
+        },
+        {
           "description": "Enables the start_corrections command without any pre-configured scope.",
           "type": "string",
           "const": "allow-start-corrections",
@@ -316,10 +328,10 @@
           "markdownDescription": "Denies the stop_corrections command without any pre-configured scope."
         },
         {
-          "description": "List paired Bluetooth GNSS receivers, stream NMEA from one, and feed it NTRIP corrections.\n#### This default permission set includes:\n\n- `allow-list-devices`\n- `allow-connect`\n- `allow-disconnect`\n- `allow-start-corrections`\n- `allow-stop-corrections`",
+          "description": "List paired Bluetooth GNSS receivers, scan for BLE receivers, stream NMEA from one, and feed it NTRIP corrections.\n#### This default permission set includes:\n\n- `allow-list-devices`\n- `allow-scan-le-devices`\n- `allow-connect`\n- `allow-disconnect`\n- `allow-start-corrections`\n- `allow-stop-corrections`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "List paired Bluetooth GNSS receivers, stream NMEA from one, and feed it NTRIP corrections.\n#### This default permission set includes:\n\n- `allow-list-devices`\n- `allow-connect`\n- `allow-disconnect`\n- `allow-start-corrections`\n- `allow-stop-corrections`"
+          "markdownDescription": "List paired Bluetooth GNSS receivers, scan for BLE receivers, stream NMEA from one, and feed it NTRIP corrections.\n#### This default permission set includes:\n\n- `allow-list-devices`\n- `allow-scan-le-devices`\n- `allow-connect`\n- `allow-disconnect`\n- `allow-start-corrections`\n- `allow-stop-corrections`"
         }
       ]
     }

@@ -19,6 +19,8 @@ import {
   wrapLongitude,
 } from "@geolibre/core";
 import {
+  DEFAULT_ICECHUNK_BRANCH,
+  icechunkLayerUrl,
   readNativeZarrDimensions,
   openIcechunkStore,
   parseIcechunkLayerUrl,
@@ -26,7 +28,7 @@ import {
   registerZarrStore,
   zarrRequestHeaders,
 } from "@geolibre/map/zarr-source";
-import { icechunkTimeAttributesReader } from "../stac-icechunk";
+import { icechunkTimeAttributesReader, repositoryOpenError } from "../stac-icechunk";
 import type {
   ZarrLayerControl,
   ZarrLayerControlOptions,
@@ -470,6 +472,14 @@ export interface ZarrRasterLayerOptions {
    */
   store?: ZarrReadableStore;
   /**
+   * Read `url` as an Icechunk repository rather than a plain Zarr store. The
+   * repository is opened on `branch` (default `"main"`) and handed to the
+   * renderer as its `store`, and the layer is recorded under
+   * {@link icechunkLayerUrl}, so saving, restoring and the Time Slider work as
+   * for a repository added from the STAC panel. Ignored when `store` is given.
+   */
+  icechunk?: ZarrIcechunkOptions;
+  /**
    * Read the CF `units`/`calendar` of a coordinate, for a store the Time Slider
    * cannot look up over HTTP (again: a local folder). Consulted in place of the
    * metadata walk when the layer turns out to have a time axis.
@@ -481,6 +491,12 @@ export interface ZarrRasterLayerOptions {
    * the layer initializes cannot start a whole-globe read.
    */
   minZoom?: number;
+}
+
+/** Which snapshot of an Icechunk repository to read. */
+export interface ZarrIcechunkOptions {
+  /** The branch to read. Defaults to `"main"`. */
+  branch?: string;
 }
 
 /** The minimum of zarrita's `Readable` that the renderer calls. */
@@ -557,9 +573,92 @@ export async function addZarrRasterLayer(
     throw new Error("A Zarr variable is required (pass options.variable).");
   }
 
+  let layerUrl = url;
+  // A repository add waits on the repository open and then on the add queue; a
+  // project opened during either wait must not receive the previous project's
+  // layer. Plain-URL adds keep their existing behavior.
+  let assertSameProject = () => {};
+  // `icechunk: null` reads as absent, as every other optional option does.
+  if (options.icechunk != null && !options.store) {
+    const generation = useAppStore.getState().projectGeneration;
+    assertSameProject = () => {
+      if (useAppStore.getState().projectGeneration !== generation) {
+        throw new Error("The project changed while the Icechunk layer was being added.");
+      }
+    };
+    const repository = await icechunkRepositoryOptions(url, options.icechunk, options.headers);
+    assertSameProject();
+    options = { ...options, ...repository };
+    layerUrl = repository.url;
+  }
+
   if (isNativeZarrRenderer(app.getMapRenderer?.()))
-    return addNativeArcgisZarrLayer({ ...options, url, variable });
-  return queueZarrAdd(() => addZarrLayerExclusively(app, options, url, variable));
+    return addNativeArcgisZarrLayer({ ...options, url: layerUrl, variable });
+  return queueZarrAdd(() => {
+    assertSameProject();
+    return addZarrLayerExclusively(app, options, layerUrl, variable);
+  });
+}
+
+/**
+ * Open the Icechunk repository a programmatic add names, and the layer options
+ * that read it: the store, the branch-qualified layer URL, and the Time
+ * Slider's attribute reader (opengeos/GeoLibre#3831).
+ *
+ * @param url The repository's HTTP(S) URL.
+ * @param icechunk The branch to read, `"main"` when omitted.
+ * @param headers Request headers, which the repository reader cannot send.
+ * @returns The options to merge over the caller's.
+ * @throws If the URL is not HTTP(S), the branch is empty, headers were given, or
+ *   the repository does not open.
+ */
+async function icechunkRepositoryOptions(
+  url: string,
+  icechunk: ZarrIcechunkOptions,
+  headers: Record<string, string> | undefined,
+): Promise<Required<Pick<ZarrRasterLayerOptions, "url" | "store" | "readTimeAttributes">>> {
+  // Untyped JS plugins call this too: a bare string such as "dev" would
+  // otherwise read `main` silently.
+  if (typeof icechunk !== "object") {
+    throw new Error('The icechunk option must be an object, such as { branch: "main" }.');
+  }
+  // A saved layer URL (`<repository>#icechunk=<branch>`) names its own branch:
+  // it is used when none is given, and a different one is refused rather than
+  // silently mixed up.
+  const saved = url.includes("#icechunk=") ? parseIcechunkLayerUrl(url) : null;
+  const repository = saved?.url ?? url.split("#")[0];
+  if (!/^https?:\/\//i.test(repository)) {
+    throw new Error("An Icechunk repository requires an HTTP(S) URL.");
+  }
+  // A null branch means the default; other non-strings are refused.
+  const requested: unknown = icechunk.branch ?? saved?.branch ?? DEFAULT_ICECHUNK_BRANCH;
+  if (typeof requested !== "string") throw new Error("An Icechunk branch must be a string.");
+  const branch = requested.trim();
+  if (!branch) throw new Error("An Icechunk branch must not be empty.");
+  if (saved && saved.branch !== branch) {
+    throw new Error(
+      `The URL names Icechunk branch "${saved.branch}" but the icechunk option names "${branch}".`,
+    );
+  }
+  // The repository reader fetches without them, so a private repository would
+  // fail with a confusing 403 rather than this message.
+  if (headers && Object.keys(headers).length) {
+    throw new Error("Request headers are not supported for an Icechunk repository.");
+  }
+  // Logged with its cause for the Diagnostics panel, as the STAC panel does.
+  const store = await openIcechunkStore(repository, branch).catch((error: unknown) => {
+    throw repositoryOpenError(error, `The Icechunk repository ${repository} could not be opened.`);
+  });
+  return {
+    // The url is only an identifier once a store is supplied; it carries the
+    // branch so two branches of one repository are two layers, and so a saved
+    // project reopens the repository (resolveZarrStore parses it back).
+    url: icechunkLayerUrl(repository, branch),
+    // The renderer's `get(key: string)` takes the reader's rooted keys: zarrita
+    // addresses keys absolutely, as the STAC panel relies on too.
+    store,
+    readTimeAttributes: icechunkTimeAttributesReader(store),
+  };
 }
 
 async function addNativeArcgisZarrLayer(

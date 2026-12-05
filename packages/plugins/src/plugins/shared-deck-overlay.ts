@@ -231,6 +231,15 @@ export function setSharedDeckLayers(source: SharedDeckSource, layers: Layer[]): 
 }
 
 /**
+ * The topmost object of one store layer's deck layers (sublayers included) at a
+ * screen point, or null when nothing of it is there or the overlay can't pick.
+ */
+export function pickSharedDeckObject(layerId: string, point: { x: number; y: number }) {
+  if (!overlay || !overlayMounted || !("pickObject" in overlay)) return null;
+  return overlay.pickObject({ x: point.x, y: point.y, radius: 5, layerIds: [layerId] });
+}
+
+/**
  * Sets (or clears, when empty) the deck layers of one external plugin on the
  * shared overlay and re-renders it. The plugin's previous list is replaced
  * wholesale, so a plugin animating a layer calls this with fresh props each

@@ -6,13 +6,17 @@ import type { NmeaStreamStats } from "../lib/nmea";
 import {
   connectAndroidBluetoothNmea,
   connectBluetoothNmea,
+  connectDesktopBleNmea,
   connectSerialNmea,
+  connectTcpNmea,
   DEFAULT_NMEA_BAUD_RATE,
   NMEA_BAUD_RATES,
   NmeaError,
+  type AndroidBluetoothConnectTarget,
   type NmeaConnection,
-  type PairedBluetoothDevice,
+  type ScannedBleDevice,
 } from "../lib/nmea-source";
+import type { TcpNmeaConfig } from "../lib/gnss-tcp";
 import { nmeaErrorText } from "../lib/gps-nmea-errors";
 import { useNtripCorrections } from "./useNtripCorrections";
 import { logGpsFailure } from "../lib/gps-diagnostics";
@@ -36,10 +40,18 @@ async function releaseConnection(connection: NmeaConnection | null): Promise<voi
 export type PositionSource = "device" | "nmea";
 
 /**
- * How an NMEA receiver is reached. See lib/nmea-source.ts for why each exists;
- * `android-bluetooth` is the native plugin the Android app uses (issue #3397).
+ * How an NMEA receiver is reached. See lib/nmea-source.ts for why each exists:
+ * `android-bluetooth` uses the Android plugin (SPP and BLE, #3397 / #3827),
+ * `desktop-ble` uses Rust `btleplug` (#3827), and `tcp` uses Rust
+ * `tokio::net::TcpStream` across desktop and mobile (#3828).
  */
-export type NmeaTransport = "serial" | "bluetooth" | "android-bluetooth";
+export type NmeaTransport = "serial" | "bluetooth" | "android-bluetooth" | "desktop-ble" | "tcp";
+
+/** Target payload for transports that connect to a specific device or endpoint. */
+export type NmeaConnectTarget =
+  | AndroidBluetoothConnectTarget
+  | Pick<ScannedBleDevice, "address" | "name">
+  | TcpNmeaConfig;
 
 function loadStoredBaudRate(): number {
   try {
@@ -171,7 +183,7 @@ export function useGpsPositionSource({
    * chooser is a deliberate "never mind" and is not surfaced as an error.
    */
   const connectNmea = useCallback(
-    async (transport: NmeaTransport, device?: PairedBluetoothDevice) => {
+    async (transport: NmeaTransport, target?: NmeaConnectTarget) => {
       reportError(null);
       onActivity();
       // Claim a generation synchronously, before the first await: closing the
@@ -211,8 +223,14 @@ export function useGpsPositionSource({
         else if (transport === "android-bluetooth") {
           // Never fall through to Web Bluetooth here: it does not exist in the
           // Android WebView, so its error would misdescribe the failure.
-          if (!device) throw new NmeaError(t("gps.nmeaConnectFailed"));
-          conn = await connectAndroidBluetoothNmea(device, handlers);
+          if (!target || !("address" in target)) throw new NmeaError(t("gps.nmeaConnectFailed"));
+          conn = await connectAndroidBluetoothNmea(target, handlers);
+        } else if (transport === "desktop-ble") {
+          if (!target || !("address" in target)) throw new NmeaError(t("gps.nmeaConnectFailed"));
+          conn = await connectDesktopBleNmea(target, handlers);
+        } else if (transport === "tcp") {
+          if (!target || !("host" in target)) throw new NmeaError(t("gps.nmeaConnectFailed"));
+          conn = await connectTcpNmea(target, handlers);
         } else conn = await connectBluetoothNmea(handlers);
         if (isStale()) {
           // The user moved on while the device was still opening: release it

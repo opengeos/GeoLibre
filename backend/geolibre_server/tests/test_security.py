@@ -531,16 +531,13 @@ def test_legacy_placeholder_routes_are_gone(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_app_version_comes_from_the_package_version(monkeypatch: pytest.MonkeyPatch) -> None:
     """The OpenAPI version is the package version, which matches pyproject.toml."""
-    import re
+    import tomllib
     from pathlib import Path
 
     import geolibre_server
 
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
-    # A regex rather than tomllib, which needs Python 3.11 (the sidecar supports 3.10).
-    match = re.search(r'^version = "([^"]+)"', pyproject.read_text(encoding="utf-8"), re.M)
-    assert match is not None
-    declared = match.group(1)
+    declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
     assert geolibre_server.__version__ == declared
     main = _reload_app(monkeypatch, None)
     assert main.app.version == declared

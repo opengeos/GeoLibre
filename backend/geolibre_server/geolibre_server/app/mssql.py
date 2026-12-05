@@ -6,7 +6,6 @@ import datetime
 import json
 import logging
 import os
-import re
 import secrets
 import socket
 import struct
@@ -338,11 +337,6 @@ def _timestamp_to_str(raw: bytes) -> str:
     )
 
 
-def _trim_fraction(value: str) -> str:
-    """Cut fractional seconds to microseconds so fromisoformat accepts them (3.10)."""
-    return re.sub(r"(\.\d{6})\d+", r"\1", value)
-
-
 def _unreachable_reason(host: str, instance: Optional[str], port: int) -> Optional[str]:
     # getaddrinfo has no timeout of its own; a hung resolver must not hold the
     # request thread, so an unanswered lookup leaves the driver message alone.
@@ -618,7 +612,7 @@ def _bind_value(value: Any, sql_type: str) -> Any:
             return bytes.fromhex(value)
         except ValueError:
             raise HTTPException(400, f"Value for {sql_type} column is not valid hex") from None
-    # Python 3.10's fromisoformat rejects a trailing "Z", which JavaScript's
+    # date.fromisoformat rejects a trailing "Z", which JavaScript's
     # Date.toISOString() emits, so normalize it before parsing.
     if sql_type == "date":
         try:
@@ -629,7 +623,7 @@ def _bind_value(value: Any, sql_type: str) -> Any:
         try:
             # Validate only: pyodbc sends datetime.time as TIME_STRUCT, which
             # drops fractional seconds, so bind the string instead.
-            datetime.time.fromisoformat(_trim_fraction(value.removesuffix("Z")))
+            datetime.time.fromisoformat(value.removesuffix("Z"))
             return value.removesuffix("Z")
         except ValueError:
             raise HTTPException(400, "Value for time column is not a valid time") from None
@@ -640,7 +634,7 @@ def _bind_value(value: Any, sql_type: str) -> Any:
         # Validate, but bind the string: a datetime object would cut the seventh
         # fractional digit that the read path preserved.
         try:
-            datetime.datetime.fromisoformat(_trim_fraction(value.removesuffix("Z")))
+            datetime.datetime.fromisoformat(value.removesuffix("Z"))
             return value.removesuffix("Z")
         except ValueError:
             raise HTTPException(
@@ -649,7 +643,7 @@ def _bind_value(value: Any, sql_type: str) -> Any:
     if sql_type in _TEMPORAL_COLUMN_TYPES:
         try:
             return datetime.datetime.fromisoformat(
-                _trim_fraction(value[:-1] + "+00:00" if value.endswith("Z") else value)
+                value[:-1] + "+00:00" if value.endswith("Z") else value
             )
         except ValueError:
             raise HTTPException(

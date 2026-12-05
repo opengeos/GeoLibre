@@ -809,6 +809,10 @@
         "label": "Añadir capa LandXML",
         "description": "Importa superficies TIN, ejes en planta, metadatos de perfiles longitudinales y puntos topográficos de LandXML, con reproyección desde el CRS de origen."
       },
+      "cityjson": {
+        "label": "Añadir capa CityJSON",
+        "description": "Importa un modelo de ciudad CityJSON 1.1 o 2.0 como superficies 3D, o como huellas de los objetos extruidas a su altura."
+      },
       "indoorgml": {
         "label": "Añadir capa IndoorGML",
         "description": "Importa un edificio OGC IndoorGML: las estancias extruidas a su altura real y la red de navegación, vinculadas al selector de plantas."
@@ -1232,6 +1236,53 @@
       "crsHelp": "Déjelo en blanco solo si las coordenadas ya están en longitud y latitud WGS84. Las coordenadas LandXML se leen como norte, este y elevación.",
       "detectedCoordinateSystem": "Sistema de coordenadas LandXML: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "URL de CityJSON",
+      "file": "Archivo CityJSON",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} objeto de ciudad.",
+      "summary_other": "{{count}} objetos de ciudad.",
+      "reading": "Leyendo el modelo…",
+      "progress": "Construyendo el modelo: {{done}} de {{total}} objetos.",
+      "stop": "Detener",
+      "display": "Mostrar como",
+      "displaySurfaces": "Superficies 3D",
+      "displayFootprints": "Huellas extruidas",
+      "crs": "CRS de origen",
+      "crsHelp": "Déjelo en blanco para usar el sistema de coordenadas que indica el archivo. Introduzca un código EPSG cuando no indique ninguno o sea erróneo.",
+      "layer": {
+        "terrain": "Terreno de {{name}}",
+        "water": "Agua de {{name}}",
+        "vegetation": "Vegetación de {{name}}",
+        "transport": "Vías de {{name}}",
+        "bridge": "Puentes de {{name}}",
+        "tunnel": "Túneles de {{name}}",
+        "furniture": "Mobiliario urbano de {{name}}",
+        "installation": "Instalaciones de edificios de {{name}}",
+        "opening": "Puertas y ventanas de {{name}}",
+        "ground": "Suelos de {{name}}",
+        "wall": "Muros de {{name}}",
+        "roof": "Techos de {{name}}",
+        "other": "Otras superficies de {{name}}",
+        "volumes": "Volúmenes de {{name}}",
+        "flat": "Superficies de {{name}}"
+      },
+      "error": {
+        "invalidJson": "El archivo no es un JSON válido.",
+        "notCityJson": "El archivo no es un documento CityJSON.",
+        "version": "Solo se admiten CityJSON 1.1 y 2.0.",
+        "transform": "Este archivo CityJSON no tiene una transformación válida.",
+        "fileMissing": "Faltan los datos del archivo CityJSON.",
+        "read": "No se pudo leer este archivo CityJSON.",
+        "chooseFile": "Elija un archivo CityJSON.",
+        "url": "Introduzca una URL de CityJSON.",
+        "tooLarge": "Este archivo CityJSON supera los 200 MB.",
+        "missingCrs": "Este archivo CityJSON no indica ningún sistema de coordenadas y sus coordenadas no son longitud/latitud. Introduzca su CRS.",
+        "unknownCrs": "Sistema de coordenadas no admitido: {{crs}}",
+        "nothingToDraw": "Este archivo CityJSON no tiene superficies ni sólidos que dibujar."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "URL de IndoorGML",
@@ -1301,7 +1352,7 @@
       "crsPresetLabel": "Sistemas de coordenadas comunes...",
       "crsHelp": "Déjelo en blanco si el dibujo ya está en longitud/latitud (WGS84). En caso contrario, introduzca el código EPSG del sistema de coordenadas del dibujo para reproyectarlo.",
       "elevation3d": "Representar valores Z en 3D",
-      "elevation3dHelp": "Dibuja curvas de nivel, polilíneas 3D y puntos topográficos en su valor Z en lugar de planos sobre el mapa. Se ignora si el dibujo no contiene elevaciones. La identificación y el resaltado de entidades no están disponibles en 3D; el panel Estilo permite volver a 2D en cualquier momento.",
+      "elevation3dHelp": "Dibuja curvas de nivel, polilíneas 3D y puntos topográficos a la altura de sus coordenadas Z en lugar de planos sobre el mapa. Se ignora cuando el dibujo no tiene elevaciones. La identificación y el resaltado de elementos funcionan en 3D con el motor MapLibre; el panel Estilo permite volver a 2D en cualquier momento.",
       "readError": "No se pudo leer este archivo CAD.",
       "errorNoLayers": "No se encontraron capas en este archivo CAD.",
       "errorChooseFile": "Elija primero un archivo CAD (DXF/DWG).",
@@ -4507,6 +4558,7 @@
       "gpx": "Capa GPX",
       "geopdf": "Capa GeoPDF",
       "landxml": "Capa LandXML",
+      "cityjson": "Capa CityJSON",
       "indoorgml": "Capa IndoorGML",
       "polyline": "Polilínea codificada",
       "mbtiles": "Capa MBTiles",
@@ -4798,6 +4850,7 @@
       "shareHostUnavailable": "No disponible: la dirección del servidor para compartir de esta implementación no es válida.",
       "capabilityDenied": "No disponible con tu rol actual.",
       "exportHtmlEllipsis": "Exportar como HTML...",
+      "exportLightweightHtmlEllipsis": "Exportar como HTML ligero...",
       "htmlFile": "HTML",
       "collaborateEllipsis": "Colaborar...",
       "printEllipsis": "Imprimir...",
@@ -5122,6 +5175,8 @@
       "exportHtmlAsDesc": "Introduzca un nombre de archivo. La página HTML se descargará en la carpeta de descargas de su navegador al hacer clic en Guardar.",
       "exportHtmlFileName": "Nombre de archivo",
       "exportHtmlFileNamePlaceholder": "mi-mapa.html",
+      "exportLightweightHtmlAsTitle": "Exportar como HTML ligero",
+      "lightweightHtmlSkipped": "La página ligera deja fuera las capas que no puede dibujar: {{names}}. Para conservarlas, use Exportar como HTML.",
       "exportLayerStylesEllipsis": "Exportar estilos de capa…",
       "exportLayerStylesAsTitle": "Exportar estilos de capa",
       "exportLayerStylesAsDesc": "Introduzca un nombre de archivo. El archivo de estilos se descargará en la carpeta de descargas de su navegador al hacer clic en Guardar.",
@@ -10770,7 +10825,7 @@
       "verticalScaleTooltip": "Multiplica el valor Z de cada coordenada. 1 renderiza elevaciones reales; los valores más altos enfatizan el relieve.",
       "offset": "Desplazamiento de altitud (m)",
       "offsetTooltip": "Altura constante en metros añadida a cada entidad, p. ej., para elevar un track sobre edificios o terreno 3D.",
-      "footer": "Renderizado en 3D según los valores Z de las coordenadas mediante deck.gl. Los cambios se aplican en vivo. La identificación y el resaltado de entidades no están disponibles en este modo."
+      "footer": "Se dibuja en 3D a la altura de las coordenadas Z mediante deck.gl. Los cambios se aplican al instante. La identificación y el resaltado de elementos funcionan con el motor MapLibre."
     },
     "diagrams": {
       "heading": "Diagramas",

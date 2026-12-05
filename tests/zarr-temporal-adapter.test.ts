@@ -656,3 +656,36 @@ describe("a Zarr layer's temporal adapter", () => {
     }
   });
 });
+
+it("binds an Icechunk repository a plugin added to the Time Slider (#3831)", async () => {
+  const previousRenderer = useAppStore.getState().primaryRenderer;
+  useAppStore.setState({ primaryRenderer: "arcgis" });
+  const base = nativeTimeReader();
+  // The CF units live only in the repository, so binding proves they were read through it.
+  const reader = {
+    get: async (key: string) =>
+      key === "/time/.zattrs"
+        ? new TextEncoder().encode(
+            JSON.stringify({ _ARRAY_DIMENSIONS: ["time"], units: "days since 2020-01-01" }),
+          )
+        : base.get(key),
+  };
+  await shareRepositoryOpen(
+    repositoryKey("https://example.org/plugin-repo", "main"),
+    async () => reader,
+  );
+  try {
+    const id = await addZarrRasterLayer(
+      { ...app, getMapRenderer: () => "arcgis" },
+      { url: "https://example.org/plugin-repo", variable: "air", icechunk: {} },
+    );
+    assert.equal(getZarrStore(id), reader, "the repository reader backs the layer");
+    assert.equal(
+      useAppStore.getState().layers.find((layer) => layer.id === id)?.source.url,
+      "https://example.org/plugin-repo#icechunk=main",
+    );
+    assert.ok(await waitForAdapter(id), "expected the Time Slider to bind the repository's axis");
+  } finally {
+    useAppStore.setState({ primaryRenderer: previousRenderer });
+  }
+});

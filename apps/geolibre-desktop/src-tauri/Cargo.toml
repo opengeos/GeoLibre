@@ -10,8 +10,13 @@ name = "geolibre_desktop_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
-default = ["desktop-updater"]
+default = ["desktop-updater", "desktop-ble"]
 desktop-updater = ["dep:tauri-plugin-updater"]
+# Native Bluetooth LE GNSS receiver scanning and streaming on desktop
+# (GeoLibre#3827). Compiled out of the Mac App Store (`mas`) build via
+# `--no-default-features --features mas` so no Bluetooth sandbox entitlement is
+# needed there.
+desktop-ble = ["dep:btleplug", "dep:futures-util", "dep:uuid"]
 native-duckdb = ["dep:duckdb"]
 # Mac App Store build: compiles out every command that downloads or spawns
 # external code (sidecar, Jupyter, Martin, uv, external plugin installs, and the
@@ -100,7 +105,7 @@ tauri-plugin-deep-link = "2"
 # openssl-sys cannot cross-compile for the Android NDK, and ring avoids the
 # aws-lc-rs C/CMake build. tokio, rustls and webpki-roots are already
 # indirect deps; the PostgreSQL client and pool crates are new.
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["sync", "time", "net", "io-util", "macros"] }
 tokio-postgres = "0.7"
 deadpool-postgres = "0.14"
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
@@ -164,6 +169,16 @@ keyring = { version = "=3.6.3", features = [
 # Signed desktop auto-updater for non-Store builds (excluded when built with
 # `--no-default-features --features mas`).
 tauri-plugin-updater = { version = "2", optional = true }
+# Bluetooth LE GNSS receivers in the desktop app (GeoLibre#3827). Optional so
+# the Mac App Store build (`--no-default-features --features mas`) does not link
+# CoreBluetooth. On Linux btleplug 0.11 shares dbus 0.9 with keyring's vendored
+# build, so no system libdbus-1-dev package is required.
+btleplug = { version = "0.11", optional = true }
+futures-util = { version = "0.3", optional = true }
+uuid = { version = "1", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 keyring = { version = "=3.6.3", features = ["apple-native"] }

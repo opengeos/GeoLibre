@@ -5,9 +5,9 @@
 # the same philosophy documented in eslint.config.mjs.
 
 line-length = 100
-# python/ requires >=3.11, backend/geolibre_server requires >=3.10; target the
-# lower bound so neither side gets modern-syntax rewrites it can't run on.
-target-version = "py310"
+# python/ and both backend packages require >=3.11; target that lower bound so
+# nothing gets modern-syntax rewrites it can't run on.
+target-version = "py311"
 
 extend-exclude = [
   # Bundled web app baked into the Python wheel; generated, not hand-edited.

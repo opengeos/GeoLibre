@@ -4,6 +4,7 @@
 // list only has to generate the ACL permissions for them.
 const COMMANDS: &[&str] = &[
     "list_devices",
+    "scan_le_devices",
     "connect",
     "disconnect",
     "start_corrections",

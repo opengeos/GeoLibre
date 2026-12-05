@@ -561,6 +561,7 @@ export function createAppAPI(
           ? { spatialDimensions: options.spatialDimensions }
           : {}),
         ...(options?.headers !== undefined ? { headers: options.headers } : {}),
+        ...(options?.icechunk !== undefined ? { icechunk: options.icechunk } : {}),
         beforeLayerId: options?.beforeLayerId ?? null,
       }),
     setZarrLayerSelector: (layerId: string, selector: Record<string, number | string>) =>

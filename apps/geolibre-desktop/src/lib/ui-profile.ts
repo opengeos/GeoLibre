@@ -196,6 +196,12 @@ export const DATA_SOURCE_CATALOG: readonly DataSourceCatalogEntry[] = [
   },
   { id: "kml", section: "threeD", labelKey: "addData.kind.kml.label", tier: "advanced" },
   {
+    id: "cityjson",
+    section: "threeD",
+    labelKey: "toolbar.layerType.cityjson",
+    tier: "advanced",
+  },
+  {
     id: "gltf-model",
     section: "threeD",
     labelKey: "toolbar.layerType.gltfModel",
@@ -380,6 +386,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     id: "project.exportHtml",
     menuId: "project",
     labelKey: "toolbar.item.exportHtmlEllipsis",
+    tier: "intermediate",
+  },
+  {
+    id: "project.exportLightweightHtml",
+    menuId: "project",
+    labelKey: "toolbar.item.exportLightweightHtmlEllipsis",
     tier: "intermediate",
   },
   {

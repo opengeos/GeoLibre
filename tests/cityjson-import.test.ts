@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { parseCityJson } from "../apps/geolibre-desktop/src/lib/cityjson";
+import { buildCityJsonImport } from "../apps/geolibre-desktop/src/lib/cityjson-import";
+
+/** A box from z 0 to 10: a ground face and a roof face of one building. */
+const model = (metadata?: Record<string, unknown>, offset = 0) =>
+  parseCityJson(
+    JSON.stringify({
+      type: "CityJSON",
+      version: "2.0",
+      transform: { scale: [1, 1, 1], translate: [offset, offset, 0] },
+      metadata,
+      vertices: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+        [0, 0, 10],
+        [1, 0, 10],
+        [1, 1, 10],
+      ],
+      CityObjects: {
+        b: {
+          type: "Building",
+          geometry: [
+            {
+              type: "MultiSurface",
+              lod: "2",
+              boundaries: [[[0, 2, 1]], [[3, 4, 5]]],
+              semantics: {
+                surfaces: [{ type: "GroundSurface" }, { type: "RoofSurface" }],
+                values: [0, 1],
+              },
+            },
+          ],
+        },
+      },
+    }),
+  );
+
+describe("buildCityJsonImport", () => {
+  it("builds 3D surface layers, assuming longitude/latitude", async () => {
+    const built = await buildCityJsonImport(model(), { display: "surfaces" });
+    assert.equal(built.code, 4326);
+    assert.equal(built.assumedLongitudeLatitude, true);
+    assert.deepEqual(
+      built.layers.map((layer) => layer.kind),
+      ["ground", "roof"],
+    );
+    assert.ok(built.layers.every((layer) => layer.style.elevation3dEnabled));
+    assert.ok(built.layers.every((layer) => layer.metadata.shadeFaces === true));
+  });
+
+  it("builds extruded footprints", async () => {
+    const built = await buildCityJsonImport(model(), { display: "footprints" });
+    const [layer] = built.layers;
+    assert.equal(layer.kind, "volumes");
+    assert.equal(layer.style.extrusionHeightProperty, "roof_height");
+  });
+
+  it("prefers the coordinate system the user gives, in its height unit", async () => {
+    const named = model({ referenceSystem: "https://www.opengis.net/def/crs/EPSG/0/28992" });
+    const built = await buildCityJsonImport(named, { display: "footprints", crs: "EPSG:2263" });
+    assert.equal(built.code, 2263);
+    assert.equal(built.assumedLongitudeLatitude, false);
+    const height = built.layers[0].geojson.features[0].properties?.height;
+    assert.ok(Math.abs(height - 12000 / 3937) < 1e-9);
+  });
+
+  it("says why a model can't be placed", async () => {
+    await assert.rejects(buildCityJsonImport(model(undefined, 100_000), { display: "surfaces" }), {
+      code: "missingCrs",
+    });
+    await assert.rejects(buildCityJsonImport(model(), { display: "surfaces", crs: "nowhere" }), {
+      code: "unknownCrs",
+      crs: "nowhere",
+    });
+  });
+
+  for (const display of ["surfaces", "footprints"] as const) {
+    it(`sees a cancel made while converting ${display}`, async () => {
+      const controller = new AbortController();
+      // The last progress call comes right before the conversion.
+      const onProgress = (done: number, total: number) => {
+        if (done === total) setTimeout(() => controller.abort(), 0);
+      };
+      await assert.rejects(
+        buildCityJsonImport(model(), { display, signal: controller.signal, onProgress }),
+        { name: "AbortError" },
+      );
+    });
+  }
+
+  it("builds nothing once cancelled", async () => {
+    await assert.rejects(
+      buildCityJsonImport(model(), { display: "surfaces", signal: AbortSignal.abort() }),
+      { name: "AbortError" },
+    );
+  });
+});

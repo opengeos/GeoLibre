@@ -25,13 +25,14 @@ Pick one entry under **Position source**:
   permission the first time. If permission is refused the dialog says so; allow
   location for the site (browser) or app (system settings) and press
   **Start GPS** again.
-- **NMEA receiver (serial or Bluetooth)** reads an external GPS/GNSS receiver.
-  Choose a **Baud rate** (4800, 9600, 19200, 38400, 57600, or 115200; 9600 by
-  default, and remembered), then **Connect serial** or **Connect Bluetooth**.
-  Once connected the dialog shows the device and a running count such as
-  `1,204 sentences · 300 fixes` with the current fix quality (for example
-  **RTK fixed**, **RTK float**, **Differential GPS**). **Disconnect** releases
-  the receiver.
+- **NMEA receiver (serial, Bluetooth, or TCP)** reads an external GPS/GNSS
+  receiver. In a Chromium browser, choose a **Baud rate** (4800, 9600, 19200,
+  38400, 57600, or 115200; 9600 by default, and remembered), then **Connect
+  serial** or **Connect Bluetooth**. In the desktop and mobile apps, connect
+  natively over Bluetooth or TCP (see below). Once connected the dialog shows
+  the device and a running count such as `1,204 sentences · 300 fixes` with the
+  current fix quality (for example **RTK fixed**, **RTK float**, **Differential
+  GPS**). **Disconnect** releases the receiver.
 
 GeoLibre parses the GGA, RMC, VTG, GSA, and GST sentences from any talker (GP,
 GN, GL, …). Accuracy comes from GST when the receiver sends it; otherwise it is
@@ -44,14 +45,29 @@ estimated from HDOP.
     settings and connect them as a serial port. **Connect Bluetooth** is for
     Bluetooth Low Energy receivers only.
 
-!!! note "Bluetooth receivers in the Android app"
-    The Android app's WebView has neither API, so it reads the receiver
-    natively instead. Pair the receiver in Android's Bluetooth settings, then
-    pick it from **Paired receiver** and press **Connect receiver**. Android
-    asks for the *Nearby devices* permission the first time. The app talks to
-    the receiver over classic Bluetooth (Serial Port Profile), which is what
-    most survey GNSS receivers use; Bluetooth Low Energy-only devices are
-    listed but cannot be connected.
+!!! note "Bluetooth receivers in the Android and desktop apps"
+    The packaged apps' WebViews do not expose Web Serial or Web Bluetooth, so
+    they read Bluetooth receivers natively instead:
+
+    - **Android**: pick a receiver paired in Android's Bluetooth settings from
+      **Paired receiver** (classic Serial Port Profile or paired BLE) and press
+      **Connect receiver**, or press **Scan for BLE receivers** to discover
+      nearby Bluetooth Low Energy receivers advertising Nordic UART, u-blox SPS,
+      or HM-10 serial services. Android asks for *Nearby devices* permission on
+      Android 12+ (or *Location* on Android 11 and older) the first time. SPP
+      receivers and BLE receivers with a writable characteristic accept NTRIP
+      RTK corrections.
+    - **Desktop** (Windows, Linux, and Developer ID macOS): press **Scan for BLE
+      receivers** to discover and connect to nearby BLE NMEA receivers natively.
+
+!!! note "TCP (network) and gpsd receivers"
+    In the desktop, Android, and iOS apps, **TCP (network)** connects directly
+    to a local or LAN TCP NMEA stream: for example a receiver relay app on
+    `127.0.0.1` so multiple apps can share one Bluetooth receiver, `gpsd` (tick
+    **gpsd protocol (?WATCH)**, default port `2947`), RTKLIB `str2str` or
+    RTKNAVI, or a network GNSS receiver. The host, port, and gpsd toggle are
+    remembered between sessions. Browsers cannot open raw TCP sockets, so this
+    option is only available in the packaged apps.
 
 ### RTK corrections (NTRIP)
 
