@@ -142,6 +142,15 @@ const LINE_FILTER = [
   false,
 ] as unknown as ExpressionSpecification;
 
+/** True lines only, for an extruded layer whose polygons draw their own walls. */
+const TRUE_LINE_FILTER = [
+  "match",
+  ["geometry-type"],
+  ["LineString", "MultiLineString"],
+  true,
+  false,
+] as unknown as ExpressionSpecification;
+
 const POINT_FILTER = [
   "match",
   ["geometry-type"],
@@ -365,19 +374,22 @@ export function buildMapboxStyle(
     }
   }
 
-  if (!style.extrusionEnabled && (profile.hasLine || profile.hasPolygon)) {
+  // Extrusion only applies to polygons, so as on the live map
+  // (gl-style-compiler) an extruded layer still draws its true lines and its
+  // points; only the polygon outlines give way to the extrusion's walls.
+  if (profile.hasLine || (!style.extrusionEnabled && profile.hasPolygon)) {
     layers.push({
       id: `${idBase}-line`,
       type: "line",
       source: sourceKey,
       ...zoom,
-      filter: withRuleVisibility(LINE_FILTER),
+      filter: withRuleVisibility(style.extrusionEnabled ? TRUE_LINE_FILTER : LINE_FILTER),
       paint: withoutLayerOpacity(linePaint(style, opacity)),
       layout: { visibility },
     } as LayerSpecification);
   }
 
-  if (!style.extrusionEnabled && profile.hasPoint) {
+  if (profile.hasPoint) {
     if (style.markerEnabled) {
       warnings.push(
         "Custom marker symbol is not exported (it relies on a generated " +

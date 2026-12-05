@@ -245,6 +245,40 @@ describe("geometry handling", () => {
     assert.equal(layerById(doc, "my-layer-line"), undefined);
   });
 
+  it("keeps true lines and points under extrusion, as the live map does", () => {
+    const extruded = layer({ style: style({ extrusionEnabled: true }) });
+    const line: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [0, 0],
+              [1, 1],
+            ],
+          },
+        },
+      ],
+    };
+    const lineDoc = buildMapboxStyle(extruded, {
+      ...line,
+      features: [...line.features, ...polygons().features],
+    }).style;
+    const lineLayer = layerById(lineDoc, "my-layer-line") as { filter?: unknown };
+    assert.ok(lineLayer, "the line is still drawn");
+    assert.deepEqual(
+      lineLayer.filter,
+      ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false],
+      "but not the extruded polygons' outlines",
+    );
+    assert.ok(layerById(lineDoc, "my-layer-fill-extrusion"));
+    const pointDoc = buildMapboxStyle(extruded, points()).style;
+    assert.ok(layerById(pointDoc, "my-layer-circle"), "points are still drawn");
+  });
+
   it("without data emits fill, line, and circle as a safe superset and warns", () => {
     const { style: doc, warnings } = buildMapboxStyle(layer(), null);
     assert.ok(layerById(doc, "my-layer-fill"));

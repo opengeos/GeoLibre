@@ -999,8 +999,8 @@ export const EXPORT_LABEL_RUNTIME = `        // Labels borrow a font the basemap
 
 /**
  * Page script shared by the exported MapLibre pages: `setupPopups` draws the
- * feature popups and hover tooltips resolved at export time. Reads `map` and
- * `config.popups`.
+ * feature popups and hover tooltips resolved at export time. Reads `map`,
+ * `config.popups` and the optional `config.popupLayers`.
  */
 export const EXPORT_POPUP_RUNTIME = `        // Feature popups and hover tooltips, from content resolved at export
         // time (#2597). Everything is drawn as text; image and link URLs were
@@ -1032,12 +1032,14 @@ export const EXPORT_POPUP_RUNTIME = `        // Feature popups and hover tooltip
             popupRows(root, rows, properties);
             return root;
         }
+        // config.popupLayers (optional) maps a project layer's other MapLibre
+        // layers, such as a polygon's outline, to the id its popups are under.
         function popupAt(layerId, feature) {
-            var list = config.popups[layerId];
+            var list = config.popups[layerId] || config.popups[(config.popupLayers || {})[layerId]];
             return list && feature && typeof feature.id === 'number' ? list[feature.id] : null;
         }
         function setupPopups() {
-            var ids = Object.keys(config.popups || {}).filter(function (id) { return map.getLayer(id); });
+            var ids = Object.keys(config.popups || {}).concat(Object.keys(config.popupLayers || {})).filter(function (id) { return map.getLayer(id); });
             if (ids.length === 0) return;
             var tooltip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: 'sm-tooltip', offset: 12 });
             map.on('click', function (e) {
