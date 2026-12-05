@@ -5,78 +5,78 @@ import {
   identifyElevation3dObject,
 } from "../packages/plugins/src/plugins/deckgl-viz/elevation";
 
-describe("identify on 3D layers", () => {
-  it("finds the source feature of a picked face", () => {
-    const properties = { id: "b" };
-    const layer = {
-      type: "geojson",
-      geojson: {
-        type: "FeatureCollection",
-        features: [
-          { type: "Feature", properties: { id: "a" }, geometry: null },
-          { type: "Feature", properties, geometry: null },
-        ],
-      },
-    } as unknown as Parameters<typeof identifyElevation3dObject>[0];
-    assert.deepEqual(identifyElevation3dObject(layer, { properties }), {
-      featureId: "1",
-      properties,
-    });
-    assert.equal(identifyElevation3dObject(layer, { position: [0, 0, 0] }), null);
-  });
+const build = (features: Record<string, unknown>[], selected: string[] = []) => {
+  const props: Record<string, unknown>[] = [];
+  class FakeLayer {
+    constructor(given: Record<string, unknown>) {
+      props.push(given);
+    }
+  }
+  const deck = { layers: { GeoJsonLayer: FakeLayer, IconLayer: FakeLayer } };
+  const layer = {
+    id: "l",
+    type: "geojson",
+    opacity: 1,
+    metadata: {},
+    geojson: { type: "FeatureCollection", features },
+    style: { fillColor: "#000000", fillOpacity: 1, strokeColor: "#000000", strokeWidth: 1 },
+  } as unknown as Parameters<typeof identifyElevation3dObject>[0];
+  buildElevation3dLayers(
+    deck as unknown as Parameters<typeof buildElevation3dLayers>[0],
+    layer,
+    selected,
+  );
+  return { layer, props: props[0] };
+};
+
+const line = (z: number) => ({
+  type: "LineString",
+  coordinates: [
+    [0, 0, z],
+    [1, 1, z],
+  ],
+});
+const point = (z: number) => ({ type: "Point", coordinates: [0, 0, z] });
+const feature = (geometry: unknown, properties: unknown) => ({
+  type: "Feature",
+  properties,
+  geometry,
 });
 
-describe("selection on 3D layers", () => {
-  const build = (geometries: unknown[], selected: string[]) => {
-    const props: Record<string, unknown>[] = [];
-    class FakeLayer {
-      constructor(given: Record<string, unknown>) {
-        props.push(given);
-      }
-    }
-    const deck = { layers: { GeoJsonLayer: FakeLayer, IconLayer: FakeLayer } };
-    const features = geometries.map((geometry, index) => ({
-      type: "Feature",
-      properties: { id: String(index) },
-      geometry,
-    }));
-    const layer = {
-      id: "l",
-      type: "geojson",
-      opacity: 1,
-      metadata: {},
-      geojson: { type: "FeatureCollection", features },
-      style: { fillColor: "#000000", fillOpacity: 1, strokeColor: "#000000", strokeWidth: 1 },
-    };
-    buildElevation3dLayers(
-      deck as unknown as Parameters<typeof buildElevation3dLayers>[0],
-      layer as unknown as Parameters<typeof buildElevation3dLayers>[1],
-      selected,
-    );
-    return { features, props: props[0] };
-  };
-
-  it("highlights only the selected feature", () => {
-    const line = (z: number) => ({
-      type: "LineString",
-      coordinates: [
-        [0, 0, z],
-        [1, 1, z],
-      ],
+describe("identify on 3D layers", () => {
+  for (const [kind, geometry] of [
+    ["line", line],
+    ["point", point],
+  ] as const) {
+    it(`finds the source feature of a picked ${kind}`, () => {
+      const features = [feature(geometry(1), { id: "a" }), feature(geometry(2), { id: "b" })];
+      const { layer, props } = build(features);
+      const drawn = (props.data as { features?: unknown[] }).features ?? (props.data as unknown[]);
+      assert.deepEqual(identifyElevation3dObject(layer, drawn[1]), {
+        featureId: "1",
+        properties: { id: "b" },
+        feature: features[1],
+      });
     });
-    const { features, props } = build([line(1), line(2)], ["1"]);
-    const fill = props.getFillColor as (feature: unknown) => number[];
-    assert.deepEqual(fill(features[1]), [250, 204, 21, 255]);
-    assert.deepEqual(fill(features[0]), [0, 0, 0, 255]);
-  });
 
-  it("keeps a point's feature, to identify and highlight it", () => {
-    const point = (z: number) => ({ type: "Point", coordinates: [0, 0, z] });
-    const { features, props } = build([point(1), point(2)], ["1"]);
-    const data = props.data as { properties: unknown }[];
-    assert.equal(data[1].properties, features[1].properties);
-    const color = props.getColor as (datum: unknown) => number[];
-    assert.deepEqual(color(data[1]), [250, 204, 21, 255]);
-    assert.deepEqual(color(data[0]), [0, 0, 0, 255]);
+    it(`identifies and highlights a ${kind} without attributes`, () => {
+      const features = [feature(geometry(1), null), feature(geometry(2), null)];
+      const { layer, props } = build(features, ["1"]);
+      const drawn = (props.data as { features?: unknown[] }).features ?? (props.data as unknown[]);
+      assert.deepEqual(identifyElevation3dObject(layer, drawn[1]), {
+        featureId: "1",
+        properties: {},
+        feature: features[1],
+      });
+      const color = (props.getFillColor ?? props.getColor) as (datum: unknown) => number[];
+      assert.deepEqual(color(drawn[1]), [250, 204, 21, 255]);
+      assert.deepEqual(color(drawn[0]), [0, 0, 0, 255]);
+    });
+  }
+
+  it("ignores an object that is not a drawn feature", () => {
+    const { layer } = build([feature(line(1), {})]);
+    assert.equal(identifyElevation3dObject(layer, { position: [0, 0, 0] }), null);
+    assert.equal(identifyElevation3dObject(layer, undefined), null);
   });
 });

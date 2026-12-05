@@ -726,6 +726,7 @@ export const MapCanvas = memo(function MapCanvas({
           hits.push({
             layer: candidate,
             properties: result.properties,
+            feature: result.feature,
             featureId: result.featureId,
           });
         }
@@ -1206,7 +1207,12 @@ export const MapCanvas = memo(function MapCanvas({
           layer.name,
           result.properties,
           result.featureId,
-          { popup: layer.popup, fieldVisibility: layer.fieldVisibility, zoom: map.getZoom() },
+          {
+            popup: layer.popup,
+            fieldVisibility: layer.fieldVisibility,
+            feature: result.feature,
+            zoom: map.getZoom(),
+          },
         );
         const editRow = createIdentifyEditActionsElement(
           layer,

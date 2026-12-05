@@ -65,9 +65,14 @@ const DOT_ICON_MAPPING = {
 
 interface PointDatum {
   position: [number, number, number];
-  /** The source feature's, so a picked or selected point leads back to it. */
-  properties: Feature["properties"];
 }
+
+/**
+ * The source feature behind each drawn feature and point, which deck.gl picks
+ * and styles. Drawn objects are copies, and `properties` can't identify their
+ * source: it is null on features without attributes.
+ */
+const drawnSources = new WeakMap<object, Feature>();
 
 function elevationData(
   geojson: FeatureCollection,
@@ -87,29 +92,24 @@ function isPointGeometry(geometry: Geometry): boolean {
   return geometry.type === "Point" || geometry.type === "MultiPoint";
 }
 
-function pointDatum(position: Position, properties: Feature["properties"]): PointDatum {
+function pointDatum(position: Position): PointDatum {
   const [lng = 0, lat = 0, z = 0] = position;
   return {
     position: [lng, lat, Number.isFinite(z) ? z : 0],
-    properties,
   };
 }
 
-function collectPointPositions(
-  geometry: Geometry,
-  properties: Feature["properties"],
-  points: PointDatum[],
-): void {
+function collectPointPositions(geometry: Geometry, points: PointDatum[]): void {
   if (geometry.type === "Point") {
-    points.push(pointDatum(geometry.coordinates, properties));
+    points.push(pointDatum(geometry.coordinates));
     return;
   }
   if (geometry.type === "MultiPoint") {
-    for (const position of geometry.coordinates) points.push(pointDatum(position, properties));
+    for (const position of geometry.coordinates) points.push(pointDatum(position));
     return;
   }
   if (geometry.type === "GeometryCollection") {
-    for (const child of geometry.geometries) collectPointPositions(child, properties, points);
+    for (const child of geometry.geometries) collectPointPositions(child, points);
   }
 }
 
@@ -126,24 +126,34 @@ function geometryWithoutPoints(geometry: Geometry): Geometry | null {
   return { type: "GeometryCollection", geometries } satisfies GeometryCollection;
 }
 
-function splitPointFeatures(data: FeatureCollection): {
+/** Splits off the points, recording the source of everything drawn. */
+function splitPointFeatures(
+  data: FeatureCollection,
+  sources: readonly Feature[],
+): {
   nonPointData: FeatureCollection;
   pointData: PointDatum[];
 } {
   const pointData: PointDatum[] = [];
   const nonPointFeatures: Feature[] = [];
 
-  for (const feature of data.features) {
+  for (const [index, feature] of data.features.entries()) {
+    const source = sources[index];
+    drawnSources.set(feature, source);
     const geometry = feature.geometry;
     if (!geometry) {
       nonPointFeatures.push(feature);
       continue;
     }
 
-    collectPointPositions(geometry, feature.properties, pointData);
+    const firstPoint = pointData.length;
+    collectPointPositions(geometry, pointData);
+    for (const datum of pointData.slice(firstPoint)) drawnSources.set(datum, source);
     const nonPointGeometry = geometryWithoutPoints(geometry);
     if (nonPointGeometry) {
-      nonPointFeatures.push({ ...feature, geometry: nonPointGeometry });
+      const drawn = { ...feature, geometry: nonPointGeometry };
+      drawnSources.set(drawn, source);
+      nonPointFeatures.push(drawn);
     }
   }
 
@@ -158,42 +168,38 @@ function splitPointFeatures(data: FeatureCollection): {
 }
 
 /**
- * The identify result for an object deck.gl picked on a 3D elevation layer. The
- * drawn features and points are copies (Z transformed) that keep the source's
- * `properties` object, which leads back to the source feature and its id.
+ * The identify result for an object deck.gl picked on a 3D elevation layer.
  *
  * @param layer - The store layer that was picked.
  * @param picked - The picked deck object.
- * @returns The feature's id and properties, or null when it isn't a feature.
+ * @returns The source feature with its id and properties, or null when the
+ *   object isn't one of the layer's drawn features.
  */
 export function identifyElevation3dObject(
   layer: GeoLibreLayer,
   picked: unknown,
-): { featureId: string; properties: Record<string, unknown> } | null {
-  const properties = (picked as Feature | null | undefined)?.properties;
-  if (!properties) return null;
+): { featureId: string; properties: Record<string, unknown>; feature: Feature } | null {
+  const feature = typeof picked === "object" && picked ? drawnSources.get(picked) : undefined;
+  if (!feature) return null;
   const features = materializeLayerGeoJson(layer, { cache: true })?.features ?? [];
-  const index = features.findIndex((feature) => feature.properties === properties);
+  const index = features.indexOf(feature);
   if (index < 0) return null;
-  return { featureId: String(features[index].id ?? index), properties };
+  return { featureId: String(feature.id ?? index), properties: feature.properties ?? {}, feature };
 }
 
 /** The fill and outline of selected features, as the flat map highlight's yellow. */
 const SELECTED_COLOR: [number, number, number] = [250, 204, 21];
 
-/**
- * The `properties` objects of the selected source features, which the drawn
- * copies share (see {@link identifyElevation3dObject}).
- */
-function selectedProperties(
+/** The selected source features. */
+function selectedFeatures(
   source: FeatureCollection,
   selectedIds: readonly string[],
-): ReadonlySet<unknown> {
-  const out = new Set<unknown>();
+): ReadonlySet<Feature> {
+  const out = new Set<Feature>();
   if (selectedIds.length === 0) return out;
   const ids = new Set(selectedIds);
   source.features.forEach((feature, index) => {
-    if (feature.properties && ids.has(String(feature.id ?? index))) out.add(feature.properties);
+    if (ids.has(String(feature.id ?? index))) out.add(feature);
   });
   return out;
 }
@@ -233,15 +239,19 @@ export function buildElevation3dLayers(
   if (!sourceGeojson) return [];
   const geojson = applyLayerFilters(layer, sourceGeojson);
   const data = elevationData(geojson, verticalScale, offset);
-  const { nonPointData, pointData } = splitPointFeatures(data);
+  const { nonPointData, pointData } = splitPointFeatures(data, geojson.features);
   const fillColor = colorToRgba(styleValue(style, "fillColor"), styleValue(style, "fillOpacity"));
   const deckLayers: Layer[] = [];
-  const selected = selectedProperties(sourceGeojson, selectedIds);
+  const selected = selectedFeatures(sourceGeojson, selectedIds);
+  const isSelected = (drawn: unknown): boolean => {
+    const source = drawnSources.get(drawn as object);
+    return source !== undefined && selected.has(source);
+  };
   const selectionKey = selectedIds.join("\u0000");
   const lineColor = colorToRgba(styleValue(style, "strokeColor"), 1);
   /** A drawn feature's fill, highlighted when selected. */
   const featureFill = (feature: unknown): [number, number, number, number] =>
-    selected.has((feature as Feature).properties) ? [...SELECTED_COLOR, 255] : fillColor;
+    isSelected(feature) ? [...SELECTED_COLOR, 255] : fillColor;
 
   if (nonPointData.features.length > 0) {
     deckLayers.push(
@@ -254,8 +264,7 @@ export function buildElevation3dLayers(
         getFillColor: selected.size > 0 ? featureFill : fillColor,
         getLineColor:
           selected.size > 0
-            ? (feature: unknown) =>
-                selected.has((feature as Feature).properties) ? [...SELECTED_COLOR, 255] : lineColor
+            ? (feature: unknown) => (isSelected(feature) ? [...SELECTED_COLOR, 255] : lineColor)
             : lineColor,
         updateTriggers: {
           getFillColor: [fillColor.join(","), selectionKey],
@@ -283,8 +292,7 @@ export function buildElevation3dLayers(
         getSize: Math.max(1, styleValue(style, "circleRadius") * 2),
         getColor:
           selected.size > 0
-            ? (datum: PointDatum) =>
-                selected.has(datum.properties) ? [...SELECTED_COLOR, 255] : fillColor
+            ? (datum: PointDatum) => (isSelected(datum) ? [...SELECTED_COLOR, 255] : fillColor)
             : fillColor,
         updateTriggers: { getColor: [fillColor.join(","), selectionKey] },
         sizeUnits: "pixels",

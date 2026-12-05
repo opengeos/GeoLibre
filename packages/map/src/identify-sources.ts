@@ -6,6 +6,7 @@ import {
   styleValue,
   isPlanetaryComputerLayer,
 } from "@geolibre/core";
+import type { Feature } from "geojson";
 import { DEFAULT_IDENTIFY_ALL_LABELS, type MapCanvasIdentifyAllLabels } from "./identify-all-popup";
 
 // Identify sources other than rendered vector features: WMS GetFeatureInfo,
@@ -53,7 +54,7 @@ export interface GeoLibreElevation3dBridge {
   identifyLayerAtPoint?: (
     layerId: string,
     point: { x: number; y: number },
-  ) => { featureId: string; properties: Record<string, unknown> } | null;
+  ) => { featureId: string; properties: Record<string, unknown>; feature: Feature } | null;
 }
 
 /** Whether layer sync hands this vector layer to deck.gl to draw in 3D. */
