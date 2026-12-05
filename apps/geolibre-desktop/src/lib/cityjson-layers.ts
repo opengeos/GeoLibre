@@ -7,7 +7,7 @@
  * the faces marked `GroundSurface` (highest level of detail), the union of the
  * faces of the highest level of detail, or the convex hull of its points.
  *
- * Faces that can't be merged with the rest are left out of the footprint.
+ * A face the union can't read is left out of the footprint.
  *
  * Every feature carries `z_min`, `z_max` and `height` (its children's heights
  * included), and `base_height`, how far its lowest point is above the lowest
@@ -38,7 +38,7 @@ const STANDING_TYPES = new Set([
 /** Parts whose volumes stand for their parent's. */
 const PART_TYPES = new Set(["BuildingPart", "BridgePart"]);
 
-/** More faces than this are not merged: the object gets its convex hull. */
+/** Faces beyond this are not merged, so that source of the footprint is skipped. */
 const MAX_UNION_FACES = 5000;
 /**
  * Ancestors followed from one object, so a crafted chain stays cheap. Beyond
@@ -56,7 +56,7 @@ export interface CityJsonFeatures {
   flat: FeatureCollection<Footprint | null>;
   /** Objects whose footprint is a convex hull because faces couldn't be merged. */
   hulls: number;
-  /** Objects whose footprint leaves out some faces that couldn't be merged. */
+  /** Objects whose footprint leaves out a face, or holds pieces that couldn't be joined. */
   partials: number;
 }
 
@@ -103,18 +103,25 @@ const uniteAll: Unite = (polygons) =>
 
 interface Merged {
   geometry: Footprint | null;
-  /** True when some polygon could not be merged and was left out. */
+  /** True when something was left out, or two pieces could not be joined. */
   partial: boolean;
+}
+
+/** The polygons of both footprints side by side, without merging them. */
+function sideBySide(first: Footprint, second: Footprint): MultiPolygon {
+  const polygons = (item: Footprint) =>
+    item.type === "Polygon" ? [item.coordinates] : item.coordinates;
+  return { type: "MultiPolygon", coordinates: [...polygons(first), ...polygons(second)] };
 }
 
 /**
  * Merge polygons into one footprint. When they can't be merged all at once, they
  * are merged by halves, so one bad polygon costs only itself and the work stays
- * close to linear.
+ * close to linear. Halves that can't be joined are both kept, side by side.
  *
  * @param polygons - The polygons, at least one.
  * @param unite - The union; throws or returns null when it can't merge.
- * @returns The footprint and whether anything was left out.
+ * @returns The footprint, and whether it is less than a full merge.
  */
 export function mergeFootprints(polygons: Footprint[], unite: Unite = uniteAll): Merged {
   const attempt = (items: Footprint[]) => {
@@ -132,15 +139,16 @@ export function mergeFootprints(polygons: Footprint[], unite: Unite = uniteAll):
     // A polygon the union can't read on its own is the bad one.
     if (items.length === 1) return attempt([items[0], items[0]]);
     const middle = Math.ceil(items.length / 2);
-    const halves = [byHalves(items.slice(0, middle)), byHalves(items.slice(middle))];
-    const found = halves.filter((half): half is Footprint => half !== null);
-    if (found.length < 2) {
+    const first = byHalves(items.slice(0, middle));
+    const second = byHalves(items.slice(middle));
+    if (!first || !second) {
       partial = true;
-      return found[0] ?? null;
+      return first ?? second;
     }
-    const joined = attempt(found);
-    if (!joined) partial = true;
-    return joined ?? found[0];
+    const joined = attempt([first, second]);
+    if (joined) return joined;
+    partial = true;
+    return sideBySide(first, second);
   };
   return { geometry: byHalves(polygons), partial };
 }

@@ -34,6 +34,13 @@ const HORIZONTAL_CODES: Record<number, number> = {
  */
 export function cityJsonEpsgCode(name: string): number | null {
   const first = name.trim().replace(/^urn:ogc:def:crs,crs:([^,]+).*$/i, "urn:ogc:def:crs:$1");
+  // OGC's name for longitude/latitude on WGS 84.
+  if (
+    /^(?:urn:ogc:def:crs:OGC:[^:]*:|https?:\/\/www\.opengis\.net\/def\/crs\/OGC\/[^/]+\/)CRS84$/i.test(
+      first,
+    )
+  )
+    return 4326;
   const match =
     /^(?:EPSG:{1,2})?(\d+)$/i.exec(first) ??
     /^urn:(?:x-)?ogc:def:crs:EPSG:(?:[^:]*:)?(\d+)$/i.exec(first) ??

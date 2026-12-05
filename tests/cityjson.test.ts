@@ -205,6 +205,30 @@ describe("cityJsonFeatures", () => {
     assert.ok(!xs.includes("[99,0]"), "the bad one is left out");
   });
 
+  it("keeps both halves when they can't be joined", () => {
+    const square = (x: number) => ({
+      type: "Polygon" as const,
+      coordinates: [
+        [
+          [x, 0],
+          [x + 1, 0],
+          [x + 1, 1],
+          [x, 0],
+        ],
+      ],
+    });
+    const polygons = [square(0), square(2)];
+    const merged = mergeFootprints(polygons, (items) => {
+      if (items[0] !== items[1]) throw new Error("cannot join");
+      return items[0];
+    });
+    assert.equal(merged.partial, true);
+    assert.deepEqual(merged.geometry, {
+      type: "MultiPolygon",
+      coordinates: polygons.map((item) => item.coordinates),
+    });
+  });
+
   it("falls back to a convex hull when no face covers ground", () => {
     const walls = { type: "MultiSurface", lod: "2", boundaries: [WALL, [[1, 2, 6, 5]]] };
     const built = cityJsonFeatures(
@@ -274,6 +298,11 @@ describe("CityJSON coordinate systems", () => {
     assert.equal(cityJsonEpsgCode("urn:ogc:def:crs,crs:EPSG::25832,crs:EPSG::5783"), 25832);
     assert.equal(cityJsonEpsgCode("3116"), 3116);
     assert.equal(cityJsonEpsgCode("local"), null);
+  });
+
+  it("reads OGC CRS84 as longitude/latitude", () => {
+    assert.equal(cityJsonEpsgCode("urn:ogc:def:crs:OGC:1.3:CRS84"), 4326);
+    assert.equal(cityJsonEpsgCode("http://www.opengis.net/def/crs/OGC/1.3/CRS84"), 4326);
   });
 
   it("reads other compound systems by their horizontal part", () => {
