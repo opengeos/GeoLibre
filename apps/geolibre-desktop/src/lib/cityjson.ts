@@ -55,7 +55,7 @@ export interface CityJsonModel {
   /** `metadata.referenceSystem`, when the document names one. */
   referenceSystem: string | null;
   objects: CityObject[];
-  /** True when every vertex's X/Y fits longitude/latitude bounds. */
+  /** True when every vertex and placed instance point fits longitude/latitude bounds. */
   coordinatesLookGeographic: boolean;
   skipped: CityJsonSkipped;
 }
@@ -94,9 +94,11 @@ interface Templates {
   shapes: unknown[];
   vertices: (CityPoint | null)[];
   /** Each template as read, so many instances of one read it once. */
-  read: Map<number, ReadGeometry | null>;
+  read: Map<number, ReadTemplate | null>;
   /** Points instances may still place. */
   budget: number;
+  /** True once a placed point falls outside longitude/latitude bounds. */
+  beyondDegrees: boolean;
 }
 
 function readTemplates(raw: unknown): Templates {
@@ -108,7 +110,13 @@ function readTemplates(raw: unknown): Templates {
     vertices: vertices.map((vertex) => (isTriple(vertex) ? vertex : null)),
     read: new Map(),
     budget: MAX_INSTANCE_POINTS,
+    beyondDegrees: false,
   };
+}
+
+/** Whether a point's X/Y fits longitude/latitude bounds. */
+function looksGeographic([x, y]: CityPoint): boolean {
+  return Math.abs(x) <= 180 && Math.abs(y) <= 90;
 }
 
 function isRecord(value: unknown): value is Json {
@@ -222,17 +230,29 @@ function readSurfaces(geometry: Json, vertices: (CityPoint | null)[]): ReadGeome
   };
 }
 
+/** A read template, with how many points one instance of it places. */
+interface ReadTemplate extends ReadGeometry {
+  points: number;
+}
+
 /** A template's faces, or null when the index names no readable surface geometry. */
-function readTemplate(index: unknown, templates: Templates): ReadGeometry | null {
+function readTemplate(index: unknown, templates: Templates): ReadTemplate | null {
   if (!Number.isInteger(index)) return null;
   const key = index as number;
   let read = templates.read.get(key);
   if (read === undefined) {
     const shape = templates.shapes[key];
-    read =
+    const surfaces =
       isRecord(shape) && typeof shape.type === "string"
         ? readSurfaces(shape, templates.vertices)
         : null;
+    read = surfaces && {
+      ...surfaces,
+      points: surfaces.geometry.faces.reduce(
+        (sum, face) => sum + face.rings.reduce((points, ring) => points + ring.length, 0),
+        0,
+      ),
+    };
     templates.read.set(key, read);
   }
   return read;
@@ -263,16 +283,13 @@ function readInstance(
     return null;
   }
   const template = readTemplate(instance.template, templates);
-  if (!template) return null;
+  if (!template || template.points > templates.budget) return null;
   const { lod, faces } = template.geometry;
-  const count = faces.reduce(
-    (sum, face) => sum + face.rings.reduce((points, ring) => points + ring.length, 0),
-    0,
-  );
-  if (count > templates.budget) return null;
-  templates.budget -= count;
+  // Spent even if the placement overflows below: the work is what is bounded.
+  templates.budget -= template.points;
   const m = matrix as number[];
   let finite = true;
+  let beyondDegrees = false;
   const place = ([x, y, z]: CityPoint): CityPoint => {
     const point: CityPoint = [
       m[0] * x + m[1] * y + m[2] * z + m[3] + reference[0],
@@ -281,13 +298,16 @@ function readInstance(
     ];
     // Large finite numbers can still overflow.
     finite &&= isTriple(point);
+    beyondDegrees ||= !looksGeographic(point);
     return point;
   };
   const placed = faces.map((face) => ({
     semantic: face.semantic,
     rings: face.rings.map((ring) => ring.map(place)),
   }));
-  return finite ? { geometry: { lod, faces: placed }, incomplete: template.incomplete } : null;
+  if (!finite) return null;
+  templates.beyondDegrees ||= beyondDegrees;
+  return { geometry: { lod, faces: placed }, incomplete: template.incomplete };
 }
 
 function readObject(
@@ -378,10 +398,9 @@ export function parseCityJson(text: string): CityJsonModel {
         : null,
     objects,
     coordinatesLookGeographic:
-      vertices.some((vertex) => vertex !== null) &&
-      vertices.every(
-        (vertex) => !vertex || (Math.abs(vertex[0]) <= 180 && Math.abs(vertex[1]) <= 90),
-      ),
+      vertices.some(Boolean) &&
+      vertices.every((vertex) => !vertex || looksGeographic(vertex)) &&
+      !templates.beyondDegrees,
     skipped,
   };
 }

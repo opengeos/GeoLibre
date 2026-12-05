@@ -822,10 +822,64 @@ describe("CityJSON unreadable instances", () => {
     assert.ok(model.objects.every((object) => object.geometries.length === 0));
   });
 
+  it("does not assume longitude/latitude when a placed template leaves its bounds", () => {
+    const place = (size: number) =>
+      parseCityJson(
+        doc(
+          {
+            t: {
+              type: "SolitaryVegetationObject",
+              geometry: [
+                {
+                  type: "GeometryInstance",
+                  template: 0,
+                  boundaries: [0],
+                  transformationMatrix: identity,
+                },
+              ],
+            },
+          },
+          {
+            transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+            vertices: [[0, 0, 0]],
+            "geometry-templates": {
+              templates: [triangle],
+              "vertices-templates": [
+                [0, 0, 0],
+                [size, 0, 0],
+                [0, size, 0],
+              ],
+            },
+          },
+        ),
+      ).coordinatesLookGeographic;
+    assert.equal(place(1), true);
+    assert.equal(place(1000), false);
+  });
+
   it("reports a template with a ring too short to draw on each instance", () => {
     const short = { type: "MultiSurface", boundaries: [[[0, 1, 2]], [[0, 1]]] };
     const model = read({ a: [0, identity], b: [0, identity] }, [short]);
     assert.equal(model.skipped.invalidGeometries, 2);
     assert.equal(model.objects[1].geometries[0].faces.length, 1);
+  });
+});
+
+describe("CityJSON bridge and tunnel types", () => {
+  it("groups every type of the two modules", () => {
+    const surface = { type: "MultiSurface", lod: "2", boundaries: [ROOF] };
+    const types = ["Bridge", "Tunnel"].flatMap((module) =>
+      ["", "Part", "Installation", "ConstructiveElement", "Furniture"].map(
+        (suffix) => module + suffix,
+      ),
+    );
+    types.push("BridgeRoom", "TunnelHollowSpace");
+    const surfaces = cityJsonSurfaces(
+      parseCityJson(
+        doc(Object.fromEntries(types.map((type) => [type, { type, geometry: [surface] }]))),
+      ),
+    );
+    assert.equal(surfaces.bridge.features.length, 6);
+    assert.equal(surfaces.tunnel.features.length, 6);
   });
 });
