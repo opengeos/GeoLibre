@@ -304,6 +304,34 @@ describe("buildLightweightHtml", () => {
     assert.deepEqual(unclusteredLayers, ["Bus stops"]);
   });
 
+  it("still draws a line layer whose style has extrusion switched on", () => {
+    const { html } = buildLightweightHtml({
+      project: project([
+        pointLayer("route", {
+          style: { ...DEFAULT_LAYER_STYLE, extrusionEnabled: true },
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                properties: {},
+                geometry: {
+                  type: "LineString",
+                  coordinates: [
+                    [11.87, 45.4],
+                    [11.89, 45.42],
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      ]),
+      title: "Padova",
+    });
+    assert.equal(layerSpec(html, "route")?.type, "line");
+  });
+
   it("draws every geometry of a layer that mixes them", () => {
     const { html } = buildLightweightHtml({
       project: project([
