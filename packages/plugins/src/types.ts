@@ -247,11 +247,10 @@ export interface GeoLibrePMTilesLayerOptions {
    */
   metadata?: Record<string, unknown>;
   /**
-   * Headers sent with every range request for the archive, such as
-   * `Authorization` for a server that needs the signed-in user. Held in memory
-   * for the session only: never saved with the project or shared. Replace them
-   * with {@link GeoLibreAppAPI.setLayerRequestHeaders}, e.g. after a token
-   * refresh.
+   * Request headers, such as `Authorization`, sent with range requests through
+   * GeoLibre's shared PMTiles reader. Nonempty headers are rejected for archives
+   * GeoLibre signs for S3. Headers stay in memory for the session. Replace them
+   * with {@link GeoLibreAppAPI.setLayerRequestHeaders} after a token refresh.
    */
   headers?: Record<string, string>;
 }
@@ -934,9 +933,10 @@ export interface GeoLibreAppAPI {
    * kind Add Data → PMTiles adds: it appears in the Layers panel, takes the
    * Style panel's controls, and persists with the project. It is one layer
    * however many source layers it draws. A relative URL is resolved against
-   * the page. Rejects on a URL that is not HTTP(S), an archive that can't be
-   * read, or a source layer the archive doesn't have. Typed optional for
-   * forward-compatibility, so call it with optional chaining.
+   * the page and the result must be HTTP(S). Use an absolute URL for remote
+   * archives on desktop. Rejects URLs with a username or password, unreadable
+   * archives, and unknown source layers. Typed optional for forward
+   * compatibility, so call it with optional chaining.
    */
   addPMTilesLayer?: (
     name: string,
@@ -969,9 +969,9 @@ export interface GeoLibreAppAPI {
    * saved; they stay until the plugin clears them, so clear them in
    * `deactivate`. Only MapLibre maps send them with tile and TileJSON
    * requests; PMTiles reads carry them on every renderer but Mapbox, which
-   * reads a vector archive itself. Throws on an
-   * unscoped prefix or an invalid header. Typed optional for
-   * forward-compatibility, so call it with optional chaining.
+   * reads a vector archive itself. Throws on an unscoped prefix or an invalid
+   * header. Typed optional for forward-compatibility, so call it with
+   * optional chaining.
    */
   setUrlRequestHeaders?: (urlPrefix: string, headers: Record<string, string> | null) => void;
   /**

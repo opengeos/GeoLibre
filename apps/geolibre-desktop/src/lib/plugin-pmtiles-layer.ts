@@ -1,4 +1,4 @@
-import { useAppStore } from "@geolibre/core";
+import { isCredentialedS3Url, useAppStore } from "@geolibre/core";
 import {
   createPMTilesStoreLayer,
   pmtilesVectorLayerId,
@@ -30,17 +30,20 @@ const METHOD = "addPMTilesLayer";
  * @returns The absolute URL without the prefix, normalized as Add Data stores it.
  */
 function validateUrl(value: unknown): string {
+  const url = stripPMTilesProtocol(typeof value === "string" ? value.trim() : "").trim();
   let parsed: URL | undefined;
-  try {
-    parsed = new URL(
-      stripPMTilesProtocol(typeof value === "string" ? value.trim() : ""),
-      typeof document === "undefined" ? undefined : document.baseURI,
-    );
-  } catch {
-    // Not a URL; rejected below.
+  if (url) {
+    try {
+      parsed = new URL(url, typeof document === "undefined" ? undefined : document.baseURI);
+    } catch {
+      // Not a URL; rejected below.
+    }
   }
   if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") {
     throw new Error(`${METHOD}: url must be an HTTP(S) URL of a PMTiles archive.`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${METHOD}: url must not include a username or password; use options.headers.`);
   }
   // The parser also takes `https:host/a.pmtiles` or a leading space; the raw
   // spelling would then match no header prefix, and the headers go unsent.
@@ -91,22 +94,26 @@ export async function addPluginPMTilesLayer(
   }
   const metadata = pluginLayerMetadata(METHOD, requestedMetadata);
   const headers =
-    requestedHeaders === undefined ? null : validateRequestHeaders(METHOD, requestedHeaders);
+    requestedHeaders === undefined ? undefined : validateRequestHeaders(METHOD, requestedHeaders);
+  const archiveHeaders = headers && Object.keys(headers).length > 0 ? headers : undefined;
+  if (archiveHeaders && isCredentialedS3Url(archiveUrl)) {
+    throw new Error(
+      `${METHOD}: options.headers is unsupported for archives signed by GeoLibre for S3.`,
+    );
+  }
 
   const projectGeneration = useAppStore.getState().projectGeneration;
   // The layer isn't in the store yet to register headers for, so the header
   // and metadata reads take them directly. Empty headers mean none of the
   // plugin's own, so those registered for the URL still apply.
-  const info = await readRemotePMTilesInfo(
-    archiveUrl,
-    undefined,
-    headers && Object.keys(headers).length > 0 ? headers : undefined,
-  ).catch((error: unknown) => {
-    throw new Error(
-      `${METHOD}: couldn't read the archive: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  });
+  const info = await readRemotePMTilesInfo(archiveUrl, undefined, archiveHeaders).catch(
+    (error: unknown) => {
+      throw new Error(
+        `${METHOD}: couldn't read the archive: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    },
+  );
   if (useAppStore.getState().projectGeneration !== projectGeneration) {
     throw new Error(`${METHOD}: the project changed while the layer was loading.`);
   }
@@ -159,7 +166,7 @@ export async function addPluginPMTilesLayer(
   delete provenance.controlArchiveId;
   // From here the archive's reads look its headers up by URL, so they have to
   // be in place before the layer reaches the map.
-  registerLayerRequestHeaders(METHOD, layer, headers);
+  registerLayerRequestHeaders(METHOD, layer, archiveHeaders ?? null);
   try {
     useAppStore
       .getState()

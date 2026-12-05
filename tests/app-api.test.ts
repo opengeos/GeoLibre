@@ -1840,6 +1840,42 @@ describe("plugin app API PMTiles archives", () => {
     assert.deepEqual(api.getLayers(), []);
   });
 
+  it("rejects custom headers before reading a GeoLibre-signed S3 archive", async () => {
+    serve(raster);
+    const url = "https://private.s3.amazonaws.com/archives/signed-boundary.pmtiles";
+    const presign = mock.fn(async () => ({ href: url, expiresAt: Date.now() + 60_000 }));
+    registerS3UrlSigner({
+      covers: (bucket) => bucket === "private",
+      connections: () => [],
+      presign,
+    });
+    try {
+      const api = createAppAPI(undefined, fakeHost().host);
+      await assert.rejects(
+        api.addPMTilesLayer("Imagery", url, { headers: { Authorization: "Bearer token" } }),
+        /options.headers is unsupported for archives signed by GeoLibre for S3/,
+      );
+      assert.equal(presign.mock.callCount(), 0);
+      assert.equal(requests.length, 0);
+      assert.deepEqual(api.getLayers(), []);
+      assert.ok(await api.addPMTilesLayer("Imagery", url, { headers: {} }));
+      assert.ok(presign.mock.callCount() > 0);
+    } finally {
+      registerS3UrlSigner(null);
+    }
+  });
+
+  it("rejects credentials embedded in an archive URL before any request", async () => {
+    serve(raster);
+    const api = createAppAPI(undefined, fakeHost().host);
+    await assert.rejects(
+      api.addPMTilesLayer("Imagery", "https://user:password@tiles.example.org/boundary.pmtiles"),
+      /url must not include a username or password/,
+    );
+    assert.equal(requests.length, 0);
+    assert.deepEqual(api.getLayers(), []);
+  });
+
   it("registers options.headers before the archive's first read, for the session only", async () => {
     serve(vectorArchive(["parcels"]), { "X-XSRF-TOKEN": "first" });
     const api = createAppAPI(undefined, fakeHost().host);
@@ -1881,6 +1917,10 @@ describe("plugin app API PMTiles archives", () => {
       configurable: true,
     });
     try {
+      for (const badUrl of ["", "  ", "pmtiles://", 42 as unknown as string]) {
+        await assert.rejects(api.addPMTilesLayer("Imagery", badUrl), /url must be/);
+      }
+      assert.equal(requests.length, 0);
       for (const url of ["../archives/boundary.pmtiles", "pmtiles:///archives/boundary.pmtiles"]) {
         const id = await api.addPMTilesLayer("Imagery", url, {
           headers: { Authorization: "Bearer token" },
@@ -1894,7 +1934,7 @@ describe("plugin app API PMTiles archives", () => {
     } finally {
       delete (globalThis as { document?: unknown }).document;
     }
-    // Without a page to resolve against, as in the desktop app's tests, it stays rejected.
+    // Without a base URL, the relative path is rejected.
     await assert.rejects(
       api.addPMTilesLayer("Imagery", "archives/boundary.pmtiles"),
       /url must be/,
@@ -1909,6 +1949,8 @@ describe("plugin app API PMTiles archives", () => {
     });
     try {
       assert.ok(await api.addPMTilesLayer("Imagery", archiveUrl, { headers: {} }));
+      assert.ok(requests.length > 0);
+      assert.ok(requests.every(({ headers }) => headers.get("authorization") === "Bearer token"));
     } finally {
       api.setUrlRequestHeaders("https://tiles.example.org/archives/", null);
     }
