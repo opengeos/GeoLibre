@@ -144,18 +144,24 @@ export interface DroppedCityJson {
  * import, so nothing lands in a project it wasn't dropped on.
  *
  * @param files - The files.
- * @param options - The map to zoom, where failures go, and the translator.
+ * @param options - The map to zoom, where failures go, the translator, and the
+ *   `projectLoadCount` read when the files were dropped, if anything was awaited since.
  * @returns How many layers were added.
  */
 export async function importCityJsonDrops(
   files: readonly DroppedCityJson[],
-  options: { map: MapEngine | null; onError: (message: string) => void; t: TFunction },
+  options: {
+    map: MapEngine | null;
+    onError: (message: string) => void;
+    t: TFunction;
+    project?: number;
+  },
 ): Promise<number> {
   const { map, onError, t } = options;
   const added: GeoLibreLayer[] = [];
   const failures: string[] = [];
   const notes: { name: string; warnings: string[] }[] = [];
-  const project = useAppStore.getState().projectLoadCount;
+  const project = options.project ?? useAppStore.getState().projectLoadCount;
   const replaced = () => useAppStore.getState().projectLoadCount !== project;
   for (const file of files) {
     const fileName = file.path.split(/[/\\]/).pop() || file.path;

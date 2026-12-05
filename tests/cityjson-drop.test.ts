@@ -108,4 +108,15 @@ describe("importCityJsonDrops", () => {
     assert.equal(count, 0);
     assert.equal(useAppStore.getState().layers.length, 0);
   });
+
+  it("adds nothing when the project changed between the drop and the import", async () => {
+    const project = useAppStore.getState().projectLoadCount;
+    useAppStore.getState().newProject();
+    const count = await importCityJsonDrops(
+      [{ path: "a.city.json", size: () => text.length, read: async () => text }],
+      { map: null, onError: (message) => assert.fail(message), t, project },
+    );
+    assert.equal(count, 0);
+    assert.equal(useAppStore.getState().layers.length, 0);
+  });
 });

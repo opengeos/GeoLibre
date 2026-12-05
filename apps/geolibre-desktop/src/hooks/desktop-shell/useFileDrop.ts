@@ -163,6 +163,8 @@ export function useFileDrop({
           // must not linger over an unrelated drop.
           setCrsWarning(null);
           setDropMessage(t("toolbar.fileDrop.importing"));
+          // Read before anything is awaited, so a project opened meanwhile is noticed.
+          const droppedOn = useAppStore.getState().projectLoadCount;
 
           try {
             const paths = await readableDropPaths(event.payload.paths, setDropError, t);
@@ -227,7 +229,7 @@ export function useFileDrop({
                   size: () => localFileSizeBytes(path),
                   read: () => readLocalFileText(path),
                 })),
-                { map: mapControllerRef.current, onError: setDropError, t },
+                { map: mapControllerRef.current, onError: setDropError, t, project: droppedOn },
               );
               setDropMessage(
                 count > 0 ? t("toolbar.fileDrop.addedCityJsonLayers", { count }) : null,
@@ -431,6 +433,8 @@ export function useFileDrop({
       // linger over an unrelated drop.
       setCrsWarning(null);
       setDropMessage(t("toolbar.fileDrop.importing"));
+      // Read before anything is awaited, so a project opened meanwhile is noticed.
+      const droppedOn = useAppStore.getState().projectLoadCount;
 
       try {
         const allFiles = Array.from(event.dataTransfer.files);
@@ -485,7 +489,7 @@ export function useFileDrop({
               size: () => file.size,
               read: () => file.text(),
             })),
-            { map: mapControllerRef.current, onError: setDropError, t },
+            { map: mapControllerRef.current, onError: setDropError, t, project: droppedOn },
           );
           setDropMessage(count > 0 ? t("toolbar.fileDrop.addedCityJsonLayers", { count }) : null);
         }
