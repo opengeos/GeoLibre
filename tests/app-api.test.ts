@@ -1806,6 +1806,11 @@ describe("plugin app API PMTiles archives", () => {
     assert.equal(styleOf(cleaned)?.strokeWidth, DEFAULT_LAYER_STYLE.strokeWidth);
     assert.equal(styleOf(cleaned)?.fillOpacity, DEFAULT_LAYER_STYLE.fillOpacity);
     assert.equal(Object.hasOwn(styleOf(cleaned) ?? {}, "unknown"), false);
+    const outOfRange = await api.addPMTilesLayer("Out of range", archiveUrl, {
+      style: { fillOpacity: 2, circleRadius: -1 },
+    });
+    assert.equal(styleOf(outOfRange)?.fillOpacity, DEFAULT_LAYER_STYLE.fillOpacity);
+    assert.equal(styleOf(outOfRange)?.circleRadius, DEFAULT_LAYER_STYLE.circleRadius);
     await assert.rejects(
       api.addPMTilesLayer("Bad", archiveUrl, { style: "red" as never }),
       /options.style must be an object/,
@@ -1991,6 +1996,16 @@ describe("plugin app API PMTiles archives", () => {
     } finally {
       api.setUrlRequestHeaders("https://tiles.example.org/archives/", null);
     }
+  });
+
+  it("selects PMTiles source layers by their exact archive names", async () => {
+    serve(vectorArchive([" roads ", "roads"]));
+    const api = createAppAPI(undefined, fakeHost().host);
+    const padded = await api.addPMTilesLayer("Padded roads", archiveUrl, {
+      sourceLayers: [" roads "],
+    });
+    const layer = useAppStore.getState().layers.find((item) => item.id === padded);
+    assert.deepEqual(layer?.source.sourceLayers, [" roads "]);
   });
 
   it("draws each source layer once, and refuses two that share style layer ids", async () => {

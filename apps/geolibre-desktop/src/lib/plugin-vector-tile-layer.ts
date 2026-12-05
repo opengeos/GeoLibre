@@ -60,8 +60,12 @@ function validateUrl(value: unknown): { url: string; isTemplate: boolean } {
   return { url, isTemplate: placeholderCount > 0 };
 }
 
-/** Require one or more non-blank source layer names, returned trimmed and once each. */
-export function validateSourceLayers(method: string, value: unknown): string[] {
+/** Require distinct, non-blank source layer names. PMTiles archive names can include spaces. */
+export function validateSourceLayers(
+  method: string,
+  value: unknown,
+  options: { preserveWhitespace?: boolean } = {},
+): string[] {
   const requested: unknown[] = Array.isArray(value) ? value : [];
   const sourceLayers = requested.filter(
     (sourceLayer): sourceLayer is string =>
@@ -70,7 +74,10 @@ export function validateSourceLayers(method: string, value: unknown): string[] {
   if (sourceLayers.length === 0 || sourceLayers.length !== requested.length) {
     throw new Error(`${method}: options.sourceLayers must list one or more source layer names.`);
   }
-  return [...new Set(sourceLayers.map((sourceLayer) => sourceLayer.trim()))];
+  const names = options.preserveWhitespace
+    ? sourceLayers
+    : sourceLayers.map((sourceLayer) => sourceLayer.trim());
+  return [...new Set(names)];
 }
 
 /**

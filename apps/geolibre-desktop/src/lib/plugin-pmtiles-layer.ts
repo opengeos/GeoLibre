@@ -84,7 +84,7 @@ export async function addPluginPMTilesLayer(
   const requested =
     requestedSourceLayers === undefined
       ? undefined
-      : validateSourceLayers(METHOD, requestedSourceLayers);
+      : validateSourceLayers(METHOD, requestedSourceLayers, { preserveWhitespace: true });
   validateOpacity(METHOD, opacity);
   if (visible !== undefined && typeof visible !== "boolean") {
     throw new Error(`${METHOD}: options.visible must be a boolean.`);
@@ -97,6 +97,16 @@ export async function addPluginPMTilesLayer(
     (typeof style !== "object" || style === null || Array.isArray(style))
   ) {
     throw new Error(`${METHOD}: options.style must be an object.`);
+  }
+  const stylePatch = sanitizeLayerStylePatch(style);
+  if (
+    stylePatch.fillOpacity !== undefined &&
+    (stylePatch.fillOpacity < 0 || stylePatch.fillOpacity > 1)
+  ) {
+    delete stylePatch.fillOpacity;
+  }
+  if (stylePatch.circleRadius !== undefined && stylePatch.circleRadius < 0) {
+    delete stylePatch.circleRadius;
   }
   const metadata = pluginLayerMetadata(METHOD, requestedMetadata);
   const headers =
@@ -163,7 +173,7 @@ export async function addPluginPMTilesLayer(
       sourceLayers,
       visible,
       opacity,
-      style: sanitizeLayerStylePatch(style),
+      style: stylePatch,
     }),
     info,
   );
