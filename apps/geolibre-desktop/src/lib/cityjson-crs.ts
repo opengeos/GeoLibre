@@ -7,7 +7,9 @@ import type { FeatureCollection, Geometry, Position } from "geojson";
 
 /**
  * The horizontal part of the compound and 3D systems city models commonly name,
- * which the EPSG tables don't resolve.
+ * which the EPSG tables don't resolve. Each pair follows the EPSG registry
+ * (https://epsg.org): the compound system's horizontal component, or the 2D
+ * form of a 3D geographic system.
  */
 const HORIZONTAL_CODES: Record<number, number> = {
   4979: 4326,
@@ -56,7 +58,10 @@ export async function cityJsonConverter(
   if (!projection) return null;
   const converter = projection.proj4(projection.definition, "EPSG:4326");
   const { x: scaleX, y: scaleY } = projection.conversionFactors;
-  return ([x, y]) => converter.forward([x * scaleX, y * scaleY]) as number[];
+  return ([x, y, ...rest]) => [
+    ...(converter.forward([x * scaleX, y * scaleY]) as number[]).slice(0, 2),
+    ...rest,
+  ];
 }
 
 /**
@@ -74,15 +79,14 @@ export function convertCollection<G extends Geometry | null>(
     if (!Array.isArray(value)) return value;
     return typeof value[0] === "number" ? convert(value as Position) : value.map(visit);
   };
+  const convertGeometry = (geometry: Geometry): Geometry =>
+    geometry.type === "GeometryCollection"
+      ? { ...geometry, geometries: geometry.geometries.map(convertGeometry) }
+      : ({ ...geometry, coordinates: visit(geometry.coordinates) } as Geometry);
   return {
     ...collection,
-    features: collection.features.map((feature) => {
-      const geometry = feature.geometry as { coordinates?: unknown } | null;
-      if (!geometry) return feature;
-      return {
-        ...feature,
-        geometry: { ...geometry, coordinates: visit(geometry.coordinates) } as G,
-      };
-    }),
+    features: collection.features.map((feature) =>
+      feature.geometry ? { ...feature, geometry: convertGeometry(feature.geometry) as G } : feature,
+    ),
   };
 }

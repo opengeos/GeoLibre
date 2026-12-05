@@ -2,7 +2,8 @@
  * A CityJSON model as 2D map features: each City Object's footprint with the
  * heights that extrude it.
  *
- * The footprint comes from the first of these that gives one: the LoD 0 faces,
+ * The footprint comes from the first of these that gives one: the LoD 0 faces
+ * (`0.x` refinements included, the most refined first),
  * the faces marked `GroundSurface` (highest level of detail), the union of the
  * faces of the highest level of detail, or the convex hull of its points.
  *
@@ -37,7 +38,10 @@ const PART_TYPES = new Set(["BuildingPart", "BridgePart"]);
 
 /** More faces than this are not merged: the object gets its convex hull. */
 const MAX_UNION_FACES = 5000;
-/** Parent links followed from one object, so a crafted chain stays cheap. */
+/**
+ * Ancestors followed from one object, so a crafted chain stays cheap. Beyond
+ * this, an outer object's heights leave the deeper object out.
+ */
 const MAX_ANCESTORS = 32;
 
 type Footprint = Polygon | MultiPolygon;
@@ -148,8 +152,14 @@ function footprintOf(object: CityObject): FootprintResult {
   const withGround = geometries.find((item) => ground(item.faces).length > 0);
   const highest = atRank(lodRank(geometries[0].lod));
   const sources: [string | null, CityFace[]][] = [];
-  const lod0 = atRank(0);
-  if (lod0.length) sources.push([lod0[0].lod, lod0.flatMap((item) => item.faces)]);
+  // One LoD 0 representation at a time: `0.3`, `0.2` and so on down to `0`.
+  const lod0Ranks = new Set(
+    geometries.map((item) => lodRank(item.lod)).filter((rank) => rank >= 0 && rank < 1),
+  );
+  for (const rank of lod0Ranks) {
+    const items = atRank(rank);
+    sources.push([items[0].lod, items.flatMap((item) => item.faces)]);
+  }
   if (withGround) {
     const same = atRank(lodRank(withGround.lod));
     sources.push([withGround.lod, same.flatMap((item) => ground(item.faces))]);
@@ -195,7 +205,13 @@ function properties(
   for (const [name, value] of Object.entries(attributes)) {
     let key = name;
     for (let suffix = 1; Object.hasOwn(out, key); suffix += 1) key = `${name}_${suffix}`;
-    out[key] = value;
+    // Defined, not assigned: an attribute may be named `__proto__`.
+    Object.defineProperty(out, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }
@@ -227,10 +243,14 @@ export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
     }
   }
 
+  const footprints = new Map(model.objects.map((object) => [object.id, footprintOf(object)]));
+
   // An outline whose volume is in its parts stays flat, or it would hide them.
   const standsInParts = new Set<string>();
   for (const object of model.objects) {
-    if (PART_TYPES.has(object.type) && object.geometries.some((item) => item.faces.length)) {
+    const range = ranges.get(object.id);
+    const hasVolume = footprints.get(object.id)!.geometry && range && range[1] > range[0];
+    if (PART_TYPES.has(object.type) && hasVolume) {
       for (const parent of object.parents) standsInParts.add(parent);
     }
   }
@@ -239,7 +259,7 @@ export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
   const flat: CityFeature[] = [];
   let hulls = 0;
   for (const object of model.objects) {
-    const footprint = footprintOf(object);
+    const footprint = footprints.get(object.id)!;
     if (footprint.hull) hulls += 1;
     const range = ranges.get(object.id);
     // A group's members are not parts of the group.

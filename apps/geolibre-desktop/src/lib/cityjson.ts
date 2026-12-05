@@ -41,6 +41,7 @@ export interface CityJsonSkipped {
   instances: number;
   pointsAndLines: number;
   terrain: number;
+  /** Geometries left out, or read without some of their rings. */
   invalidGeometries: number;
   appearance: boolean;
 }
@@ -93,15 +94,12 @@ function readVertices(raw: unknown, transform: unknown): (CityPoint | null)[] {
   }
   const { scale, translate } = transform as { scale: CityPoint; translate: CityPoint };
   if (!Array.isArray(raw)) throw new CityJsonError("notCityJson", "CityJSON without vertices.");
-  return raw.map((vertex) =>
-    isTriple(vertex)
-      ? [
-          vertex[0] * scale[0] + translate[0],
-          vertex[1] * scale[1] + translate[1],
-          vertex[2] * scale[2] + translate[2],
-        ]
-      : null,
-  );
+  return raw.map((vertex) => {
+    if (!isTriple(vertex)) return null;
+    const point = vertex.map((value, axis) => value * scale[axis] + translate[axis]);
+    // Large finite numbers can still overflow.
+    return isTriple(point) ? point : null;
+  });
 }
 
 /** A ring's points, or null when an index points at no vertex. */
@@ -119,7 +117,7 @@ function readRing(raw: unknown, vertices: (CityPoint | null)[]): CityPoint[] | n
 /**
  * Collect the faces of `boundaries`, surfaces nested `depth` levels deep, with
  * their semantic `values` alongside. Returns false when the nesting or an index
- * is invalid.
+ * is invalid. Rings too short to enclose anything are left out and tallied.
  */
 function readFaces(
   boundaries: unknown,
@@ -128,11 +126,12 @@ function readFaces(
   semantics: unknown[],
   vertices: (CityPoint | null)[],
   out: CityFace[],
+  dropped: { shortRings: number },
 ): boolean {
   if (!Array.isArray(boundaries)) return false;
   return boundaries.every((part, index) => {
     const value: unknown = Array.isArray(values) ? values[index] : undefined;
-    if (depth > 0) return readFaces(part, value, depth - 1, semantics, vertices, out);
+    if (depth > 0) return readFaces(part, value, depth - 1, semantics, vertices, out, dropped);
     if (!Array.isArray(part)) return false;
     const rings: CityPoint[][] = [];
     for (const raw of part) {
@@ -140,11 +139,14 @@ function readFaces(
       if (!ring) return false;
       rings.push(ring);
     }
-    // A ring of fewer than three points encloses nothing.
+    // A ring of fewer than three points encloses nothing; without its exterior
+    // ring, neither does the face.
+    const closed = rings.filter((ring) => ring.length >= 3);
+    dropped.shortRings += rings.length - closed.length;
     if (!rings[0] || rings[0].length < 3) return true;
     const semantic = typeof value === "number" ? semantics[value] : undefined;
     out.push({
-      rings: rings.filter((ring) => ring.length >= 3),
+      rings: closed,
       semantic: isRecord(semantic) && typeof semantic.type === "string" ? semantic.type : null,
     });
     return true;
@@ -176,6 +178,7 @@ function readObject(
       : undefined;
     const semantics = isRecord(geometry.semantics) ? geometry.semantics : {};
     const faces: CityFace[] = [];
+    const dropped = { shortRings: 0 };
     if (
       depth === undefined ||
       !readFaces(
@@ -185,11 +188,14 @@ function readObject(
         Array.isArray(semantics.surfaces) ? semantics.surfaces : [],
         vertices,
         faces,
+        dropped,
       )
     ) {
       skipped.invalidGeometries += 1;
       continue;
     }
+    // Its other faces are kept.
+    if (dropped.shortRings > 0) skipped.invalidGeometries += 1;
     const lod = geometry.lod;
     geometries.push({
       lod: typeof lod === "string" || typeof lod === "number" ? String(lod) : null,
@@ -217,7 +223,7 @@ function readObject(
 export function parseCityJson(text: string): CityJsonModel {
   let document: unknown;
   try {
-    document = JSON.parse(text.replace(/^﻿/, ""));
+    document = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
     throw new CityJsonError("invalidJson", "The file is not valid JSON.");
   }
@@ -225,7 +231,7 @@ export function parseCityJson(text: string): CityJsonModel {
     throw new CityJsonError("notCityJson", "The file is not a CityJSON document.");
   }
   const version = typeof document.version === "string" ? document.version : "";
-  if (!/^(1\.1|2\.0)(\.|$)/.test(version)) {
+  if (!/^(1\.1|2\.0)(\.\d+)?$/.test(version)) {
     throw new CityJsonError("version", `Unsupported CityJSON version "${version}".`);
   }
   const vertices = readVertices(document.vertices, document.transform);

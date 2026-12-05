@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CityJsonError, parseCityJson } from "../apps/geolibre-desktop/src/lib/cityjson";
-import { cityJsonEpsgCode, convertCollection } from "../apps/geolibre-desktop/src/lib/cityjson-crs";
+import {
+  cityJsonConverter,
+  cityJsonEpsgCode,
+  convertCollection,
+} from "../apps/geolibre-desktop/src/lib/cityjson-crs";
 import { cityJsonFeatures } from "../apps/geolibre-desktop/src/lib/cityjson-layers";
 
 /** A 10 x 10 box from z 0 to 5: vertices 0-3 on the ground, 4-7 on top. */
@@ -39,6 +43,11 @@ const solid = {
 
 describe("parseCityJson", () => {
   it("applies the transform and keeps faces with their semantics", () => {
+    const transform = { scale: [2, 3, 4], translate: [1000, 2000, 10] };
+    const scaled = parseCityJson(
+      doc({ b: { type: "Building", geometry: [solid] } }, { transform }),
+    );
+    assert.deepEqual(scaled.objects[0].geometries[0].faces[1].rings[0][2], [1020, 2030, 30]);
     const model = parseCityJson(doc({ b: { type: "Building", geometry: [solid] } }));
     const [ground, roof] = model.objects[0].geometries[0].faces;
     assert.equal(ground.semantic, "GroundSurface");
@@ -86,7 +95,81 @@ describe("parseCityJson", () => {
   });
 });
 
+describe("parseCityJson input checks", () => {
+  it("rejects a version with a non-numeric suffix", () => {
+    assert.throws(() => parseCityJson(doc({}, { version: "2.0.preview" })), CityJsonError);
+    assert.equal(parseCityJson(doc({}, { version: "2.0.1" })).version, "2.0.1");
+  });
+
+  it("drops vertices the transform overflows", () => {
+    const transform = { scale: [1, 1, 1e308], translate: [0, 0, 0] };
+    const model = parseCityJson(doc({ b: { type: "Building", geometry: [solid] } }, { transform }));
+    assert.equal(model.skipped.invalidGeometries, 1);
+    assert.deepEqual(model.objects[0].geometries, []);
+  });
+
+  it("counts a geometry with short rings and keeps its other faces", () => {
+    const surfaces = { type: "MultiSurface", lod: "2", boundaries: [[[0, 1]], [...ROOF, [4, 5]]] };
+    const model = parseCityJson(doc({ b: { type: "Building", geometry: [surfaces] } }));
+    assert.equal(model.skipped.invalidGeometries, 1);
+    assert.equal(model.objects[0].geometries[0].faces.length, 1);
+    assert.equal(model.objects[0].geometries[0].faces[0].rings.length, 1);
+  });
+});
+
 describe("cityJsonFeatures", () => {
+  it("prefers a refined LoD 0 footprint over higher levels", () => {
+    const outline = { type: "MultiSurface", lod: "0.1", boundaries: [GROUND] };
+    const roof = { type: "MultiSurface", lod: "2", boundaries: [ROOF] };
+    const built = cityJsonFeatures(
+      parseCityJson(doc({ b: { type: "Building", geometry: [roof, outline] } })),
+    );
+    assert.equal(built.volumes.features[0].properties?.lod, "0.1");
+  });
+
+  it("keeps an attribute named __proto__", () => {
+    const text = doc({ b: { type: "Building", attributes: { name: "x" }, geometry: [solid] } });
+    const built = cityJsonFeatures(parseCityJson(text.replace('"name":', '"__proto__":')));
+    const attributes = built.volumes.features[0].properties!;
+    assert.equal(Object.getOwnPropertyDescriptor(attributes, "__proto__")?.value, "x");
+    assert.equal(Object.getPrototypeOf(attributes), Object.prototype);
+  });
+
+  it("keeps a parent's volume when its part has none", () => {
+    const wall = { type: "MultiSurface", lod: "2", boundaries: [[[0, 4, 0]]] };
+    const built = cityJsonFeatures(
+      parseCityJson(
+        doc({
+          b: { type: "Building", children: ["p"], geometry: [solid] },
+          p: { type: "BuildingPart", parents: ["b"], geometry: [wall] },
+        }),
+      ),
+    );
+    assert.ok(built.volumes.features.some((feature) => feature.id === "b"));
+  });
+
+  it("falls back to a convex hull when no face covers ground", () => {
+    const walls = { type: "MultiSurface", lod: "2", boundaries: [WALL, [[1, 2, 6, 5]]] };
+    const built = cityJsonFeatures(
+      parseCityJson(doc({ b: { type: "Building", geometry: [walls] } })),
+    );
+    assert.equal(built.hulls, 1);
+    assert.equal(built.volumes.features[0].geometry?.type, "Polygon");
+  });
+
+  it("does not measure a member's base from its group", () => {
+    const roof = { type: "MultiSurface", lod: "2", boundaries: [ROOF] };
+    const built = cityJsonFeatures(
+      parseCityJson(
+        doc({
+          g: { type: "CityObjectGroup", children: ["b"], geometry: [solid] },
+          b: { type: "Building", parents: ["g"], geometry: [roof] },
+        }),
+      ),
+    );
+    assert.equal(built.volumes.features[0].properties?.base_height, 0);
+  });
+
   it("takes the ground footprint and extrusion heights", () => {
     const built = cityJsonFeatures(
       parseCityJson(
@@ -112,12 +195,11 @@ describe("cityJsonFeatures", () => {
   });
 
   it("draws an outline flat when its parts stand, and passes heights up", () => {
-    const part = { type: "MultiSurface", lod: "2", boundaries: [ROOF] };
     const built = cityJsonFeatures(
       parseCityJson(
         doc({
           b: { type: "Building", children: ["p"], geometry: [] },
-          p: { type: "BuildingPart", parents: ["b"], geometry: [part] },
+          p: { type: "BuildingPart", parents: ["b"], geometry: [solid] },
         }),
       ),
     );
@@ -135,6 +217,41 @@ describe("CityJSON coordinate systems", () => {
     assert.equal(cityJsonEpsgCode("urn:ogc:def:crs,crs:EPSG::25832,crs:EPSG::5783"), 25832);
     assert.equal(cityJsonEpsgCode("3116"), 3116);
     assert.equal(cityJsonEpsgCode("local"), null);
+  });
+
+  it("reads other compound systems by their horizontal part", () => {
+    assert.equal(cityJsonEpsgCode("EPSG:5555"), 25832);
+    assert.equal(cityJsonEpsgCode("EPSG:7405"), 27700);
+    assert.equal(cityJsonEpsgCode("EPSG:6697"), 6668);
+  });
+
+  it("keeps heights when reprojecting", async () => {
+    const convert = await cityJsonConverter(25832);
+    const [longitude, latitude, height] = convert!([500000, 5300000, 37]);
+    assert.ok(Math.abs(longitude - 9) < 1e-6);
+    assert.ok(latitude > 47 && latitude < 49);
+    assert.equal(height, 37);
+  });
+
+  it("converts the members of a geometry collection", () => {
+    const point = { type: "Point" as const, coordinates: [1, 2] };
+    const converted = convertCollection(
+      {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: {},
+            geometry: { type: "GeometryCollection", geometries: [point] },
+          },
+        ],
+      },
+      ([x, y]) => [x + 1, y + 1],
+    );
+    assert.deepEqual(converted.features[0].geometry, {
+      type: "GeometryCollection",
+      geometries: [{ type: "Point", coordinates: [2, 3] }],
+    });
   });
 
   it("converts positions and keeps null geometries", () => {
