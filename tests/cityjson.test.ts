@@ -4,13 +4,17 @@ import { CityJsonError, parseCityJson } from "../apps/geolibre-desktop/src/lib/c
 import {
   cityJsonConverter,
   cityJsonEpsgCode,
+  cityJsonHeightUnit,
+  cityJsonInMetres,
   convertCollection,
 } from "../apps/geolibre-desktop/src/lib/cityjson-crs";
 import {
+  CITYJSON_VOLUME_STYLE,
   cityJsonFeatures,
   cityJsonFeaturesInSlices,
   mergeFootprints,
 } from "../apps/geolibre-desktop/src/lib/cityjson-layers";
+import { extrusionBaseValue, extrusionHeightValue, type LayerStyle } from "../packages/core/src";
 
 /** A 10 x 10 box from z 0 to 5: vertices 0-3 on the ground, 4-7 on top. */
 const VERTICES = [
@@ -195,6 +199,49 @@ describe("CityJSON late cancel and crowded parents", () => {
         }),
       ),
     );
+    const building = built.flat.features.find((feature) => feature.id === "b");
+    assert.equal(building?.properties?.z_max, 15);
+  });
+});
+
+describe("CityJSON height units", () => {
+  it("reads the foot of a US system and the metre of others", async () => {
+    assert.ok(Math.abs((await cityJsonHeightUnit(2263)) - 1200 / 3937) < 1e-9);
+    assert.ok(Math.abs((await cityJsonHeightUnit(2222)) - 0.3048) < 1e-9);
+    assert.equal(await cityJsonHeightUnit(28992), 1);
+    assert.equal(await cityJsonHeightUnit(4326), 1);
+    assert.equal(await cityJsonHeightUnit(4979), 1);
+  });
+
+  it("scales heights without changing the model it was given", () => {
+    const model = parseCityJson(doc({ b: { type: "Building", geometry: [solid] } }));
+    const scaled = cityJsonInMetres(model, 0.5);
+    assert.equal(cityJsonFeatures(scaled).volumes.features[0].properties?.height, 2.5);
+    assert.equal(cityJsonFeatures(model).volumes.features[0].properties?.height, 5);
+    assert.equal(cityJsonInMetres(model, 1), model);
+  });
+});
+
+describe("CityJSON extrusion", () => {
+  it("draws volumes from their base up to their roof", () => {
+    const style = CITYJSON_VOLUME_STYLE as unknown as LayerStyle;
+    assert.match(JSON.stringify(extrusionHeightValue(style)), /"roof_height"/);
+    assert.match(JSON.stringify(extrusionBaseValue(style)), /"base_height"/);
+  });
+
+  it("reads the 3D form of OGC CRS84", () => {
+    assert.equal(cityJsonEpsgCode("http://www.opengis.net/def/crs/OGC/0/CRS84h"), 4326);
+  });
+
+  it("reaches a grandparent building past many groups", () => {
+    const groups = Array.from({ length: 300 }, (_, index) => `g${index}`);
+    const objects: Record<string, unknown> = {
+      b: { type: "Building" },
+      q: { type: "BuildingPart", parents: ["b"] },
+      p: { type: "BuildingPart", parents: ["q", ...groups], geometry: [solid] },
+    };
+    for (const id of groups) objects[id] = { type: "CityObjectGroup" };
+    const built = cityJsonFeatures(parseCityJson(doc(objects)));
     const building = built.flat.features.find((feature) => feature.id === "b");
     assert.equal(building?.properties?.z_max, 15);
   });

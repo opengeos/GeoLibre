@@ -2,6 +2,7 @@
  * Reprojecting CityJSON footprints to longitude/latitude, through the bundled
  * EPSG tables. Heights are kept as the file holds them.
  */
+import type { CityJsonModel, CityPoint } from "./cityjson";
 import { resolveEpsgProjection } from "@geolibre/map/epsg-proj4";
 import type { FeatureCollection, Geometry, Position } from "geojson";
 
@@ -39,7 +40,7 @@ export function cityJsonEpsgCode(name: string): number | null {
   const first = name.trim().replace(/^urn:ogc:def:crs,crs:([^,]+).*$/i, "urn:ogc:def:crs:$1");
   // OGC's name for longitude/latitude on WGS 84.
   if (
-    /^(?:urn:ogc:def:crs:OGC:[^:]*:|https?:\/\/www\.opengis\.net\/def\/crs\/OGC\/[^/]+\/)CRS84$/i.test(
+    /^(?:urn:ogc:def:crs:OGC:[^:]*:|https?:\/\/www\.opengis\.net\/def\/crs\/OGC\/[^/]+\/)CRS84h?$/i.test(
       first,
     )
   )
@@ -74,6 +75,51 @@ export async function cityJsonConverter(
     ...(converter.forward([x * scaleX, y * scaleY]) as number[]).slice(0, 2),
     ...rest,
   ];
+}
+
+/** The length of proj4's foot units, in metres. */
+const FOOT_METRES: Record<string, number> = { ft: 0.3048, "us-ft": 1200 / 3937 };
+
+/**
+ * The metres in one height unit of a model. A document has no separate vertical
+ * unit here: heights are taken to be in the unit of a projected system's X and Y
+ * (feet in many US systems), and in metres for longitude/latitude.
+ *
+ * @param code - The EPSG code of the model's coordinates.
+ * @returns The factor from model heights to metres.
+ */
+export async function cityJsonHeightUnit(code: number): Promise<number> {
+  if (code === 4326) return 1;
+  const definition = (await resolveEpsgProjection(code))?.definition ?? "";
+  if (/\+proj=longlat\b/.test(definition)) return 1;
+  const toMetre = Number(/\+to_meter=(\S+)/.exec(definition)?.[1]);
+  if (Number.isFinite(toMetre) && toMetre > 0) return toMetre;
+  return FOOT_METRES[/\+units=(\S+)/.exec(definition)?.[1] ?? ""] ?? 1;
+}
+
+/**
+ * The model with its heights multiplied into metres; X and Y are left for the
+ * coordinate conversion.
+ *
+ * @param model - The parsed model, which is not changed.
+ * @param unit - Metres per height unit, see {@link cityJsonHeightUnit}.
+ * @returns The same model when the unit is already the metre.
+ */
+export function cityJsonInMetres(model: CityJsonModel, unit: number): CityJsonModel {
+  if (unit === 1) return model;
+  return {
+    ...model,
+    objects: model.objects.map((object) => ({
+      ...object,
+      geometries: object.geometries.map((geometry) => ({
+        ...geometry,
+        faces: geometry.faces.map((face) => ({
+          ...face,
+          rings: face.rings.map((ring) => ring.map(([x, y, z]): CityPoint => [x, y, z * unit])),
+        })),
+      })),
+    })),
+  };
 }
 
 /**

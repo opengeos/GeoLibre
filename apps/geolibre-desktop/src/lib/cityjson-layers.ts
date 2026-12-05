@@ -45,15 +45,28 @@ const PART_TYPES = new Set(["BuildingPart", "BridgePart"]);
  */
 const MAX_UNION_FACES = 5000;
 /**
- * Ancestors followed from one object, nearest first and groups last at each
- * step, so a crafted chain stays cheap. Heights don't reach objects beyond it.
+ * Ancestors followed from one object, nearest first and every `CityObjectGroup`
+ * after the rest, so a crafted chain stays cheap. Heights don't reach objects
+ * beyond it.
  */
 const MAX_ANCESTORS = 32;
-/** Parent links looked at from one object, including those that lead nowhere. */
+/** Parent links followed from one object: this many to groups, and this many to the rest. */
 const MAX_PARENT_LINKS = 256;
 
 type Footprint = Polygon | MultiPolygon;
 type CityFeature = Feature<Footprint | null>;
+
+/** The layer style that extrudes the volumes from their base up to their roof. */
+export const CITYJSON_VOLUME_STYLE = {
+  extrusionEnabled: true,
+  extrusionHeightProperty: "roof_height",
+  extrusionHeightScale: 1,
+  extrusionBase: 0,
+  extrusionBaseProperty: "base_height",
+  extrusionBaseScale: 1,
+  extrusionColor: "#d6d3d1",
+  extrusionOpacity: 0.9,
+};
 
 export interface CityJsonFeatures {
   /** Objects to draw extruded. */
@@ -240,36 +253,50 @@ function widen(range: Range | undefined, [low, high]: Range): Range {
   return range ? [Math.min(range[0], low), Math.max(range[1], high)] : [low, high];
 }
 
-/** Every object's parent links with the groups last, ordered once for the whole model. */
-function orderedParents(byId: ReadonlyMap<string, CityObject>): Map<string, string[]> {
+interface ParentLinks {
+  groups: string[];
+  others: string[];
+}
+
+/** Every object's parent links, told apart once for the whole model. */
+function parentLinks(byId: ReadonlyMap<string, CityObject>): Map<string, ParentLinks> {
   const isGroup = (id: string) => byId.get(id)?.type === "CityObjectGroup";
-  // Missing and repeated ids are dropped first, so they don't use up the link limit.
-  const ordered = (parents: readonly string[]) => {
-    const known = [...new Set(parents)].filter((parent) => byId.has(parent));
-    return [...known.filter((parent) => !isGroup(parent)), ...known.filter(isGroup)];
-  };
-  return new Map([...byId.values()].map(({ id, parents }) => [id, ordered(parents)]));
+  return new Map(
+    [...byId.values()].map(({ id, parents }) => {
+      // Missing and repeated ids are dropped first, so they don't use up the limits.
+      const known = [...new Set(parents)].filter((parent) => byId.has(parent));
+      return [
+        id,
+        { groups: known.filter(isGroup), others: known.filter((parent) => !isGroup(parent)) },
+      ];
+    }),
+  );
 }
 
 /** An object's ancestors, each once. */
 function ancestorsOf(
   object: CityObject,
   byId: ReadonlyMap<string, CityObject>,
-  links: ReadonlyMap<string, readonly string[]>,
+  links: ReadonlyMap<string, ParentLinks>,
 ): CityObject[] {
   const seen = new Set([object.id]);
   const out: CityObject[] = [];
-  const queue: string[] = [];
+  const others: string[] = [];
+  const groups: string[] = [];
   // Added one by one: a long list spread into `push` overflows the stack.
+  const append = (queue: string[], ids: readonly string[]) => {
+    for (const id of ids.slice(0, MAX_PARENT_LINKS - queue.length)) queue.push(id);
+  };
   const enqueue = (id: string) => {
-    for (const parent of links.get(id)!.slice(0, MAX_PARENT_LINKS - queue.length)) {
-      queue.push(parent);
-    }
+    append(others, links.get(id)!.others);
+    append(groups, links.get(id)!.groups);
   };
   enqueue(object.id);
-  for (let index = 0; index < queue.length && out.length < MAX_ANCESTORS; index += 1) {
-    const parent = byId.get(queue[index]);
-    if (!parent || seen.has(parent.id)) continue;
+  let other = 0;
+  let group = 0;
+  while (out.length < MAX_ANCESTORS && (other < others.length || group < groups.length)) {
+    const parent = byId.get(other < others.length ? others[other++] : groups[group++])!;
+    if (seen.has(parent.id)) continue;
     seen.add(parent.id);
     out.push(parent);
     enqueue(parent.id);
@@ -360,7 +387,7 @@ export function cityJsonFeatures(
   ),
 ): CityJsonFeatures {
   const byId = new Map(model.objects.map((object) => [object.id, object]));
-  const links = orderedParents(byId);
+  const links = parentLinks(byId);
   const ancestors = new Map(
     model.objects.map((object) => [object.id, ancestorsOf(object, byId, links)]),
   );

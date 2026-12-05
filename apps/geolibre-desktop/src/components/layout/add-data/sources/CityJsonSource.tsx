@@ -9,9 +9,12 @@ import { CityJsonError, parseCityJson, type CityJsonModel } from "../../../../li
 import {
   cityJsonConverter,
   cityJsonEpsgCode,
+  cityJsonHeightUnit,
+  cityJsonInMetres,
   convertCollection,
 } from "../../../../lib/cityjson-crs";
-import { cityJsonFeaturesInSlices } from "../../../../lib/cityjson-layers";
+import { ResponseLimitError } from "../../../../lib/bounded-response";
+import { CITYJSON_VOLUME_STYLE, cityJsonFeaturesInSlices } from "../../../../lib/cityjson-layers";
 import {
   FileTooLargeError,
   openLocalDataFileWithFallback,
@@ -77,7 +80,10 @@ export function CityJsonSource() {
       });
       if (!result) return;
       if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
-      setSelectedFile({ path: result.path, model: parse(result.text) });
+      const model = parse(result.text);
+      // A CRS typed for the previous file doesn't apply to this one.
+      if (selectedFile) setSourceCrs("");
+      setSelectedFile({ path: result.path, model });
       source.setLayerName((current) =>
         current.trim() && current !== defaultName
           ? current
@@ -116,7 +122,7 @@ export function CityJsonSource() {
     try {
       bytes = await readLimitedBody(response, CITYJSON_MAX_BYTES);
     } catch (error) {
-      if (error instanceof Error && error.message.includes("download limit")) {
+      if (error instanceof ResponseLimitError) {
         throw new Error(t("addData.cityjson.error.tooLarge"));
       }
       throw error;
@@ -138,11 +144,16 @@ export function CityJsonSource() {
     }
     const convert = await cityJsonConverter(code);
     if (!convert) throw new Error(t("addData.cityjson.error.unknownCrs", { crs }));
-    const built = await cityJsonFeaturesInSlices(model, {
+    if (!crs) console.warn("[CityJSON] No CRS named: reading longitude/latitude.");
+    // Heights are drawn in metres.
+    const inMetres = cityJsonInMetres(model, await cityJsonHeightUnit(code));
+    signal.throwIfAborted();
+    const built = await cityJsonFeaturesInSlices(inMetres, {
       signal,
       onProgress: (done, total) => setProgress({ done, total }),
     });
-    if (model.skipped.instances || model.skipped.pointsAndLines || model.skipped.terrain) {
+    const { instances, pointsAndLines, terrain, appearance } = model.skipped;
+    if (instances || pointsAndLines || terrain || appearance) {
       console.warn("[CityJSON] Not drawn:", model.skipped);
     }
     if (model.skipped.invalidObjects) {
@@ -186,17 +197,11 @@ export function CityJsonSource() {
 
     // Added first, so the volumes draw above it.
     add(t("addData.cityjson.layer.flat", { name: baseName }), built.flat, {});
-    add(t("addData.cityjson.layer.volumes", { name: baseName }), built.volumes, {
-      extrusionEnabled: true,
-      // The roof's altitude, not the thickness: a raised part starts at its base.
-      extrusionHeightProperty: "roof_height",
-      extrusionHeightScale: 1,
-      extrusionBase: 0,
-      extrusionBaseProperty: "base_height",
-      extrusionBaseScale: 1,
-      extrusionColor: "#d6d3d1",
-      extrusionOpacity: 0.9,
-    });
+    add(
+      t("addData.cityjson.layer.volumes", { name: baseName }),
+      built.volumes,
+      CITYJSON_VOLUME_STYLE,
+    );
     if (layers.length === 0) throw new Error(t("addData.cityjson.error.nothingToDraw"));
 
     for (const layer of layers) source.shell.addLayer(layer, source.beforeLayer);
@@ -240,6 +245,7 @@ export function CityJsonSource() {
           <Label htmlFor="cityjson-mode">{t("addData.common.sourceType")}</Label>
           <Select
             id="cityjson-mode"
+            disabled={source.isSubmitting}
             value={mode}
             onChange={(event) => {
               setMode(event.target.value as CityJsonMode);
@@ -253,7 +259,12 @@ export function CityJsonSource() {
 
         {mode === "file" ? (
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" onClick={handleChooseFile}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleChooseFile}
+              disabled={source.isSubmitting}
+            >
               <FileUp className="me-2 h-3.5 w-3.5" />
               {t("addData.common.chooseFile")}
             </Button>
