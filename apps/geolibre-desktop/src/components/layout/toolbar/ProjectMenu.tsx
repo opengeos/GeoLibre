@@ -85,6 +85,8 @@ interface ProjectMenuProps {
   onSaveAsTemplate?: () => void;
   onShare: () => void;
   onExportHtml: () => void;
+  /** Export as lightweight HTML (#3813); omitted where the page cannot load its CDN scripts. */
+  onExportLightweightHtml?: () => void;
   onExportLayerStyles: () => void;
   onExportLayers: () => void;
   onExportGeojsonZip?: () => void;
@@ -115,6 +117,7 @@ export function ProjectMenu({
   onSaveAsTemplate,
   onShare,
   onExportHtml,
+  onExportLightweightHtml,
   onExportLayerStyles,
   onExportLayers,
   onExportGeojsonZip,
@@ -184,6 +187,15 @@ export function ProjectMenu({
   // both the `project.<name>` menu id and the `toolbar.item.<name>Ellipsis` label.
   const exportItems = [
     { name: "exportHtml", onSelect: onExportHtml, Icon: FileCode2 },
+    ...(onExportLightweightHtml
+      ? [
+          {
+            name: "exportLightweightHtml",
+            onSelect: onExportLightweightHtml,
+            Icon: FileCode2,
+          } as const,
+        ]
+      : []),
     { name: "exportLayerStyles", onSelect: onExportLayerStyles, Icon: Palette },
     { name: "exportLayers", onSelect: onExportLayers, Icon: Layers },
     ...(onExportGeojsonZip

@@ -268,6 +268,7 @@ const PROJECT_MENU_ITEM_CAPABILITIES: Readonly<Record<string, DeploymentCapabili
   // Everything that gets data or a rendering back out of the deployment.
   "project.share": "export:data",
   "project.exportHtml": "export:data",
+  "project.exportLightweightHtml": "export:data",
   "project.exportLayerStyles": "export:data",
   "project.exportLayers": "export:data",
   "project.exportGeojsonZip": "export:data",

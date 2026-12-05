@@ -383,6 +383,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     tier: "intermediate",
   },
   {
+    id: "project.exportLightweightHtml",
+    menuId: "project",
+    labelKey: "toolbar.item.exportLightweightHtmlEllipsis",
+    tier: "intermediate",
+  },
+  {
     id: "project.exportLayerStyles",
     menuId: "project",
     labelKey: "toolbar.item.exportLayerStylesEllipsis",
