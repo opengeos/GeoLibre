@@ -1301,7 +1301,7 @@
       "crsPresetLabel": "Common coordinate systems…",
       "crsHelp": "Leave blank if the drawing is already in longitude/latitude (WGS84). Otherwise enter the EPSG code of the drawing's coordinate system to reproject it.",
       "elevation3d": "Render Z values in 3D",
-      "elevation3dHelp": "Draws contours, 3D polylines, and surveyed points at their coordinate Z values instead of flat on the map. Ignored when the drawing carries no elevations. Identify and feature highlighting are unavailable in 3D; the Style panel switches back to 2D at any time.",
+      "elevation3dHelp": "Draws contours, 3D polylines, and surveyed points at their coordinate Z values instead of flat on the map. Ignored when the drawing carries no elevations. Identify and feature highlighting work in 3D with the MapLibre renderer; the Style panel switches back to 2D at any time.",
       "readError": "Could not read this CAD file.",
       "errorNoLayers": "No layers were found in this CAD file.",
       "errorChooseFile": "Choose a CAD (DXF/DWG) file first.",
@@ -10870,7 +10870,7 @@
       "verticalScaleTooltip": "Multiplies each coordinate's Z value. 1 renders true elevations; larger values emphasize relief.",
       "offset": "Altitude offset (m)",
       "offsetTooltip": "Constant height in meters added to every feature, e.g. to lift a track above 3D buildings or terrain.",
-      "footer": "Rendered in 3D at coordinate Z values via deck.gl. Changes apply live. Identify and feature highlighting are not available in this mode."
+      "footer": "Rendered in 3D at coordinate Z values via deck.gl. Changes apply live. Identify and feature highlighting work with the MapLibre renderer."
     },
     "diagrams": {
       "heading": "Diagrams",

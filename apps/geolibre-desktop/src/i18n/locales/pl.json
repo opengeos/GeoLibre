@@ -1145,7 +1145,6 @@
       "crsPresetLabel": "Popularne układy współrzędnych…",
       "crsHelp": "Pozostaw puste, jeśli rysunek jest już w długości/szerokości (WGS84). W przeciwnym razie podaj kod EPSG układu współrzędnych rysunku, aby go reprojekować.",
       "elevation3d": "Renderuj wartości Z w 3D",
-      "elevation3dHelp": "Rysuje warstwice, linie 3D i punkty pomiarowe na wysokościach Z ich współrzędnych zamiast płasko na mapie. Ignorowane, gdy rysunek nie zawiera wysokości. Identyfikacja i wyróżnianie obiektów są niedostępne w 3D; panel Styl przełącza się z powrotem na 2D w dowolnym momencie.",
       "readError": "Nie można odczytać tego pliku CAD.",
       "errorNoLayers": "Nie znaleziono warstw w tym pliku CAD.",
       "errorChooseFile": "Najpierw wybierz plik CAD (DXF/DWG).",
@@ -10726,8 +10725,7 @@
       "verticalScale": "Wyolbrzymienie pionowe",
       "verticalScaleTooltip": "Mnoży wartość Z każdej współrzędnej. 1 pokazuje rzeczywiste wysokości; większe wartości uwydatniają rzeźbę terenu.",
       "offset": "Przesunięcie wysokości (m)",
-      "offsetTooltip": "Stała wysokość w metrach dodawana do każdego obiektu, np. aby unieść ślad ponad budynkami 3D lub terenem.",
-      "footer": "Renderowane w 3D na podstawie wartości Z współrzędnych przez deck.gl. Zmiany są stosowane na żywo. Identyfikacja i podświetlanie obiektów nie są dostępne w tym trybie."
+      "offsetTooltip": "Stała wysokość w metrach dodawana do każdego obiektu, np. aby unieść ślad ponad budynkami 3D lub terenem."
     },
     "diagrams": {
       "heading": "Diagramy",

@@ -1301,7 +1301,7 @@
       "crsPresetLabel": "Sistemas de coordenadas comunes...",
       "crsHelp": "Déjelo en blanco si el dibujo ya está en longitud/latitud (WGS84). En caso contrario, introduzca el código EPSG del sistema de coordenadas del dibujo para reproyectarlo.",
       "elevation3d": "Representar valores Z en 3D",
-      "elevation3dHelp": "Dibuja curvas de nivel, polilíneas 3D y puntos topográficos en su valor Z en lugar de planos sobre el mapa. Se ignora si el dibujo no contiene elevaciones. La identificación y el resaltado de entidades no están disponibles en 3D; el panel Estilo permite volver a 2D en cualquier momento.",
+      "elevation3dHelp": "Dibuja curvas de nivel, polilíneas 3D y puntos topográficos a la altura de sus coordenadas Z en lugar de planos sobre el mapa. Se ignora cuando el dibujo no tiene elevaciones. La identificación y el resaltado de elementos funcionan en 3D con el motor MapLibre; el panel Estilo permite volver a 2D en cualquier momento.",
       "readError": "No se pudo leer este archivo CAD.",
       "errorNoLayers": "No se encontraron capas en este archivo CAD.",
       "errorChooseFile": "Elija primero un archivo CAD (DXF/DWG).",
@@ -10770,7 +10770,7 @@
       "verticalScaleTooltip": "Multiplica el valor Z de cada coordenada. 1 renderiza elevaciones reales; los valores más altos enfatizan el relieve.",
       "offset": "Desplazamiento de altitud (m)",
       "offsetTooltip": "Altura constante en metros añadida a cada entidad, p. ej., para elevar un track sobre edificios o terreno 3D.",
-      "footer": "Renderizado en 3D según los valores Z de las coordenadas mediante deck.gl. Los cambios se aplican en vivo. La identificación y el resaltado de entidades no están disponibles en este modo."
+      "footer": "Se dibuja en 3D a la altura de las coordenadas Z mediante deck.gl. Los cambios se aplican al instante. La identificación y el resaltado de elementos funcionan con el motor MapLibre."
     },
     "diagrams": {
       "heading": "Diagramas",

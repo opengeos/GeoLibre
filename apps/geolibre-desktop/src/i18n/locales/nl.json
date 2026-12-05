@@ -1297,7 +1297,6 @@
       "crsPresetLabel": "Veelgebruikte coördinatenstelsels...",
       "crsHelp": "Laat leeg als de tekening al in lengte-/breedtegraad (WGS84) is. Voer anders de EPSG-code van het coördinatenstelsel van de tekening in om deze te herprojecteren.",
       "elevation3d": "Z-waarden in 3D weergeven",
-      "elevation3dHelp": "Tekent hoogtelijnen, 3D-polylijnen en ingemeten punten op hun Z-coördinaatwaarden in plaats van plat op de kaart. Wordt genegeerd als de tekening geen hoogten bevat. Identificeren en objectmarkering zijn niet beschikbaar in 3D; via het Stijlpaneel kunt u op elk moment terugschakelen naar 2D.",
       "readError": "Kan dit CAD-bestand niet lezen.",
       "errorNoLayers": "Er zijn geen lagen gevonden in dit CAD-bestand.",
       "errorChooseFile": "Kies eerst een CAD-bestand (DXF/DWG).",
@@ -10765,8 +10764,7 @@
       "verticalScale": "Verticale overdrijving",
       "verticalScaleTooltip": "Vermenigvuldigt de Z-waarde van elke coördinaat. 1 toont de werkelijke hoogte; hogere waarden benadrukken het reliëf.",
       "offset": "Hoogteverschuiving (m)",
-      "offsetTooltip": "Constante hoogte in meters die aan elk object wordt toegevoegd, bijvoorbeeld om een track boven 3D-gebouwen of terrein te tillen.",
-      "footer": "Wordt in 3D weergegeven op de coördinaat-Z-waarden via deck.gl. Wijzigingen worden direct toegepast. Identificeren en het markeren van objecten zijn in deze modus niet beschikbaar."
+      "offsetTooltip": "Constante hoogte in meters die aan elk object wordt toegevoegd, bijvoorbeeld om een track boven 3D-gebouwen of terrein te tillen."
     },
     "diagrams": {
       "heading": "Diagrammen",

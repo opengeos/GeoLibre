@@ -1301,7 +1301,6 @@
       "crsPresetLabel": "Sistemi di coordinate comuni...",
       "crsHelp": "Lascia vuoto se il disegno è già in longitudine/latitudine (WGS84). Altrimenti inserisci il codice EPSG del sistema di coordinate del disegno per riproiettarlo.",
       "elevation3d": "Visualizza i valori Z in 3D",
-      "elevation3dHelp": "Disegna curve di livello, polilinee 3D e punti rilevati alla loro coordinata Z invece che piatti sulla mappa. Ignorato se il disegno non contiene quote. Identificazione ed evidenziazione degli elementi non sono disponibili in 3D; il pannello Stile permette di tornare al 2D in qualsiasi momento.",
       "readError": "Impossibile leggere questo file CAD.",
       "errorNoLayers": "Nessun layer trovato in questo file CAD.",
       "errorChooseFile": "Scegli prima un file CAD (DXF/DWG).",
@@ -10769,8 +10768,7 @@
       "verticalScale": "Esagerazione verticale",
       "verticalScaleTooltip": "Moltiplica il valore Z di ogni coordinata. Il valore 1 mostra le elevazioni reali; valori maggiori enfatizzano il rilievo.",
       "offset": "Scostamento di quota (m)",
-      "offsetTooltip": "Altezza costante in metri aggiunta a ogni elemento, ad esempio per sollevare un tracciato sopra edifici 3D o il terreno.",
-      "footer": "Reso in 3D ai valori Z delle coordinate tramite deck.gl. Le modifiche si applicano in tempo reale. L'identificazione e l'evidenziazione degli elementi non sono disponibili in questa modalità."
+      "offsetTooltip": "Altezza costante in metri aggiunta a ogni elemento, ad esempio per sollevare un tracciato sopra edifici 3D o il terreno."
     },
     "diagrams": {
       "heading": "Diagrammi",
