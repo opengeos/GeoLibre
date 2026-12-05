@@ -86,6 +86,9 @@ export async function addPluginPMTilesLayer(
       ? undefined
       : validateSourceLayers(METHOD, requestedSourceLayers);
   validateOpacity(METHOD, opacity);
+  if (visible !== undefined && typeof visible !== "boolean") {
+    throw new Error(`${METHOD}: options.visible must be a boolean.`);
+  }
   if (
     style !== undefined &&
     (typeof style !== "object" || style === null || Array.isArray(style))

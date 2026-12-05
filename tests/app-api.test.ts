@@ -1815,6 +1815,10 @@ describe("plugin app API PMTiles archives", () => {
     }
     await assert.rejects(api.addPMTilesLayer("Imagery", archiveUrl, { opacity: 2 }), /opacity/);
     await assert.rejects(
+      api.addPMTilesLayer("Imagery", archiveUrl, { visible: "false" as unknown as boolean }),
+      /options.visible must be a boolean/,
+    );
+    await assert.rejects(
       api.addPMTilesLayer("Imagery", archiveUrl, { sourceLayers: ["a"] }),
       /for a vector archive/,
     );
