@@ -934,9 +934,10 @@ export interface GeoLibreAppAPI {
    * Style panel's controls, and persists with the project. It is one layer
    * however many source layers it draws. A relative URL is resolved against
    * the page and the result must be HTTP(S). Use an absolute URL for remote
-   * archives on desktop. Rejects URLs with a username or password, unreadable
-   * archives, and unknown source layers. Typed optional for forward
-   * compatibility, so call it with optional chaining.
+   * archives on desktop. Rejects URLs with a username or password and unreadable
+   * archives. If the archive metadata lists source layers, explicit names must
+   * match that list. Otherwise, supply the source layer names for vector archives.
+   * Typed optional for forward compatibility, so call it with optional chaining.
    */
   addPMTilesLayer?: (
     name: string,
