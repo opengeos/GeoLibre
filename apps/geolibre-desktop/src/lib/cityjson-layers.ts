@@ -14,6 +14,7 @@
  * of the topmost object it is part of, and `roof_height`, the same for its
  * highest point: what an extrusion reaches up to.
  */
+import type { LayerStyle } from "@geolibre/core";
 import union from "@turf/union";
 import type { Feature, FeatureCollection, MultiPolygon, Polygon, Position } from "geojson";
 import type { CityFace, CityJsonModel, CityObject, CityPoint } from "./cityjson";
@@ -66,7 +67,7 @@ export const CITYJSON_VOLUME_STYLE = {
   extrusionBaseScale: 1,
   extrusionColor: "#d6d3d1",
   extrusionOpacity: 0.9,
-};
+} satisfies Partial<LayerStyle>;
 
 export interface CityJsonFeatures {
   /** Objects to draw extruded. */

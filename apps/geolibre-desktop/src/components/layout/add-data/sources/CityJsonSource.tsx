@@ -5,7 +5,12 @@ import type { FeatureCollection, Geometry } from "geojson";
 import { FileUp } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CityJsonError, parseCityJson, type CityJsonModel } from "../../../../lib/cityjson";
+import {
+  CityJsonError,
+  exceedsByteLimit,
+  parseCityJson,
+  type CityJsonModel,
+} from "../../../../lib/cityjson";
 import {
   cityJsonConverter,
   cityJsonEpsgCode,
@@ -80,6 +85,9 @@ export function CityJsonSource() {
       });
       if (!result) return;
       if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
+      if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
+        throw new Error(t("addData.cityjson.error.tooLarge"));
+      }
       const model = parse(result.text);
       // A CRS typed for the previous file doesn't apply to this one.
       if (selectedFile) setSourceCrs("");
@@ -90,6 +98,8 @@ export function CityJsonSource() {
           : cityLayerName(result.path, defaultName),
       );
     } catch (error) {
+      // Its CRS override goes with it.
+      if (selectedFile) setSourceCrs("");
       setSelectedFile(null);
       source.setError(
         error instanceof FileTooLargeError

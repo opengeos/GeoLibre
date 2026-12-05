@@ -8,6 +8,7 @@ import {
   cityJsonInMetres,
   convertCollection,
 } from "../apps/geolibre-desktop/src/lib/cityjson-crs";
+import { exceedsByteLimit } from "../apps/geolibre-desktop/src/lib/cityjson";
 import {
   CITYJSON_VOLUME_STYLE,
   cityJsonFeatures,
@@ -222,9 +223,18 @@ describe("CityJSON height units", () => {
   });
 });
 
+describe("exceedsByteLimit", () => {
+  it("measures a text as UTF-8", () => {
+    assert.equal(exceedsByteLimit("abcd", 4), false);
+    assert.equal(exceedsByteLimit("abcde", 4), true);
+    assert.equal(exceedsByteLimit("ñññ", 5), true);
+    assert.equal(exceedsByteLimit("ñññ", 6), false);
+  });
+});
+
 describe("CityJSON extrusion", () => {
   it("draws volumes from their base up to their roof", () => {
-    const style = CITYJSON_VOLUME_STYLE as unknown as LayerStyle;
+    const style = { ...CITYJSON_VOLUME_STYLE } as LayerStyle;
     assert.match(JSON.stringify(extrusionHeightValue(style)), /"roof_height"/);
     assert.match(JSON.stringify(extrusionBaseValue(style)), /"base_height"/);
   });

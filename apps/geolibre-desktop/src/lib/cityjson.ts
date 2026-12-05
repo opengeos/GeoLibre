@@ -275,3 +275,13 @@ export function parseCityJson(text: string): CityJsonModel {
     skipped,
   };
 }
+
+/**
+ * Whether a text takes more than `maxBytes` as UTF-8. A text read can't always be
+ * limited by the file's size beforehand.
+ */
+export function exceedsByteLimit(text: string, maxBytes: number): boolean {
+  // A UTF-16 unit takes one to three bytes: most texts are settled by length.
+  if (text.length > maxBytes) return true;
+  return text.length * 3 > maxBytes && new TextEncoder().encode(text).length > maxBytes;
+}
