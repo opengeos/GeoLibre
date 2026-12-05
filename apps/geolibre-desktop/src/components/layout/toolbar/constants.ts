@@ -132,6 +132,7 @@ export const ADD_DATA_KIND_COMMANDS: Array<{
   { kind: "geopdf", titleKey: "toolbar.layerType.geopdf" },
   { kind: "landxml", titleKey: "toolbar.layerType.landxml" },
   { kind: "indoorgml", titleKey: "toolbar.layerType.indoorgml" },
+  { kind: "cityjson", titleKey: "toolbar.layerType.cityjson" },
   { kind: "mbtiles", titleKey: "toolbar.layerType.mbtiles" },
   { kind: "xyz", titleKey: "toolbar.layerType.xyz" },
   { kind: "wms", titleKey: "toolbar.layerType.wms" },

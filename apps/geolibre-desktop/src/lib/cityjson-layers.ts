@@ -7,12 +7,14 @@
  * the faces marked `GroundSurface` (highest level of detail), the union of the
  * faces of the highest level of detail, or the convex hull of its points.
  *
- * Faces that can't be merged with the rest are left out of the footprint.
+ * A face the union can't read is left out of the footprint.
  *
  * Every feature carries `z_min`, `z_max` and `height` (its children's heights
- * included), and `base_height`, how far its lowest point is above the lowest
- * point of the topmost object it is part of.
+ * included), `base_height`, how far its lowest point is above the lowest point
+ * of the topmost object it is part of, and `roof_height`, the same for its
+ * highest point: what an extrusion reaches up to.
  */
+import type { LayerStyle } from "@geolibre/core";
 import union from "@turf/union";
 import type { Feature, FeatureCollection, MultiPolygon, Polygon, Position } from "geojson";
 import type { CityFace, CityJsonModel, CityObject, CityPoint } from "./cityjson";
@@ -38,16 +40,34 @@ const STANDING_TYPES = new Set([
 /** Parts whose volumes stand for their parent's. */
 const PART_TYPES = new Set(["BuildingPart", "BridgePart"]);
 
-/** More faces than this are not merged: the object gets its convex hull. */
+/**
+ * A footprint source with more faces than this is not merged: the next source is
+ * tried, and the convex hull comes last.
+ */
 const MAX_UNION_FACES = 5000;
 /**
- * Ancestors followed from one object, so a crafted chain stays cheap. Beyond
- * this, an outer object's heights leave the deeper object out.
+ * Ancestors followed from one object, nearest first and every `CityObjectGroup`
+ * after the rest, so a crafted chain stays cheap. Heights don't reach objects
+ * beyond it.
  */
 const MAX_ANCESTORS = 32;
+/** Parent links followed from one object: this many to groups, and this many to the rest. */
+const MAX_PARENT_LINKS = 256;
 
 type Footprint = Polygon | MultiPolygon;
 type CityFeature = Feature<Footprint | null>;
+
+/** The layer style that extrudes the volumes from their base up to their roof. */
+export const CITYJSON_VOLUME_STYLE = {
+  extrusionEnabled: true,
+  extrusionHeightProperty: "roof_height",
+  extrusionHeightScale: 1,
+  extrusionBase: 0,
+  extrusionBaseProperty: "base_height",
+  extrusionBaseScale: 1,
+  extrusionColor: "#d6d3d1",
+  extrusionOpacity: 0.9,
+} satisfies Partial<LayerStyle>;
 
 export interface CityJsonFeatures {
   /** Objects to draw extruded. */
@@ -56,7 +76,7 @@ export interface CityJsonFeatures {
   flat: FeatureCollection<Footprint | null>;
   /** Objects whose footprint is a convex hull because faces couldn't be merged. */
   hulls: number;
-  /** Objects whose footprint leaves out some faces that couldn't be merged. */
+  /** Objects whose footprint leaves out a face, or holds pieces that couldn't be joined. */
   partials: number;
 }
 
@@ -103,18 +123,26 @@ const uniteAll: Unite = (polygons) =>
 
 interface Merged {
   geometry: Footprint | null;
-  /** True when some polygon could not be merged and was left out. */
+  /** True when something was left out, or two pieces could not be joined. */
   partial: boolean;
+}
+
+/** The polygons of both footprints side by side, without merging them. */
+function sideBySide(first: Footprint, second: Footprint): MultiPolygon {
+  const polygons = (item: Footprint) =>
+    item.type === "Polygon" ? [item.coordinates] : item.coordinates;
+  return { type: "MultiPolygon", coordinates: [...polygons(first), ...polygons(second)] };
 }
 
 /**
  * Merge polygons into one footprint. When they can't be merged all at once, they
  * are merged by halves, so one bad polygon costs only itself and the work stays
- * close to linear.
+ * close to linear. Halves that can't be joined are both kept, side by side, so
+ * their polygons may overlap.
  *
  * @param polygons - The polygons, at least one.
  * @param unite - The union; throws or returns null when it can't merge.
- * @returns The footprint and whether anything was left out.
+ * @returns The footprint, and whether it is less than a full merge.
  */
 export function mergeFootprints(polygons: Footprint[], unite: Unite = uniteAll): Merged {
   const attempt = (items: Footprint[]) => {
@@ -132,15 +160,16 @@ export function mergeFootprints(polygons: Footprint[], unite: Unite = uniteAll):
     // A polygon the union can't read on its own is the bad one.
     if (items.length === 1) return attempt([items[0], items[0]]);
     const middle = Math.ceil(items.length / 2);
-    const halves = [byHalves(items.slice(0, middle)), byHalves(items.slice(middle))];
-    const found = halves.filter((half): half is Footprint => half !== null);
-    if (found.length < 2) {
+    const first = byHalves(items.slice(0, middle));
+    const second = byHalves(items.slice(middle));
+    if (!first || !second) {
       partial = true;
-      return found[0] ?? null;
+      return first ?? second;
     }
-    const joined = attempt(found);
-    if (!joined) partial = true;
-    return joined ?? found[0];
+    const joined = attempt([first, second]);
+    if (joined) return joined;
+    partial = true;
+    return sideBySide(first, second);
   };
   return { geometry: byHalves(polygons), partial };
 }
@@ -175,12 +204,12 @@ function convexHull(points: readonly CityPoint[]): Polygon | null {
   return { type: "Polygon", coordinates: [[...ring, [...ring[0]]]] };
 }
 
+/** A level of detail as a number: the specification writes `X` or `X.Y`; others rank last. */
 function lodRank(lod: string | null): number {
-  const rank = lod === null ? NaN : Number(lod);
-  return Number.isFinite(rank) ? rank : -1;
+  return lod !== null && /^\d(\.\d)?$/.test(lod) ? Number(lod) : -1;
 }
 
-interface FootprintResult {
+export interface FootprintResult {
   geometry: Footprint | null;
   lod: string | null;
   hull: boolean;
@@ -225,18 +254,53 @@ function widen(range: Range | undefined, [low, high]: Range): Range {
   return range ? [Math.min(range[0], low), Math.max(range[1], high)] : [low, high];
 }
 
+interface ParentLinks {
+  groups: string[];
+  others: string[];
+}
+
+/** Every object's parent links, told apart once for the whole model. */
+function parentLinks(byId: ReadonlyMap<string, CityObject>): Map<string, ParentLinks> {
+  const isGroup = (id: string) => byId.get(id)?.type === "CityObjectGroup";
+  return new Map(
+    [...byId.values()].map(({ id, parents }) => {
+      // Missing and repeated ids are dropped first, so they don't use up the limits.
+      const known = [...new Set(parents)].filter((parent) => byId.has(parent));
+      return [
+        id,
+        { groups: known.filter(isGroup), others: known.filter((parent) => !isGroup(parent)) },
+      ];
+    }),
+  );
+}
+
 /** An object's ancestors, each once. */
-function ancestorsOf(object: CityObject, byId: ReadonlyMap<string, CityObject>): CityObject[] {
+function ancestorsOf(
+  object: CityObject,
+  byId: ReadonlyMap<string, CityObject>,
+  links: ReadonlyMap<string, ParentLinks>,
+): CityObject[] {
   const seen = new Set([object.id]);
   const out: CityObject[] = [];
-  const queue = [...object.parents];
-  while (queue.length && out.length < MAX_ANCESTORS) {
-    const id = queue.shift()!;
-    const parent = byId.get(id);
-    if (!parent || seen.has(id)) continue;
-    seen.add(id);
+  const others: string[] = [];
+  const groups: string[] = [];
+  // Added one by one: a long list spread into `push` overflows the stack.
+  const append = (queue: string[], ids: readonly string[]) => {
+    for (const id of ids.slice(0, MAX_PARENT_LINKS - queue.length)) queue.push(id);
+  };
+  const enqueue = (id: string) => {
+    append(others, links.get(id)!.others);
+    append(groups, links.get(id)!.groups);
+  };
+  enqueue(object.id);
+  let other = 0;
+  let group = 0;
+  while (out.length < MAX_ANCESTORS && (other < others.length || group < groups.length)) {
+    const parent = byId.get(other < others.length ? others[other++] : groups[group++])!;
+    if (seen.has(parent.id)) continue;
+    seen.add(parent.id);
     out.push(parent);
-    queue.push(...parent.parents);
+    enqueue(parent.id);
   }
   return out;
 }
@@ -261,15 +325,73 @@ function properties(
   return out;
 }
 
+/** How long footprints are merged before other work gets a turn, in milliseconds. */
+const SLICE_MS = 40;
+
+export interface SliceOptions {
+  /** Stops the build between two objects, rejecting with the signal's reason. */
+  signal?: AbortSignal;
+  /** Called before each pause and once at the end, with the objects done so far. */
+  onProgress?: (done: number, total: number) => void;
+  /** How long to work between pauses, in milliseconds. */
+  sliceMs?: number;
+}
+
+/**
+ * {@link cityJsonFeatures} for the UI thread: footprints, the slow part, are
+ * merged in slices with a pause after each, so the page can repaint and the
+ * build can be cancelled. One object's footprint is never split.
+ *
+ * @param model - The parsed model.
+ * @param options - Cancellation, progress and slice length.
+ * @returns The extruded and flat features.
+ */
+export async function cityJsonFeaturesInSlices(
+  model: CityJsonModel,
+  { signal, onProgress, sliceMs = SLICE_MS }: SliceOptions = {},
+): Promise<CityJsonFeatures> {
+  const footprints = new Map<string, FootprintResult>();
+  const total = model.objects.length;
+  const pause = async (done: number) => {
+    onProgress?.(done, total);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    signal?.throwIfAborted();
+  };
+  // Before any work, so the progress shows and an early cancel counts.
+  await pause(0);
+  let started = Date.now();
+  for (const [index, object] of model.objects.entries()) {
+    footprints.set(object.id, footprintOf(object));
+    if (Date.now() - started >= sliceMs) {
+      await pause(index + 1);
+      started = Date.now();
+    }
+  }
+  // A cancel during the last slice is only seen after another pause.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  signal?.throwIfAborted();
+  onProgress?.(total, total);
+  return cityJsonFeatures(model, footprints);
+}
+
 /**
  * Build the footprint features of a city model, in the model's coordinates.
  *
  * @param model - The parsed model.
+ * @param footprints - Footprints already built, by object id.
  * @returns The extruded and flat features.
  */
-export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
+export function cityJsonFeatures(
+  model: CityJsonModel,
+  footprints: ReadonlyMap<string, FootprintResult> = new Map(
+    model.objects.map((object) => [object.id, footprintOf(object)]),
+  ),
+): CityJsonFeatures {
   const byId = new Map(model.objects.map((object) => [object.id, object]));
-  const ancestors = new Map(model.objects.map((object) => [object.id, ancestorsOf(object, byId)]));
+  const links = parentLinks(byId);
+  const ancestors = new Map(
+    model.objects.map((object) => [object.id, ancestorsOf(object, byId, links)]),
+  );
 
   // Heights: each object's own points, passed up to everything it is part of.
   const ranges = new Map<string, Range>();
@@ -288,8 +410,6 @@ export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
     }
   }
 
-  const footprints = new Map(model.objects.map((object) => [object.id, footprintOf(object)]));
-
   // An outline whose volume is in its parts stays flat, or it would hide them.
   // Parts nest, so a part's volume counts for everything above it through parts.
   const standsInParts = new Set<string>();
@@ -303,7 +423,8 @@ export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
       if (standsInParts.has(id)) continue;
       standsInParts.add(id);
       const parent = byId.get(id);
-      if (parent && PART_TYPES.has(parent.type)) queue.push(...parent.parents);
+      if (!parent || !PART_TYPES.has(parent.type)) continue;
+      for (const next of parent.parents) queue.push(next);
     }
   }
 
@@ -337,6 +458,7 @@ export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
         z_max: range?.[1] ?? null,
         height: range ? range[1] - range[0] : 0,
         base_height: range && ground !== undefined ? range[0] - ground : 0,
+        roof_height: range && ground !== undefined ? range[1] - ground : 0,
       }),
     };
     const stands = STANDING_TYPES.has(object.type) && !standsInParts.has(object.id);

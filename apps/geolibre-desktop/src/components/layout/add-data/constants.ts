@@ -25,6 +25,7 @@ export type KindI18nKey =
   | "geopdf"
   | "landxml"
   | "indoorgml"
+  | "cityjson"
   | "georss"
   | "geoBoundaries"
   | "delimitedText"
@@ -65,6 +66,7 @@ export const KIND_I18N_KEY: Record<
   geopdf: "geopdf",
   landxml: "landxml",
   indoorgml: "indoorgml",
+  cityjson: "cityjson",
   georss: "georss",
   geoboundaries: "geoBoundaries",
   "delimited-text": "delimitedText",

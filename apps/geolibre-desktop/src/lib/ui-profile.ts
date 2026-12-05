@@ -196,6 +196,12 @@ export const DATA_SOURCE_CATALOG: readonly DataSourceCatalogEntry[] = [
   },
   { id: "kml", section: "threeD", labelKey: "addData.kind.kml.label", tier: "advanced" },
   {
+    id: "cityjson",
+    section: "threeD",
+    labelKey: "toolbar.layerType.cityjson",
+    tier: "advanced",
+  },
+  {
     id: "gltf-model",
     section: "threeD",
     labelKey: "toolbar.layerType.gltfModel",

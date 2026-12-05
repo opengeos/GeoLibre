@@ -41,6 +41,8 @@ export interface CityJsonSkipped {
   instances: number;
   pointsAndLines: number;
   terrain: number;
+  /** Entries of `CityObjects` that aren't objects. */
+  invalidObjects: number;
   /** Geometries left out, or read without some of their rings. */
   invalidGeometries: number;
   appearance: boolean;
@@ -195,8 +197,9 @@ function readObject(
       skipped.invalidGeometries += 1;
       continue;
     }
-    // Its other faces are kept.
-    if (dropped.shortRings > 0) skipped.invalidGeometries += 1;
+    // Its other faces are kept. A surface geometry without any face is invalid.
+    if (dropped.shortRings > 0 || faces.length === 0) skipped.invalidGeometries += 1;
+    if (faces.length === 0) continue;
     const lod = geometry.lod;
     geometries.push({
       lod: typeof lod === "string" || typeof lod === "number" ? String(lod) : null,
@@ -240,12 +243,16 @@ export function parseCityJson(text: string): CityJsonModel {
     instances: 0,
     pointsAndLines: 0,
     terrain: 0,
+    invalidObjects: 0,
     invalidGeometries: 0,
     appearance: isRecord(document.appearance) && Object.keys(document.appearance).length > 0,
   };
   const objects: CityObject[] = [];
   for (const [id, raw] of Object.entries(document.CityObjects)) {
-    if (!isRecord(raw)) continue;
+    if (!isRecord(raw)) {
+      skipped.invalidObjects += 1;
+      continue;
+    }
     if (raw.type === "TINRelief") {
       skipped.terrain += 1;
       continue;
@@ -267,4 +274,14 @@ export function parseCityJson(text: string): CityJsonModel {
       ),
     skipped,
   };
+}
+
+/**
+ * Whether a text takes more than `maxBytes` as UTF-8. A text read can't always be
+ * limited by the file's size beforehand.
+ */
+export function exceedsByteLimit(text: string, maxBytes: number): boolean {
+  // A UTF-16 unit takes one to three bytes: most texts are settled by length.
+  if (text.length > maxBytes) return true;
+  return text.length * 3 > maxBytes && new TextEncoder().encode(text).length > maxBytes;
 }
