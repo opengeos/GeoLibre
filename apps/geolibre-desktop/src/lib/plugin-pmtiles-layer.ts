@@ -1,4 +1,4 @@
-import { isCredentialedS3Url, useAppStore } from "@geolibre/core";
+import { isCredentialedS3Url, sanitizeLayerStylePatch, useAppStore } from "@geolibre/core";
 import {
   createPMTilesStoreLayer,
   pmtilesVectorLayerId,
@@ -163,7 +163,7 @@ export async function addPluginPMTilesLayer(
       sourceLayers,
       visible,
       opacity,
-      style,
+      style: sanitizeLayerStylePatch(style),
     }),
     info,
   );

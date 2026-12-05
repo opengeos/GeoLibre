@@ -7,6 +7,7 @@ import { tool } from "@strands-agents/sdk";
 import { TileType } from "pmtiles";
 import { z } from "zod";
 import {
+  DEFAULT_LAYER_STYLE,
   getExternalNativePaintBridge,
   registerS3UrlSigner,
   unsignedSourceUrl,
@@ -1799,6 +1800,12 @@ describe("plugin app API PMTiles archives", () => {
     assert.equal(styleOf(filled)?.strokeColor, "#0f766e", "the outline follows the fill");
     assert.equal(styleOf(outlined)?.strokeColor, "#111111");
     assert.equal(styleOf(outlined)?.strokeWidth, 3);
+    const cleaned = await api.addPMTilesLayer("Cleaned", archiveUrl, {
+      style: { strokeWidth: "wide", fillOpacity: undefined, unknown: true } as never,
+    });
+    assert.equal(styleOf(cleaned)?.strokeWidth, DEFAULT_LAYER_STYLE.strokeWidth);
+    assert.equal(styleOf(cleaned)?.fillOpacity, DEFAULT_LAYER_STYLE.fillOpacity);
+    assert.equal(Object.hasOwn(styleOf(cleaned) ?? {}, "unknown"), false);
     await assert.rejects(
       api.addPMTilesLayer("Bad", archiveUrl, { style: "red" as never }),
       /options.style must be an object/,
@@ -1947,6 +1954,28 @@ describe("plugin app API PMTiles archives", () => {
       api.addPMTilesLayer("Imagery", "archives/boundary.pmtiles"),
       /url must be/,
     );
+  });
+
+  it("uses the newest layer headers for shared PMTiles reads", async () => {
+    serve(raster);
+    const api = createAppAPI(undefined, fakeHost().host);
+    const first = await api.addPMTilesLayer("First", archiveUrl, {
+      headers: { Authorization: "Bearer first" },
+    });
+    const second = await api.addPMTilesLayer("Second", archiveUrl, {
+      headers: { Authorization: "Bearer second" },
+    });
+    await remotePMTilesArchive(archiveUrl).getHeader();
+    assert.equal(requests.at(-1)?.headers.get("authorization"), "Bearer second");
+
+    assert.ok(api.setLayerRequestHeaders(first, { Authorization: "Bearer refreshed" }));
+    await remotePMTilesArchive(archiveUrl).getHeader();
+    assert.equal(requests.at(-1)?.headers.get("authorization"), "Bearer refreshed");
+
+    api.removeLayer(first);
+    await remotePMTilesArchive(archiveUrl).getHeader();
+    assert.equal(requests.at(-1)?.headers.get("authorization"), "Bearer second");
+    api.removeLayer(second);
   });
 
   it("lets empty headers fall back to those registered for the URL", async () => {

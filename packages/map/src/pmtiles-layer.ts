@@ -496,7 +496,9 @@ class RemoteSource implements Source {
   ): Promise<RangeResponse> {
     // FetchSource copies its headers before it first awaits, so reads in flight keep their own.
     this.inner.setHeaders(
-      new Headers(this.options.headers ?? tileRequestHeadersFor(this.inner.getKey())),
+      new Headers(
+        this.options.headers ?? tileRequestHeadersFor(this.inner.getKey(), { preferNewest: true }),
+      ),
     );
     return this.inner.getBytes(offset, length, signal ?? this.options.signal, etag);
   }
