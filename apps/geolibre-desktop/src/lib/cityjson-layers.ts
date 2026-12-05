@@ -10,8 +10,9 @@
  * A face the union can't read is left out of the footprint.
  *
  * Every feature carries `z_min`, `z_max` and `height` (its children's heights
- * included), and `base_height`, how far its lowest point is above the lowest
- * point of the topmost object it is part of.
+ * included), `base_height`, how far its lowest point is above the lowest point
+ * of the topmost object it is part of, and `roof_height`, the same for its
+ * highest point: what an extrusion reaches up to.
  */
 import union from "@turf/union";
 import type { Feature, FeatureCollection, MultiPolygon, Polygon, Position } from "geojson";
@@ -242,12 +243,12 @@ function widen(range: Range | undefined, [low, high]: Range): Range {
 /** Every object's parent links with the groups last, ordered once for the whole model. */
 function orderedParents(byId: ReadonlyMap<string, CityObject>): Map<string, string[]> {
   const isGroup = (id: string) => byId.get(id)?.type === "CityObjectGroup";
-  return new Map(
-    [...byId.values()].map(({ id, parents }) => [
-      id,
-      [...parents.filter((parent) => !isGroup(parent)), ...parents.filter(isGroup)],
-    ]),
-  );
+  // Missing and repeated ids are dropped first, so they don't use up the link limit.
+  const ordered = (parents: readonly string[]) => {
+    const known = [...new Set(parents)].filter((parent) => byId.has(parent));
+    return [...known.filter((parent) => !isGroup(parent)), ...known.filter(isGroup)];
+  };
+  return new Map([...byId.values()].map(({ id, parents }) => [id, ordered(parents)]));
 }
 
 /** An object's ancestors, each once. */
@@ -338,6 +339,9 @@ export async function cityJsonFeaturesInSlices(
       started = Date.now();
     }
   }
+  // A cancel during the last slice is only seen after another pause.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  signal?.throwIfAborted();
   onProgress?.(total, total);
   return cityJsonFeatures(model, footprints);
 }
@@ -426,6 +430,7 @@ export function cityJsonFeatures(
         z_max: range?.[1] ?? null,
         height: range ? range[1] - range[0] : 0,
         base_height: range && ground !== undefined ? range[0] - ground : 0,
+        roof_height: range && ground !== undefined ? range[1] - ground : 0,
       }),
     };
     const stands = STANDING_TYPES.has(object.type) && !standsInParts.has(object.id);

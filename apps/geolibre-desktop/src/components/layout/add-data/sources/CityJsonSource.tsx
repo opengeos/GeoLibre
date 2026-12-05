@@ -1,4 +1,4 @@
-import { shouldZoomToNewLayers, type GeoLibreLayer } from "@geolibre/core";
+import { shouldZoomToNewLayers, unionLonLatExtents, type GeoLibreLayer } from "@geolibre/core";
 import { getLayerBounds } from "@geolibre/map";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import type { FeatureCollection, Geometry } from "geojson";
@@ -188,7 +188,8 @@ export function CityJsonSource() {
     add(t("addData.cityjson.layer.flat", { name: baseName }), built.flat, {});
     add(t("addData.cityjson.layer.volumes", { name: baseName }), built.volumes, {
       extrusionEnabled: true,
-      extrusionHeightProperty: "height",
+      // The roof's altitude, not the thickness: a raised part starts at its base.
+      extrusionHeightProperty: "roof_height",
       extrusionHeightScale: 1,
       extrusionBase: 0,
       extrusionBaseProperty: "base_height",
@@ -200,21 +201,12 @@ export function CityJsonSource() {
 
     for (const layer of layers) source.shell.addLayer(layer, source.beforeLayer);
     if (shouldZoomToNewLayers()) {
-      const bounds = layers
-        .map((layer) => getLayerBounds(layer))
-        .filter((item): item is [number, number, number, number] => !!item)
-        .reduce<[number, number, number, number] | null>(
-          (merged, item) =>
-            merged
-              ? [
-                  Math.min(merged[0], item[0]),
-                  Math.min(merged[1], item[1]),
-                  Math.max(merged[2], item[2]),
-                  Math.max(merged[3], item[3]),
-                ]
-              : item,
-          null,
-        );
+      // Joined the short way round, for layers on both sides of the antimeridian.
+      const bounds = unionLonLatExtents(
+        layers
+          .map((layer) => getLayerBounds(layer))
+          .filter((item): item is [number, number, number, number] => !!item),
+      );
       if (bounds) source.shell.mapControllerRef.current?.fitBounds(bounds);
     }
     source.shell.closeDialog();

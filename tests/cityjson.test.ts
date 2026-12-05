@@ -170,6 +170,36 @@ describe("cityJsonFeaturesInSlices", () => {
   });
 });
 
+describe("CityJSON late cancel and crowded parents", () => {
+  it("sees a cancel made during the last slice", async () => {
+    const controller = new AbortController();
+    const model = parseCityJson(doc({ a: { type: "Building", geometry: [solid] } }));
+    // Two timers deep, so the abort lands after the first pause, while the
+    // objects are being built.
+    const onProgress = (done: number) => {
+      if (done === 0) setTimeout(() => setTimeout(() => controller.abort(), 0), 0);
+    };
+    await assert.rejects(
+      cityJsonFeaturesInSlices(model, { signal: controller.signal, onProgress, sliceMs: 60_000 }),
+      { name: "AbortError" },
+    );
+  });
+
+  it("reaches a building listed after many missing parents", () => {
+    const missing = Array.from({ length: 300 }, (_, index) => `missing${index}`);
+    const built = cityJsonFeatures(
+      parseCityJson(
+        doc({
+          b: { type: "Building" },
+          p: { type: "BuildingPart", parents: [...missing, "b"], geometry: [solid] },
+        }),
+      ),
+    );
+    const building = built.flat.features.find((feature) => feature.id === "b");
+    assert.equal(building?.properties?.z_max, 15);
+  });
+});
+
 describe("CityJSON structure", () => {
   it("counts geometries without faces and entries that aren't objects", () => {
     const empty = { type: "Solid", lod: "2", boundaries: [[]] };
@@ -226,6 +256,9 @@ describe("CityJSON object hierarchy", () => {
     );
     const high = built.volumes.features.find((feature) => feature.id === "high");
     assert.equal(high?.properties?.base_height, 5);
+    // The extrusion reaches the roof's altitude, not the part's thickness.
+    assert.equal(high?.properties?.height, 0);
+    assert.equal(high?.properties?.roof_height, 5);
   });
 
   it("takes the most refined LoD 0 outline", () => {
