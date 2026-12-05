@@ -41,10 +41,12 @@ const PART_TYPES = new Set(["BuildingPart", "BridgePart"]);
 /** Faces beyond this are not merged, so that source of the footprint is skipped. */
 const MAX_UNION_FACES = 5000;
 /**
- * Ancestors followed from one object, so a crafted chain stays cheap. Beyond
- * this, an outer object's heights leave the deeper object out.
+ * Ancestors followed from one object, nearest first and groups last at each
+ * step, so a crafted chain stays cheap. Heights don't reach objects beyond it.
  */
 const MAX_ANCESTORS = 32;
+/** Parent links looked at from one object, including those that lead nowhere. */
+const MAX_PARENT_LINKS = 256;
 
 type Footprint = Polygon | MultiPolygon;
 type CityFeature = Feature<Footprint | null>;
@@ -117,7 +119,8 @@ function sideBySide(first: Footprint, second: Footprint): MultiPolygon {
 /**
  * Merge polygons into one footprint. When they can't be merged all at once, they
  * are merged by halves, so one bad polygon costs only itself and the work stays
- * close to linear. Halves that can't be joined are both kept, side by side.
+ * close to linear. Halves that can't be joined are both kept, side by side, so
+ * their polygons may overlap.
  *
  * @param polygons - The polygons, at least one.
  * @param unite - The union; throws or returns null when it can't merge.
@@ -183,9 +186,9 @@ function convexHull(points: readonly CityPoint[]): Polygon | null {
   return { type: "Polygon", coordinates: [[...ring, [...ring[0]]]] };
 }
 
+/** A level of detail as a number: the specification writes `X` or `X.Y`; others rank last. */
 function lodRank(lod: string | null): number {
-  const rank = lod === null ? NaN : Number(lod);
-  return Number.isFinite(rank) ? rank : -1;
+  return lod !== null && /^\d(\.\d)?$/.test(lod) ? Number(lod) : -1;
 }
 
 interface FootprintResult {
@@ -237,14 +240,20 @@ function widen(range: Range | undefined, [low, high]: Range): Range {
 function ancestorsOf(object: CityObject, byId: ReadonlyMap<string, CityObject>): CityObject[] {
   const seen = new Set([object.id]);
   const out: CityObject[] = [];
-  const queue = [...object.parents];
-  while (queue.length && out.length < MAX_ANCESTORS) {
-    const id = queue.shift()!;
-    const parent = byId.get(id);
-    if (!parent || seen.has(id)) continue;
-    seen.add(id);
+  const queue: string[] = [];
+  const isGroup = (id: string) => Number(byId.get(id)?.type === "CityObjectGroup");
+  // Added one by one: a long list spread into `push` overflows the stack.
+  const enqueue = (parents: readonly string[]) => {
+    const next = parents.slice(0, MAX_PARENT_LINKS - queue.length);
+    for (const id of next.sort((a, b) => isGroup(a) - isGroup(b))) queue.push(id);
+  };
+  enqueue(object.parents);
+  for (let index = 0; index < queue.length && out.length < MAX_ANCESTORS; index += 1) {
+    const parent = byId.get(queue[index]);
+    if (!parent || seen.has(parent.id)) continue;
+    seen.add(parent.id);
     out.push(parent);
-    queue.push(...parent.parents);
+    enqueue(parent.parents);
   }
   return out;
 }
@@ -311,7 +320,8 @@ export function cityJsonFeatures(model: CityJsonModel): CityJsonFeatures {
       if (standsInParts.has(id)) continue;
       standsInParts.add(id);
       const parent = byId.get(id);
-      if (parent && PART_TYPES.has(parent.type)) queue.push(...parent.parents);
+      if (!parent || !PART_TYPES.has(parent.type)) continue;
+      for (const next of parent.parents) queue.push(next);
     }
   }
 

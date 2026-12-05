@@ -6,10 +6,12 @@ import { resolveEpsgProjection } from "@geolibre/map/epsg-proj4";
 import type { FeatureCollection, Geometry, Position } from "geojson";
 
 /**
- * The horizontal part of the compound and 3D systems city models commonly name,
- * which the EPSG tables don't resolve. Each pair follows the EPSG registry
- * (https://epsg.org): the compound system's horizontal component, or the 2D
- * form of a 3D geographic system.
+ * The horizontal part of the compound and 3D systems city models commonly name.
+ * The EPSG tables resolve them without the horizontal system's datum shift, which
+ * can put data about a hundred metres off. A compound code missing here keeps
+ * that offset; the horizontal code can be given instead. Each pair follows the
+ * EPSG registry (https://epsg.org): the compound system's horizontal component,
+ * or the 2D form of a 3D geographic system.
  */
 const HORIZONTAL_CODES: Record<number, number> = {
   4979: 4326,
@@ -17,6 +19,7 @@ const HORIZONTAL_CODES: Record<number, number> = {
   5554: 25831,
   5555: 25832,
   5556: 25833,
+  6190: 31370,
   6697: 6668,
   7405: 27700,
   7415: 28992,
@@ -55,14 +58,16 @@ export function cityJsonEpsgCode(name: string): number | null {
  * X east, Y north.
  *
  * @param code - The horizontal EPSG code.
- * @returns The converter, or null when the tables don't know the code.
+ * @returns The converter, or null when the tables don't know the code or it is
+ *   geocentric.
  */
 export async function cityJsonConverter(
   code: number,
 ): Promise<((position: Position) => Position) | null> {
   if (code === 4326) return (position) => position;
   const projection = await resolveEpsgProjection(code);
-  if (!projection) return null;
+  // Geocentric coordinates aren't a map position and a height.
+  if (!projection || /\+proj=geocent\b/.test(projection.definition)) return null;
   const converter = projection.proj4(projection.definition, "EPSG:4326");
   const { x: scaleX, y: scaleY } = projection.conversionFactors;
   return ([x, y, ...rest]) => [
@@ -72,7 +77,8 @@ export async function cityJsonConverter(
 }
 
 /**
- * Convert every position of a collection.
+ * Convert every position of a collection. A geometry with a position that doesn't
+ * convert to finite numbers is dropped.
  *
  * @param collection - The features.
  * @param convert - The position converter.
@@ -82,9 +88,13 @@ export function convertCollection<G extends Geometry | null>(
   collection: FeatureCollection<G>,
   convert: (position: Position) => Position,
 ): FeatureCollection<G> {
+  let finite = true;
   const visit = (value: unknown): unknown => {
     if (!Array.isArray(value)) return value;
-    return typeof value[0] === "number" ? convert(value as Position) : value.map(visit);
+    if (typeof value[0] !== "number") return value.map(visit);
+    const position = convert(value as Position);
+    finite &&= position.every((item) => Number.isFinite(item));
+    return position;
   };
   const convertGeometry = (geometry: Geometry): Geometry =>
     geometry.type === "GeometryCollection"
@@ -92,8 +102,11 @@ export function convertCollection<G extends Geometry | null>(
       : ({ ...geometry, coordinates: visit(geometry.coordinates) } as Geometry);
   return {
     ...collection,
-    features: collection.features.map((feature) =>
-      feature.geometry ? { ...feature, geometry: convertGeometry(feature.geometry) as G } : feature,
-    ),
+    features: collection.features.map((feature) => {
+      if (!feature.geometry) return feature;
+      finite = true;
+      const geometry = convertGeometry(feature.geometry);
+      return { ...feature, geometry: (finite ? geometry : null) as G };
+    }),
   };
 }

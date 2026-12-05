@@ -92,6 +92,7 @@ describe("parseCityJson", () => {
       instances: 1,
       pointsAndLines: 1,
       terrain: 1,
+      invalidObjects: 0,
       invalidGeometries: 1,
       appearance: false,
     });
@@ -128,6 +129,106 @@ describe("parseCityJson input checks", () => {
     assert.equal(model.skipped.invalidGeometries, 1);
     assert.equal(model.objects[0].geometries[0].faces.length, 1);
     assert.equal(model.objects[0].geometries[0].faces[0].rings.length, 1);
+  });
+});
+
+describe("CityJSON structure", () => {
+  it("counts geometries without faces and entries that aren't objects", () => {
+    const empty = { type: "Solid", lod: "2", boundaries: [[]] };
+    const model = parseCityJson(doc({ a: 5, b: { type: "Building", geometry: [empty] } }));
+    assert.equal(model.skipped.invalidObjects, 1);
+    assert.equal(model.skipped.invalidGeometries, 1);
+    assert.deepEqual(model.objects[0].geometries, []);
+  });
+
+  it("reads a MultiSolid with its semantics, version 1.1 and a numeric lod", () => {
+    const solids = {
+      type: "MultiSolid",
+      lod: 2,
+      boundaries: [[[GROUND, ROOF]]],
+      semantics: { surfaces: [{ type: "RoofSurface" }], values: [[[null, 0]]] },
+    };
+    const model = parseCityJson(
+      doc(
+        { b: { type: "Building", geometry: [solids] } },
+        { version: "1.1", appearance: { materials: [] } },
+      ),
+    );
+    const [geometry] = model.objects[0].geometries;
+    assert.equal(geometry.lod, "2");
+    assert.deepEqual(
+      geometry.faces.map((face) => face.semantic),
+      [null, "RoofSurface"],
+    );
+    assert.equal(model.skipped.appearance, true);
+  });
+
+  it("calls small coordinates geographic", () => {
+    const transform = { scale: [1, 1, 1], translate: [0, 0, 0] };
+    assert.equal(parseCityJson(doc({}, { transform })).coordinatesLookGeographic, true);
+  });
+});
+
+describe("CityJSON object hierarchy", () => {
+  const surface = (face: number[][], lod: string) => ({
+    type: "MultiSurface",
+    lod,
+    boundaries: [face],
+  });
+
+  it("measures a part's base from the lowest point of its building", () => {
+    const built = cityJsonFeatures(
+      parseCityJson(
+        doc({
+          b: { type: "Building", children: ["low", "high"] },
+          low: { type: "BuildingPart", parents: ["b"], geometry: [surface(GROUND, "2")] },
+          high: { type: "BuildingPart", parents: ["b"], geometry: [surface(ROOF, "2")] },
+        }),
+      ),
+    );
+    const high = built.volumes.features.find((feature) => feature.id === "high");
+    assert.equal(high?.properties?.base_height, 5);
+  });
+
+  it("takes the most refined LoD 0 outline", () => {
+    const triangle = surface([[0, 2, 1]], "0.1");
+    const built = cityJsonFeatures(
+      parseCityJson(doc({ b: { type: "Building", geometry: [triangle, surface(GROUND, "0.2")] } })),
+    );
+    const [feature] = built.volumes.features;
+    assert.equal(feature.properties?.lod, "0.2");
+    assert.equal((feature.geometry as { coordinates: number[][][] }).coordinates[0].length, 5);
+  });
+
+  it("does not read an empty LoD as LoD 0", () => {
+    const geometry = [surface(ROOF, ""), surface(GROUND, "1")];
+    const built = cityJsonFeatures(parseCityJson(doc({ b: { type: "Building", geometry } })));
+    assert.equal(built.volumes.features[0].properties?.lod, "1");
+  });
+
+  it("survives parent cycles and very long parent lists", () => {
+    const many = Array.from({ length: 200_000 }, (_, index) => `missing${index}`);
+    const built = cityJsonFeatures(
+      parseCityJson(
+        doc({
+          p: { type: "BuildingPart", parents: ["q"], geometry: [solid] },
+          q: { type: "BuildingPart", parents: ["p", ...many] },
+        }),
+      ),
+    );
+    assert.equal(built.volumes.features.length + built.flat.features.length, 2);
+  });
+
+  it("reaches a building listed after many groups", () => {
+    const groups = Array.from({ length: 40 }, (_, index) => `g${index}`);
+    const objects: Record<string, unknown> = {
+      b: { type: "Building" },
+      p: { type: "BuildingPart", parents: [...groups, "b"], geometry: [solid] },
+    };
+    for (const id of groups) objects[id] = { type: "CityObjectGroup" };
+    const built = cityJsonFeatures(parseCityJson(doc(objects)));
+    const building = built.flat.features.find((feature) => feature.id === "b");
+    assert.equal(building?.properties?.z_max, 15);
   });
 });
 
@@ -201,7 +302,7 @@ describe("cityJsonFeatures", () => {
     assert.equal(merged.partial, true);
     assert.equal(merged.geometry?.type, "MultiPolygon");
     const xs = JSON.stringify(merged.geometry?.coordinates);
-    assert.ok(xs.includes("[2,0]"), "the good polygons stay");
+    assert.ok(xs.includes("[0,0]") && xs.includes("[2,0]"), "the good polygons stay");
     assert.ok(!xs.includes("[99,0]"), "the bad one is left out");
   });
 
@@ -298,6 +399,30 @@ describe("CityJSON coordinate systems", () => {
     assert.equal(cityJsonEpsgCode("urn:ogc:def:crs,crs:EPSG::25832,crs:EPSG::5783"), 25832);
     assert.equal(cityJsonEpsgCode("3116"), 3116);
     assert.equal(cityJsonEpsgCode("local"), null);
+  });
+
+  it("reads the Belgian compound system by its horizontal part", () => {
+    assert.equal(cityJsonEpsgCode("https://www.opengis.net/def/crs/EPSG/0/6190"), 31370);
+  });
+
+  it("has no converter for geocentric coordinates", async () => {
+    assert.equal(await cityJsonConverter(4978), null);
+    assert.deepEqual((await cityJsonConverter(4326))!([1, 2, 3]), [1, 2, 3]);
+  });
+
+  it("drops a geometry that doesn't convert to finite numbers", () => {
+    const converted = convertCollection(
+      {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [1, 2] } },
+          { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [9, 9] } },
+        ],
+      },
+      ([x, y]) => (x === 1 ? [Infinity, y] : [x, y]),
+    );
+    assert.equal(converted.features[0].geometry, null);
+    assert.deepEqual(converted.features[1].geometry, { type: "Point", coordinates: [9, 9] });
   });
 
   it("reads OGC CRS84 as longitude/latitude", () => {
