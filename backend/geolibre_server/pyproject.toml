@@ -3,13 +3,12 @@ name = "geolibre-server"
 version = "1.0.0"
 description = "Optional Python processing sidecar for GeoLibre Desktop"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-  "fastapi>=0.115.0",
-  # FastAPI 0.165's built-in telemetry calls opentelemetry's get_logger()
-  # positionally, which opentelemetry-api 1.46 made keyword-only, so every
-  # request raises TypeError. Drop the cap once FastAPI ships a fix (#3843).
-  "opentelemetry-api<1.46",
+  # FastAPI's built-in telemetry called opentelemetry's get_logger()
+  # positionally before 0.165.2, which breaks every request on
+  # opentelemetry-api 1.46+ (keyword-only arguments).
+  "fastapi>=0.165.2",
   "uvicorn[standard]>=0.32.0",
 ]
 
