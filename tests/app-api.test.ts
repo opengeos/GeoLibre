@@ -1941,3 +1941,23 @@ describe("plugin app API through the plugin manager", () => {
     assert.equal(typeof api.registerAssistantTool, "function");
   });
 });
+
+describe("addZarrLayer", () => {
+  it("forwards the icechunk option to the host (#3831)", async () => {
+    let seen: Record<string, unknown> | undefined;
+    const { host } = fakeHost({
+      addZarrRasterLayer: (async (_api: unknown, options: Record<string, unknown>) => {
+        seen = options;
+        return "zarr-1";
+      }) as unknown as AppApiHost["addZarrRasterLayer"],
+    });
+    const api = createAppAPI(engineRef(), host);
+    const id = await api.addZarrLayer?.("Precipitation", "https://example.org/precip.icechunk/", {
+      variable: "precip",
+      icechunk: { branch: "dev" },
+    });
+    assert.equal(id, "zarr-1");
+    assert.equal(seen?.url, "https://example.org/precip.icechunk/");
+    assert.deepEqual(seen?.icechunk, { branch: "dev" });
+  });
+});

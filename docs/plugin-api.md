@@ -1274,7 +1274,7 @@ if (bytes) {
 
 ## Zarr layers
 
-`addZarrLayer` renders a Zarr store (Zarr v2/v3 over HTTP) through **GeoLibre's own** `@carbonplan/zarr-layer` instance and mirrors the result into the Layers panel. It is the Zarr counterpart of `addCogLayer`. Stores that are not read from a URL — a kerchunk-backed cloud NetCDF, an Icechunk repository, a folder on disk — reach the same renderer through an internal `store` option that this API does not expose, so they are added by GeoLibre's own panels rather than by a plugin.
+`addZarrLayer` renders a Zarr store (Zarr v2/v3 over HTTP) through **GeoLibre's own** `@carbonplan/zarr-layer` instance and mirrors the result into the Layers panel. It is the Zarr counterpart of `addCogLayer`. An Icechunk repository over HTTP(S) is added through the `icechunk` option (see below). Other stores that are not read from a URL, such as a kerchunk-backed cloud NetCDF or a folder on disk, reach the same renderer through an internal `store` option that this API does not expose, so they are added by GeoLibre's own panels rather than by a plugin.
 
 Do not bundle `@carbonplan/zarr-layer` in a plugin: a second copy ships a duplicate numcodecs WASM payload, and adding the renderer's layer yourself with `getMap().addLayer()` produces a MapLibre **custom** layer, which has no paint properties for the Style panel to drive.
 
@@ -1290,7 +1290,8 @@ export interface GeoLibreZarrLayerOptions {
   proj4?: string; // for a CRS with no built-in
   bounds?: [number, number, number, number]; // [xMin, yMin, xMax, yMax] in the store's CRS
   spatialDimensions?: { lat?: string; lon?: string };
-  headers?: Record<string, string>; // authenticated stores
+  headers?: Record<string, string>; // authenticated stores (not with icechunk)
+  icechunk?: { branch?: string }; // read the URL as an Icechunk repository
   beforeLayerId?: string;
 }
 ```
@@ -1319,6 +1320,17 @@ if (layerId) {
 ```
 
 `addZarrLayer` is headless: it does not open the Zarr panel (the user can still open it from **Add Data → Zarr Layer** to tweak colormap and color limits). It resolves with the new layer's id once the layer is registered, and rejects when `variable` is missing or the store cannot be read. The layer supports visibility, opacity, ordering, and removal from the Layers panel like any other layer.
+
+With `icechunk` set, the URL names an Icechunk repository rather than a plain Zarr store. GeoLibre opens it on `branch` (default `"main"`) with its own reader and renders the variable as for any Zarr layer. The layer is recorded under `<repository>#icechunk=<branch>`, so it saves, restores, and binds to the Time Slider exactly like a repository added from the STAC Catalogs panel, and two branches of one repository are two layers. The repository must be public over HTTP(S): `headers` is rejected with `icechunk`, because the repository reader cannot send them. GeoLibre keeps one reader per repository and branch for the life of the page, so a later add of the same branch shows the snapshot read the first time, not commits made since, until the page reloads.
+
+```typescript
+await app.addZarrLayer?.("Precipitation", "https://example.org/stac/rasters/precip/precip.icechunk/", {
+  variable: "precip",
+  icechunk: { branch: "main" },
+  selector: { t: 0 },
+  clim: [0, 500],
+});
+```
 
 `selector` picks a slice by coordinate **value**, not by index: on a `month` axis of 1-12, December is `{ month: 12 }`. The panel's Selector (JSON) field means the same thing, and editing it now re-slices the layers already on the map.
 
