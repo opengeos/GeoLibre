@@ -1271,7 +1271,6 @@
       "crsPresetLabel": "Sistem koordinat umum...",
       "crsHelp": "Biarkan kosong jika gambar sudah dalam bujur/lintang (WGS84). Jika tidak, masukkan kode EPSG sistem koordinat gambar untuk memproyeksikannya ulang.",
       "elevation3d": "Render nilai Z dalam 3D",
-      "elevation3dHelp": "Menggambar kontur, polyline 3D, dan titik survei pada nilai koordinat Z-nya, bukan datar di peta. Diabaikan jika gambar tidak memuat elevasi. Identifikasi dan sorotan fitur tidak tersedia dalam 3D; panel Gaya dapat beralih kembali ke 2D kapan saja.",
       "readError": "Tidak dapat membaca file CAD ini.",
       "errorNoLayers": "Tidak ada layer yang ditemukan dalam file CAD ini.",
       "errorChooseFile": "Pilih file CAD (DXF/DWG) terlebih dahulu.",
@@ -10595,8 +10594,7 @@
       "verticalScale": "Eksagerasi vertikal",
       "verticalScaleTooltip": "Mengalikan nilai Z setiap koordinat. 1 merender ketinggian sebenarnya; nilai lebih besar menekankan relief.",
       "offset": "Offset ketinggian (m)",
-      "offsetTooltip": "Tinggi konstan dalam meter yang ditambahkan ke setiap fitur, misalnya untuk mengangkat trek di atas bangunan atau medan 3D.",
-      "footer": "Dirender dalam 3D pada nilai Z koordinat melalui deck.gl. Perubahan berlaku langsung. Identifikasi dan penyorotan fitur tidak tersedia dalam mode ini."
+      "offsetTooltip": "Tinggi konstan dalam meter yang ditambahkan ke setiap fitur, misalnya untuk mengangkat trek di atas bangunan atau medan 3D."
     },
     "diagrams": {
       "heading": "Diagram",

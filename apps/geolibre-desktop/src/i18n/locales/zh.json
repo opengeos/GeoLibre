@@ -1271,7 +1271,6 @@
       "crsPresetLabel": "常用坐标系...",
       "crsHelp": "如果图纸已经使用经纬度坐标（WGS84），请留空。否则请输入图纸坐标系的 EPSG 代码以便重投影。",
       "elevation3d": "以 3D 方式渲染 Z 值",
-      "elevation3dHelp": "按坐标 Z 值绘制等高线、三维多段线和测量点，而不是平铺在地图上。图纸不含高程时忽略此项。3D 模式下无法使用识别和要素高亮；可随时在样式面板中切换回 2D。",
       "readError": "无法读取此 CAD 文件。",
       "errorNoLayers": "在此 CAD 文件中未找到任何图层。",
       "errorChooseFile": "请先选择一个 CAD（DXF/DWG）文件。",
@@ -10595,8 +10594,7 @@
       "verticalScale": "垂直夸张系数",
       "verticalScaleTooltip": "将每个坐标的 Z 值相乘。1 表示渲染真实高程，数值越大则地形起伏越明显。",
       "offset": "海拔偏移（米）",
-      "offsetTooltip": "为每个要素添加的固定高度（米），例如可将轨迹抬升至 3D 建筑或地形之上。",
-      "footer": "通过 deck.gl 依据坐标 Z 值以 3D 方式渲染。更改会实时生效。此模式下不支持要素识别和高亮显示。"
+      "offsetTooltip": "为每个要素添加的固定高度（米），例如可将轨迹抬升至 3D 建筑或地形之上。"
     },
     "diagrams": {
       "heading": "图表符号",

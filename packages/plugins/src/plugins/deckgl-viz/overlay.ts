@@ -7,10 +7,14 @@ import {
 import type { Layer } from "@deck.gl/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../../types";
 import { ensureMercatorProjection } from "../map-projection-utils";
-import { ensureSharedDeckOverlay, setSharedDeckLayers } from "../shared-deck-overlay";
+import {
+  ensureSharedDeckOverlay,
+  setSharedDeckLayers,
+  pickSharedDeckObject,
+} from "../shared-deck-overlay";
 import { isCesiumHost } from "../style-map";
 import { buildDiagramLayers, isDiagramLayer } from "./diagrams";
-import { buildElevation3dLayers, isElevation3dLayer } from "./elevation";
+import { buildElevation3dLayers, identifyElevation3dObject, isElevation3dLayer } from "./elevation";
 import { type DeckVizBuildContext, getDeckVizLayerDef } from "./registry";
 import { deckVizRows, isDeckVizLayer, readDeckVizConfig } from "./store-layer";
 
@@ -69,6 +73,19 @@ export function restoreDeckViz(app: GeoLibreAppAPI, active: boolean): void {
   void ensureDeckVizOverlay(app);
 }
 
+// 3D elevation layers own no MapLibre style layer, so the map's Identify asks
+// for them through this bridge, as it does for DuckDB layers.
+if (typeof window !== "undefined") {
+  (window as Window & { __GEOLIBRE_ELEVATION_3D__?: unknown }).__GEOLIBRE_ELEVATION_3D__ =
+    Object.freeze({
+      identifyLayerAtPoint: (layerId: string, point: { x: number; y: number }) => {
+        const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
+        if (!layer || !isElevation3dLayer(layer)) return null;
+        return identifyElevation3dObject(layer, pickSharedDeckObject(layerId, point)?.object);
+      },
+    });
+}
+
 // Serialises concurrent setup calls (plugin activate() and the shell's restore
 // hook can both fire before the first getDeckGL() resolves) so two overlays are
 // never created for the same map.
@@ -102,6 +119,11 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
     // `ui.storymapLayerOpacity`), so those fades rebuild the overlay too.
     if (
       state.layers !== previous.layers ||
+      // 3D elevation layers draw their own selection highlight.
+      ((state.selectedLayerId !== previous.selectedLayerId ||
+        state.selectedFeatureId !== previous.selectedFeatureId ||
+        state.selectedFeatureIds !== previous.selectedFeatureIds) &&
+        state.layers.some(isElevation3dLayer)) ||
       state.ui.storymapLayerOpacity !== previous.ui.storymapLayerOpacity ||
       // ArcgisCanvas publishes its camera when the native view becomes stationary.
       (appRef?.getArcgisView?.() &&
@@ -250,7 +272,15 @@ function renderDeckVizLayers(): void {
         appRef.getMapRenderer?.() !== "arcgis" &&
         isElevation3dLayer(layer)
       ) {
-        deckLayers.push(...buildElevation3dLayers(deckGL, layer));
+        const selectedIds =
+          layer.id !== state.selectedLayerId
+            ? []
+            : state.selectedFeatureIds.length > 0
+              ? state.selectedFeatureIds
+              : state.selectedFeatureId
+                ? [state.selectedFeatureId]
+                : [];
+        deckLayers.push(...buildElevation3dLayers(deckGL, layer, selectedIds));
       }
     } catch (error) {
       console.warn("[GeoLibre] deckgl-viz: failed to build layer", error);

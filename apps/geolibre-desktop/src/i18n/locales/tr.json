@@ -1297,7 +1297,6 @@
       "crsPresetLabel": "Yaygın koordinat sistemleri...",
       "crsHelp": "Çizim zaten boylam/enlem (WGS84) cinsindense boş bırakın. Aksi halde, yeniden izdüşümlemek için çizimin koordinat sisteminin EPSG kodunu girin.",
       "elevation3d": "Z değerlerini 3B olarak çiz",
-      "elevation3dHelp": "Eş yükselti eğrilerini, 3B çoklu çizgileri ve ölçülmüş noktaları haritada düz çizmek yerine koordinat Z değerlerinde çizer. Çizimde yükseklik yoksa yok sayılır. 3B'de tanımlama ve öğe vurgulama kullanılamaz; Stil paneli istediğiniz zaman 2B'ye geri döner.",
       "readError": "Bu CAD dosyası okunamadı.",
       "errorNoLayers": "Bu CAD dosyasında katman bulunamadı.",
       "errorChooseFile": "Önce bir CAD (DXF/DWG) dosyası seçin.",
@@ -10765,8 +10764,7 @@
       "verticalScale": "Dikey abartı",
       "verticalScaleTooltip": "Her koordinatın Z değerini çarpar. 1 gerçek yükseklikleri işler; daha büyük değerler girinti çıkıntıyı vurgular.",
       "offset": "Yükseklik kayması (m)",
-      "offsetTooltip": "Her öğeye eklenen, metre cinsinden sabit yükseklik; örn. bir izi 3B binaların veya arazinin üzerine kaldırmak için.",
-      "footer": "deck.gl aracılığıyla koordinat Z değerlerinde 3B olarak işlenir. Değişiklikler anında uygulanır. Bu modda tanımlama ve öğe vurgulama kullanılamaz."
+      "offsetTooltip": "Her öğeye eklenen, metre cinsinden sabit yükseklik; örn. bir izi 3B binaların veya arazinin üzerine kaldırmak için."
     },
     "diagrams": {
       "heading": "Diyagramlar",

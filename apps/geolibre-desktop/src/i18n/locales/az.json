@@ -1297,7 +1297,6 @@
       "crsPresetLabel": "Geniş yayılmış koordinat sistemləri...",
       "crsHelp": "Çertyoj artıq uzunluq/enlik koordinatlarındadırsa (WGS84), boş saxlayın. Əks halda onu yenidən proyeksiyalamaq üçün çertyojun koordinat sisteminin EPSG kodunu daxil edin.",
       "elevation3d": "Z dəyərlərini 3D-də göstər",
-      "elevation3dHelp": "İzoxətləri, 3D polixətləri və ölçmə nöqtələrini xəritədə düz səthdə deyil, koordinatlarındakı Z dəyərlərinə uyğun çəkir. Çertyojda yüksəklik yoxdursa, nəzərə alınmır. 3D-də obyektləri müəyyən etmək və vurğulamaq mümkün deyil; Üslub panelindən istənilən vaxt 2D-yə qayıtmaq olar.",
       "readError": "Bu CAD faylını oxumaq mümkün olmadı.",
       "errorNoLayers": "Bu CAD faylında lay tapılmadı.",
       "errorChooseFile": "Əvvəlcə CAD (DXF/DWG) faylı seçin.",
@@ -10829,8 +10828,7 @@
       "verticalScale": "Şaquli şişirtmə",
       "verticalScaleTooltip": "Hər koordinatın Z dəyərini vurur. 1 həqiqi yüksəklikləri göstərir; daha böyük dəyərlər relyefi vurğulayır.",
       "offset": "Yüksəklik sürüşməsi (m)",
-      "offsetTooltip": "Hər obyektə əlavə edilən sabit hündürlük (metrlə); məsələn, marşrutu 3D binaların və ya relyefin üzərinə qaldırmaq üçün.",
-      "footer": "deck.gl vasitəsilə koordinatların Z dəyərlərində 3D şəklində göstərilir. Dəyişikliklər dərhal tətbiq olunur. Bu rejimdə identifikasiya və obyektlərin vurğulanması mövcud deyil."
+      "offsetTooltip": "Hər obyektə əlavə edilən sabit hündürlük (metrlə); məsələn, marşrutu 3D binaların və ya relyefin üzərinə qaldırmaq üçün."
     },
     "diagrams": {
       "heading": "Diaqramlar",

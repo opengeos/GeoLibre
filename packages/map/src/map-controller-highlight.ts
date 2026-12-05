@@ -11,6 +11,7 @@ import {
   highlightLineLayerId,
   highlightSourceId,
 } from "./geojson-loader";
+import { isElevation3dVectorLayer } from "./identify-sources";
 import { invalidateTextFontForMapStyle, textFontForMapStyle } from "./layer-sync";
 import {
   EDGE_LENGTH_LAYER_ID,
@@ -77,6 +78,9 @@ export class MapControllerHighlight extends MapControllerLayers {
 
   /** The features the highlight shows now, so the side labels can be redrawn. */
   protected highlightedFeatures: Feature[] = [];
+
+  /** Whether the highlighted features are drawn in 3D, so none is drawn flat. */
+  private highlightedIn3d = false;
 
   /**
    * Query rendered features at a geographic point, for the scripting API's
@@ -163,7 +167,10 @@ export class MapControllerHighlight extends MapControllerLayers {
       type: "FeatureCollection",
       features: features as Feature<Geometry>[],
     };
-    this.syncHighlight(featureCollection);
+    // A layer drawn in 3D highlights its own features at their height; drawn
+    // flat here they would lie on the ground under them.
+    this.highlightedIn3d = isElevation3dVectorLayer(layer);
+    this.syncHighlight(this.highlightedIn3d ? EMPTY_HIGHLIGHT : featureCollection);
     this.setHighlightedFeatures(features);
 
     if (options.fit && this.isStyleReady()) {
@@ -192,10 +199,11 @@ export class MapControllerHighlight extends MapControllerLayers {
     // Resolve the incoming style's font before rebuilding helper labels.
     if (this.map) invalidateTextFontForMapStyle(this.map);
     if (this.highlightedFeatures.length === 0) return;
-    this.syncHighlight({
-      type: "FeatureCollection",
-      features: this.highlightedFeatures as Feature<Geometry>[],
-    });
+    this.syncHighlight(
+      this.highlightedIn3d
+        ? EMPTY_HIGHLIGHT
+        : { type: "FeatureCollection", features: this.highlightedFeatures as Feature<Geometry>[] },
+    );
     this.syncEdgeLengths();
   }
 

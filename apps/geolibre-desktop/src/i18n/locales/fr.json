@@ -1297,7 +1297,6 @@
       "crsPresetLabel": "Systèmes de coordonnées courants...",
       "crsHelp": "Laissez vide si le dessin est déjà en longitude/latitude (WGS84). Sinon, entrez le code EPSG du système de coordonnées du dessin pour le reprojeter.",
       "elevation3d": "Afficher les valeurs Z en 3D",
-      "elevation3dHelp": "Dessine les courbes de niveau, les polylignes 3D et les points levés à leur valeur Z au lieu de les aplatir sur la carte. Ignoré lorsque le dessin ne contient aucune altitude. L'identification et la mise en surbrillance des entités ne sont pas disponibles en 3D ; le panneau Style permet de revenir en 2D à tout moment.",
       "readError": "Impossible de lire ce fichier CAO.",
       "errorNoLayers": "Aucune couche n'a été trouvée dans ce fichier CAO.",
       "errorChooseFile": "Choisissez d'abord un fichier CAO (DXF/DWG).",
@@ -10765,8 +10764,7 @@
       "verticalScale": "Exagération verticale",
       "verticalScaleTooltip": "Multiplie la valeur Z de chaque coordonnée. 1 affiche les altitudes réelles, des valeurs plus grandes accentuent le relief.",
       "offset": "Décalage d'altitude (m)",
-      "offsetTooltip": "Hauteur constante en mètres ajoutée à chaque entité, p. ex. pour élever une trace au-dessus des bâtiments ou du relief 3D.",
-      "footer": "Rendu en 3D aux valeurs Z des coordonnées via deck.gl. Les modifications s'appliquent en direct. L'identification et la mise en surbrillance des entités ne sont pas disponibles dans ce mode."
+      "offsetTooltip": "Hauteur constante en mètres ajoutée à chaque entité, p. ex. pour élever une trace au-dessus des bâtiments ou du relief 3D."
     },
     "diagrams": {
       "heading": "Diagrammes",

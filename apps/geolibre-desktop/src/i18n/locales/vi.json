@@ -1271,7 +1271,6 @@
       "crsPresetLabel": "Hệ tọa độ chung...",
       "crsHelp": "Để trống nếu bản vẽ đã có kinh độ/vĩ độ (WGS84). Nếu không, hãy nhập mã EPSG của hệ tọa độ của bản vẽ để điều chỉnh lại nó.",
       "elevation3d": "Hiển thị giá trị Z ở chế độ 3D",
-      "elevation3dHelp": "Vẽ đường đồng mức, đường đa tuyến 3D và điểm đo đạc tại độ cao theo giá trị Z của tọa độ thay vì vẽ phẳng trên bản đồ. Bị bỏ qua khi bản vẽ không có cao độ. Tính năng nhận dạng và tô sáng đối tượng không khả dụng ở chế độ 3D; bạn có thể chuyển lại 2D bất cứ lúc nào trong bảng Kiểu.",
       "readError": "Không thể đọc tệp CAD này.",
       "errorNoLayers": "Không tìm thấy lớp nào trong tệp CAD này.",
       "errorChooseFile": "Trước tiên hãy chọn tệp CAD (DXF/DWG).",
@@ -10595,8 +10594,7 @@
       "verticalScale": "Phóng đại theo chiều dọc",
       "verticalScaleTooltip": "Nhân giá trị Z của mỗi tọa độ. 1 hiển thị độ cao thực; giá trị lớn hơn nhấn mạnh sự nhẹ nhõm.",
       "offset": "Độ lệch độ cao (m)",
-      "offsetTooltip": "Chiều cao không đổi tính bằng mét được thêm vào mọi tính năng, ví dụ: để nâng đường ray lên trên các tòa nhà hoặc địa hình 3D.",
-      "footer": "Được hiển thị ở dạng 3D ở các giá trị tọa độ Z thông qua deck.gl. Những thay đổi được áp dụng trực tiếp. Nhận dạng và làm nổi bật tính năng không có sẵn trong chế độ này."
+      "offsetTooltip": "Chiều cao không đổi tính bằng mét được thêm vào mọi tính năng, ví dụ: để nâng đường ray lên trên các tòa nhà hoặc địa hình 3D."
     },
     "diagrams": {
       "typeNone": "Không có",

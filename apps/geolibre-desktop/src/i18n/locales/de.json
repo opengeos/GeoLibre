@@ -1297,7 +1297,6 @@
       "crsPresetLabel": "Gängige Koordinatensysteme...",
       "crsHelp": "Leer lassen, wenn die Zeichnung bereits in Länge/Breite (WGS84) vorliegt. Andernfalls geben Sie den EPSG-Code des Koordinatensystems der Zeichnung ein, um sie umzuprojizieren.",
       "elevation3d": "Z-Werte in 3D darstellen",
-      "elevation3dHelp": "Zeichnet Höhenlinien, 3D-Polylinien und Vermessungspunkte auf ihren Z-Koordinaten statt flach auf der Karte. Wird ignoriert, wenn die Zeichnung keine Höhen enthält. Identifizieren und Objekthervorhebung sind in 3D nicht verfügbar; im Stil-Bereich können Sie jederzeit zu 2D zurückwechseln.",
       "readError": "Diese CAD-Datei konnte nicht gelesen werden.",
       "errorNoLayers": "In dieser CAD-Datei wurden keine Ebenen gefunden.",
       "errorChooseFile": "Wählen Sie zuerst eine CAD-Datei (DXF/DWG) aus.",
@@ -10765,8 +10764,7 @@
       "verticalScale": "Vertikale Überhöhung",
       "verticalScaleTooltip": "Multipliziert den Z-Wert jeder Koordinate. 1 zeigt die tatsächlichen Höhen; größere Werte betonen das Relief.",
       "offset": "Höhenversatz (m)",
-      "offsetTooltip": "Konstante Höhe in Metern, die zu jedem Objekt addiert wird, z. B. um eine Strecke über 3D-Gebäude oder Gelände anzuheben.",
-      "footer": "Wird über deck.gl in 3D anhand der Koordinaten-Z-Werte gerendert. Änderungen werden sofort übernommen. Identifizieren und Objekt-Hervorhebung sind in diesem Modus nicht verfügbar."
+      "offsetTooltip": "Konstante Höhe in Metern, die zu jedem Objekt addiert wird, z. B. um eine Strecke über 3D-Gebäude oder Gelände anzuheben."
     },
     "diagrams": {
       "heading": "Diagramme",
