@@ -11,6 +11,7 @@ import type { Layer } from "@deck.gl/core";
 import type { Feature, FeatureCollection, Geometry, GeometryCollection, Position } from "geojson";
 import type { GeoLibreDeckGL } from "../../types";
 import { colorToRgba } from "../deck-style-utils";
+import { shadedFrom, shadeFaces, type ShadedFeature } from "./face-shading";
 
 /**
  * 3D Z-value rendering for ordinary vector (geojson) layers. When a layer's
@@ -124,6 +125,22 @@ function geometryWithoutPoints(geometry: Geometry): Geometry | null {
   if (geometries.length === 0) return null;
   if (geometries.length === 1) return geometries[0];
   return { type: "GeometryCollection", geometries } satisfies GeometryCollection;
+}
+
+/** Face collections whose sources are already recorded. */
+const recordedFaces = new WeakSet<FeatureCollection>();
+
+/** The shaded faces of what is drawn, each recording the feature it came from. */
+function drawnFaces(data: FeatureCollection): FeatureCollection {
+  const faces = shadeFaces(data);
+  if (!recordedFaces.has(faces)) {
+    for (const face of faces.features) {
+      const source = drawnSources.get(shadedFrom(face));
+      if (source) drawnSources.set(face, source);
+    }
+    recordedFaces.add(faces);
+  }
+  return faces;
 }
 
 /** Splits off the points, recording the source of everything drawn. */
@@ -249,17 +266,25 @@ export function buildElevation3dLayers(
   };
   const selectionKey = selectedIds.join("\u0000");
   const lineColor = colorToRgba(styleValue(style, "strokeColor"), 1);
-  /** A drawn feature's fill, highlighted when selected. */
-  const featureFill = (feature: unknown): [number, number, number, number] =>
-    isSelected(feature) ? [...SELECTED_COLOR, 255] : fillColor;
+  // Set by importers of 3D models (CityJSON): each face is shaded by its
+  // orientation, and edges are drawn only when the stroke has a width.
+  const shaded = layer.metadata?.shadeFaces === true;
+  /** A drawn feature's fill: highlighted when selected, shaded on 3D models. */
+  const featureFill = (feature: unknown): [number, number, number, number] => {
+    if (isSelected(feature)) return [...SELECTED_COLOR, 255];
+    if (!shaded) return fillColor;
+    const { shade } = feature as ShadedFeature;
+    const [r, g, b, a] = fillColor;
+    return [r * shade, g * shade, b * shade, a];
+  };
 
   if (nonPointData.features.length > 0) {
     deckLayers.push(
       new deckGL.layers.GeoJsonLayer<Record<string, unknown>>({
         id: layer.id,
-        data: nonPointData,
+        data: shaded ? drawnFaces(nonPointData) : nonPointData,
         filled: true,
-        stroked: true,
+        stroked: !shaded || styleValue(style, "strokeWidth") > 0,
         extruded: false,
         // The faces of a city model are planar: triangulate each in its own
         // plane, or walls would have no area and draw nothing. Other polygons
@@ -267,7 +292,7 @@ export function buildElevation3dLayers(
         ...(layer.metadata?.sourceKind === "cityjson"
           ? { _subLayerProps: { "polygons-fill": { _full3d: true } } }
           : {}),
-        getFillColor: selected.size > 0 ? featureFill : fillColor,
+        getFillColor: shaded || selected.size > 0 ? featureFill : fillColor,
         getLineColor:
           selected.size > 0
             ? (feature: unknown) => (isSelected(feature) ? [...SELECTED_COLOR, 255] : lineColor)
@@ -278,7 +303,7 @@ export function buildElevation3dLayers(
         },
         getLineWidth: styleValue(style, "strokeWidth"),
         lineWidthUnits: styleValue(style, "strokeWidthUnit") === "meters" ? "meters" : "pixels",
-        lineWidthMinPixels: 1,
+        lineWidthMinPixels: shaded ? 0 : 1,
         lineBillboard: true,
         opacity: layer.opacity,
         pickable: true,

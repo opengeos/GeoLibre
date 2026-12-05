@@ -20,6 +20,7 @@ import {
   cityJsonSurfaces,
   cityJsonSurfacesInSlices,
 } from "../apps/geolibre-desktop/src/lib/cityjson-surfaces";
+import { faceShade, shadeFaces } from "../packages/plugins/src/plugins/deckgl-viz/face-shading";
 
 /** A 10 x 10 box from z 0 to 5: vertices 0-3 on the ground, 4-7 on top. */
 const VERTICES = [
@@ -90,7 +91,7 @@ describe("parseCityJson", () => {
         o: {
           type: "Building",
           geometry: [
-            { type: "GeometryInstance", boundaries: [0] },
+            { type: "GeometryInstance", template: 0, boundaries: [0] },
             { type: "MultiPoint", boundaries: [0] },
             { type: "MultiSurface", boundaries: [[[0, 1, 99]]] },
           ],
@@ -373,6 +374,43 @@ describe("CityJSON object hierarchy", () => {
   });
 });
 
+describe("CityJSON geometry instances", () => {
+  const templates = {
+    templates: [{ type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]]] }],
+    "vertices-templates": [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 0, 1],
+    ],
+  };
+  const instance = (transformationMatrix: number[]) => ({
+    type: "SolitaryVegetationObject",
+    geometry: [{ type: "GeometryInstance", template: 0, boundaries: [1], transformationMatrix }],
+  });
+
+  it("places a template by its matrix at the reference point", () => {
+    const matrix = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1];
+    const model = parseCityJson(doc({ t: instance(matrix) }, { "geometry-templates": templates }));
+    const [geometry] = model.objects[0].geometries;
+    assert.equal(geometry.lod, "2");
+    assert.deepEqual(geometry.faces[0].rings[0], [
+      [1010, 2000, 10],
+      [1012, 2000, 10],
+      [1010, 2000, 13],
+    ]);
+    assert.equal(cityJsonSurfaces(model).vegetation.features.length, 1);
+    assert.equal(model.skipped.instances, 0);
+  });
+
+  it("counts an instance with a bad matrix", () => {
+    const model = parseCityJson(
+      doc({ t: instance([1, 0, 0]) }, { "geometry-templates": templates }),
+    );
+    assert.equal(model.skipped.instances, 1);
+    assert.equal(model.objects[0].geometries.length, 0);
+  });
+});
+
 describe("cityJsonFeatures", () => {
   it("prefers a refined LoD 0 footprint over higher levels", () => {
     const outline = { type: "MultiSurface", lod: "0.1", boundaries: [GROUND] };
@@ -590,6 +628,53 @@ describe("cityJsonSurfaces scene heights", () => {
   });
 });
 
+describe("cityJsonSurfaces groups", () => {
+  it("groups by object type before surface semantics", () => {
+    const roof = {
+      type: "MultiSurface",
+      lod: "2",
+      boundaries: [ROOF],
+      semantics: { surfaces: [{ type: "RoofSurface" }], values: [0] },
+    };
+    const surfaces = cityJsonSurfaces(
+      parseCityJson(doc({ t: { type: "Tunnel", geometry: [roof] } })),
+    );
+    assert.equal(surfaces.tunnel.features.length, 1);
+    assert.equal(surfaces.roof.features.length, 0);
+  });
+});
+
+describe("face shading", () => {
+  const roof = [
+    [0, 0, 5],
+    [0.0001, 0, 5],
+    [0.0001, 0.0001, 5],
+    [0, 0.0001, 5],
+  ];
+
+  it("lights a roof more than a face turned down", () => {
+    assert.ok(faceShade(roof) > faceShade([...roof].reverse()));
+  });
+
+  it("splits polygons into faces without touching the source", () => {
+    const data = {
+      type: "FeatureCollection" as const,
+      features: [
+        {
+          type: "Feature" as const,
+          properties: { id: "a" },
+          geometry: { type: "MultiPolygon" as const, coordinates: [[roof], [roof]] },
+        },
+      ],
+    };
+    const shaded = shadeFaces(data);
+    assert.equal(shaded.features.length, 2);
+    assert.equal(shaded.features[1].properties?.id, "a");
+    assert.equal(data.features.length, 1);
+    assert.equal(shadeFaces(data), shaded);
+  });
+});
+
 describe("CityJSON coordinate systems", () => {
   it("reads EPSG names by their horizontal part", () => {
     assert.equal(cityJsonEpsgCode("https://www.opengis.net/def/crs/EPSG/0/7415"), 28992);
@@ -694,5 +779,107 @@ describe("CityJSON refined outlines", () => {
       layer.features.map((item) => item.properties?.id),
     );
     assert.deepEqual([...new Set(ids)], ["p"]);
+  });
+});
+
+describe("CityJSON unreadable instances", () => {
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const triangle = { type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]]] };
+  const read = (objects: Record<string, [number, number[]]>, shapes: unknown[]) =>
+    parseCityJson(
+      doc(
+        Object.fromEntries(
+          Object.entries(objects).map(([id, [template, transformationMatrix]]) => [
+            id,
+            {
+              type: "SolitaryVegetationObject",
+              geometry: [
+                { type: "GeometryInstance", template, boundaries: [1], transformationMatrix },
+              ],
+            },
+          ]),
+        ),
+        {
+          "geometry-templates": {
+            templates: shapes,
+            "vertices-templates": [
+              [0, 0, 0],
+              [10, 0, 0],
+              [0, 0, 10],
+            ],
+          },
+        },
+      ),
+    );
+
+  it("counts instances whose template or placement can't be read", () => {
+    const overflow = [1e308, ...identity.slice(1)];
+    const model = read({ a: [0, overflow], b: [7, identity], c: [1, identity] }, [
+      triangle,
+      { type: "MultiSurface", boundaries: [] },
+    ]);
+    assert.equal(model.skipped.instances, 3);
+    assert.ok(model.objects.every((object) => object.geometries.length === 0));
+  });
+
+  it("does not assume longitude/latitude when a placed template leaves its bounds", () => {
+    const place = (size: number) =>
+      parseCityJson(
+        doc(
+          {
+            t: {
+              type: "SolitaryVegetationObject",
+              geometry: [
+                {
+                  type: "GeometryInstance",
+                  template: 0,
+                  boundaries: [0],
+                  transformationMatrix: identity,
+                },
+              ],
+            },
+          },
+          {
+            transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+            vertices: [[0, 0, 0]],
+            "geometry-templates": {
+              templates: [triangle],
+              "vertices-templates": [
+                [0, 0, 0],
+                [size, 0, 0],
+                [0, size, 0],
+              ],
+            },
+          },
+        ),
+      ).coordinatesLookGeographic;
+    assert.equal(place(1), true);
+    assert.equal(place(1000), false);
+  });
+
+  it("reports a template with a ring too short to draw on each instance", () => {
+    const short = { type: "MultiSurface", boundaries: [[[0, 1, 2]], [[0, 1]]] };
+    const model = read({ a: [0, identity], b: [0, identity] }, [short]);
+    assert.equal(model.skipped.invalidGeometries, 2);
+    assert.equal(model.objects[1].geometries[0].faces.length, 1);
+  });
+});
+
+describe("CityJSON bridge and tunnel types", () => {
+  it("groups every type of the two modules", () => {
+    const surface = { type: "MultiSurface", lod: "2", boundaries: [ROOF] };
+    const types = ["Bridge", "Tunnel"].flatMap((module) =>
+      ["", "Part", "Installation", "ConstructiveElement", "Furniture"].map(
+        (suffix) => module + suffix,
+      ),
+    );
+    types.push("BridgeRoom", "TunnelHollowSpace");
+    const surfaces = cityJsonSurfaces(
+      parseCityJson(
+        doc(Object.fromEntries(types.map((type) => [type, { type, geometry: [surface] }]))),
+      ),
+    );
+    assert.equal(surfaces.bridge.features.length, 6);
+    assert.equal(surfaces.tunnel.features.length, 6);
   });
 });

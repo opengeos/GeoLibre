@@ -44,6 +44,8 @@ export interface CityJsonLayerSpec {
   /** In longitude/latitude, heights in metres. */
   geojson: FeatureCollection;
   style: Partial<LayerStyle>;
+  /** How the layer is drawn, to add to its metadata. */
+  metadata: Record<string, unknown>;
 }
 
 export interface CityJsonImport {
@@ -68,9 +70,16 @@ export interface CityJsonImportOptions extends SliceOptions {
 const SURFACE_COLORS: Record<CitySurfaceKind, string> = {
   terrain: "#a3b18a",
   water: "#5b9bd5",
+  vegetation: "#4d7c3a",
+  transport: "#6b6f76",
+  bridge: "#b08968",
+  tunnel: "#7d6b91",
+  furniture: "#e0a526",
+  installation: "#c9ada7",
   ground: "#a8a29e",
   wall: "#e7e5e4",
   roof: "#dc6b4a",
+  opening: "#3d7ea6",
   other: "#c4b5a5",
 };
 
@@ -80,7 +89,8 @@ function surfaceStyle(kind: CitySurfaceKind): Partial<LayerStyle> {
     fillColor: SURFACE_COLORS[kind],
     fillOpacity: 1,
     strokeColor: "#57534e",
-    strokeWidth: 1,
+    // Faces are told apart by their shading; edges are opt-in.
+    strokeWidth: 0,
   };
 }
 
@@ -123,11 +133,12 @@ export async function buildCityJsonImport(
     kind: CityJsonLayerKind,
     collection: FeatureCollection<Geometry | null>,
     style: Partial<LayerStyle>,
+    metadata: Record<string, unknown> = {},
   ) => {
     const geojson = convertCollection(collection, convert) as FeatureCollection;
     // After converting: a position that isn't finite drops its geometry.
     if (geojson.features.some((feature) => feature.geometry)) {
-      layers.push({ kind, geojson, style });
+      layers.push({ kind, geojson, style, metadata });
     }
   };
   let hulls = 0;
@@ -135,7 +146,9 @@ export async function buildCityJsonImport(
   let terrainLeftOut = 0;
   if (display === "surfaces") {
     const surfaces = await cityJsonSurfacesInSlices(inMetres, slices);
-    for (const kind of CITY_SURFACE_KINDS) add(kind, surfaces[kind], surfaceStyle(kind));
+    for (const kind of CITY_SURFACE_KINDS) {
+      add(kind, surfaces[kind], surfaceStyle(kind), { shadeFaces: true });
+    }
   } else {
     const built = await cityJsonFeaturesInSlices(inMetres, slices);
     ({ hulls, partials } = built);

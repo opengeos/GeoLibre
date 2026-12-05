@@ -180,7 +180,7 @@ export function CityJsonSource() {
 
     const baseName = source.layerName.trim() || defaultName;
     const layers: GeoLibreLayer[] = [];
-    for (const { kind, geojson, style } of built.layers) {
+    for (const { kind, geojson, style, metadata } of built.layers) {
       const base = createBaseLayer(
         t(`addData.cityjson.layer.${kind}`, { name: baseName }),
         "geojson",
@@ -190,6 +190,7 @@ export function CityJsonSource() {
           cityJsonVersion: model.version,
           sourceCrs: `EPSG:${built.code}`,
           featureCount: geojson.features.length,
+          ...metadata,
         },
         { geojson, pendingLayers: layers },
       );
