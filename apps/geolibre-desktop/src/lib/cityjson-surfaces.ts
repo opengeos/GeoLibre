@@ -84,18 +84,30 @@ function surfaceKind(type: string, semantic: string | null): CitySurfaceKind {
     : "other";
 }
 
-/** Whether a geometry holds anything to draw. */
-function isDrawable({ faces, lines, points }: CityGeometry): boolean {
-  return faces.length + lines.length + points.length > 0;
+/** The levels among some geometries, as written, by rank. */
+function levelsOf(geometries: readonly CityGeometry[]): Map<number, string> {
+  const levels = new Map<number, string>();
+  for (const geometry of geometries) {
+    const rank = lodRank(geometry.lod);
+    if (rank >= 0) levels.set(rank, geometry.lod!);
+  }
+  return levels;
 }
 
-/** The levels of detail a model's geometries come in, as written, lowest first. */
+/**
+ * The levels of detail to choose from, as written, lowest first: those of the
+ * faces, and those of an object's lines and points when it has more than one,
+ * since a single one is drawn whatever the choice.
+ */
 export function cityJsonLods(model: CityJsonModel): string[] {
   const byRank = new Map<number, string>();
   for (const object of model.objects) {
-    for (const geometry of object.geometries) {
-      const rank = lodRank(geometry.lod);
-      if (rank >= 0 && isDrawable(geometry)) byRank.set(rank, geometry.lod!);
+    const faces = levelsOf(object.geometries.filter((item) => item.faces.length > 0));
+    const wires = levelsOf(
+      object.geometries.filter((item) => item.lines.length + item.points.length > 0),
+    );
+    for (const levels of wires.size > 1 ? [faces, wires] : [faces]) {
+      for (const [rank, lod] of levels) byRank.set(rank, lod);
     }
   }
   return [...byRank].sort(([a], [b]) => a - b).map(([, lod]) => lod);

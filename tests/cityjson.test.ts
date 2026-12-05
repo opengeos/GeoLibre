@@ -729,41 +729,6 @@ describe("CityJSON levels of detail", () => {
   });
 });
 
-describe("CityJSON points and lines", () => {
-  const model = parseCityJson(
-    JSON.stringify({
-      type: "CityJSON",
-      version: "2.0",
-      transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
-      vertices: [
-        [0, 0, 5],
-        [1, 0, 7],
-      ],
-      CityObjects: {
-        a: {
-          type: "GenericCityObject",
-          geometry: [
-            { type: "MultiLineString", lod: "1", boundaries: [[0, 1], [0]] },
-            { type: "MultiPoint", lod: "1", boundaries: [1] },
-          ],
-        },
-      },
-    }),
-  );
-
-  it("draws them above the model's lowest point", () => {
-    const { lines, points } = cityJsonWires(model);
-    assert.deepEqual(lines.features[0].geometry.coordinates, [
-      [
-        [0, 0, 0],
-        [1, 0, 2],
-      ],
-    ]);
-    assert.deepEqual(points.features[0].geometry.coordinates, [[1, 0, 2]]);
-    assert.equal(points.features[0].properties!.id, "a");
-  });
-});
-
 describe("CityJSON drops and notices", () => {
   it("knows a CityJSON file by its name", () => {
     assert.ok(isCityJsonFileName("a/Rotterdam.City.JSON"));
@@ -1101,6 +1066,16 @@ describe("CityJSON points and lines", () => {
     assert.equal(points.features[0].properties!.roof_height, 2);
     // The line of a single point.
     assert.equal(model.skipped.invalidGeometries, 1);
+  });
+
+  it("offers the levels of lines and points only where they give a choice", () => {
+    const surface = { type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]]] };
+    const dot = (lod: string) => ({ type: "MultiPoint", lod, boundaries: [0] });
+    const triangle = { ...extra, vertices: [...extra.vertices, [0, 1, 5]] };
+    const levels = (geometry: unknown[]) =>
+      cityJsonLods(parseCityJson(doc({ a: { type: "GenericCityObject", geometry } }, triangle)));
+    assert.deepEqual(levels([surface, dot("1")]), ["2"]);
+    assert.deepEqual(levels([surface, dot("1"), dot("3")]), ["1", "2", "3"]);
   });
 
   it("counts the ones that draw nothing", () => {

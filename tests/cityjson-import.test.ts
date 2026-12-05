@@ -88,8 +88,64 @@ describe("buildCityJsonImport", () => {
   });
 
   it("draws the chosen level of detail and records it", async () => {
-    const built = await buildCityJsonImport(model(), { display: "surfaces", lod: "2" });
-    assert.ok(built.layers.every((layer) => layer.metadata.cityJsonLod === "2"));
+    const triangle = (lod: string) => ({
+      type: "MultiSurface",
+      lod,
+      boundaries: [[[0, 1, 2]]],
+    });
+    const leveled = parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [0.001, 0.001, 0.001], translate: [0, 0, 0] },
+        vertices: [
+          [0, 0, 0],
+          [1000, 0, 0],
+          [0, 1000, 1000],
+        ],
+        CityObjects: { a: { type: "Building", geometry: [triangle("1"), triangle("2")] } },
+      }),
+    );
+    const built = await buildCityJsonImport(leveled, { display: "surfaces", lod: "1" });
+    assert.ok(built.layers.length > 0);
+    for (const layer of built.layers) {
+      assert.equal(layer.metadata.cityJsonLod, "1");
+      assert.ok(layer.geojson.features.every((feature) => feature.properties?.lod === "1"));
+    }
+  });
+
+  it("converts the heights of lines and points to metres too", async () => {
+    const wired = parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        metadata: { referenceSystem: "EPSG:2263" },
+        transform: { scale: [1, 1, 1], translate: [1000000, 200000, 0] },
+        vertices: [
+          [0, 0, 0],
+          [1, 1, 3937],
+        ],
+        CityObjects: {
+          a: {
+            type: "GenericCityObject",
+            geometry: [
+              { type: "MultiLineString", boundaries: [[0, 1]] },
+              { type: "MultiPoint", boundaries: [1] },
+            ],
+          },
+        },
+      }),
+    );
+    const { layers } = await buildCityJsonImport(wired, { display: "surfaces" });
+    assert.deepEqual(
+      layers.map((layer) => layer.kind),
+      ["lines", "points"],
+    );
+    // 3937 US survey feet are 1200 m.
+    for (const layer of layers) {
+      const height = layer.geojson.features[0].properties?.height;
+      assert.ok(Math.abs(height - 1200) < 1e-6, `${layer.kind}: ${height}`);
+    }
   });
 
   it("builds extruded footprints", async () => {

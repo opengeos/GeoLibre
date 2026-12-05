@@ -163,6 +163,9 @@ export async function buildCityJsonImport(
     add("flat", built.flat, {});
     add("volumes", built.volumes, CITYJSON_VOLUME_STYLE);
   }
+  // The lines and points are built in one pass: let a cancel in before it.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  slices.signal?.throwIfAborted();
   // At their height beside the surfaces; flat beside the footprints.
   const in3d = display === "surfaces";
   const wires = cityJsonWires(inMetres, in3d ? lod : undefined);
