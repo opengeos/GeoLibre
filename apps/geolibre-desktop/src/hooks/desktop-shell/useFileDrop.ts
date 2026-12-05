@@ -14,6 +14,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { CITYJSON_MAX_BYTES, isCityJsonFile, isCityJsonPath } from "../../lib/cityjson";
+import { localFileSizeBytes, readLocalFileRange } from "../../lib/file-io/local-fs";
 import { importGeoPackageDrops } from "../../lib/geopackage-drop";
 import { readableDropPaths } from "../../lib/sandbox-drop";
 import {
@@ -161,6 +163,8 @@ export function useFileDrop({
           // must not linger over an unrelated drop.
           setCrsWarning(null);
           setDropMessage(t("toolbar.fileDrop.importing"));
+          // Read before anything is awaited, so a project opened meanwhile is noticed.
+          const droppedOn = useAppStore.getState().projectLoadCount;
 
           try {
             const paths = await readableDropPaths(event.payload.paths, setDropError, t);
@@ -189,15 +193,48 @@ export function useFileDrop({
             const handledByPlugin = reportFileHandlerDrop(offer, setDropMessage, setDropError, t);
             const pbfPaths = offer.unclaimed.filter((path) => isOsmPbfFileName(path));
             const cloudPaths = offer.unclaimed.filter((path) => isPointCloudFileName(path));
+            // CityJSON is JSON by extension, so it is taken out before the
+            // vector loader would read it as GeoJSON.
+            const cityPaths: string[] = [];
+            for (const path of offer.unclaimed) {
+              const isCity = await isCityJsonPath(
+                path,
+                {
+                  size: () => localFileSizeBytes(path),
+                  range: (offset, length) => readLocalFileRange(path, offset, length),
+                  bytes: () => readLocalFileBytes(path),
+                },
+                CITYJSON_MAX_BYTES,
+              );
+              if (isCity) cityPaths.push(path);
+            }
             const otherPaths = offer.unclaimed.filter(
-              (path) => !isOsmPbfFileName(path) && !isPointCloudFileName(path),
+              (path) =>
+                !isOsmPbfFileName(path) && !isPointCloudFileName(path) && !cityPaths.includes(path),
             );
             const onReadError = (name: string, error: unknown) =>
               setDropError(dropErrorMessage(name, error));
             await addPointClouds(
               await readDroppedPointClouds(cloudPaths, readLocalFileBytes, onReadError),
             );
-            const handledElsewhere = handledByPlugin || pbfPaths.length + cloudPaths.length > 0;
+            const handledElsewhere =
+              handledByPlugin || pbfPaths.length + cloudPaths.length + cityPaths.length > 0;
+            if (cityPaths.length > 0) {
+              // Loaded when needed: it brings the coordinate system tables.
+              const { importCityJsonDrops } =
+                await import("../../components/layout/add-data/cityjson-add");
+              const count = await importCityJsonDrops(
+                cityPaths.map((path) => ({
+                  path,
+                  size: () => localFileSizeBytes(path),
+                  read: () => readLocalFileText(path),
+                })),
+                { map: mapControllerRef.current, onError: setDropError, t, project: droppedOn },
+              );
+              setDropMessage(
+                count > 0 ? t("toolbar.fileDrop.addedCityJsonLayers", { count }) : null,
+              );
+            }
 
             if (pbfPaths.length > 0) {
               const { readFile, stat } = await import("@tauri-apps/plugin-fs");
@@ -396,6 +433,8 @@ export function useFileDrop({
       // linger over an unrelated drop.
       setCrsWarning(null);
       setDropMessage(t("toolbar.fileDrop.importing"));
+      // Read before anything is awaited, so a project opened meanwhile is noticed.
+      const droppedOn = useAppStore.getState().projectLoadCount;
 
       try {
         const allFiles = Array.from(event.dataTransfer.files);
@@ -422,11 +461,38 @@ export function useFileDrop({
         const handledByPlugin = reportFileHandlerDrop(offer, setDropMessage, setDropError, t);
         const pbfFiles = offer.unclaimed.filter((file) => isOsmPbfFileName(file.name));
         const cloudFiles = offer.unclaimed.filter((file) => isPointCloudFileName(file.name));
+        const cityFiles: File[] = [];
+        for (const file of offer.unclaimed) {
+          const isCity = await isCityJsonFile(
+            file.name,
+            () => file.size,
+            async (offset, length) =>
+              new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()),
+          );
+          if (isCity) cityFiles.push(file);
+        }
         const otherFiles = offer.unclaimed.filter(
-          (file) => !isOsmPbfFileName(file.name) && !isPointCloudFileName(file.name),
+          (file) =>
+            !isOsmPbfFileName(file.name) &&
+            !isPointCloudFileName(file.name) &&
+            !cityFiles.includes(file),
         );
         await addPointClouds(cloudFiles.map((file) => ({ name: file.name, data: file })));
-        const handledElsewhere = handledByPlugin || pbfFiles.length + cloudFiles.length > 0;
+        const handledElsewhere =
+          handledByPlugin || pbfFiles.length + cloudFiles.length + cityFiles.length > 0;
+        if (cityFiles.length > 0) {
+          const { importCityJsonDrops } =
+            await import("../../components/layout/add-data/cityjson-add");
+          const count = await importCityJsonDrops(
+            cityFiles.map((file) => ({
+              path: file.name,
+              size: () => file.size,
+              read: () => file.text(),
+            })),
+            { map: mapControllerRef.current, onError: setDropError, t, project: droppedOn },
+          );
+          setDropMessage(count > 0 ? t("toolbar.fileDrop.addedCityJsonLayers", { count }) : null);
+        }
 
         for (const file of pbfFiles) {
           // Mirror the file-picker path's large-file guard (parsing a huge

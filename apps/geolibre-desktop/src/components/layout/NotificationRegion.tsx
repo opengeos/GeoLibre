@@ -61,7 +61,7 @@ function NotificationToast({ notification }: { notification: AppNotification }) 
           ) : null}
         </p>
         {notification.description ? (
-          <p className="mt-0.5 break-words text-xs text-muted-foreground">
+          <p className="mt-0.5 max-h-40 overflow-y-auto break-words text-xs text-muted-foreground">
             {notification.description}
           </p>
         ) : null}

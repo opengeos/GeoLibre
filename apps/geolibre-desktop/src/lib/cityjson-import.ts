@@ -5,7 +5,7 @@
  */
 import type { LayerStyle } from "@geolibre/core";
 import type { FeatureCollection, Geometry } from "geojson";
-import type { CityJsonModel } from "./cityjson";
+import type { CityJsonModel, CityJsonSkipped } from "./cityjson";
 import {
   cityJsonConverter,
   cityJsonEpsgCode,
@@ -162,4 +162,41 @@ export async function buildCityJsonImport(
   slices.signal?.throwIfAborted();
   if (layers.length === 0) throw new CityJsonImportError("nothingToDraw");
   return { code, assumedLongitudeLatitude: assumed, layers, hulls, partials, terrainLeftOut };
+}
+
+export type CityJsonNoticeKind =
+  | "instances"
+  | "pointsAndLines"
+  | "invalidObjects"
+  | "invalidGeometries"
+  | "hulls"
+  | "partials"
+  | "terrain"
+  | "appearance"
+  | "assumedCrs";
+
+/**
+ * What a person should know about a drawn model: what was left out of it or
+ * assumed, with how many.
+ *
+ * @param skipped - What the reader left out.
+ * @param built - What building the layers left out or assumed.
+ * @returns Only the notices that apply.
+ */
+export function cityJsonNotices(
+  skipped: CityJsonSkipped,
+  built: Pick<CityJsonImport, "hulls" | "partials" | "terrainLeftOut" | "assumedLongitudeLatitude">,
+): { kind: CityJsonNoticeKind; count: number }[] {
+  const counts: [CityJsonNoticeKind, number][] = [
+    ["assumedCrs", built.assumedLongitudeLatitude ? 1 : 0],
+    ["instances", skipped.instances],
+    ["pointsAndLines", skipped.pointsAndLines],
+    ["invalidObjects", skipped.invalidObjects],
+    ["invalidGeometries", skipped.invalidGeometries],
+    ["terrain", built.terrainLeftOut],
+    ["hulls", built.hulls],
+    ["partials", built.partials],
+    ["appearance", skipped.appearance ? 1 : 0],
+  ];
+  return counts.filter(([, count]) => count > 0).map(([kind, count]) => ({ kind, count }));
 }

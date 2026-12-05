@@ -1,47 +1,28 @@
-import { shouldZoomToNewLayers, unionLonLatExtents, type GeoLibreLayer } from "@geolibre/core";
-import { getLayerBounds } from "@geolibre/map";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { FileUp } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  CityJsonError,
-  exceedsByteLimit,
-  parseCityJson,
-  type CityJsonModel,
-} from "../../../../lib/cityjson";
 import { ResponseLimitError } from "../../../../lib/bounded-response";
-import {
-  buildCityJsonImport,
-  CityJsonImportError,
-  type CityJsonDisplay,
-  type CityJsonImport,
-} from "../../../../lib/cityjson-import";
+import { CITYJSON_MAX_BYTES, exceedsByteLimit, type CityJsonModel } from "../../../../lib/cityjson";
+import type { CityJsonDisplay } from "../../../../lib/cityjson-import";
 import {
   FileTooLargeError,
   openLocalDataFileWithFallback,
 } from "../../../../lib/file-io/file-dialogs";
 import {
-  createBaseLayer,
-  errorMessage,
-  fileNameFromPath,
-  layerNameFromPath,
-  proxyFeedRequestUrl,
-  readLimitedBody,
-} from "../helpers";
+  buildCityJsonLayers,
+  cityLayerName,
+  notifyCityJsonWarnings,
+  readCityJson,
+  zoomToCityLayers,
+} from "../cityjson-add";
+import { errorMessage, fileNameFromPath, proxyFeedRequestUrl, readLimitedBody } from "../helpers";
 import { AddDataSourceForm, useAddDataSource } from "../shared";
 import type { CityJsonMode } from "../types";
 
 interface SelectedCityJson {
   path: string;
   model: CityJsonModel;
-}
-
-const CITYJSON_MAX_BYTES = 200 * 1024 * 1024;
-
-/** `rotterdam.city.json` becomes `rotterdam`. */
-function cityLayerName(path: string, fallback: string): string {
-  return layerNameFromPath(path, fallback).replace(/\.city$/i, "") || fallback;
 }
 
 /**
@@ -61,17 +42,6 @@ export function CityJsonSource() {
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const parse = (text: string): CityJsonModel => {
-    try {
-      return parseCityJson(text);
-    } catch (error) {
-      if (error instanceof CityJsonError) {
-        throw new Error(t(`addData.cityjson.error.${error.code}`));
-      }
-      throw error;
-    }
-  };
-
   const handleChooseFile = async () => {
     source.setError(null);
     try {
@@ -86,7 +56,7 @@ export function CityJsonSource() {
       if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
         throw new Error(t("addData.cityjson.error.tooLarge"));
       }
-      const model = parse(result.text);
+      const model = readCityJson(result.text, t);
       // A CRS typed for the previous file doesn't apply to this one.
       if (selectedFile) setSourceCrs("");
       setSelectedFile({ path: result.path, model });
@@ -135,78 +105,26 @@ export function CityJsonSource() {
       }
       throw error;
     }
-    return { path, model: parse(new TextDecoder().decode(bytes)) };
+    return { path, model: readCityJson(new TextDecoder().decode(bytes), t) };
   };
 
   const addCityModel = async (signal: AbortSignal) => {
     const { path, model } = await readSource(signal);
     signal.throwIfAborted();
-    let built: CityJsonImport;
-    try {
-      built = await buildCityJsonImport(model, {
+    const name = source.layerName.trim() || defaultName;
+    const { layers, warnings } = await buildCityJsonLayers(
+      model,
+      { path, name, t },
+      {
         display,
         crs: sourceCrs,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
-      });
-    } catch (error) {
-      if (error instanceof CityJsonImportError) {
-        throw new Error(t(`addData.cityjson.error.${error.code}`, { crs: error.crs }));
-      }
-      throw error;
-    }
-    const { instances, pointsAndLines, appearance, invalidObjects, invalidGeometries } =
-      model.skipped;
-    if (instances || pointsAndLines || appearance) {
-      console.warn("[CityJSON] Not drawn:", model.skipped);
-    }
-    if (invalidObjects)
-      console.warn(`[CityJSON] ${invalidObjects} city objects could not be read.`);
-    if (invalidGeometries) {
-      console.warn(`[CityJSON] ${invalidGeometries} geometries could not be read.`);
-    }
-    if (built.assumedLongitudeLatitude) {
-      console.warn("[CityJSON] No CRS named: reading longitude/latitude.");
-    }
-    if (built.terrainLeftOut) {
-      console.warn(
-        `[CityJSON] ${built.terrainLeftOut} terrain objects are only drawn as 3D surfaces.`,
-      );
-    }
-    if (built.partials) console.warn(`[CityJSON] ${built.partials} footprints are incomplete.`);
-    if (built.hulls) {
-      console.warn(`[CityJSON] ${built.hulls} footprints are the convex hull of their points.`);
-    }
-
-    const baseName = source.layerName.trim() || defaultName;
-    const layers: GeoLibreLayer[] = [];
-    for (const { kind, geojson, style, metadata } of built.layers) {
-      const base = createBaseLayer(
-        t(`addData.cityjson.layer.${kind}`, { name: baseName }),
-        "geojson",
-        { type: "geojson", url: path },
-        {
-          sourceKind: "cityjson",
-          cityJsonVersion: model.version,
-          sourceCrs: `EPSG:${built.code}`,
-          featureCount: geojson.features.length,
-          ...metadata,
-        },
-        { geojson, pendingLayers: layers },
-      );
-      layers.push({ ...base, style: { ...base.style, ...style }, geojson, sourcePath: path });
-    }
-
+      },
+    );
     for (const layer of layers) source.shell.addLayer(layer, source.beforeLayer);
-    if (shouldZoomToNewLayers()) {
-      // Joined the short way round, for layers on both sides of the antimeridian.
-      const bounds = unionLonLatExtents(
-        layers
-          .map((layer) => getLayerBounds(layer))
-          .filter((item): item is [number, number, number, number] => !!item),
-      );
-      if (bounds) source.shell.mapControllerRef.current?.fitBounds(bounds);
-    }
+    notifyCityJsonWarnings(name, warnings, t);
+    zoomToCityLayers(layers, source.shell.mapControllerRef.current);
     source.shell.closeDialog();
   };
 

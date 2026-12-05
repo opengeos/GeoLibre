@@ -118,6 +118,15 @@ export function isPostgisEditableLayer(layer: GeoLibreLayer): boolean {
 }
 
 /**
+ * Whether a layer's features were converted from a file in another format, so
+ * writing them to its `sourcePath` would destroy that file: a CityJSON model is
+ * a `.json` file that is not GeoJSON.
+ */
+export function isConvertedFromSource(layer: GeoLibreLayer): boolean {
+  return layer.metadata.sourceKind === "cityjson";
+}
+
+/**
  * Whether the layer's edits can be committed back to its source: a
  * native GeoJSON file, a desktop-sidecar source, or an ArcGIS feature service.
  * GeoJSON writes use Rust and work in the native mobile apps too. Other local
@@ -127,6 +136,7 @@ export function isPostgisEditableLayer(layer: GeoLibreLayer): boolean {
  * deletes but not updates still offers the save.
  */
 export function canWriteEditsToSource(layer: GeoLibreLayer): boolean {
+  if (isConvertedFromSource(layer)) return false;
   if (isArcGISWritableLayer(layer)) return true;
   if (!isTauri() || layer.type !== "geojson") return false;
   // Retain the Mac App Store build's existing export-only local-source policy.

@@ -1,0 +1,200 @@
+/**
+ * Adding a CityJSON model to the project: the steps the Add Data dialog and
+ * drag and drop share, on top of `lib/cityjson-import.ts`.
+ */
+import {
+  antimeridianAwareBbox,
+  shouldZoomToNewLayers,
+  unionLonLatExtents,
+  useAppStore,
+  type GeoLibreLayer,
+} from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
+import type { TFunction } from "i18next";
+import {
+  CityJsonError,
+  exceedsByteLimit,
+  parseCityJson,
+  type CityJsonModel,
+  CITYJSON_MAX_BYTES,
+} from "../../../lib/cityjson";
+import {
+  buildCityJsonImport,
+  CityJsonImportError,
+  cityJsonNotices,
+  type CityJsonImport,
+  type CityJsonImportOptions,
+} from "../../../lib/cityjson-import";
+import { notify } from "../../../lib/notify";
+import { createBaseLayer, layerNameFromPath } from "./helpers";
+
+/** `rotterdam.city.json` becomes `rotterdam`. */
+export function cityLayerName(path: string, fallback: string): string {
+  return layerNameFromPath(path, fallback).replace(/\.city$/i, "") || fallback;
+}
+
+/** {@link parseCityJson}, with its errors translated. */
+export function readCityJson(text: string, t: TFunction): CityJsonModel {
+  try {
+    return parseCityJson(text);
+  } catch (error) {
+    if (error instanceof CityJsonError) throw new Error(t(`addData.cityjson.error.${error.code}`));
+    throw error;
+  }
+}
+
+export interface CityJsonLayers {
+  layers: GeoLibreLayer[];
+  /** What was left out or assumed, as translated sentences. */
+  warnings: string[];
+}
+
+/**
+ * Build the project layers of a city model.
+ *
+ * @param model - The parsed model.
+ * @param source - Where it came from, the base of the layer names, and the translator.
+ * @param options - How to draw it, its coordinate system, cancellation and progress.
+ * @returns The layers, not yet added.
+ * @throws {Error} Translated, when the model can't be placed or draws nothing.
+ * @throws The signal's reason when cancelled.
+ */
+export async function buildCityJsonLayers(
+  model: CityJsonModel,
+  { path, name, t }: { path: string; name: string; t: TFunction },
+  options: CityJsonImportOptions,
+): Promise<CityJsonLayers> {
+  let built: CityJsonImport;
+  try {
+    built = await buildCityJsonImport(model, options);
+  } catch (error) {
+    if (error instanceof CityJsonImportError) {
+      throw new Error(t(`addData.cityjson.error.${error.code}`, { crs: error.crs }));
+    }
+    throw error;
+  }
+  const layers: GeoLibreLayer[] = [];
+  for (const { kind, geojson, style, metadata } of built.layers) {
+    const base = createBaseLayer(
+      t(`addData.cityjson.layer.${kind}`, { name }),
+      "geojson",
+      { type: "geojson", url: path },
+      {
+        sourceKind: "cityjson",
+        cityJsonVersion: model.version,
+        sourceCrs: `EPSG:${built.code}`,
+        featureCount: geojson.features.length,
+        ...metadata,
+      },
+      { geojson, pendingLayers: layers },
+    );
+    layers.push({ ...base, style: { ...base.style, ...style }, geojson, sourcePath: path });
+  }
+  const warnings = cityJsonNotices(model.skipped, built).map(({ kind, count }) =>
+    t(`addData.cityjson.warning.${kind}`, { count }),
+  );
+  return { layers, warnings };
+}
+
+/** Tell what was left out of a model. */
+export function notifyCityJsonWarnings(name: string, warnings: string[], t: TFunction): void {
+  if (warnings.length === 0) return;
+  notify.warning(t("addData.cityjson.warning.title", { name }), {
+    description: warnings.join(" "),
+  });
+}
+
+/** Tell what was left out of several models, in one notification so none is pushed away. */
+function notifyDropWarnings(
+  notes: readonly { name: string; warnings: string[] }[],
+  t: TFunction,
+): void {
+  if (notes.length < 2) {
+    for (const { name, warnings } of notes) notifyCityJsonWarnings(name, warnings, t);
+    return;
+  }
+  notify.warning(t("addData.cityjson.warning.titleMany", { count: notes.length }), {
+    description: notes.map(({ name, warnings }) => `${name}: ${warnings.join(" ")}`).join(" "),
+  });
+}
+
+/** Zoom to new city layers, unless the preference is off. */
+export function zoomToCityLayers(layers: GeoLibreLayer[], map: MapEngine | null): void {
+  if (!shouldZoomToNewLayers()) return;
+  // Joined the short way round, for layers on both sides of the antimeridian.
+  const bounds = unionLonLatExtents(
+    layers
+      .map((layer) => antimeridianAwareBbox(layer.geojson))
+      .filter((item): item is [number, number, number, number] => !!item),
+  );
+  if (bounds) map?.fitBounds(bounds);
+}
+
+/** A dropped CityJSON file. */
+export interface DroppedCityJson {
+  path: string;
+  /** The size in bytes when it can be known without reading the file. */
+  size: () => number | undefined | Promise<number | undefined>;
+  read: () => Promise<string>;
+}
+
+/**
+ * Add dropped CityJSON files as 3D surfaces. A file that fails is reported and
+ * does not stop the others. Opening or creating a project meanwhile ends the
+ * import, so nothing lands in a project it wasn't dropped on.
+ *
+ * @param files - The files.
+ * @param options - The map to zoom, where failures go, the translator, and the
+ *   `projectLoadCount` read when the files were dropped, if anything was awaited since.
+ * @returns How many layers were added.
+ */
+export async function importCityJsonDrops(
+  files: readonly DroppedCityJson[],
+  options: {
+    map: MapEngine | null;
+    onError: (message: string) => void;
+    t: TFunction;
+    project?: number;
+  },
+): Promise<number> {
+  const { map, onError, t } = options;
+  const added: GeoLibreLayer[] = [];
+  const failures: string[] = [];
+  const notes: { name: string; warnings: string[] }[] = [];
+  const project = options.project ?? useAppStore.getState().projectLoadCount;
+  const replaced = () => useAppStore.getState().projectLoadCount !== project;
+  for (const file of files) {
+    const fileName = file.path.split(/[/\\]/).pop() || file.path;
+    try {
+      const tooLarge = () => new Error(t("addData.cityjson.error.tooLarge"));
+      // Before reading when the size is known, so an oversized file never reaches memory.
+      if (((await file.size()) ?? 0) > CITYJSON_MAX_BYTES) throw tooLarge();
+      const text = await file.read();
+      if (exceedsByteLimit(text, CITYJSON_MAX_BYTES)) throw tooLarge();
+      const name = cityLayerName(file.path, t("addData.cityjson.defaultName"));
+      const { layers, warnings } = await buildCityJsonLayers(
+        readCityJson(text, t),
+        { path: file.path, name, t },
+        { display: "surfaces" },
+      );
+      if (replaced()) return 0;
+      for (const layer of layers) useAppStore.getState().addLayer(layer);
+      added.push(...layers);
+      if (warnings.length) notes.push({ name, warnings });
+    } catch (error) {
+      failures.push(`${fileName}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (replaced()) return 0;
+  notifyDropWarnings(notes, t);
+  if (failures.length) onError(failures.join(" "));
+  if (added.length) {
+    try {
+      zoomToCityLayers(added, map);
+    } catch (error) {
+      // The layers are in: a failed zoom must not stop the rest of the drop.
+      console.warn("[GeoLibre] Could not zoom to the dropped city model.", error);
+    }
+  }
+  return added.length;
+}

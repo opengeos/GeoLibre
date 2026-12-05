@@ -61,6 +61,38 @@ function makeLayer(
   } as GeoLibreLayer;
 }
 
+it("never offers to write a CityJSON layer over its source file", async () => {
+  const originalTauri = Object.getOwnPropertyDescriptor(window, "__TAURI_INTERNALS__");
+  Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+  try {
+    for (const sourcePath of ["/data/model.city.json", "/data/model.json"]) {
+      const city = makeLayer("city", "Model", {
+        sourcePath,
+        metadata: { sourceKind: "cityjson" },
+      });
+      useAppStore.setState({ layers: [city] });
+      assert.equal(canWriteEditsToSource(city), false, sourcePath);
+      assert.deepEqual(listWritableLayerCandidates([city]), []);
+      let writes = 0;
+      const result = await writeLayerEditsToSource(city, {
+        map: undefined,
+        t,
+        deps: {
+          resolveGeojson: async () => sampleFeatureCollection,
+          writeLocalGeojson: async () => {
+            writes++;
+          },
+        },
+      });
+      assert.equal(result.status, "error", sourcePath);
+      assert.equal(writes, 0, sourcePath);
+    }
+  } finally {
+    if (originalTauri) Object.defineProperty(window, "__TAURI_INTERNALS__", originalTauri);
+    else Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+  }
+});
+
 it("keeps mobile GeoJSON copy saves available without offering sidecar-backed sources", async () => {
   const originalTauri = Object.getOwnPropertyDescriptor(window, "__TAURI_INTERNALS__");
   const originalUa = Object.getOwnPropertyDescriptor(navigator, "userAgent");

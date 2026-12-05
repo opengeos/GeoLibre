@@ -60,6 +60,94 @@ export interface CityJsonModel {
   skipped: CityJsonSkipped;
 }
 
+/** Whether a file's name says it is CityJSON. */
+export function isCityJsonFileName(name: string): boolean {
+  return /\.(city\.json|cityjson)$/i.test(name);
+}
+
+/** How much of each end of a `.json` file is searched for the CityJSON type. */
+export const CITYJSON_SNIFF_BYTES = 64 * 1024;
+
+/** The largest CityJSON file that is read. */
+export const CITYJSON_MAX_BYTES = 200 * 1024 * 1024;
+
+/** How to read a local file by its path. */
+export interface LocalFileAccess {
+  /** The size in bytes, or undefined when the metadata can't be read. */
+  size: () => Promise<number | undefined>;
+  range: (offset: number, length: number) => Promise<Uint8Array>;
+  /** The whole file, by a route that also reaches paths the others are denied. */
+  bytes: () => Promise<Uint8Array>;
+}
+
+/**
+ * {@link isCityJsonFile} for a file on disk. When its size or a range of it is
+ * denied, the whole file is read once instead, unless it is known to be over
+ * `maxBytes`.
+ *
+ * @param name - The file name or path.
+ * @param access - The reads.
+ * @param maxBytes - The largest file read whole.
+ * @returns Whether it is CityJSON.
+ */
+export function isCityJsonPath(
+  name: string,
+  access: LocalFileAccess,
+  maxBytes: number,
+): Promise<boolean> {
+  let known: number | undefined;
+  let whole: Promise<Uint8Array> | undefined;
+  const readWhole = () => (whole ??= access.bytes());
+  return isCityJsonFile(
+    name,
+    async () => (known = (await access.size()) ?? (await readWhole()).byteLength),
+    async (offset, length) => {
+      if (!whole) {
+        try {
+          return await access.range(offset, length);
+        } catch (error) {
+          if (known !== undefined && known > maxBytes) throw error;
+        }
+      }
+      return (await readWhole()).subarray(offset, offset + length);
+    },
+  );
+}
+
+/**
+ * Whether a file is CityJSON: by its name, or for a plain `.json`, by the type
+ * it declares near its start or its end (writers that sort keys put it last).
+ *
+ * @param name - The file name or path.
+ * @param size - The file size in bytes, when known; asked only for a `.json`.
+ * @param read - Reads a byte range of the file.
+ * @returns False when the file can't be read, so the usual loader reports it.
+ */
+export async function isCityJsonFile(
+  name: string,
+  size: () => number | undefined | Promise<number | undefined>,
+  read: (offset: number, length: number) => Promise<Uint8Array>,
+): Promise<boolean> {
+  if (isCityJsonFileName(name)) return true;
+  if (!/\.json$/i.test(name)) return false;
+  try {
+    const total = await size();
+    if (total === undefined) return false;
+    const length = Math.min(total, CITYJSON_SNIFF_BYTES);
+    for (const offset of new Set([0, total - length])) {
+      const sample = new TextDecoder().decode(await read(offset, length));
+      const city = sample.search(/"type"\s*:\s*"CityJSON"/);
+      // A collection that opens as GeoJSON stays GeoJSON, whatever it quotes later.
+      const collection = offset === 0 ? sample.search(/"type"\s*:\s*"FeatureCollection"/) : -1;
+      if (collection >= 0 && (city < 0 || collection < city)) return false;
+      if (city >= 0) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export type CityJsonErrorCode = "invalidJson" | "notCityJson" | "version" | "transform";
 
 export class CityJsonError extends Error {
