@@ -85,6 +85,7 @@ export function AddDataMenu({
     geopdf: { onSelect: () => onSetAddDataKind("geopdf") },
     landxml: { onSelect: () => onSetAddDataKind("landxml") },
     indoorgml: { onSelect: () => onSetAddDataKind("indoorgml") },
+    cityjson: { onSelect: () => onSetAddDataKind("cityjson") },
     polyline: { onSelect: () => onSetAddDataKind("polyline") },
     mbtiles: { onSelect: () => onSetAddDataKind("mbtiles") },
     "osm-pbf": { onSelect: onOpenOsmPbfDialog, disabled: osmPbfBusy },

@@ -809,6 +809,10 @@
         "label": "Añadir capa LandXML",
         "description": "Importa superficies TIN, ejes en planta, metadatos de perfiles longitudinales y puntos topográficos de LandXML, con reproyección desde el CRS de origen."
       },
+      "cityjson": {
+        "label": "Añadir capa CityJSON",
+        "description": "Importa un modelo de ciudad CityJSON 1.1 o 2.0: las huellas de los objetos, con los edificios y demás volúmenes extruidos a su altura."
+      },
       "indoorgml": {
         "label": "Añadir capa IndoorGML",
         "description": "Importa un edificio OGC IndoorGML: las estancias extruidas a su altura real y la red de navegación, vinculadas al selector de plantas."
@@ -1231,6 +1235,34 @@
       "crsPresetLabel": "Sistemas de coordenadas comunes...",
       "crsHelp": "Déjelo en blanco solo si las coordenadas ya están en longitud y latitud WGS84. Las coordenadas LandXML se leen como norte, este y elevación.",
       "detectedCoordinateSystem": "Sistema de coordenadas LandXML: {{value}}"
+    },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "URL de CityJSON",
+      "file": "Archivo CityJSON",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} objeto de ciudad.",
+      "summary_other": "{{count}} objetos de ciudad.",
+      "crs": "CRS de origen",
+      "crsHelp": "Déjelo en blanco para usar el sistema de coordenadas que indica el archivo. Introduzca un código EPSG cuando no indique ninguno o sea erróneo.",
+      "layer": {
+        "volumes": "Volúmenes de {{name}}",
+        "flat": "Superficies de {{name}}"
+      },
+      "error": {
+        "invalidJson": "El archivo no es un JSON válido.",
+        "notCityJson": "El archivo no es un documento CityJSON.",
+        "version": "Solo se admiten CityJSON 1.1 y 2.0.",
+        "transform": "Este archivo CityJSON no tiene una transformación válida.",
+        "fileMissing": "Faltan los datos del archivo CityJSON.",
+        "read": "No se pudo leer este archivo CityJSON.",
+        "chooseFile": "Elija un archivo CityJSON.",
+        "url": "Introduzca una URL de CityJSON.",
+        "tooLarge": "Este archivo CityJSON supera los 200 MB.",
+        "missingCrs": "Este archivo CityJSON no indica ningún sistema de coordenadas y sus coordenadas no son longitud/latitud. Introduzca su CRS.",
+        "unknownCrs": "Sistema de coordenadas no admitido: {{crs}}",
+        "nothingToDraw": "Este archivo CityJSON no tiene superficies ni sólidos que dibujar."
+      }
     },
     "indoorgml": {
       "defaultName": "IndoorGML",
@@ -4507,6 +4539,7 @@
       "gpx": "Capa GPX",
       "geopdf": "Capa GeoPDF",
       "landxml": "Capa LandXML",
+      "cityjson": "Capa CityJSON",
       "indoorgml": "Capa IndoorGML",
       "polyline": "Polilínea codificada",
       "mbtiles": "Capa MBTiles",

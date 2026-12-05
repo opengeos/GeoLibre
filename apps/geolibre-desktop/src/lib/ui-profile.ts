@@ -98,6 +98,12 @@ export const DATA_SOURCE_CATALOG: readonly DataSourceCatalogEntry[] = [
     tier: "advanced",
   },
   {
+    id: "cityjson",
+    section: "files",
+    labelKey: "toolbar.layerType.cityjson",
+    tier: "advanced",
+  },
+  {
     id: "polyline",
     section: "files",
     labelKey: "toolbar.layerType.polyline",

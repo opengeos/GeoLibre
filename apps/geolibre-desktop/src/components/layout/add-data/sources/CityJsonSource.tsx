@@ -1,0 +1,275 @@
+import { shouldZoomToNewLayers, type GeoLibreLayer } from "@geolibre/core";
+import { getLayerBounds } from "@geolibre/map";
+import { Button, Input, Label, Select } from "@geolibre/ui";
+import type { FeatureCollection, Geometry } from "geojson";
+import { FileUp } from "lucide-react";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { CityJsonError, parseCityJson, type CityJsonModel } from "../../../../lib/cityjson";
+import {
+  cityJsonConverter,
+  cityJsonEpsgCode,
+  convertCollection,
+} from "../../../../lib/cityjson-crs";
+import { cityJsonFeatures } from "../../../../lib/cityjson-layers";
+import {
+  FileTooLargeError,
+  openLocalDataFileWithFallback,
+} from "../../../../lib/file-io/file-dialogs";
+import {
+  createBaseLayer,
+  errorMessage,
+  fileNameFromPath,
+  layerNameFromPath,
+  proxyFeedRequestUrl,
+  readLimitedBody,
+} from "../helpers";
+import { AddDataSourceForm, useAddDataSource } from "../shared";
+import type { CityJsonMode } from "../types";
+
+interface SelectedCityJson {
+  path: string;
+  model: CityJsonModel;
+}
+
+const CITYJSON_MAX_BYTES = 200 * 1024 * 1024;
+
+/** `rotterdam.city.json` becomes `rotterdam`. */
+function cityLayerName(path: string, fallback: string): string {
+  return layerNameFromPath(path, fallback).replace(/\.city$/i, "") || fallback;
+}
+
+/**
+ * Add a CityJSON city model: object footprints, with the volumes extruded to
+ * their heights.
+ */
+export function CityJsonSource() {
+  const { t } = useTranslation();
+  const [defaultName] = useState(() => t("addData.cityjson.defaultName"));
+  const source = useAddDataSource(defaultName);
+  const [mode, setMode] = useState<CityJsonMode>("file");
+  const [url, setUrl] = useState("");
+  const [selectedFile, setSelectedFile] = useState<SelectedCityJson | null>(null);
+  const [sourceCrs, setSourceCrs] = useState("");
+
+  const parse = (text: string): CityJsonModel => {
+    try {
+      return parseCityJson(text);
+    } catch (error) {
+      if (error instanceof CityJsonError) {
+        throw new Error(t(`addData.cityjson.error.${error.code}`));
+      }
+      throw error;
+    }
+  };
+
+  const handleChooseFile = async () => {
+    source.setError(null);
+    try {
+      const result = await openLocalDataFileWithFallback({
+        filters: [{ name: "CityJSON", extensions: ["json", "cityjson"] }],
+        accept: ".json,.cityjson",
+        readText: true,
+        maxBytes: CITYJSON_MAX_BYTES,
+      });
+      if (!result) return;
+      if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
+      setSelectedFile({ path: result.path, model: parse(result.text) });
+      source.setLayerName((current) =>
+        current.trim() && current !== defaultName ? current : cityLayerName(result.path, defaultName),
+      );
+    } catch (error) {
+      setSelectedFile(null);
+      source.setError(
+        error instanceof FileTooLargeError
+          ? t("addData.cityjson.error.tooLarge")
+          : errorMessage(error, t("addData.cityjson.error.read")),
+      );
+    }
+  };
+
+  const readSource = async (): Promise<SelectedCityJson> => {
+    if (mode === "file") {
+      if (!selectedFile) throw new Error(t("addData.cityjson.error.chooseFile"));
+      return selectedFile;
+    }
+    let sourceUrl: URL;
+    try {
+      sourceUrl = new URL(url.trim());
+    } catch {
+      throw new Error(t("addData.cityjson.error.url"));
+    }
+    if (sourceUrl.protocol !== "http:" && sourceUrl.protocol !== "https:") {
+      throw new Error(t("addData.cityjson.error.url"));
+    }
+    const path = sourceUrl.toString();
+    const response = await fetch(proxyFeedRequestUrl(path));
+    if (!response.ok) {
+      throw new Error(t("addData.common.requestFailed", { status: response.status }));
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = await readLimitedBody(response, CITYJSON_MAX_BYTES);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("download limit")) {
+        throw new Error(t("addData.cityjson.error.tooLarge"));
+      }
+      throw error;
+    }
+    return { path, model: parse(new TextDecoder().decode(bytes)) };
+  };
+
+  const handleSubmit = source.runSubmit(async () => {
+    const { path, model } = await readSource();
+    const crs = sourceCrs.trim() || model.referenceSystem;
+    let code = 4326;
+    if (crs) {
+      const named = cityJsonEpsgCode(crs);
+      if (named === null) throw new Error(t("addData.cityjson.error.unknownCrs", { crs }));
+      code = named;
+    } else if (!model.coordinatesLookGeographic) {
+      throw new Error(t("addData.cityjson.error.missingCrs"));
+    }
+    const convert = await cityJsonConverter(code);
+    if (!convert) throw new Error(t("addData.cityjson.error.unknownCrs", { crs }));
+    const built = cityJsonFeatures(model);
+    if (model.skipped.instances || model.skipped.pointsAndLines || model.skipped.terrain) {
+      console.warn("[CityJSON] Not drawn:", model.skipped);
+    }
+    if (model.skipped.invalidGeometries) {
+      console.warn(`[CityJSON] ${model.skipped.invalidGeometries} geometries could not be read.`);
+    }
+    if (built.hulls) {
+      console.warn(`[CityJSON] ${built.hulls} footprints are the convex hull of their points.`);
+    }
+
+    const baseName = source.layerName.trim() || defaultName;
+    const layers: GeoLibreLayer[] = [];
+    const add = (
+      name: string,
+      collection: FeatureCollection<Geometry | null>,
+      style: Partial<GeoLibreLayer["style"]>,
+    ) => {
+      if (!collection.features.some((feature) => feature.geometry)) return;
+      const geojson = convertCollection(collection, convert) as FeatureCollection;
+      const base = createBaseLayer(
+        name,
+        "geojson",
+        { type: "geojson", url: path },
+        {
+          sourceKind: "cityjson",
+          cityJsonVersion: model.version,
+          sourceCrs: `EPSG:${code}`,
+          featureCount: geojson.features.length,
+        },
+        { geojson, pendingLayers: layers },
+      );
+      layers.push({ ...base, style: { ...base.style, ...style }, geojson, sourcePath: path });
+    };
+
+    // Added first, so the volumes draw above it.
+    add(t("addData.cityjson.layer.flat", { name: baseName }), built.flat, {});
+    add(t("addData.cityjson.layer.volumes", { name: baseName }), built.volumes, {
+      extrusionEnabled: true,
+      extrusionHeightProperty: "height",
+      extrusionHeightScale: 1,
+      extrusionBase: 0,
+      extrusionBaseProperty: "base_height",
+      extrusionBaseScale: 1,
+      extrusionColor: "#d6d3d1",
+      extrusionOpacity: 0.9,
+    });
+    if (layers.length === 0) throw new Error(t("addData.cityjson.error.nothingToDraw"));
+
+    for (const layer of layers) source.shell.addLayer(layer, source.beforeLayer);
+    if (shouldZoomToNewLayers()) {
+      const bounds = layers
+        .map((layer) => getLayerBounds(layer))
+        .filter((item): item is [number, number, number, number] => !!item)
+        .reduce<[number, number, number, number] | null>(
+          (merged, item) =>
+            merged
+              ? [
+                  Math.min(merged[0], item[0]),
+                  Math.min(merged[1], item[1]),
+                  Math.max(merged[2], item[2]),
+                  Math.max(merged[3], item[3]),
+                ]
+              : item,
+          null,
+        );
+      if (bounds) source.shell.mapControllerRef.current?.fitBounds(bounds);
+    }
+    source.shell.closeDialog();
+  });
+
+  return (
+    <AddDataSourceForm
+      layerName={source.layerName}
+      onLayerNameChange={source.setLayerName}
+      beforeLayerId={source.beforeLayerId}
+      onBeforeLayerIdChange={source.setBeforeLayerId}
+      onSubmit={handleSubmit}
+      error={source.error}
+      submitDisabled={source.isSubmitting}
+    >
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="cityjson-mode">{t("addData.common.sourceType")}</Label>
+          <Select
+            id="cityjson-mode"
+            value={mode}
+            onChange={(event) => {
+              setMode(event.target.value as CityJsonMode);
+              setSelectedFile(null);
+            }}
+          >
+            <option value="file">{t("addData.cityjson.file")}</option>
+            <option value="url">{t("addData.cityjson.url")}</option>
+          </Select>
+        </div>
+
+        {mode === "file" ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" onClick={handleChooseFile}>
+              <FileUp className="me-2 h-3.5 w-3.5" />
+              {t("addData.common.chooseFile")}
+            </Button>
+            <span className="min-w-0 truncate text-xs text-muted-foreground">
+              {selectedFile
+                ? fileNameFromPath(selectedFile.path)
+                : t("addData.common.noFileSelected")}
+            </span>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <Label htmlFor="cityjson-url">{t("addData.cityjson.url")}</Label>
+            <Input
+              id="cityjson-url"
+              placeholder={t("addData.cityjson.urlPlaceholder")}
+              value={url}
+              onChange={(event) => setUrl(event.target.value)}
+            />
+          </div>
+        )}
+
+        {selectedFile ? (
+          <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-xs">
+            {t("addData.cityjson.summary", { count: selectedFile.model.objects.length })}
+          </div>
+        ) : null}
+
+        <div className="space-y-1.5">
+          <Label htmlFor="cityjson-crs">{t("addData.cityjson.crs")}</Label>
+          <Input
+            id="cityjson-crs"
+            value={sourceCrs}
+            placeholder={selectedFile?.model.referenceSystem ?? "EPSG:28992"}
+            onChange={(event) => setSourceCrs(event.target.value)}
+          />
+          <p className="text-xs text-muted-foreground">{t("addData.cityjson.crsHelp")}</p>
+        </div>
+      </div>
+    </AddDataSourceForm>
+  );
+}

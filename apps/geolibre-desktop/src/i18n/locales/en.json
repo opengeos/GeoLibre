@@ -809,6 +809,10 @@
         "label": "Add LandXML layer",
         "description": "Import LandXML TIN surfaces, horizontal alignments, vertical profile metadata, and survey points with source CRS reprojection."
       },
+      "cityjson": {
+        "label": "Add CityJSON layer",
+        "description": "Import a CityJSON 1.1 or 2.0 city model: object footprints, with buildings and other volumes extruded to their heights."
+      },
       "indoorgml": {
         "label": "Add IndoorGML layer",
         "description": "Import an OGC IndoorGML building: rooms extruded to their real heights and the navigation network, linked to the floor picker."
@@ -1231,6 +1235,34 @@
       "crsPresetLabel": "Common coordinate systems…",
       "crsHelp": "Leave blank only when the coordinates are already WGS84 longitude and latitude. LandXML coordinates are read as northing, easting, and elevation.",
       "detectedCoordinateSystem": "LandXML coordinate system: {{value}}"
+    },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSON URL",
+      "file": "CityJSON file",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} city object.",
+      "summary_other": "{{count}} city objects.",
+      "crs": "Source CRS",
+      "crsHelp": "Leave blank to use the coordinate system the file names. Enter an EPSG code when it names none or the wrong one.",
+      "layer": {
+        "volumes": "{{name}} volumes",
+        "flat": "{{name}} surfaces"
+      },
+      "error": {
+        "invalidJson": "The file is not valid JSON.",
+        "notCityJson": "The file is not a CityJSON document.",
+        "version": "Only CityJSON 1.1 and 2.0 are supported.",
+        "transform": "This CityJSON file has no valid transform.",
+        "fileMissing": "CityJSON file data is missing.",
+        "read": "Could not read this CityJSON file.",
+        "chooseFile": "Choose a CityJSON file.",
+        "url": "Enter a CityJSON URL.",
+        "tooLarge": "This CityJSON file is larger than 200 MB.",
+        "missingCrs": "This CityJSON file names no coordinate system and its coordinates are not longitude/latitude. Enter its CRS.",
+        "unknownCrs": "Unsupported coordinate system: {{crs}}",
+        "nothingToDraw": "This CityJSON file has no surfaces or solids to draw."
+      }
     },
     "indoorgml": {
       "defaultName": "IndoorGML",
@@ -4535,6 +4567,7 @@
       "gpx": "GPX layer",
       "geopdf": "GeoPDF layer",
       "landxml": "LandXML layer",
+      "cityjson": "CityJSON layer",
       "indoorgml": "IndoorGML layer",
       "polyline": "Encoded polyline",
       "mbtiles": "MBTiles layer",
