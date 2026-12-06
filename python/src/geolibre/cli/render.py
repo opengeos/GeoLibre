@@ -71,6 +71,7 @@ def _clamp_web_mercator_lat(lat: float) -> float:
 
 
 def _format_geopdf_gpts_coordinate(value: float) -> str:
+    value = 0.0 if round(value, _GEOPDF_GPTS_PRECISION) == 0 else value
     return f"{value:.{_GEOPDF_GPTS_PRECISION}f}"
 
 
@@ -779,12 +780,12 @@ def render_project(
                 f"to ±{_format_geopdf_gpts_coordinate(_WEB_MERCATOR_MAX_LAT)}° "
                 "(the Web Mercator limit)."
             )
-        if gpts_south == gpts_north:
+        if float(gpts_south) == float(gpts_north):
             raise ValueError(
                 "Invalid --bbox: no latitude span left after serializing south and north "
                 f"to {_GEOPDF_GPTS_PRECISION} decimal places."
             )
-        if gpts_west == gpts_east:
+        if float(gpts_west) == float(gpts_east):
             raise ValueError(
                 "Invalid --bbox: no longitude span left after serializing west and east "
                 f"to {_GEOPDF_GPTS_PRECISION} decimal places."

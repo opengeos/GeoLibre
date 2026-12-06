@@ -538,6 +538,34 @@ class TestCliRenderAndDiff:
         assert report["bbox"] == pytest.approx([-180.0, -85.0511287798, 180.0, 85.0511287798])
 
     @pytest.mark.parametrize(
+        ("bbox", "message"),
+        [
+            (
+                "-1,-0.00000000002,1,0.00000000002",
+                "Invalid --bbox: no latitude span left after serializing south and north "
+                "to 10 decimal places.",
+            ),
+            (
+                "-0.00000000002,-1,0.00000000002,1",
+                "Invalid --bbox: no longitude span left after serializing west and east "
+                "to 10 decimal places.",
+            ),
+        ],
+    )
+    def test_render_rejects_zero_crossing_serialized_bbox(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        bbox: str,
+        message: str,
+    ) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        assert main(["render", str(proj), "-o", str(tmp_path / "out.pdf"), f"--bbox={bbox}"]) == 2
+        assert message in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
         "bbox_text",
         ["-10,-10,10,nan", "-10,-10,10,inf", "-inf,-10,10,10"],
     )
