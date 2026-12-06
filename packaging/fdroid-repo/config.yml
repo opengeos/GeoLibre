@@ -12,6 +12,6 @@ repo_description: >-
 repo_icon: icon.png
 repo_keyalias: geolibre-fdroid-repo
 keystore: keystore.p12
-keystorepass: {env: FDROID_REPO_KEYSTORE_PASSWORD}
-keypass: {env: FDROID_REPO_KEYSTORE_PASSWORD}
+keystorepass: { env: FDROID_REPO_KEYSTORE_PASSWORD }
+keypass: { env: FDROID_REPO_KEYSTORE_PASSWORD }
 keydname: CN=GeoLibre F-Droid repository, O=Open Geospatial Solutions
