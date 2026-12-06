@@ -1044,6 +1044,52 @@ describe("buildAutoLegend — raster layers", () => {
     );
   });
 
+  it("gives WMS, XYZ and imagery basemap layers a heading-only entry, not a ramp", () => {
+    // Server-drawn imagery has no values on a scale (#3865): no Low/High bar.
+    const entries = buildAutoLegend(
+      [
+        layer({ id: "basemap", type: "xyz", source: { type: "raster" } }),
+        layer({ id: "wms", type: "wms", source: { type: "raster" } }),
+        layer({ id: "wmts", type: "wmts", source: { type: "raster" } }),
+      ],
+      config(),
+      { ...EN, resolveColormapColors: () => ["#000000", "#ffffff"] },
+    );
+    assert.equal(entries.length, 3);
+    for (const entry of entries) {
+      assert.equal(entry.gradient, null, entry.id);
+      assert.equal(entry.rows.length, 0, entry.id);
+      assert.equal(entry.shape, "raster", entry.id);
+    }
+  });
+
+  it("keeps the default gradient for a COG saved without rasterState", () => {
+    // Older projects and STAC Search COGs carry no rasterState; the app still
+    // draws them single-band, so they keep the ramp with generic end labels.
+    const entries = buildAutoLegend([layer({ ...rasterBase, id: "cog", metadata: {} })], config(), {
+      ...EN,
+      resolveColormapColors: () => ["#000000", "#ffffff"],
+    });
+    assert.ok(entries[0].gradient);
+    assert.equal(entries[0].gradient?.minLabel, null);
+  });
+
+  it("keeps a ramp on tile imagery that carries saved raster state", () => {
+    const entries = buildAutoLegend(
+      [
+        layer({
+          id: "tiles",
+          type: "xyz",
+          source: { type: "raster" },
+          metadata: { rasterState: { mode: "single", colormap: "viridis", rescale: [[0, 1]] } },
+        }),
+      ],
+      config(),
+      { ...EN, resolveColormapColors: () => ["#000000", "#ffffff"] },
+    );
+    assert.equal(entries[0].gradient?.maxLabel, "1");
+  });
+
   it("gives a palette raster (no classification) a heading-only entry", () => {
     const entries = buildAutoLegend(
       [
