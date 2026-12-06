@@ -568,4 +568,29 @@ describe("CityGML textures", () => {
       ),
     );
   });
+
+  it("reads a texture the first theme links to one defined in a later theme", () => {
+    const coordinates =
+      `<app:target uri="#face"><app:TexCoordList>` +
+      `<app:textureCoordinates ring="#ring">0 0 3 0 3 3 0 0</app:textureCoordinates>` +
+      `</app:TexCoordList></app:target>`;
+    const appearances =
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>first</app:theme>` +
+      `<app:surfaceDataMember><app:ParameterizedTexture>` +
+      `<app:imageURI>appearance/other.jpg</app:imageURI></app:ParameterizedTexture>` +
+      `</app:surfaceDataMember>` +
+      `<app:surfaceDataMember xlink:href="#shared" xmlns:xlink="http://www.w3.org/1999/xlink"/>` +
+      `</app:Appearance></app:appearanceMember>` +
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>second</app:theme>` +
+      `<app:surfaceDataMember><app:ParameterizedTexture gml:id="shared">` +
+      `<app:imageURI>appearance/roof.jpg</app:imageURI><app:wrapMode>wrap</app:wrapMode>` +
+      `${coordinates}</app:ParameterizedTexture></app:surfaceDataMember>` +
+      `</app:Appearance></app:appearanceMember>`;
+    const read = parseCityGml(model(SQUARE + appearances));
+    assert.deepEqual(
+      read.textures?.map((item) => item?.image),
+      ["appearance/other.jpg", "appearance/roof.jpg"],
+    );
+    assert.equal(read.objects[0].geometries[0].faces[0].texture?.index, 1);
+  });
 });

@@ -678,9 +678,22 @@ function placeInstances(reading: Reading): void {
   }
 }
 
-/** Every surface data of a kind in the document's appearances, with its theme. */
-function surfaceData(root: Element, kind: string): { theme: string; element: Element }[] {
-  const found: { theme: string; element: Element }[] = [];
+/** A surface data element and the theme of the appearance that holds it. */
+interface SurfaceData {
+  theme: string;
+  element: Element;
+}
+
+/**
+ * Every surface data in the document's appearances by kind (`X3DMaterial`,
+ * `ParameterizedTexture`), with its theme, in one walk. A member written as a
+ * link to one defined elsewhere counts under the theme that links it.
+ */
+function surfaceData(
+  root: Element,
+  byId: ReadonlyMap<string, Element>,
+): Map<string, SurfaceData[]> {
+  const found = new Map<string, SurfaceData[]>();
   const stack = [root];
   while (stack.length) {
     const element = stack.pop()!;
@@ -691,8 +704,14 @@ function surfaceData(root: Element, kind: string): { theme: string; element: Ele
     }
     const theme = children.find((child) => nameOf(child) === "theme")?.textContent?.trim() ?? "";
     for (const member of children) {
-      const data = childrenOf(member).find((child) => nameOf(child) === kind);
-      if (data) found.push({ theme, element: data });
+      const href = attributeOf(member, "href");
+      const linked = href?.startsWith("#") ? byId.get(href.slice(1)) : undefined;
+      const data = linked ?? childrenOf(member)[0];
+      if (!data) continue;
+      const kind = nameOf(data);
+      const list = found.get(kind) ?? [];
+      list.push({ theme, element: data });
+      found.set(kind, list);
     }
   }
   return found;
@@ -714,9 +733,12 @@ function isBackOnly(element: Element): boolean {
  * The colors the `X3DMaterial`s of the first theme give their targets. A
  * material for back faces only is left out.
  */
-function readColors(root: Element, byId: ReadonlyMap<string, Element>): Map<Element, CityColor> {
+function readColors(
+  data: ReadonlyMap<string, SurfaceData[]>,
+  byId: ReadonlyMap<string, Element>,
+): Map<Element, CityColor> {
   const colors = new Map<Element, CityColor>();
-  const materials = surfaceData(root, "X3DMaterial");
+  const materials = data.get("X3DMaterial") ?? [];
   for (const { theme, element } of materials) {
     if (theme !== materials[0].theme || isBackOnly(element)) continue;
     const diffuse = numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8");
@@ -765,13 +787,13 @@ function readTexCoordList(
  * (`TexCoordGen`) and georeferenced textures.
  */
 function readTextures(
-  root: Element,
+  data: ReadonlyMap<string, SurfaceData[]>,
   byId: ReadonlyMap<string, Element>,
 ): { textures: CityTexture[]; skins: Map<Element, RingTexture> } {
   const textures: CityTexture[] = [];
   const indices = new Map<string, number>();
   const skins = new Map<Element, RingTexture>();
-  const found = surfaceData(root, "ParameterizedTexture");
+  const found = data.get("ParameterizedTexture") ?? [];
   for (const { theme, element } of found) {
     const image = childText(element, "imageURI");
     if (theme !== found[0].theme || isBackOnly(element) || !image) continue;
@@ -864,13 +886,14 @@ export function parseCityGml(source: string): CityJsonModel {
   }
 
   const byId = indexIds(root);
-  const { textures, skins } = readTextures(root, byId);
+  const appearances = surfaceData(root, byId);
+  const { textures, skins } = readTextures(appearances, byId);
   const reading: Reading = {
     drafts: [],
     links: [],
     instances: [],
     byId,
-    colors: readColors(root, byId),
+    colors: readColors(appearances, byId),
     skins,
     skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
     unnamed: 0,

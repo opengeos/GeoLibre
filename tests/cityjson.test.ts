@@ -1377,4 +1377,64 @@ describe("CityJSON textures", () => {
       assert.equal(face.texture, undefined);
     }
   });
+
+  it("keeps an entry without an image as null so indices still line up", () => {
+    const document = JSON.parse(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+        vertices: square,
+        appearance: { textures: [{ type: "JPG" }, { type: "JPG", image: "a.jpg" }] },
+        CityObjects: {},
+      }),
+    );
+    assert.deepEqual(parseCityJson(JSON.stringify(document)).textures, [
+      null,
+      { image: "a.jpg", wrap: null },
+    ]);
+    document.appearance.textures = [{ type: "JPG" }];
+    assert.equal(parseCityJson(JSON.stringify(document)).textures, undefined);
+  });
+
+  it("honors a default texture theme named with an empty string", () => {
+    const model = parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+        vertices: square,
+        appearance: {
+          textures: [
+            { type: "JPG", image: "other.jpg" },
+            { type: "JPG", image: "chosen.jpg" },
+          ],
+          "default-theme-texture": "",
+          "vertices-texture": [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+          ],
+        },
+        CityObjects: {
+          a: {
+            type: "Building",
+            geometry: [
+              {
+                type: "MultiSurface",
+                lod: "2",
+                boundaries: [[[0, 1, 2, 3]]],
+                texture: {
+                  other: { values: [[[0, 0, 1, 2, 3]]] },
+                  "": { values: [[[1, 0, 1, 2, 3]]] },
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    assert.equal(model.objects[0].geometries[0].faces[0].texture?.index, 1);
+  });
 });

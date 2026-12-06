@@ -85,8 +85,8 @@ export interface CityJsonModel {
   /** `metadata.referenceSystem`, when the document names one. */
   referenceSystem: string | null;
   objects: CityObject[];
-  /** The images the faces' textures point to. */
-  textures?: CityTexture[];
+  /** The images the faces' textures point to, by index; null for one without an image. */
+  textures?: (CityTexture | null)[];
   /** True when every vertex and placed instance point fits longitude/latitude bounds. */
   coordinatesLookGeographic: boolean;
   skipped: CityJsonSkipped;
@@ -278,7 +278,8 @@ function readAppearance(appearance: unknown): Appearance {
 /** A geometry's `material` or `texture` entry for a theme, else its first one. */
 function themeEntry(themes: unknown, theme: string | null): Json | undefined {
   if (!isRecord(themes)) return undefined;
-  const chosen = theme && Object.hasOwn(themes, theme) ? themes[theme] : Object.values(themes)[0];
+  const chosen =
+    theme !== null && Object.hasOwn(themes, theme) ? themes[theme] : Object.values(themes)[0];
   return isRecord(chosen) ? chosen : undefined;
 }
 
@@ -708,9 +709,7 @@ export function parseCityJson(text: string): CityJsonModel {
         ? metadata.referenceSystem.trim()
         : null,
     objects,
-    ...(appearance.textures.length
-      ? { textures: appearance.textures.map((item) => item ?? { image: "", wrap: null }) }
-      : {}),
+    ...(appearance.textures.some(Boolean) ? { textures: appearance.textures } : {}),
     coordinatesLookGeographic:
       vertices.some(Boolean) &&
       vertices.every((vertex) => !vertex || looksGeographic(vertex)) &&
