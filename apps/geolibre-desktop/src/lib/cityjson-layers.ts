@@ -392,8 +392,13 @@ export async function cityJsonFeaturesInSlices(
 }
 
 export interface CityHeights {
-  /** Each object's lowest and highest Z, its children's included. */
+  /**
+   * Each object's lowest and highest Z, its children's included: of their
+   * faces, or of their lines and points when none of them has a face.
+   */
   ranges: Map<string, Range>;
+  /** The lowest Z of anything in the model; Infinity when it has nothing. */
+  lowest: number;
   /**
    * The lowest Z of the topmost object each object is part of, its own when it
    * is part of none. A group's members are not parts of the group.
@@ -424,21 +429,31 @@ export function cityJsonHeights(
     model.objects.map((object) => [object.id, ancestorsOf(object, byId, links)]),
   );
 
-  // Each object's own points, passed up to everything it is part of.
-  const ranges = new Map<string, Range>();
+  // Each object's own points, passed up to everything it is part of. Lines and
+  // points are kept apart: a sign above a roof doesn't make the building taller.
+  const ofFaces = new Map<string, Range>();
+  const ofWires = new Map<string, Range>();
+  let lowest = Infinity;
   for (const object of model.objects) {
-    let own: Range | undefined;
+    let faces: Range | undefined;
+    let wires: Range | undefined;
     for (const geometry of object.geometries) {
-      const rings = geometry.faces.flatMap((face) => face.rings);
-      for (const line of [...rings, ...geometry.lines, geometry.points]) {
-        for (const point of line) own = widen(own, [point[2], point[2]]);
+      for (const face of geometry.faces) {
+        for (const ring of face.rings) {
+          for (const point of ring) faces = widen(faces, [point[2], point[2]]);
+        }
+      }
+      for (const line of [...geometry.lines, geometry.points]) {
+        for (const point of line) wires = widen(wires, [point[2], point[2]]);
       }
     }
-    if (!own) continue;
+    lowest = Math.min(lowest, faces?.[0] ?? Infinity, wires?.[0] ?? Infinity);
     for (const target of [object, ...ancestors.get(object.id)!]) {
-      ranges.set(target.id, widen(ranges.get(target.id), own));
+      if (faces) ofFaces.set(target.id, widen(ofFaces.get(target.id), faces));
+      if (wires) ofWires.set(target.id, widen(ofWires.get(target.id), wires));
     }
   }
+  const ranges = new Map<string, Range>([...ofWires, ...ofFaces]);
 
   const grounds = new Map<string, number>();
   for (const object of model.objects) {
@@ -466,7 +481,7 @@ export function cityJsonHeights(
       for (const next of parent.parents) queue.push(next);
     }
   }
-  return { ranges, grounds, standsInParts };
+  return { ranges, lowest, grounds, standsInParts };
 }
 
 /**

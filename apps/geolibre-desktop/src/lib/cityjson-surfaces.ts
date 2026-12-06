@@ -141,13 +141,6 @@ function detailedFaces(object: CityObject, target: number) {
   return level && { lod: level.lod, faces: level.geometries.flatMap((item) => item.faces) };
 }
 
-/** The height subtracted from every point: the lowest of the whole model. */
-function modelDatum(ranges: ReadonlyMap<string, [number, number]>): number {
-  let datum = Infinity;
-  for (const [low] of ranges.values()) datum = Math.min(datum, low);
-  return datum;
-}
-
 /** The properties of an object's drawn feature. */
 function drawnProperties(
   object: CityObject,
@@ -195,8 +188,8 @@ export function cityJsonWires(model: CityJsonModel, lod?: string): CityWires {
     };
   }
   const target = lod ? lodRank(lod) : Infinity;
-  const { ranges, grounds } = cityJsonHeights(model);
-  const datum = modelDatum(ranges);
+  // Heights are drawn from the model's lowest point, so nothing is underground.
+  const { ranges, lowest: datum, grounds } = cityJsonHeights(model);
   const place = ([x, y, z]: Position): Position => [x, y, z - datum];
   const lines: Feature<MultiLineString>[] = [];
   const points: Feature<MultiPoint>[] = [];
@@ -265,8 +258,7 @@ export function cityJsonSurfaces(model: CityJsonModel, lod?: string): CitySurfac
 /** Collects the surface features of a model, one object at a time. */
 function surfaceBuilder(model: CityJsonModel, lod?: string) {
   const target = lod ? lodRank(lod) : Infinity;
-  const { ranges, grounds, standsInParts } = cityJsonHeights(model);
-  const datum = modelDatum(ranges);
+  const { ranges, lowest: datum, grounds, standsInParts } = cityJsonHeights(model);
   const features = Object.fromEntries(
     CITY_SURFACE_KINDS.map((kind) => [kind, [] as Feature<MultiPolygon>[]]),
   ) as Record<CitySurfaceKind, Feature<MultiPolygon>[]>;

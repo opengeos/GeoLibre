@@ -1078,6 +1078,40 @@ describe("CityJSON points and lines", () => {
     assert.deepEqual(levels([surface, dot("1"), dot("3")]), ["1", "2", "3"]);
   });
 
+  it("doesn't let a point above a roof make its object taller", () => {
+    const model = parseCityJson(
+      doc(
+        {
+          a: {
+            type: "Building",
+            geometry: [
+              { type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]]] },
+              { type: "MultiPoint", lod: "2", boundaries: [3, 4] },
+            ],
+          },
+        },
+        {
+          ...extra,
+          vertices: [
+            [0, 0, 5],
+            [1, 0, 5],
+            [0, 1, 15],
+            [0, 0, 20],
+            [0, 0, 3],
+          ],
+        },
+      ),
+    );
+    const [surface] = cityJsonSurfaces(model).other.features;
+    assert.equal(surface.properties!.height, 10);
+    // Still drawn from the lowest point of the model, here the one below the faces.
+    assert.deepEqual(cityJsonWires(model).points.features[0].geometry.coordinates, [
+      [0, 0, 17],
+      [0, 0, 0],
+    ]);
+    assert.equal(surface.geometry.coordinates[0][0][0][2], 2);
+  });
+
   it("counts the ones that draw nothing", () => {
     const empty = {
       type: "GenericCityObject",
