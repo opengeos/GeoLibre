@@ -811,7 +811,7 @@
       },
       "cityjson": {
         "label": "Add CityJSON or CityGML layer",
-        "description": "Import a CityJSON 1.1/2.0 or CityGML 1.0/2.0 city model as 3D surfaces or extruded footprints."
+        "description": "Import a CityJSON 1.1/2.0 or CityGML 1.0–3.0 city model as 3D surfaces or extruded footprints."
       },
       "indoorgml": {
         "label": "Add IndoorGML layer",
@@ -1286,7 +1286,6 @@
         "hulls_one": "{{count}} footprint is only the outline of its points.",
         "hulls_other": "{{count}} footprints are only the outline of their points.",
         "textures": "The file's textures are not shown yet.",
-        "materials": "The file's materials are not shown yet.",
         "invalidObjects_one": "{{count}} city object could not be read.",
         "invalidObjects_other": "{{count}} city objects could not be read.",
         "terrain_one": "{{count}} terrain object is only drawn as 3D surfaces.",
@@ -1310,7 +1309,7 @@
         "nothingToDraw": "This file has no geometry to draw.",
         "xml": "The file is not well-formed XML.",
         "notCityGml": "The file is not a CityGML model.",
-        "gmlVersion": "Only CityGML 1.0 and 2.0 are supported."
+        "gmlVersion": "Only CityGML 1.0, 2.0 and 3.0 are supported."
       }
     },
     "indoorgml": {

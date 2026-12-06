@@ -54,8 +54,6 @@ export interface CityJsonSkipped {
   /** Geometries left out, or read without some of their rings. */
   invalidGeometries: number;
   textures: boolean;
-  /** The file has materials this reader doesn't draw. */
-  materials?: boolean;
 }
 
 export interface CityJsonModel {
@@ -118,7 +116,13 @@ export function isCityModelPath(
 ): Promise<boolean> {
   let known: number | undefined;
   let whole: Promise<Uint8Array> | undefined;
-  const readWhole = () => (whole ??= access.bytes());
+  const xml = /\.(gml|xml)$/i.test(name);
+  // Any XML file dropped comes here, and most are not city models: one whose
+  // size is not known is not worth reading whole to find out.
+  const readWhole = () =>
+    xml && known === undefined
+      ? Promise.reject(new Error("size unknown"))
+      : (whole ??= access.bytes());
   return isCityModelFile(
     name,
     async () => (known = (await access.size()) ?? (await readWhole()).byteLength),
@@ -204,7 +208,7 @@ const SURFACE_DEPTH: Record<string, number> = {
  * Most points all instances of a document may place together, so a small file
  * can't repeat a large template without bound.
  */
-const MAX_INSTANCE_POINTS = 1_000_000;
+export const MAX_INSTANCE_POINTS = 1_000_000;
 
 type Json = Record<string, unknown>;
 
@@ -215,16 +219,19 @@ interface Materials {
   theme: string | null;
 }
 
+/** A color from a diffuse color and transparency, each 0 to 1. */
+export function materialColor([r, g, b]: CityPoint, transparency: number): CityColor {
+  const scale = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
+  return [scale(r), scale(g), scale(b), scale(1 - (transparency || 0))];
+}
+
 function readMaterials(appearance: unknown): Materials {
   const block = isRecord(appearance) ? appearance : {};
   const theme = block["default-theme-material"];
-  const byte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
   return {
     colors: (Array.isArray(block.materials) ? block.materials : []).map((material) => {
       if (!isRecord(material) || !isTriple(material.diffuseColor)) return null;
-      const [r, g, b] = material.diffuseColor;
-      const transparency = Number(material.transparency ?? 0) || 0;
-      return [byte(r), byte(g), byte(b), byte(1 - transparency)];
+      return materialColor(material.diffuseColor, Number(material.transparency ?? 0));
     }),
     theme: typeof theme === "string" ? theme : null,
   };

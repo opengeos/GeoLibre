@@ -3,7 +3,10 @@ import { before, describe, it } from "node:test";
 import { DOMParser } from "linkedom";
 import { type CityJsonError, isCityModelFile } from "../apps/geolibre-desktop/src/lib/cityjson";
 import { parseCityGml } from "../apps/geolibre-desktop/src/lib/citygml";
+import { cityJsonEpsgCode } from "../apps/geolibre-desktop/src/lib/cityjson-crs";
 import { orientCityGml } from "../apps/geolibre-desktop/src/lib/citygml-crs";
+import { buildCityJsonLayers } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
+import type { TFunction } from "i18next";
 
 before(() => {
   (globalThis as { DOMParser?: unknown }).DOMParser = DOMParser;
@@ -29,7 +32,10 @@ const BUILDING = `<core:cityObjectMember><bldg:Building gml:id="b">
     <gml:surfaceMember xlink:href="#roof"/>
     <gml:surfaceMember xlink:href="#missing"/>
   </gml:CompositeSurface></gml:exterior></gml:Solid></bldg:lod2Solid>
-  <bldg:boundedBy><bldg:RoofSurface><bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember>
+  <gml:boundedBy><gml:Envelope><gml:lowerCorner>0 0 0</gml:lowerCorner></gml:Envelope></gml:boundedBy>
+  <bldg:boundedBy><bldg:RoofSurface>
+    <gml:boundedBy><gml:Envelope><gml:lowerCorner>0 0 0</gml:lowerCorner></gml:Envelope></gml:boundedBy>
+    <bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember>
     ${polygon("roof", "100 200 5 110 200 5 110 210 6 100 200 5")}
   </gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:RoofSurface></bldg:boundedBy>
   <bldg:consistsOfBuildingPart><bldg:BuildingPart gml:id="part">
@@ -38,6 +44,36 @@ const BUILDING = `<core:cityObjectMember><bldg:Building gml:id="b">
     </gml:surfaceMember></gml:MultiSurface></bldg:lod1MultiSurface>
   </bldg:BuildingPart></bldg:consistsOfBuildingPart>
 </bldg:Building></core:cityObjectMember>`;
+
+describe("parseCityGml with CityGML 3.0", () => {
+  const read = () =>
+    parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="b">` +
+          `<core:genericAttribute><gen:IntAttribute><gen:name>floors</gen:name>` +
+          `<gen:value>2</gen:value></gen:IntAttribute></core:genericAttribute>` +
+          `<core:boundary><bldg:WallSurface><con:fillingSurface xmlns:con="c"><con:WindowSurface>` +
+          `<core:lod3MultiSurface><gml:MultiSurface><gml:surfaceMember>` +
+          `${polygon("window", "0 0 0 1 0 0 1 0 1 0 0 0")}` +
+          `</gml:surfaceMember></gml:MultiSurface></core:lod3MultiSurface>` +
+          `</con:WindowSurface></con:fillingSurface></bldg:WallSurface></core:boundary>` +
+          `<bldg:buildingRoom><bldg:BuildingRoom gml:id="room"/></bldg:buildingRoom>` +
+          `</bldg:Building></core:cityObjectMember>`,
+        "3.0",
+      ),
+    );
+
+  it("reads wrapped generic attributes, openings and rooms", () => {
+    const [building, room] = read().objects;
+    assert.equal(building.attributes.floors, 2);
+    assert.equal(building.geometries[0].faces[0].semantic, "WindowSurface");
+    assert.deepEqual(room.parents, ["b"]);
+  });
+
+  it("knows the German names of ETRS89 / UTM", () => {
+    assert.equal(cityJsonEpsgCode("urn:adv:crs:ETRS89_UTM32*DE_DHHN92_NH"), 25832);
+  });
+});
 
 describe("parseCityGml", () => {
   it("reads objects, attributes, semantics and parts", () => {
@@ -98,6 +134,126 @@ describe("parseCityGml", () => {
     assert.equal(read.skipped.invalidObjects, 1);
   });
 
+  it("reads a part reached inline and by a link as one object", () => {
+    const part = (id: string, inside = "") =>
+      `<bldg:BuildingPart gml:id="${id}"><bldg:lod1MultiSurface><gml:MultiSurface><gml:surfaceMember>` +
+      `${polygon(`p-${id}`, "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember></gml:MultiSurface></bldg:lod1MultiSurface>` +
+      `${inside}</bldg:BuildingPart>`;
+    const building = (id: string, inside: string) =>
+      `<core:cityObjectMember><bldg:Building gml:id="${id}">${inside}</bldg:Building></core:cityObjectMember>`;
+    const link = (id: string) => `<bldg:consistsOfBuildingPart xlink:href="#${id}"/>`;
+    const read = parseCityGml(
+      model(
+        // "c" is linked first, then read again inside "b", which is linked next.
+        building("x", link("c")) +
+          building("y", link("b")) +
+          building(
+            "z",
+            `<core:generalizesTo>${part("b", `<bldg:consistsOfBuildingPart>${part("c")}</bldg:consistsOfBuildingPart>`)}</core:generalizesTo>`,
+          ),
+      ),
+    );
+    const ids = read.objects.map((object) => object.id);
+    assert.equal(ids.filter((id) => id.startsWith("c")).length, 1);
+    assert.deepEqual(read.objects.find((object) => object.id === "c")!.parents.sort(), ["b", "x"]);
+  });
+
+  it("finds a coordinate system among very many members", () => {
+    const members = "<core:cityObjectMember/>".repeat(150_000);
+    const text = model(members)
+      .replace(/<gml:boundedBy>.*?<\/gml:boundedBy>/, "")
+      .replace(
+        "<core:cityObjectMember/>",
+        `<core:cityObjectMember><bldg:Building gml:id="a" srsName="urn:ogc:def:crs:EPSG::28992"/></core:cityObjectMember>`,
+      );
+    assert.equal(parseCityGml(text).referenceSystem, "urn:ogc:def:crs:EPSG::28992");
+  });
+
+  it("keeps the file's axis order for its own coordinate system, and reads another as written", async () => {
+    const t = ((key: string) => key) as unknown as TFunction;
+    const building = (name: string) =>
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="a"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+          `<gml:surfaceMember>${polygon("p", "52 4.9 3 52 4.901 3 52.001 4.901 3 52 4.9 3")}</gml:surfaceMember>` +
+          `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>`,
+        "2.0",
+        name,
+      );
+    const first = async (srsName: string, crs: string) => {
+      const { layers } = await buildCityJsonLayers(
+        parseCityGml(building(srsName)),
+        { path: "a.gml", name: "a", t },
+        { display: "footprints", crs },
+      );
+      let position: unknown = (layers[0].geojson!.features[0].geometry as { coordinates: unknown })
+        .coordinates;
+      while (Array.isArray(position) && Array.isArray(position[0])) position = position[0];
+      return (position as number[]).slice(0, 2).map((value) => Math.round(value * 10) / 10);
+    };
+    const own = "urn:ogc:def:crs:EPSG::4326";
+    // Latitude first by the file's name, whether or not its own code is typed.
+    assert.deepEqual(await first(own, ""), [4.9, 52]);
+    assert.deepEqual(await first(own, "EPSG:4326"), [4.9, 52]);
+    // A file that names none takes the system entered, as written.
+    assert.deepEqual(await first("", "EPSG:4326"), [52, 4.9]);
+    // CRS84 is longitude first: its own order and the one as written agree.
+    assert.deepEqual(await first("urn:ogc:def:crs:OGC:1.3:CRS84", "EPSG:4326"), [52, 4.9]);
+    // CRS84 entered for a file in EPSG:4326 is not that system: read as written.
+    assert.deepEqual(await first(own, "urn:ogc:def:crs:OGC:1.3:CRS84"), [52, 4.9]);
+  });
+
+  it("reads a group's members written inside a Role, inline or as a link", () => {
+    const member = (id: string) =>
+      `<bldg:Building gml:id="${id}"><bldg:lod1MultiSurface><gml:MultiSurface><gml:surfaceMember>` +
+      `${polygon(`p-${id}`, "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember></gml:MultiSurface>` +
+      `</bldg:lod1MultiSurface></bldg:Building>`;
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="g">` +
+          // The wrapper holds the member inline, after the role's name.
+          `<bldg:groupMember><bldg:Role><bldg:role>block</bldg:role>` +
+          `<bldg:groupMember>${member("inline")}</bldg:groupMember></bldg:Role></bldg:groupMember>` +
+          // Or links to it.
+          `<bldg:groupMember><bldg:Role><bldg:groupMember xlink:href="#linked"/></bldg:Role></bldg:groupMember>` +
+          // A member directly in the Role is read too.
+          `<bldg:groupMember><bldg:Role>${member("direct")}</bldg:Role></bldg:groupMember>` +
+          `</bldg:Building></core:cityObjectMember>` +
+          `<core:cityObjectMember>${member("linked")}</core:cityObjectMember>`,
+        "3.0",
+      ),
+    );
+    const byId = new Map(read.objects.map((object) => [object.id, object]));
+    for (const id of ["inline", "linked", "direct"]) {
+      assert.ok(byId.get(id)?.parents.includes("g"), id);
+      assert.equal(byId.get(id)?.geometries[0].faces.length, 1, id);
+    }
+    // No wrapper becomes an object of its own.
+    assert.deepEqual(
+      read.objects.map((object) => object.type).filter((type) => type !== "Building"),
+      [],
+    );
+    assert.equal(byId.get("g")?.geometries.length ?? 0, 0);
+  });
+
+  it("counts an implicit geometry nested in a prototype as not drawn", () => {
+    const inner =
+      `<core:ImplicitGeometry><core:referencePoint><gml:Point><gml:pos>0 0 0</gml:pos></gml:Point>` +
+      `</core:referencePoint></core:ImplicitGeometry>`;
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="b"><bldg:lod3ImplicitRepresentation>` +
+          `<core:ImplicitGeometry><core:relativeGMLGeometry><gml:MultiSurface><gml:surfaceMember>` +
+          `${polygon("leaf", "0 0 0 1 0 0 0 0 1 0 0 0")}</gml:surfaceMember>` +
+          `<bldg:lod3ImplicitRepresentation>${inner}</bldg:lod3ImplicitRepresentation>` +
+          `</gml:MultiSurface></core:relativeGMLGeometry><core:referencePoint><gml:Point>` +
+          `<gml:pos>1 1 1</gml:pos></gml:Point></core:referencePoint></core:ImplicitGeometry>` +
+          `</bldg:lod3ImplicitRepresentation></bldg:Building></core:cityObjectMember>`,
+      ),
+    );
+    assert.equal(read.objects[0].geometries[0].faces.length, 1);
+    assert.equal(read.skipped.instances, 1);
+  });
+
   it("leaves out a polygon that only has holes", () => {
     const hole =
       `<core:cityObjectMember><bldg:Building gml:id="h"><bldg:lod1MultiSurface><gml:MultiSurface>` +
@@ -127,6 +283,87 @@ describe("parseCityGml", () => {
     }
   });
 
+  it("places implicit geometries, from a prototype written once", () => {
+    const tree = (id: string, shape: string, x: number) =>
+      `<core:cityObjectMember><veg:SolitaryVegetationObject xmlns:veg="v" gml:id="${id}">` +
+      `<veg:lod3ImplicitRepresentation><core:ImplicitGeometry>` +
+      `<core:transformationMatrix>2 0 0 0 0 2 0 0 0 0 2 0 0 0 0 1</core:transformationMatrix>` +
+      `${shape}<core:referencePoint><gml:Point><gml:pos>${x} 20 3</gml:pos></gml:Point>` +
+      `</core:referencePoint></core:ImplicitGeometry></veg:lod3ImplicitRepresentation>` +
+      `</veg:SolitaryVegetationObject></core:cityObjectMember>`;
+    const written =
+      `<core:relativeGMLGeometry><gml:MultiSurface gml:id="shape"><gml:surfaceMember>` +
+      `${polygon("leaf", "0 0 0 1 0 0 0 0 1 0 0 0")}` +
+      `</gml:surfaceMember></gml:MultiSurface></core:relativeGMLGeometry>`;
+    const read = parseCityGml(
+      model(
+        tree("a", '<core:relativeGMLGeometry xlink:href="#shape"/>', 10) +
+          tree("b", written, 50) +
+          tree("c", '<core:relativeGMLGeometry xlink:href="#gone"/>', 90),
+      ),
+    );
+    assert.deepEqual(read.objects[0].geometries[0].faces[0].rings[0], [
+      [10, 20, 3],
+      [12, 20, 3],
+      [10, 20, 5],
+    ]);
+    assert.equal(read.objects[1].geometries[0].lod, "3");
+    assert.equal(read.skipped.instances, 1);
+  });
+
+  it("colors faces from the materials of the first theme", () => {
+    const material = (theme: string, color: string, target: string) =>
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>${theme}</app:theme>` +
+      `<app:surfaceDataMember><app:X3DMaterial><app:diffuseColor>${color}</app:diffuseColor>` +
+      `<app:transparency>0.5</app:transparency><app:target>#${target}</app:target>` +
+      `</app:X3DMaterial></app:surfaceDataMember></app:Appearance></app:appearanceMember>`;
+    const read = parseCityGml(
+      model(BUILDING + material("summer", "1 0 0", "roof") + material("winter", "0 0 1", "wall")),
+    );
+    assert.deepEqual(read.objects[0].geometries[0].faces[0].color, [255, 0, 0, 128]);
+    assert.equal(read.objects[1].geometries[0].faces[0].color, null);
+  });
+
+  it("keeps the surface of an implicit geometry, a linked reference point and a missing matrix", () => {
+    const shape =
+      `<core:relativeGMLGeometry><gml:MultiSurface><gml:surfaceMember>` +
+      `${polygon("leaf", "0 0 0 1 0 0 0 0 1 0 0 0")}</gml:surfaceMember></gml:MultiSurface>` +
+      `</core:relativeGMLGeometry>`;
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="b"><bldg:boundedBy><bldg:WallSurface>` +
+          `<bldg:lod3ImplicitRepresentation><core:ImplicitGeometry>${shape}` +
+          `<core:referencePoint xlink:href="#anchor"/></core:ImplicitGeometry>` +
+          `</bldg:lod3ImplicitRepresentation></bldg:WallSurface></bldg:boundedBy></bldg:Building>` +
+          `</core:cityObjectMember>` +
+          `<gml:Point gml:id="anchor"><gml:pos>10 20 3</gml:pos></gml:Point>`,
+      ),
+    );
+    const face = read.objects[0].geometries[0].faces[0];
+    assert.equal(face.semantic, "WallSurface");
+    assert.deepEqual(face.rings[0][0], [10, 20, 3]);
+    assert.equal(read.skipped.instances, 0);
+  });
+
+  it("gives a linked face the color of the geometry that links it", () => {
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="b"><bldg:lod2MultiSurface>` +
+          `<gml:MultiSurface gml:id="red"><gml:surfaceMember xlink:href="#poly"/></gml:MultiSurface>` +
+          `</bldg:lod2MultiSurface></bldg:Building></core:cityObjectMember>` +
+          `<core:cityObjectMember><bldg:Building gml:id="c"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+          `<gml:surfaceMember>${polygon("poly", "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember>` +
+          `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>` +
+          `<app:appearanceMember xmlns:app="http://www.opengis.net/citygml/appearance/2.0"><app:Appearance>` +
+          `<app:surfaceDataMember><app:X3DMaterial><app:diffuseColor>1 0 0</app:diffuseColor>` +
+          `<app:target>#red</app:target></app:X3DMaterial></app:surfaceDataMember></app:Appearance>` +
+          `</app:appearanceMember>`,
+      ),
+    );
+    const linked = read.objects.find((object) => object.id === "b")!.geometries[0].faces[0];
+    assert.deepEqual(linked.color, [255, 0, 0, 255]);
+  });
+
   it("rejects other documents and versions", () => {
     const code = (text: string) => {
       try {
@@ -137,7 +374,7 @@ describe("parseCityGml", () => {
       return null;
     };
     assert.equal(code("<FeatureCollection/>"), "notCityGml");
-    assert.equal(code(model("", "3.0")), "gmlVersion");
+    assert.equal(code(model("", "4.0")), "gmlVersion");
   });
 
   it("swaps the axes of a geographic system named by URN", async () => {
@@ -214,11 +451,11 @@ describe("parseCityGml", () => {
     const unused = `xmlns:other="http://www.opengis.net/citygml/3.0"`;
     const two = model("").replace("<core:CityModel ", `<core:CityModel ${unused} `);
     assert.equal(parseCityGml(two).version, "2.0");
-    const three = model("", "3.0").replace(
-      "<core:CityModel ",
-      `<core:CityModel xmlns:old="http://www.opengis.net/citygml/2.0" `,
-    );
-    assert.throws(() => parseCityGml(three), { code: "gmlVersion" });
+    const old = `xmlns:old="http://www.opengis.net/citygml/2.0"`;
+    const three = model("", "3.0").replace("<core:CityModel ", `<core:CityModel ${old} `);
+    assert.equal(parseCityGml(three).version, "3.0");
+    const four = model("", "4.0").replace("<core:CityModel ", `<core:CityModel ${old} `);
+    assert.throws(() => parseCityGml(four), { code: "gmlVersion" });
   });
 
   it("takes the coordinate system from the elements, not from a comment", async () => {

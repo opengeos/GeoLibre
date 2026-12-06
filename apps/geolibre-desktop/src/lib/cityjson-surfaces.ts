@@ -49,6 +49,8 @@ const KIND_BY_SEMANTIC: Record<string, CitySurfaceKind> = {
   RoofSurface: "roof",
   Window: "opening",
   Door: "opening",
+  WindowSurface: "opening",
+  DoorSurface: "opening",
 };
 
 /** Object types drawn as one group, whatever their surfaces say. */
@@ -63,6 +65,10 @@ const KIND_BY_TYPE: Record<string, CitySurfaceKind> = {
   // CityGML's own names.
   Track: "transport",
   Square: "transport",
+  TrafficSpace: "transport",
+  AuxiliaryTrafficSpace: "transport",
+  Section: "transport",
+  Intersection: "transport",
   TrafficArea: "transport",
   AuxiliaryTrafficArea: "transport",
   BridgeConstructionElement: "bridge",

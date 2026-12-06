@@ -45,6 +45,9 @@ export function cityJsonEpsgCode(name: string): number | null {
     )
   )
     return 4326;
+  // The German surveying authorities' own names for ETRS89 / UTM.
+  const adv = /^urn:adv:crs:ETRS89_UTM(32|33)/i.exec(first);
+  if (adv) return 25800 + Number(adv[1]);
   const match =
     /^(?:EPSG:{1,2})?(\d+)$/i.exec(first) ??
     /^urn:(?:x-)?ogc:def:crs:EPSG:(?:[^:]*:)?(\d+)$/i.exec(first) ??
