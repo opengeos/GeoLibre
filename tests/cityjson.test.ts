@@ -1226,6 +1226,37 @@ describe("CityJSON materials", () => {
     assert.equal(faceColors(false), undefined);
   });
 
+  it("ignores a saved face color outside 0 to 255", () => {
+    const square = [
+      [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 0],
+      ],
+    ];
+    const data = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "MultiPolygon",
+            coordinates: [square, square, square],
+            faceColors: [
+              [10, 20, 30, 255],
+              [300, 0, 0, 255],
+              [0, 0, 0, -1],
+            ],
+          },
+        },
+      ],
+    } as unknown as Parameters<typeof shadeFaces>[0];
+    const colors = shadeFaces(data).features.map((face) => (face as { color?: number[] }).color);
+    assert.deepEqual(colors, [[10, 20, 30, 255], undefined, undefined]);
+  });
+
   it("fills a face with its color, shaded, under the layer's opacity", () => {
     const props: Record<string, unknown>[] = [];
     class FakeLayer {

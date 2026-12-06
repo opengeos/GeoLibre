@@ -90,7 +90,9 @@ export function shadeFaces(data: FeatureCollection): FeatureCollection {
       const face: ShadedFeature = {
         ...feature,
         // A saved project may hold anything here.
-        ...(Array.isArray(color) && color.length === 4 && color.every(Number.isFinite)
+        ...(Array.isArray(color) &&
+        color.length === 4 &&
+        color.every((value) => Number.isFinite(value) && value >= 0 && value <= 255)
           ? { color: color as number[] }
           : {}),
         geometry: { type: "Polygon", coordinates },
