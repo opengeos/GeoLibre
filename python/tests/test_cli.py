@@ -484,6 +484,50 @@ class TestCliRenderAndDiff:
         report = json.loads(capsys.readouterr().out)
         assert report["bbox"] == pytest.approx([-180.0, -85.0511287798, 180.0, 85.0511287798])
 
+    @pytest.mark.parametrize(
+        "bbox_text",
+        ["-10,-10,10,nan", "-10,-10,10,inf", "-inf,-10,10,10"],
+    )
+    def test_render_rejects_non_finite_explicit_bbox(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        bbox_text: str,
+    ) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(tmp_path / "invalid.png"),
+                    f"--bbox={bbox_text}",
+                ]
+            )
+            == 2
+        )
+        assert "Invalid --bbox: values must be finite numbers." in capsys.readouterr().err
+
+    def test_geopdf_gpts_preserves_clamped_endpoint_precision(self, tmp_path: Path) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+        output = tmp_path / "polar.pdf"
+
+        render_project(
+            output_path=output,
+            project_path=proj,
+            bbox=(-0.000001, 85.0511287, 0.000001, 86),
+        )
+
+        gpts = output.read_bytes().split(b"/GPTS [", 1)[1].split(b"]", 1)[0]
+        assert gpts == (
+            b"85.0511287000 -0.0000010000 85.0511287798 -0.0000010000 "
+            b"85.0511287798 0.0000010000 85.0511287000 0.0000010000"
+        )
+
     def test_structural_and_visual_png_diff(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

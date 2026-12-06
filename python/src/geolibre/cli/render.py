@@ -85,7 +85,10 @@ def _bounded_web_mercator_lat_span(
         -_WEB_MERCATOR_MAX_LAT + half_span,
         min(_WEB_MERCATOR_MAX_LAT - half_span, center),
     )
-    return center - half_span, center + half_span
+    return (
+        _clamp_web_mercator_lat(center - half_span),
+        _clamp_web_mercator_lat(center + half_span),
+    )
 
 
 def _compute_layers_bbox(layers: list[dict[str, Any]]) -> tuple[float, float, float, float]:
@@ -674,8 +677,8 @@ def _render_geopdf_bytes(
         (
             f"<< /Type /Measure /Subtype /GEO /Bounds [0 0 0 1 1 1 1 0] "
             f"/LPTS [0 0 0 1 1 1 1 0] "
-            f"/GPTS [{gpts_south:.6f} {west:.6f} {gpts_north:.6f} {west:.6f} "
-            f"{gpts_north:.6f} {east:.6f} {gpts_south:.6f} {east:.6f}] "
+            f"/GPTS [{gpts_south:.10f} {west:.10f} {gpts_north:.10f} {west:.10f} "
+            f"{gpts_north:.10f} {east:.10f} {gpts_south:.10f} {east:.10f}] "
             f"/GCS 7 0 R >>"
         ).encode("ascii"),
         f"<< /Type /PROJCS /WKT ({web_mercator_wkt}) /EPSG 3857 >>".encode("ascii"),
@@ -745,6 +748,8 @@ def render_project(
         resolved_bbox = _compute_layers_bbox(layers)
     else:
         west, south, east, north = bbox
+        if not all(math.isfinite(value) for value in bbox):
+            raise ValueError("Invalid --bbox: values must be finite numbers.")
         if west >= east or south >= north:
             raise ValueError("Invalid --bbox: require west < east and south < north.")
         south = _clamp_web_mercator_lat(south)
