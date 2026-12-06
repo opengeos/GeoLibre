@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # Rebuild once the Android release build has attached its APKs, so the
+  # F-Droid repository under /fdroid/repo picks up the new version right away
+  # instead of on the next push to main.
+  workflow_run:
+    workflows: [Android]
+    types: [completed]
 
 permissions:
   contents: read
@@ -19,8 +25,9 @@ concurrency:
 jobs:
   build:
     name: Build website and demo
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -159,6 +166,47 @@ jobs:
           cp -R apps/geolibre-desktop/dist/. site/demo/
           test -f site/demo/index.html
           test -f site/demo/jupyterlite/lab/index.html
+
+      - name: Add F-Droid repository to site
+        # Self-hosted F-Droid repository at geolibre.app/fdroid/repo, serving
+        # the signed APKs of the latest release (see packaging/fdroid-repo).
+        # Skipped on pull requests and wherever the signing secrets are absent
+        # (forks), so the rest of the site still builds and deploys.
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FDROID_REPO_KEYSTORE: ${{ secrets.FDROID_REPO_KEYSTORE }}
+          FDROID_REPO_KEYSTORE_PASSWORD: ${{ secrets.FDROID_REPO_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$FDROID_REPO_KEYSTORE" ] || [ -z "$FDROID_REPO_KEYSTORE_PASSWORD" ]; then
+            echo "::notice::F-Droid repository signing secrets are not set; skipping /fdroid/repo."
+            exit 0
+          fi
+          python -m pip install fdroidserver==2.4.6
+          # The newest published release that carries Android APKs (a release
+          # whose Android build is still running has none yet).
+          tag=""
+          for candidate in $(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName --jq '.[].tagName'); do
+            if gh release view "$candidate" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx 'geolibre-android-arm64.apk'; then
+              tag="$candidate"
+              break
+            fi
+          done
+          if [ -z "$tag" ]; then
+            echo "::warning::No recent release has Android APKs; skipping /fdroid/repo."
+            exit 0
+          fi
+          echo "Publishing the APKs of $tag."
+          apk_dir="$RUNNER_TEMP/fdroid-apks"
+          mkdir -p "$apk_dir"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "$apk_dir" \
+            -p geolibre-android-arm64.apk -p geolibre-android-arm.apk
+          # The release date becomes the "added" date in the index.
+          published=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json publishedAt --jq .publishedAt)
+          touch -d "$published" "$apk_dir"/*.apk
+          scripts/build-fdroid-repo.sh "$apk_dir" site/fdroid/repo
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

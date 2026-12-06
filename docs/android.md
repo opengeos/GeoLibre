@@ -13,8 +13,11 @@ The Play build is signed and updates automatically:
 
 [Get GeoLibre on Google Play](https://play.google.com/store/apps/details?id=org.geolibre.app){ .md-button .md-button--primary }
 
-Prefer to sideload? Every [release](https://github.com/opengeos/GeoLibre/releases)
-attaches signed, per-ABI APKs — see [Downloads](downloads.md#android-installation).
+Prefer F-Droid or to sideload? GeoLibre's own
+[F-Droid repository](downloads.md#f-droid-repository-no-google-account-needed)
+serves the signed release APKs with automatic updates, and every
+[release](https://github.com/opengeos/GeoLibre/releases) attaches the same
+per-ABI APKs — see [Downloads](downloads.md#android-installation).
 The rest of this page is for developers building the app themselves.
 
 ## What works on Android vs desktop
@@ -322,6 +325,23 @@ encrypted Google Play `DependencyInfoBlock`:
 - The reference `fdroiddata` recipe (`packaging/fdroid/org.geolibre.app.yml`)
   and one-time submission instructions live in
   [`packaging/fdroid/README.md`](https://github.com/opengeos/GeoLibre/blob/main/packaging/fdroid/README.md).
+
+### Self-hosted F-Droid repository
+
+Until the app is in F-Droid's main repository, the website workflow
+(`.github/workflows/pages.yml`) publishes GeoLibre's own F-Droid repository at
+`https://geolibre.app/fdroid/repo`. On every deploy, and right after the
+Android release build finishes, it downloads the `arm64` and `arm` APKs of the
+newest release that has them and runs `scripts/build-fdroid-repo.sh`, which
+signs the repository index with `fdroid update`. App metadata comes from
+`packaging/fdroid-repo/` and `fastlane/metadata/android/`.
+
+The index signing key is separate from the APK signing key. It lives in the
+`FDROID_REPO_KEYSTORE` (base64 PKCS#12, alias `geolibre-fdroid-repo`) and
+`FDROID_REPO_KEYSTORE_PASSWORD` repository secrets. Clients pin its
+fingerprint when they add the repository, so keep a backup: a new key means
+every user has to remove and re-add the repository. Without the secrets (forks,
+pull requests) the step is skipped and the rest of the site still deploys.
 
 ## Known limitations / follow-ups
 

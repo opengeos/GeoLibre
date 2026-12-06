@@ -1,0 +1,17 @@
+# fdroidserver config for the self-hosted GeoLibre F-Droid repository served at
+# https://geolibre.app/fdroid/repo. scripts/build-fdroid-repo.sh copies this
+# into a scratch directory, adds the signed APKs from the latest GitHub release,
+# and runs `fdroid update`. The repo index signing key comes from the
+# environment (repository secrets), never from this file.
+repo_url: https://geolibre.app/fdroid/repo
+repo_name: GeoLibre
+repo_description: >-
+  Official GeoLibre repository. It serves the APKs attached to each GitHub
+  release, signed with the same key, so installs from this repository and
+  from GitHub releases upgrade one another.
+repo_icon: icon.png
+repo_keyalias: geolibre-fdroid-repo
+keystore: keystore.p12
+keystorepass: {env: FDROID_REPO_KEYSTORE_PASSWORD}
+keypass: {env: FDROID_REPO_KEYSTORE_PASSWORD}
+keydname: CN=GeoLibre F-Droid repository, O=Open Geospatial Solutions
