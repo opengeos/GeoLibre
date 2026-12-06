@@ -1248,6 +1248,42 @@ describe("CityJSON materials", () => {
     assert.equal(model.skipped.textures, false);
   });
 
+  it("honors a default material theme named with an empty string", () => {
+    const read = (theme: string | null) =>
+      parseCityJson(
+        JSON.stringify({
+          type: "CityJSON",
+          version: "2.0",
+          transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+          vertices: [
+            [0, 0, 0],
+            [1, 0, 0],
+            [0, 1, 1],
+          ],
+          appearance: {
+            ...(theme === null ? {} : { "default-theme-material": theme }),
+            materials: [{ diffuseColor: [1, 0, 0] }, { diffuseColor: [0, 0, 1] }],
+          },
+          CityObjects: {
+            a: {
+              type: "Building",
+              geometry: [
+                {
+                  type: "MultiSurface",
+                  lod: "2",
+                  boundaries: [[[0, 1, 2]]],
+                  material: { other: { values: [0] }, "": { values: [1] } },
+                },
+              ],
+            },
+          },
+        }),
+      ).objects[0].geometries[0].faces[0].color;
+    // The theme named "" is the one chosen; without a default, the first one is.
+    assert.deepEqual(read(""), [0, 0, 255, 255]);
+    assert.deepEqual(read(null), [255, 0, 0, 255]);
+  });
+
   it("carries the colors beside the faces, only when wanted", () => {
     assert.deepEqual(faceColors(), [[255, 0, 0, 128], null]);
     assert.equal(faceColors(false), undefined);
