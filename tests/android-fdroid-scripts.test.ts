@@ -300,8 +300,8 @@ describe("Self-hosted F-Droid repository", () => {
     const config = readFileSync("packaging/fdroid-repo/config.yml", "utf8");
     // fdroidserver resolves `{env: NAME}`; a literal value here would publish
     // the keystore password in the repository.
-    assert.match(config, /^keystorepass: \{env: FDROID_REPO_KEYSTORE_PASSWORD\}$/m);
-    assert.match(config, /^keypass: \{env: FDROID_REPO_KEYSTORE_PASSWORD\}$/m);
+    assert.match(config, /^keystorepass: \{ ?env: FDROID_REPO_KEYSTORE_PASSWORD ?\}$/m);
+    assert.match(config, /^keypass: \{ ?env: FDROID_REPO_KEYSTORE_PASSWORD ?\}$/m);
     assert.match(config, /^keystore: keystore\.p12$/m);
   });
 
