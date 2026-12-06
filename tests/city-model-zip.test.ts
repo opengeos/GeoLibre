@@ -117,6 +117,30 @@ describe("readArchiveModel", () => {
     );
   });
 
+  it("refuses an oversized .city.json even when a .gml is tried before it", () => {
+    const gml = `<?xml version="1.0"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"/>`;
+    assert.throws(
+      () =>
+        readArchiveModel(zip({ "a.gml": "<notes/>", "deep/b.city.json": model }), model.length - 1),
+      (error) => error instanceof CityJsonError && error.code === "tooLarge",
+    );
+    assert.equal(
+      readArchiveModel(zip({ "a.gml": gml, "deep/b.city.json": model }), gml.length + 1).entry,
+      "a.gml",
+    );
+  });
+
+  it("never unpacks more than an archive declares, whatever it holds", () => {
+    const bytes = zip({ "a.city.json": "x".repeat(5000) });
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    // The local header and the central directory both give the size.
+    view.setUint32(22, 100, true);
+    for (let at = 0; at < bytes.length - 4; at += 1) {
+      if (view.getUint32(at, true) === 0x02014b50) view.setUint32(at + 24, 100, true);
+    }
+    assert.ok(readArchiveModel(bytes, CITYJSON_MAX_BYTES).text.length <= 100);
+  });
+
   it("refuses a named model that unpacks past the limit", () => {
     assert.throws(
       () => readArchiveModel(zip({ "a.city.json": model }), model.length - 1),
