@@ -183,7 +183,9 @@ jobs:
         # of skipping: a skip publishes the site without /fdroid/repo, and a
         # half-read release list could fall back to an older release.
         id: fdroid_apks
-        if: github.event_name != 'pull_request'
+        # Only main publishes the repository, so a manual run on another
+        # branch never hands the index key to a modified copy of these steps.
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           HAS_SIGNING_KEY: ${{ secrets.FDROID_REPO_KEYSTORE != '' && secrets.FDROID_REPO_KEYSTORE_PASSWORD != '' }}
@@ -197,7 +199,8 @@ jobs:
           # The newest published release that carries both APKs (a release
           # whose Android build is still running has none yet). Captured into
           # variables so a failed gh call stops the step under set -e.
-          candidates=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName --jq '.[].tagName')
+          # Newest first by publication date (gh lists by creation date).
+          candidates=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName,publishedAt --jq 'sort_by(.publishedAt) | reverse | .[].tagName')
           tag=""
           for candidate in $candidates; do
             assets=$(gh release view "$candidate" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
@@ -247,8 +250,14 @@ jobs:
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name != 'pull_request'
+    # Needs an explicit success check: build is skipped for non-release
+    # Android runs, and a bare event test would still run deploy then.
+    if: github.event_name != 'pull_request' && needs.build.result == 'success'
     needs: build
+    # Deploys run one at a time and in order; never cancel one in flight.
+    concurrency:
+      group: pages-deploy-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

@@ -347,7 +347,9 @@ With the secrets set, the step fails instead of skipping when the GitHub API
 errors or none of the last 10 non-draft, non-prerelease releases carries both
 the `arm64` and `arm` APKs. That keeps the previous deploy, and its
 `/fdroid/repo`, live rather than publishing a site without the repository, but
-it also blocks every website deploy until a release has both APKs again.
+it also blocks website deploys until the cause clears: an API error clears
+when GitHub recovers (rerun the workflow), and missing APKs once a release has
+both again.
 Releases get APKs only when the Android workflow has the release keystore. A
 lapse in the APK signing secrets therefore first leaves the repository on the
 newest release that still has APKs, and fails website builds only once none of
