@@ -40,6 +40,21 @@ FOSS repositories such as [IzzyOnDroid](https://apt.izzysoft.de/fdroid/).
   `images/phoneScreenshots/` and `images/sevenInchScreenshots/` (PNG/JPEG,
   named `1.png`, `2.png`, etc.) when updating store artwork.
 
+## Status
+
+The first `fdroiddata` submission,
+[!60930](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60930), is a
+draft. F-Droid builds everything from source, and the app's npm dependencies
+ship many prebuilt WebAssembly modules that end up in the APK (Cesium,
+DuckDB-WASM, onnxruntime-web, PGlite, sql.js, pdf.js, laz-perf and others),
+plus prebuilt native build tools (rolldown, the Tauri CLI, Tailwind oxide,
+lightningcss). The recipe below runs `npm ci` in `build`, after the source
+scanner, so it does not yet meet that requirement: each of those has to be
+built from source (or dropped from the Android build) first. Meanwhile the
+signed GitHub Release APKs suit [IzzyOnDroid](https://apt.izzysoft.de/fdroid/),
+which takes inclusion requests at
+<https://codeberg.org/IzzyOnDroid/repodata/issues>.
+
 ## Submitting to F-Droid (one-time maintainer setup)
 
 F-Droid builds apps from tagged source commits on its own build servers and
@@ -82,9 +97,10 @@ GMS-free geolocation plugin and `dependenciesInfo` changes has been published
    build review is in progress.
 
 4. **Signing strategy: F-Droid's own key (decided).** F-Droid builds and signs
-   GeoLibre with its own key; the recipe has no `Binaries:` field. The options
-   that were weighed:
-   - **F-Droid signing key (default):** simpler initial setup, but F-Droid
+   GeoLibre with its own key; the recipe has no `Binaries:` field. It was
+   chosen because reproducible builds of the Tauri (Rust + Gradle) and Vite
+   toolchain have not been verified yet. The options that were weighed:
+   - **F-Droid signing key (chosen):** simpler initial setup, but F-Droid
      installs are not upgrade-compatible with GitHub Release APKs. Adding
      `Binaries:` later will **not** give existing F-Droid installations seamless
      in-place upgrades to the GitHub Release key; users would have to uninstall
@@ -93,8 +109,8 @@ GMS-free geolocation plugin and `dependenciesInfo` changes has been published
      verifies its source build against the signed GitHub Release APK and ships
      the maintainer-signed binary, allowing seamless upgrades between GitHub
      Releases and F-Droid from day one.
-   In either mode, Google Play builds are re-signed by Play App Signing and
-   remain on a separate signature.
+     In either mode, Google Play builds are re-signed by Play App Signing and
+     remain on a separate signature.
 
 ## Maintenance notes per release
 
@@ -107,9 +123,11 @@ GMS-free geolocation plugin and `dependenciesInfo` changes has been published
   together; `tests/android-fdroid-scripts.test.ts` fails if they disagree.
 - **Automatic updates:** once the app is in `fdroiddata`, the recipe's
   `AutoUpdateMode: Version` with `UpdateCheckMode: Tags` and `UpdateCheckData`
-  lets F-Droid's `checkupdates` bot add a build for every new `vX.Y.Z` tag on
-  its own; no merge request per release is needed. F-Droid's build and
-  publication cycle usually takes a few days after the tag.
+  lets F-Droid's `checkupdates` bot add a build for each new `vX.Y.Z` tag on
+  its own, copying the previous `Builds` entry. A release that changes the
+  toolchain pins, the `prebuild`/`build` steps, `rm` or `ndk` still needs a
+  merge request on `fdroiddata`. F-Droid's build and publication cycle usually
+  takes a few days after the tag.
 - **Changelogs:** Add `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`
   (plain text, 500 characters or fewer) for each release so F-Droid clients
   display "What's new". `changelogs/3013000.txt` matches the target release in

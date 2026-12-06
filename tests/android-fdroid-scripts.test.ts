@@ -274,7 +274,9 @@ describe("F-Droid repository metadata invariants", () => {
     const recipe = readFileSync("packaging/fdroid/org.geolibre.app.yml", "utf8");
     const updateCheckData = recipe.match(/^UpdateCheckData: (.+)$/m)?.[1];
     assert.ok(updateCheckData, "recipe has UpdateCheckData");
-    const [codeFile, codeRegex, nameFile, nameRegex] = updateCheckData.split("|");
+    const fields = updateCheckData.split("|");
+    assert.equal(fields.length, 4, "UpdateCheckData has file|regex|file|regex");
+    const [codeFile, codeRegex, nameFile, nameRegex] = fields;
     // checkupdates uses Python `re`; these patterns are JS-compatible too.
     const code = readFileSync(codeFile, "utf8").match(new RegExp(codeRegex))?.[1];
     const name = readFileSync(nameFile, "utf8").match(new RegExp(nameRegex))?.[1];
