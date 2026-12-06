@@ -192,6 +192,7 @@ export type CityJsonNoticeKind =
   | "hulls"
   | "partials"
   | "terrain"
+  | "materials"
   | "textures"
   | "assumedCrs";
 
@@ -215,6 +216,7 @@ export function cityJsonNotices(
     ["terrain", built.terrainLeftOut],
     ["hulls", built.hulls],
     ["partials", built.partials],
+    ["materials", skipped.materials ? 1 : 0],
     ["textures", skipped.textures ? 1 : 0],
   ];
   return counts.filter(([, count]) => count > 0).map(([kind, count]) => ({ kind, count }));

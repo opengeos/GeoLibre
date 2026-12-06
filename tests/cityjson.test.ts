@@ -5,9 +5,9 @@ import {
   CityJsonError,
   CITYJSON_SNIFF_BYTES,
   exceedsByteLimit,
-  isCityJsonFile,
+  isCityModelFile,
   isCityJsonFileName,
-  isCityJsonPath,
+  isCityModelPath,
   parseCityJson,
 } from "../apps/geolibre-desktop/src/lib/cityjson";
 import {
@@ -743,7 +743,7 @@ describe("CityJSON drops and notices", () => {
   it("knows a plain .json CityJSON by what it declares", async () => {
     const check = (name: string, text: string) => {
       const bytes = new TextEncoder().encode(text);
-      return isCityJsonFile(
+      return isCityModelFile(
         name,
         () => bytes.length,
         async (offset, length) => bytes.slice(offset, offset + length),
@@ -760,11 +760,11 @@ describe("CityJSON drops and notices", () => {
     const fail = async (): Promise<Uint8Array> => {
       throw new Error("unreadable");
     };
-    assert.equal(await isCityJsonFile("a.json", () => 10, fail), false);
-    assert.equal(await isCityJsonFile("a.json", () => undefined, fail), false);
+    assert.equal(await isCityModelFile("a.json", () => 10, fail), false);
+    assert.equal(await isCityModelFile("a.json", () => undefined, fail), false);
     const never = () => assert.fail("no size needed");
-    assert.equal(await isCityJsonFile("a.geojson", never, fail), false);
-    assert.equal(await isCityJsonFile("a.city.json", never, fail), true);
+    assert.equal(await isCityModelFile("a.geojson", never, fail), false);
+    assert.equal(await isCityModelFile("a.city.json", never, fail), true);
   });
 });
 
@@ -994,7 +994,7 @@ describe("isCityJsonPath", () => {
 
   it("reads only ranges when it can", async () => {
     const size = async () => content.length;
-    assert.ok(await isCityJsonPath("a.json", { size, range, bytes: denied }, 100));
+    assert.ok(await isCityModelPath("a.json", { size, range, bytes: denied }, 100));
   });
 
   it("reads the whole file once when the size or a range is denied", async () => {
@@ -1003,7 +1003,7 @@ describe("isCityJsonPath", () => {
       { size: async () => content.length, range: denied },
     ]) {
       const { reads, bytes } = counted();
-      assert.ok(await isCityJsonPath("a.json", { ...access, bytes }, 100));
+      assert.ok(await isCityModelPath("a.json", { ...access, bytes }, 100));
       assert.equal(reads.whole, 1);
     }
   });
@@ -1011,21 +1011,21 @@ describe("isCityJsonPath", () => {
   it("does not read whole a file known to be too large", async () => {
     const { reads, bytes } = counted();
     const access = { size: async () => 101, range: denied, bytes };
-    assert.equal(await isCityJsonPath("a.json", access, 100), false);
+    assert.equal(await isCityModelPath("a.json", access, 100), false);
     assert.equal(reads.whole, 0);
   });
 
   it("leaves other files unread", async () => {
     const access = { size: denied, range: denied, bytes: denied };
-    assert.equal(await isCityJsonPath("a.geojson", access, 100), false);
-    assert.ok(await isCityJsonPath("a.city.json", access, 100));
+    assert.equal(await isCityModelPath("a.geojson", access, 100), false);
+    assert.ok(await isCityModelPath("a.city.json", access, 100));
   });
 });
 
 describe("CityJSON sniffing of plain .json", () => {
   const check = (text: string) => {
     const bytes = new TextEncoder().encode(text);
-    return isCityJsonFile(
+    return isCityModelFile(
       "a.json",
       () => bytes.length,
       async (offset, length) => bytes.subarray(offset, offset + length),

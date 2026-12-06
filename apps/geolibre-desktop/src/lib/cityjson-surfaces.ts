@@ -60,6 +60,13 @@ const KIND_BY_TYPE: Record<string, CitySurfaceKind> = {
   Road: "transport",
   Railway: "transport",
   TransportSquare: "transport",
+  // CityGML's own names.
+  Track: "transport",
+  Square: "transport",
+  TrafficArea: "transport",
+  AuxiliaryTrafficArea: "transport",
+  BridgeConstructionElement: "bridge",
+  IntBuildingInstallation: "installation",
   Waterway: "transport",
   Bridge: "bridge",
   BridgePart: "bridge",

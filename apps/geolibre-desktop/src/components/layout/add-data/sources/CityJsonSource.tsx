@@ -14,7 +14,7 @@ import {
   buildCityJsonLayers,
   cityLayerName,
   notifyCityJsonWarnings,
-  readCityJson,
+  readCityModel,
   zoomToCityLayers,
 } from "../cityjson-add";
 import { errorMessage, fileNameFromPath, proxyFeedRequestUrl, readLimitedBody } from "../helpers";
@@ -44,6 +44,8 @@ export function CityJsonSource() {
   useEffect(() => () => abortRef.current?.abort(), []);
   const [lod, setLod] = useState("");
   const [materials, setMaterials] = useState(true);
+  // True from choosing a file until it is read: it can take seconds.
+  const [reading, setReading] = useState(false);
   // The dialog renders on every progress step: walk the model once.
   const lods = useMemo(
     () => (selectedFile ? cityJsonLods(selectedFile.model) : []),
@@ -57,10 +59,11 @@ export function CityJsonSource() {
 
   const handleChooseFile = async () => {
     source.setError(null);
+    setReading(true);
     try {
       const result = await openLocalDataFileWithFallback({
-        filters: [{ name: "CityJSON", extensions: ["json", "cityjson"] }],
-        accept: ".json,.cityjson",
+        filters: [{ name: "CityJSON / CityGML", extensions: ["json", "cityjson", "gml", "xml"] }],
+        accept: ".json,.cityjson,.gml,.xml",
         readText: true,
         maxBytes: CITYJSON_MAX_BYTES,
       });
@@ -71,7 +74,7 @@ export function CityJsonSource() {
       if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
         throw new Error(t("addData.cityjson.error.tooLarge"));
       }
-      const model = readCityJson(result.text, t);
+      const model = await readCityModel(result.text, t);
       // A CRS typed for the previous file doesn't apply to this one.
       if (selectedFile) setSourceCrs("");
       setSelectedFile({ path: result.path, model });
@@ -89,6 +92,8 @@ export function CityJsonSource() {
           ? t("addData.cityjson.error.tooLarge")
           : errorMessage(error, t("addData.cityjson.error.read")),
       );
+    } finally {
+      setReading(false);
     }
   };
 
@@ -120,7 +125,7 @@ export function CityJsonSource() {
       }
       throw error;
     }
-    return { path, model: readCityJson(new TextDecoder().decode(bytes), t) };
+    return { path, model: await readCityModel(new TextDecoder().decode(bytes), t) };
   };
 
   const addCityModel = async (signal: AbortSignal) => {
@@ -134,8 +139,7 @@ export function CityJsonSource() {
         display,
         // A level left from another file must not apply to this one.
         lod: lods.includes(lod) ? lod : undefined,
-        // The choice is offered, and so only applies, to a chosen file.
-        materials: mode === "file" ? materials : true,
+        materials,
         crs: sourceCrs,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
@@ -168,14 +172,14 @@ export function CityJsonSource() {
       onBeforeLayerIdChange={source.setBeforeLayerId}
       onSubmit={handleSubmit}
       error={source.error}
-      submitDisabled={source.isSubmitting}
+      submitDisabled={source.isSubmitting || reading}
     >
       <div className="space-y-3">
         <div className="space-y-1.5">
           <Label htmlFor="cityjson-mode">{t("addData.common.sourceType")}</Label>
           <Select
             id="cityjson-mode"
-            disabled={source.isSubmitting}
+            disabled={source.isSubmitting || reading}
             value={mode}
             onChange={(event) => {
               setMode(event.target.value as CityJsonMode);
@@ -193,7 +197,7 @@ export function CityJsonSource() {
               type="button"
               variant="outline"
               onClick={handleChooseFile}
-              disabled={source.isSubmitting}
+              disabled={source.isSubmitting || reading}
             >
               <FileUp className="me-2 h-3.5 w-3.5" />
               {t("addData.common.chooseFile")}
@@ -215,6 +219,12 @@ export function CityJsonSource() {
             />
           </div>
         )}
+
+        {reading ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {t("addData.cityjson.reading")}
+          </p>
+        ) : null}
 
         {selectedFile ? (
           <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-xs">
@@ -263,7 +273,8 @@ export function CityJsonSource() {
           </div>
         ) : null}
 
-        {display === "surfaces" && hasMaterials ? (
+        {/* A URL's model is only read when it is added: offer the choice up front. */}
+        {display === "surfaces" && (mode === "url" || hasMaterials) ? (
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"

@@ -1,0 +1,558 @@
+/**
+ * CityGML 1.0 and 2.0 reader (https://www.ogc.org/standards/citygml/).
+ *
+ * It reads a document into the same city model as `cityjson.ts`, so everything
+ * that draws a city model draws both formats. Coordinates stay in the document's
+ * own system and axis order.
+ *
+ * The objects are the features of the model's members and the features nested in
+ * them (parts, installations, rooms, group members). Thematic surfaces and their
+ * openings are their object's faces. A geometry's level of detail is the one its
+ * property names (`lod2Solid` is 2). A geometry given by a link (`xlink:href`)
+ * to one in the same file is read where the link stands, unless its object
+ * already has it at that level.
+ *
+ * Not read yet, and reported in the warnings: implicit geometries and
+ * appearance (materials and textures).
+ *
+ * Uses the global DOMParser (a browser API; tests install linkedom's).
+ */
+import {
+  CityJsonError,
+  declaresCityGml,
+  type CityFace,
+  type CityJsonModel,
+  type CityJsonSkipped,
+  type CityObject,
+  type CityPoint,
+} from "./cityjson";
+
+/** Properties whose element is an object of its own, a child of the one holding it. */
+const CHILD_PROPERTIES = new Set([
+  "consistsOfBuildingPart",
+  "consistsOfBridgePart",
+  "consistsOfTunnelPart",
+  "outerBuildingInstallation",
+  "interiorBuildingInstallation",
+  "outerBridgeInstallation",
+  "interiorBridgeInstallation",
+  "outerBridgeConstruction",
+  "outerTunnelInstallation",
+  "interiorTunnelInstallation",
+  "interiorRoom",
+  "interiorHollowSpace",
+  "interiorBridgeRoom",
+  "roomInstallation",
+  "bridgeRoomInstallation",
+  "hollowSpaceInstallation",
+  "interiorFurniture",
+  "bridgeRoomFurniture",
+  "groupMember",
+  "trafficArea",
+  "auxiliaryTrafficArea",
+  "reliefComponent",
+]);
+
+/** The surfaces whose faces carry their name as semantic. */
+const SEMANTIC_SURFACES = new Set([
+  "WallSurface",
+  "RoofSurface",
+  "GroundSurface",
+  "ClosureSurface",
+  "FloorSurface",
+  "InteriorWallSurface",
+  "CeilingSurface",
+  "OuterCeilingSurface",
+  "OuterFloorSurface",
+  "Window",
+  "Door",
+  "WaterSurface",
+  "WaterGroundSurface",
+  "WaterClosureSurface",
+]);
+
+/** Elements that are one face: an exterior ring and its holes. */
+const FACE_ELEMENTS = new Set(["Polygon", "PolygonPatch", "Triangle", "Rectangle"]);
+
+/** Properties holding nothing to draw here. */
+const IGNORED_PROPERTIES =
+  /^(appearance|appearanceMember|address|externalReference|generalizesTo|parent)$|TerrainIntersection/;
+
+/** Simple properties read as numbers. */
+const NUMERIC_PROPERTIES =
+  /^(measuredHeight|storeysAboveGround|storeysBelowGround|yearOfConstruction|yearOfDemolition)$/;
+
+const GENERIC_ATTRIBUTE = /^(string|int|double|date|uri|measure)Attribute$|^genericAttributeSet$/;
+
+/** Most links followed while resolving one geometry, so a crafted chain ends. */
+const MAX_LINK_DEPTH = 16;
+
+// Browsers report `localName` without the prefix; strip one anyway so a DOM
+// that keeps it (linkedom, in tests) matches the same names.
+function nameOf(element: Element): string {
+  return (element.localName || element.nodeName).replace(/^.*:/, "");
+}
+
+function childrenOf(element: Element): Element[] {
+  return Array.from(element.childNodes).filter((node): node is Element => node.nodeType === 1);
+}
+
+function attributeOf(element: Element, name: string): string | undefined {
+  for (const attribute of Array.from(element.attributes)) {
+    if (attribute.name.replace(/^.*:/, "") === name && attribute.value) return attribute.value;
+  }
+  return undefined;
+}
+
+/** The numbers of a text, or null when one of them isn't a number. */
+function numbers(text: string | null): number[] | null {
+  const parts = (text ?? "").trim().split(/\s+/).filter(Boolean);
+  const values = parts.map(Number);
+  return values.every((value) => Number.isFinite(value)) ? values : null;
+}
+
+/** The positions of a ring or line, from its `posList` or `pos` children. */
+function readPositions(element: Element, dimension: number): CityPoint[] | null {
+  const points: CityPoint[] = [];
+  for (const child of childrenOf(element)) {
+    const name = nameOf(child);
+    if (name !== "posList" && name !== "pos") continue;
+    const values = numbers(child.textContent);
+    if (!values) return null;
+    const size =
+      Number(attributeOf(child, "srsDimension") ?? (name === "pos" ? values.length : dimension)) ||
+      3;
+    if (size < 2 || values.length % size !== 0) return null;
+    for (let index = 0; index < values.length; index += size) {
+      points.push([values[index], values[index + 1], size > 2 ? values[index + 2] : 0]);
+    }
+  }
+  return points.length ? points : null;
+}
+
+/** The first element named `name` at or under an element. */
+function findElement(element: Element, name: string): Element | null {
+  if (nameOf(element) === name) return element;
+  for (const child of childrenOf(element)) {
+    const found = findElement(child, name);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * A face's rings, unclosed, and whether a hole had to be left out; null when
+ * its exterior can't be read.
+ */
+function readFace(
+  element: Element,
+  dimension: number,
+): { rings: CityPoint[][]; holesLeftOut: boolean } | null {
+  const rings: CityPoint[][] = [];
+  let holesLeftOut = false;
+  let outer = false;
+  for (const boundary of childrenOf(element)) {
+    const side = nameOf(boundary);
+    const exterior = side === "exterior" || side === "outerBoundaryIs";
+    if (!exterior && side !== "interior" && side !== "innerBoundaryIs") continue;
+    const ring = findElement(boundary, "LinearRing");
+    const points =
+      ring && readPositions(ring, Number(attributeOf(ring, "srsDimension")) || dimension);
+    if (points && points.length > 1) {
+      const [first, last] = [points[0], points[points.length - 1]];
+      if (first.every((value, axis) => value === last[axis])) points.pop();
+    }
+    if (!points || points.length < 3) {
+      if (exterior) return null;
+      holesLeftOut = true;
+      continue;
+    }
+    if (exterior) {
+      outer = true;
+      rings.unshift(points);
+    } else {
+      rings.push(points);
+    }
+  }
+  // Holes without a boundary to cut them from are not a face.
+  return outer ? { rings, holesLeftOut } : null;
+}
+
+/** The geometries of one object being read, by level of detail. */
+interface Draft {
+  object: CityObject;
+  /** The faces already read at each level, so links don't repeat them. */
+  seen: Map<string, Set<Element>>;
+}
+
+interface Link {
+  draft: Draft;
+  lod: string | null;
+  semantic: string | null;
+  dimension: number;
+  target: string;
+}
+
+interface Context {
+  lod: string | null;
+  semantic: string | null;
+  dimension: number;
+}
+
+interface Reading {
+  drafts: Draft[];
+  links: Link[];
+  byId: Map<string, Element>;
+  skipped: CityJsonSkipped;
+  /** Numbers the objects that have no `gml:id`. */
+  unnamed: number;
+  /** The ids given so far, so every object's is its own. */
+  ids: Set<string>;
+  /** The object elements read, so a link to one that was already read adds nothing. */
+  read: Set<Element>;
+  /** Members written as a link to the object, to read where it is defined. */
+  partLinks: { parent: Draft; target: string; context: Context }[];
+}
+
+/**
+ * The id of an object. An authored `gml:id` is kept unless an earlier object
+ * has it; one without gets `object-N`, never an id the file already uses.
+ */
+function objectId(reading: Reading, authored: string | undefined): string {
+  if (authored) {
+    let id = authored;
+    for (let copy = 2; reading.ids.has(id); copy += 1) id = `${authored}#${copy}`;
+    reading.ids.add(id);
+    return id;
+  }
+  let id: string;
+  do {
+    reading.unnamed += 1;
+    id = `object-${reading.unnamed}`;
+  } while (reading.ids.has(id) || reading.byId.has(id));
+  reading.ids.add(id);
+  return id;
+}
+
+function geometryAt(draft: Draft, lod: string | null) {
+  let geometry = draft.object.geometries.find((item) => item.lod === lod);
+  if (!geometry) {
+    geometry = { lod, faces: [], lines: [], points: [] };
+    draft.object.geometries.push(geometry);
+  }
+  return geometry;
+}
+
+function addFace(reading: Reading, draft: Draft, element: Element, context: Context): void {
+  const key = context.lod ?? "";
+  let seen = draft.seen.get(key);
+  if (!seen) draft.seen.set(key, (seen = new Set()));
+  if (seen.has(element)) return;
+  seen.add(element);
+  const read = readFace(element, context.dimension);
+  if (!read) {
+    reading.skipped.invalidGeometries += 1;
+    return;
+  }
+  // The face is kept without the hole, as CityJSON's are.
+  if (read.holesLeftOut) reading.skipped.invalidGeometries += 1;
+  const face: CityFace = { rings: read.rings, semantic: context.semantic, color: null };
+  geometryAt(draft, context.lod).faces.push(face);
+}
+
+function addAttribute(attributes: Record<string, unknown>, name: string, value: unknown): void {
+  if (!Object.hasOwn(attributes, name)) {
+    Object.defineProperty(attributes, name, { value, enumerable: true, writable: true });
+    return;
+  }
+  const held = attributes[name];
+  attributes[name] = Array.isArray(held) ? [...held, value] : [held, value];
+}
+
+function readGenericAttribute(element: Element, attributes: Record<string, unknown>): void {
+  const kind = nameOf(element);
+  if (kind === "genericAttributeSet") {
+    for (const child of childrenOf(element)) {
+      if (GENERIC_ATTRIBUTE.test(nameOf(child))) readGenericAttribute(child, attributes);
+    }
+    return;
+  }
+  const name = attributeOf(element, "name");
+  const value = childrenOf(element).find((child) => nameOf(child) === "value");
+  if (!name || !value) return;
+  const text = (value.textContent ?? "").trim();
+  const numeric = /^(int|double|measure)/.test(kind) && text !== "" && Number.isFinite(+text);
+  addAttribute(attributes, name, numeric ? Number(text) : text);
+}
+
+/** Read an object's element, and the objects nested in it. */
+function readObject(
+  reading: Reading,
+  element: Element,
+  parent: Draft | null,
+  inherited: Context,
+): Draft {
+  reading.read.add(element);
+  const draft: Draft = {
+    object: {
+      id: objectId(reading, attributeOf(element, "id")),
+      type: nameOf(element),
+      parents: parent ? [parent.object.id] : [],
+      attributes: {},
+      geometries: [],
+    },
+    seen: new Map(),
+  };
+  reading.drafts.push(draft);
+  // A relief component states its level of detail as an element of its own.
+  const stated = childrenOf(element).find((child) => nameOf(child) === "lod");
+  const context: Context = {
+    ...inherited,
+    lod: stated?.textContent?.trim() || null,
+    semantic: null,
+  };
+  for (const property of childrenOf(element)) {
+    const name = nameOf(property);
+    if (name === "lod" || (name === "boundedBy" && findElement(property, "Envelope"))) continue;
+    if (GENERIC_ATTRIBUTE.test(name)) {
+      readGenericAttribute(property, draft.object.attributes);
+      continue;
+    }
+    if (childrenOf(property).length === 0 && !attributeOf(property, "href")) {
+      const text = (property.textContent ?? "").trim();
+      if (!text) continue;
+      const numeric = NUMERIC_PROPERTIES.test(name) && Number.isFinite(+text);
+      addAttribute(draft.object.attributes, name, numeric ? Number(text) : text);
+      continue;
+    }
+    walk(reading, property, draft, context);
+  }
+  return draft;
+}
+
+/** Elements that are one line or one point. */
+const WIRE_ELEMENTS = new Set(["LineString", "LineStringSegment", "Point"]);
+
+/** Add a line or a point, once however many links lead to it. */
+function addWire(reading: Reading, draft: Draft, element: Element, context: Context): void {
+  const key = `wire:${context.lod ?? ""}`;
+  let seen = draft.seen.get(key);
+  if (!seen) draft.seen.set(key, (seen = new Set()));
+  if (seen.has(element)) return;
+  seen.add(element);
+  const positions = readPositions(element, context.dimension);
+  if (nameOf(element) === "Point") {
+    if (positions) geometryAt(draft, context.lod).points.push(positions[0]);
+    else reading.skipped.invalidGeometries += 1;
+  } else if (positions && positions.length > 1) {
+    geometryAt(draft, context.lod).lines.push(positions);
+  } else {
+    reading.skipped.invalidGeometries += 1;
+  }
+}
+
+/** Read one element of an object's geometry or structure. */
+function walk(reading: Reading, element: Element, draft: Draft, context: Context): void {
+  const name = nameOf(element);
+  if (IGNORED_PROPERTIES.test(name)) return;
+  if (/^lod\dImplicitRepresentation$/.test(name)) {
+    reading.skipped.instances += 1;
+    return;
+  }
+  const level = /^lod(\d)/.exec(name);
+  const next: Context = {
+    lod: level ? level[1] : context.lod,
+    semantic: SEMANTIC_SURFACES.has(name) ? name : context.semantic,
+    dimension: Number(attributeOf(element, "srsDimension")) || context.dimension,
+  };
+
+  if (CHILD_PROPERTIES.has(name)) {
+    const members = childrenOf(element);
+    for (const child of members) readObject(reading, child, draft, next);
+    // A member written as a link is read where its object is defined.
+    const link = attributeOf(element, "href");
+    if (members.length === 0 && link !== undefined) {
+      if (link.startsWith("#")) {
+        reading.partLinks.push({ parent: draft, target: link.slice(1), context: next });
+      } else {
+        reading.skipped.invalidObjects += 1;
+      }
+    }
+    return;
+  }
+  const href = attributeOf(element, "href");
+  if (href !== undefined) {
+    // Only geometry is followed: a link elsewhere is a relation or a code list.
+    if (next.lod !== null) {
+      reading.links.push({
+        draft,
+        lod: next.lod,
+        semantic: next.semantic,
+        dimension: next.dimension,
+        target: href.startsWith("#") ? href.slice(1) : "",
+      });
+    }
+    return;
+  }
+  if (FACE_ELEMENTS.has(name)) {
+    addFace(reading, draft, element, next);
+    return;
+  }
+  if (WIRE_ELEMENTS.has(name)) {
+    addWire(reading, draft, element, next);
+    return;
+  }
+  for (const child of childrenOf(element)) walk(reading, child, draft, next);
+}
+
+/** Add the faces a link leads to, following the links found on the way. */
+function followLink(reading: Reading, link: Link): void {
+  const visited = new Set<Element>();
+  let found = false;
+  const visit = (element: Element, semantic: string | null, depth: number, inherited: number) => {
+    const name = nameOf(element);
+    const dimension = Number(attributeOf(element, "srsDimension")) || inherited;
+    const context = { lod: link.lod, semantic, dimension };
+    if (FACE_ELEMENTS.has(name)) {
+      found = true;
+      addFace(reading, link.draft, element, context);
+      return;
+    }
+    if (WIRE_ELEMENTS.has(name)) {
+      found = true;
+      addWire(reading, link.draft, element, context);
+      return;
+    }
+    const href = attributeOf(element, "href");
+    if (href?.startsWith("#")) {
+      const target = reading.byId.get(href.slice(1));
+      if (target && !visited.has(target) && depth < MAX_LINK_DEPTH) {
+        visited.add(target);
+        visit(target, semantic, depth + 1, dimension);
+      }
+      return;
+    }
+    for (const child of childrenOf(element)) {
+      visit(child, SEMANTIC_SURFACES.has(name) ? name : semantic, depth, dimension);
+    }
+  };
+  const target = reading.byId.get(link.target);
+  if (target) visit(target, link.semantic, 0, link.dimension);
+  if (!found) reading.skipped.invalidGeometries += 1;
+}
+
+/** The elements with a `gml:id`, the first of each id. */
+function indexIds(root: Element): Map<string, Element> {
+  const byId = new Map<string, Element>();
+  const stack = [root];
+  while (stack.length) {
+    const element = stack.pop()!;
+    const id = attributeOf(element, "id");
+    if (id && !byId.has(id)) byId.set(id, element);
+    const children = childrenOf(element);
+    for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index]);
+  }
+  return byId;
+}
+
+/**
+ * The namespace of the root element. Its prefix can only be bound on the root
+ * itself, so the declaration is read rather than trusting a DOM that reports
+ * another (linkedom's, in tests).
+ */
+function rootNamespace(root: Element): string {
+  const prefix = root.nodeName.includes(":") ? root.nodeName.split(":")[0] : "";
+  return attributeOf(root, prefix || "xmlns") ?? root.namespaceURI ?? "";
+}
+
+/** The `srsName` of the envelope, else of the first element that has one. */
+function firstSrsName(root: Element): string | undefined {
+  const named = (element: Element | null) => element && attributeOf(element, "srsName")?.trim();
+  const envelope = named(findElement(root, "Envelope"));
+  if (envelope) return envelope;
+  const stack = [root];
+  while (stack.length) {
+    const element = stack.shift()!;
+    const found = named(element);
+    if (found) return found;
+    stack.push(...childrenOf(element));
+  }
+  return undefined;
+}
+
+/**
+ * Read a CityGML document.
+ *
+ * @param text - The document.
+ * @returns The city model, in the document's coordinates and axis order.
+ * @throws {CityJsonError} When the text is not a CityGML 1.0 or 2.0 model.
+ */
+export function parseCityGml(source: string): CityJsonModel {
+  // An XML declaration must come first, so anything before it is dropped.
+  const text = source.replace(/^\uFEFF?\s+/, "").replace(/^\uFEFF/, "");
+  const head = text.slice(0, 64 * 1024);
+  if (!declaresCityGml(head)) {
+    throw new CityJsonError("notCityGml", "The file is not a CityGML model.");
+  }
+  const document = new DOMParser().parseFromString(text, "application/xml");
+  const root = document.documentElement;
+  if (!root || document.getElementsByTagName("parsererror").length > 0) {
+    throw new CityJsonError("xml", "The file is not well-formed XML.");
+  }
+  // The version is the root's own namespace: others may be declared unused.
+  const version = /opengis\.net\/citygml\/(?:[a-z]+\/)?(\d\.\d)/.exec(rootNamespace(root))?.[1];
+  if (nameOf(root) !== "CityModel" || version === undefined) {
+    throw new CityJsonError("notCityGml", "The file is not a CityGML model.");
+  }
+  if (version !== "1.0" && version !== "2.0") {
+    throw new CityJsonError("gmlVersion", `Unsupported CityGML version "${version}".`);
+  }
+
+  const reading: Reading = {
+    drafts: [],
+    links: [],
+    byId: indexIds(root),
+    skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
+    unnamed: 0,
+    ids: new Set(),
+    read: new Set(),
+    partLinks: [],
+  };
+  const context: Context = { lod: null, semantic: null, dimension: 3 };
+  for (const member of childrenOf(root)) {
+    const name = nameOf(member);
+    if (name !== "cityObjectMember" && name !== "featureMember") continue;
+    for (const element of childrenOf(member)) readObject(reading, element, null, context);
+  }
+  // Reading a linked object can bring more of them.
+  for (let index = 0; index < reading.partLinks.length; index += 1) {
+    const { parent, target, context: inherited } = reading.partLinks[index];
+    const element = reading.byId.get(target);
+    if (!element) reading.skipped.invalidObjects += 1;
+    else if (!reading.read.has(element)) readObject(reading, element, parent, inherited);
+  }
+  for (const link of reading.links) followLink(reading, link);
+
+  reading.skipped.textures = /<(?:[\w.-]+:)?(?:Parameterized|Georeferenced)Texture[\s>]/.test(text);
+  if (/<(?:[\w.-]+:)?X3DMaterial[\s>]/.test(text)) reading.skipped.materials = true;
+
+  const objects = reading.drafts.map((draft) => draft.object);
+  let geographic = true;
+  for (const object of objects) {
+    for (const geometry of object.geometries) {
+      const rings = geometry.faces.flatMap((face) => face.rings);
+      for (const line of [...rings, ...geometry.lines, geometry.points]) {
+        geographic &&= line.every(([x, y]) => Math.abs(x) <= 180 && Math.abs(y) <= 90);
+      }
+    }
+  }
+  const srsName = firstSrsName(root);
+  return {
+    format: "citygml",
+    version,
+    referenceSystem: srsName || null,
+    objects,
+    coordinatesLookGeographic: geographic,
+    skipped: reading.skipped,
+  };
+}

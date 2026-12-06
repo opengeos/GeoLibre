@@ -1,5 +1,5 @@
 /**
- * Adding a CityJSON model to the project: the steps the Add Data dialog and
+ * Adding a CityJSON or CityGML model to the project: the steps the Add Data dialog and
  * drag and drop share, on top of `lib/cityjson-import.ts`.
  */
 import {
@@ -18,6 +18,8 @@ import {
   type CityJsonModel,
   CITYJSON_MAX_BYTES,
 } from "../../../lib/cityjson";
+import { parseCityGml } from "../../../lib/citygml";
+import { orientCityGml } from "../../../lib/citygml-crs";
 import {
   buildCityJsonImport,
   CityJsonImportError,
@@ -33,10 +35,12 @@ export function cityLayerName(path: string, fallback: string): string {
   return layerNameFromPath(path, fallback).replace(/\.city$/i, "") || fallback;
 }
 
-/** {@link parseCityJson}, with its errors translated. */
-export function readCityJson(text: string, t: TFunction): CityJsonModel {
+/** Read a CityJSON or CityGML document, with its errors translated. */
+export async function readCityModel(text: string, t: TFunction): Promise<CityJsonModel> {
   try {
-    return parseCityJson(text);
+    return /^\uFEFF?\s*</.test(text)
+      ? await orientCityGml(parseCityGml(text))
+      : parseCityJson(text);
   } catch (error) {
     if (error instanceof CityJsonError) throw new Error(t(`addData.cityjson.error.${error.code}`));
     throw error;
@@ -81,6 +85,7 @@ export async function buildCityJsonLayers(
       { type: "geojson", url: path },
       {
         sourceKind: "cityjson",
+        cityModelFormat: model.format ?? "cityjson",
         cityJsonVersion: model.version,
         sourceCrs: `EPSG:${built.code}`,
         featureCount: geojson.features.length,
@@ -173,7 +178,7 @@ export async function importCityJsonDrops(
       if (exceedsByteLimit(text, CITYJSON_MAX_BYTES)) throw tooLarge();
       const name = cityLayerName(file.path, t("addData.cityjson.defaultName"));
       const { layers, warnings } = await buildCityJsonLayers(
-        readCityJson(text, t),
+        await readCityModel(text, t),
         { path: file.path, name, t },
         { display: "surfaces" },
       );
