@@ -783,6 +783,7 @@ function readTexCoordList(
 
 /**
  * The images and textured rings of the first theme's `ParameterizedTexture`s.
+ * Every image of that theme is kept, whether or not a ring takes it.
  * A texture for back faces only is left out, as are generated coordinates
  * (`TexCoordGen`) and georeferenced textures.
  */

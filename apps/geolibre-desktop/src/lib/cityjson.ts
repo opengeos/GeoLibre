@@ -85,7 +85,7 @@ export interface CityJsonModel {
   /** `metadata.referenceSystem`, when the document names one. */
   referenceSystem: string | null;
   objects: CityObject[];
-  /** The images the faces' textures point to, by index; null for one without an image. */
+  /** The document's images, by the index a face's texture gives; null for one without an image. */
   textures?: (CityTexture | null)[];
   /** True when every vertex and placed instance point fits longitude/latitude bounds. */
   coordinatesLookGeographic: boolean;
