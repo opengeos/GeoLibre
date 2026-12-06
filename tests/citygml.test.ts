@@ -68,7 +68,34 @@ describe("parseCityGml", () => {
       model(unnamed + named("object-1") + named("object-1") + unnamed),
     ).objects.map((object) => object.id);
     assert.equal(new Set(ids).size, 4);
-    assert.deepEqual(ids, ["object-1", "object-1#2", "object-1#3", "object-2"]);
+    // An authored id is kept; a generated one never takes an id the file uses.
+    assert.deepEqual(ids, ["object-2", "object-1", "object-1#2", "object-3"]);
+  });
+
+  it("reads a part written as a link where it is defined, and counts one that is missing", () => {
+    const part = (id: string) =>
+      `<bldg:BuildingPart gml:id="${id}"><bldg:lod1MultiSurface><gml:MultiSurface><gml:surfaceMember>` +
+      `${polygon(`p-${id}`, "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember></gml:MultiSurface>` +
+      `</bldg:lod1MultiSurface></bldg:BuildingPart>`;
+    const building = (id: string, inside: string) =>
+      `<core:cityObjectMember><bldg:Building gml:id="${id}">${inside}</bldg:Building></core:cityObjectMember>`;
+    const link = (id: string) => `<bldg:consistsOfBuildingPart xlink:href="#${id}"/>`;
+    const read = parseCityGml(
+      model(
+        // "listed" is a member of its own, so the link adds nothing to it.
+        `<core:cityObjectMember>${part("listed")}</core:cityObjectMember>` +
+          building("a", link("listed")) +
+          building("b", link("nowhere")) +
+          // "hidden" sits where objects aren't read, so the link reads it.
+          building("c", link("hidden")) +
+          building("d", `<core:generalizesTo>${part("hidden")}</core:generalizesTo>`),
+      ),
+    );
+    const byId = new Map(read.objects.map((object) => [object.id, object]));
+    assert.equal(read.objects.filter((object) => object.id === "listed").length, 1);
+    assert.deepEqual(byId.get("hidden")?.parents, ["c"]);
+    assert.equal(byId.get("hidden")?.geometries[0].faces.length, 1);
+    assert.equal(read.skipped.invalidObjects, 1);
   });
 
   it("leaves out a polygon that only has holes", () => {

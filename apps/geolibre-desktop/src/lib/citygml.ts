@@ -208,12 +208,28 @@ interface Reading {
   unnamed: number;
   /** The ids given so far, so every object's is its own. */
   ids: Set<string>;
+  /** The object elements read, so a link to one that was already read adds nothing. */
+  read: Set<Element>;
+  /** Members written as a link to the object, to read where it is defined. */
+  partLinks: { parent: Draft; target: string; context: Context }[];
 }
 
-/** `wanted`, or the first of `wanted#2`, `wanted#3`… not given yet. */
-function uniqueId(reading: Reading, wanted: string): string {
-  let id = wanted;
-  for (let copy = 2; reading.ids.has(id); copy += 1) id = `${wanted}#${copy}`;
+/**
+ * The id of an object. An authored `gml:id` is kept unless an earlier object
+ * has it; one without gets `object-N`, never an id the file already uses.
+ */
+function objectId(reading: Reading, authored: string | undefined): string {
+  if (authored) {
+    let id = authored;
+    for (let copy = 2; reading.ids.has(id); copy += 1) id = `${authored}#${copy}`;
+    reading.ids.add(id);
+    return id;
+  }
+  let id: string;
+  do {
+    reading.unnamed += 1;
+    id = `object-${reading.unnamed}`;
+  } while (reading.ids.has(id) || reading.byId.has(id));
   reading.ids.add(id);
   return id;
 }
@@ -276,11 +292,10 @@ function readObject(
   parent: Draft | null,
   inherited: Context,
 ): Draft {
-  const named = attributeOf(element, "id");
-  if (!named) reading.unnamed += 1;
+  reading.read.add(element);
   const draft: Draft = {
     object: {
-      id: uniqueId(reading, named ?? `object-${reading.unnamed}`),
+      id: objectId(reading, attributeOf(element, "id")),
       type: nameOf(element),
       parents: parent ? [parent.object.id] : [],
       attributes: {},
@@ -352,8 +367,17 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
   };
 
   if (CHILD_PROPERTIES.has(name)) {
-    // A linked member stays where it is written.
-    for (const child of childrenOf(element)) readObject(reading, child, draft, next);
+    const members = childrenOf(element);
+    for (const child of members) readObject(reading, child, draft, next);
+    // A member written as a link is read where its object is defined.
+    const link = attributeOf(element, "href");
+    if (members.length === 0 && link !== undefined) {
+      if (link.startsWith("#")) {
+        reading.partLinks.push({ parent: draft, target: link.slice(1), context: next });
+      } else {
+        reading.skipped.invalidObjects += 1;
+      }
+    }
     return;
   }
   const href = attributeOf(element, "href");
@@ -476,12 +500,21 @@ export function parseCityGml(source: string): CityJsonModel {
     skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
     unnamed: 0,
     ids: new Set(),
+    read: new Set(),
+    partLinks: [],
   };
   const context: Context = { lod: null, semantic: null, dimension: 3 };
   for (const member of childrenOf(root)) {
     const name = nameOf(member);
     if (name !== "cityObjectMember" && name !== "featureMember") continue;
     for (const element of childrenOf(member)) readObject(reading, element, null, context);
+  }
+  // Reading a linked object can bring more of them.
+  for (let index = 0; index < reading.partLinks.length; index += 1) {
+    const { parent, target, context: inherited } = reading.partLinks[index];
+    const element = reading.byId.get(target);
+    if (!element) reading.skipped.invalidObjects += 1;
+    else if (!reading.read.has(element)) readObject(reading, element, parent, inherited);
   }
   for (const link of reading.links) followLink(reading, link);
 
