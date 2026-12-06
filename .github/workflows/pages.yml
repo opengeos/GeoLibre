@@ -18,13 +18,6 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  # Keyed on the event too, so a release-triggered rebuild (workflow_run) and
-  # a push deploy on main do not cancel each other; the github-pages
-  # environment still serializes the deploy jobs.
-  group: pages-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     name: Build website and demo
@@ -33,6 +26,13 @@ jobs:
     if: >-
       github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release')
+    # Job-level, so a run whose build is skipped (a manual Android run) never
+    # joins the group and cannot cancel a real rebuild. Push and
+    # release-triggered builds share one group: the newer run cancels the
+    # older, so the newest build is the one that deploys last.
+    concurrency:
+      group: pages-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

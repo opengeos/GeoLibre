@@ -292,8 +292,9 @@ The Play build is signed and updates automatically:
 ### F-Droid repository (no Google account needed)
 
 GeoLibre runs its own [F-Droid](https://f-droid.org/) repository. It serves
-the signed ARM APKs of the latest release, the same files attached to that
-GitHub release, and F-Droid (or a compatible client such as Neo Store or
+the signed ARM APKs of the newest published release that has them (usually the
+latest release, once its Android build finishes), the same files attached to
+that GitHub release, and F-Droid (or a compatible client such as Neo Store or
 Droid-ify) installs updates as they are released.
 To add it, open this link on the phone, or in the client go to
 **Settings → Repositories → +** and enter the address:

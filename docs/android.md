@@ -344,12 +344,14 @@ every user has to remove and re-add the repository. Without the secrets (forks,
 pull requests) the step is skipped and the rest of the site still deploys.
 
 With the secrets set, the step fails instead of skipping when the GitHub API
-errors or none of the last 10 releases carries both the `arm64` and `arm` APKs.
-That keeps the previous deploy, and its `/fdroid/repo`, live rather than
-publishing a site without the repository, but it also blocks every website
-deploy until a release has both APKs again. Releases get APKs only when the
-Android workflow has the release keystore, so a lapse in the APK signing
-secrets shows up here as failing website builds.
+errors or none of the last 10 non-draft, non-prerelease releases carries both
+the `arm64` and `arm` APKs. That keeps the previous deploy, and its
+`/fdroid/repo`, live rather than publishing a site without the repository, but
+it also blocks every website deploy until a release has both APKs again.
+Releases get APKs only when the Android workflow has the release keystore. A
+lapse in the APK signing secrets therefore first leaves the repository on the
+newest release that still has APKs, and fails website builds only once none of
+the last 10 releases does.
 
 ## Known limitations / follow-ups
 
