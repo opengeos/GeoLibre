@@ -54,9 +54,13 @@ export interface CityJsonSkipped {
   /** Geometries left out, or read without some of their rings. */
   invalidGeometries: number;
   textures: boolean;
+  /** The file has materials this reader doesn't draw. */
+  materials?: boolean;
 }
 
 export interface CityJsonModel {
+  /** The format read; CityJSON when omitted. */
+  format?: "citygml";
   version: string;
   /** `metadata.referenceSystem`, when the document names one. */
   referenceSystem: string | null;
@@ -71,7 +75,12 @@ export function isCityJsonFileName(name: string): boolean {
   return /\.(city\.json|cityjson)$/i.test(name);
 }
 
-/** How much of each end of a `.json` file is searched for the CityJSON type. */
+/** Whether the start of a document says it is a CityGML model. */
+export function declaresCityGml(sample: string): boolean {
+  return /<(?:[\w.-]+:)?CityModel[\s>]/.test(sample) && sample.includes("opengis.net/citygml");
+}
+
+/** How much of each end of a `.json`, `.gml` or `.xml` file is searched for the model's type. */
 export const CITYJSON_SNIFF_BYTES = 64 * 1024;
 
 /** The largest CityJSON file that is read. */
@@ -87,16 +96,16 @@ export interface LocalFileAccess {
 }
 
 /**
- * {@link isCityJsonFile} for a file on disk. When its size or a range of it is
+ * {@link isCityModelFile} for a file on disk. When its size or a range of it is
  * denied, the whole file is read once instead, unless it is known to be over
  * `maxBytes`.
  *
  * @param name - The file name or path.
  * @param access - The reads.
  * @param maxBytes - The largest file read whole.
- * @returns Whether it is CityJSON.
+ * @returns Whether it is a city model.
  */
-export function isCityJsonPath(
+export function isCityModelPath(
   name: string,
   access: LocalFileAccess,
   maxBytes: number,
@@ -104,7 +113,7 @@ export function isCityJsonPath(
   let known: number | undefined;
   let whole: Promise<Uint8Array> | undefined;
   const readWhole = () => (whole ??= access.bytes());
-  return isCityJsonFile(
+  return isCityModelFile(
     name,
     async () => (known = (await access.size()) ?? (await readWhole()).byteLength),
     async (offset, length) => {
@@ -121,27 +130,30 @@ export function isCityJsonPath(
 }
 
 /**
- * Whether a file is CityJSON: by its name, or for a plain `.json`, by the type
- * it declares near its start or its end (writers that sort keys put it last).
+ * Whether a file is a city model: CityJSON by its name or, for a plain `.json`,
+ * by the type it declares near its start or its end (writers that sort keys put
+ * it last); CityGML by the root of a `.gml` or `.xml`.
  *
  * @param name - The file name or path.
  * @param size - The file size in bytes, when known; asked only for a `.json`.
  * @param read - Reads a byte range of the file.
  * @returns False when the file can't be read, so the usual loader reports it.
  */
-export async function isCityJsonFile(
+export async function isCityModelFile(
   name: string,
   size: () => number | undefined | Promise<number | undefined>,
   read: (offset: number, length: number) => Promise<Uint8Array>,
 ): Promise<boolean> {
   if (isCityJsonFileName(name)) return true;
-  if (!/\.json$/i.test(name)) return false;
+  const xml = /\.(gml|xml)$/i.test(name);
+  if (!xml && !/\.json$/i.test(name)) return false;
   try {
     const total = await size();
     if (total === undefined) return false;
     const length = Math.min(total, CITYJSON_SNIFF_BYTES);
-    for (const offset of new Set([0, total - length])) {
+    for (const offset of new Set(xml ? [0] : [0, total - length])) {
       const sample = new TextDecoder().decode(await read(offset, length));
+      if (xml) return declaresCityGml(sample);
       const city = sample.search(/"type"\s*:\s*"CityJSON"/);
       // A collection that opens as GeoJSON stays GeoJSON, whatever it quotes later.
       const collection = offset === 0 ? sample.search(/"type"\s*:\s*"FeatureCollection"/) : -1;
@@ -154,7 +166,14 @@ export async function isCityJsonFile(
   return false;
 }
 
-export type CityJsonErrorCode = "invalidJson" | "notCityJson" | "version" | "transform";
+export type CityJsonErrorCode =
+  | "invalidJson"
+  | "notCityJson"
+  | "version"
+  | "transform"
+  | "xml"
+  | "notCityGml"
+  | "gmlVersion";
 
 export class CityJsonError extends Error {
   constructor(

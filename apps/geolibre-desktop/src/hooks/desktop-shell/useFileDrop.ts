@@ -14,7 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { CITYJSON_MAX_BYTES, isCityJsonFile, isCityJsonPath } from "../../lib/cityjson";
+import { CITYJSON_MAX_BYTES, isCityModelFile, isCityModelPath } from "../../lib/cityjson";
 import { localFileSizeBytes, readLocalFileRange } from "../../lib/file-io/local-fs";
 import { importGeoPackageDrops } from "../../lib/geopackage-drop";
 import { readableDropPaths } from "../../lib/sandbox-drop";
@@ -193,11 +193,11 @@ export function useFileDrop({
             const handledByPlugin = reportFileHandlerDrop(offer, setDropMessage, setDropError, t);
             const pbfPaths = offer.unclaimed.filter((path) => isOsmPbfFileName(path));
             const cloudPaths = offer.unclaimed.filter((path) => isPointCloudFileName(path));
-            // CityJSON is JSON by extension, so it is taken out before the
-            // vector loader would read it as GeoJSON.
+            // City models are JSON or GML by extension, so they are taken out
+            // before the vector loader would read them as plain features.
             const cityPaths: string[] = [];
             for (const path of offer.unclaimed) {
-              const isCity = await isCityJsonPath(
+              const isCity = await isCityModelPath(
                 path,
                 {
                   size: () => localFileSizeBytes(path),
@@ -463,7 +463,7 @@ export function useFileDrop({
         const cloudFiles = offer.unclaimed.filter((file) => isPointCloudFileName(file.name));
         const cityFiles: File[] = [];
         for (const file of offer.unclaimed) {
-          const isCity = await isCityJsonFile(
+          const isCity = await isCityModelFile(
             file.name,
             () => file.size,
             async (offset, length) =>

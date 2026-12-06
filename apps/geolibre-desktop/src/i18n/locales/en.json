@@ -810,8 +810,8 @@
         "description": "Import LandXML TIN surfaces, horizontal alignments, vertical profile metadata, and survey points with source CRS reprojection."
       },
       "cityjson": {
-        "label": "Add CityJSON layer",
-        "description": "Import a CityJSON 1.1 or 2.0 city model as 3D surfaces, or as object footprints extruded to their heights."
+        "label": "Add CityJSON or CityGML layer",
+        "description": "Import a CityJSON 1.1/2.0 or CityGML 1.0/2.0 city model as 3D surfaces or extruded footprints."
       },
       "indoorgml": {
         "label": "Add IndoorGML layer",
@@ -1237,9 +1237,9 @@
       "detectedCoordinateSystem": "LandXML coordinate system: {{value}}"
     },
     "cityjson": {
-      "defaultName": "CityJSON",
-      "url": "CityJSON URL",
-      "file": "CityJSON file",
+      "defaultName": "City model",
+      "url": "City model URL",
+      "file": "CityJSON or CityGML file",
       "urlPlaceholder": "https://example.com/model.city.json",
       "summary_one": "{{count}} city object.",
       "summary_other": "{{count}} city objects.",
@@ -1286,6 +1286,7 @@
         "hulls_one": "{{count}} footprint is only the outline of its points.",
         "hulls_other": "{{count}} footprints are only the outline of their points.",
         "textures": "The file's textures are not shown yet.",
+        "materials": "The file's materials are not shown yet.",
         "invalidObjects_one": "{{count}} city object could not be read.",
         "invalidObjects_other": "{{count}} city objects could not be read.",
         "terrain_one": "{{count}} terrain object is only drawn as 3D surfaces.",
@@ -1299,14 +1300,17 @@
         "notCityJson": "The file is not a CityJSON document.",
         "version": "Only CityJSON 1.1 and 2.0 are supported.",
         "transform": "This CityJSON file has no valid transform.",
-        "fileMissing": "CityJSON file data is missing.",
-        "read": "Could not read this CityJSON file.",
-        "chooseFile": "Choose a CityJSON file.",
-        "url": "Enter a CityJSON URL.",
-        "tooLarge": "This CityJSON file is larger than 200 MB.",
-        "missingCrs": "This CityJSON file names no coordinate system and its coordinates are not longitude/latitude. Enter its CRS.",
+        "fileMissing": "City model file data is missing.",
+        "read": "Could not read this city model file.",
+        "chooseFile": "Choose a CityJSON or CityGML file.",
+        "url": "Enter a CityJSON or CityGML URL.",
+        "tooLarge": "This city model file is larger than 200 MB.",
+        "missingCrs": "This file names no coordinate system and its coordinates are not longitude/latitude. Enter its CRS.",
         "unknownCrs": "Unsupported coordinate system: {{crs}}",
-        "nothingToDraw": "This CityJSON file has no surfaces or solids to draw."
+        "nothingToDraw": "This file has no geometry to draw.",
+        "xml": "The file is not well-formed XML.",
+        "notCityGml": "The file is not a CityGML model.",
+        "gmlVersion": "Only CityGML 1.0 and 2.0 are supported."
       }
     },
     "indoorgml": {
@@ -4612,7 +4616,7 @@
       "gpx": "GPX layer",
       "geopdf": "GeoPDF layer",
       "landxml": "LandXML layer",
-      "cityjson": "CityJSON layer",
+      "cityjson": "CityJSON / CityGML layer",
       "indoorgml": "IndoorGML layer",
       "polyline": "Encoded polyline",
       "mbtiles": "MBTiles layer",
@@ -5389,8 +5393,8 @@
       "importing": "Importing data…",
       "parsing": "Parsing {{name}}…",
       "largeOsmPbfConfirm": "{{name}} is about {{sizeMb}} MB. Parsing it may use a lot of memory. Continue?",
-      "addedCityJsonLayers_one": "Added {{count}} CityJSON layer.",
-      "addedCityJsonLayers_other": "Added {{count}} CityJSON layers.",
+      "addedCityJsonLayers_one": "Added {{count}} city model layer.",
+      "addedCityJsonLayers_other": "Added {{count}} city model layers.",
       "addedOsmPbfLayers_one": "Added {{count}} layer from {{name}}.",
       "addedOsmPbfLayers_other": "Added {{count}} layers from {{name}}.",
       "osmPbfNoFeatures": "No features found in {{name}}.",

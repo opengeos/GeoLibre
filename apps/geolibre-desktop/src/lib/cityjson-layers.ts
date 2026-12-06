@@ -29,6 +29,8 @@ const STANDING_TYPES = new Set([
   "BridgePart",
   "BridgeInstallation",
   "BridgeConstructiveElement",
+  // CityGML's name for it.
+  "BridgeConstructionElement",
   "TunnelInstallation",
   "CityFurniture",
   "SolitaryVegetationObject",

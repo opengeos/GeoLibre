@@ -14,7 +14,7 @@ import {
   buildCityJsonLayers,
   cityLayerName,
   notifyCityJsonWarnings,
-  readCityJson,
+  readCityModel,
   zoomToCityLayers,
 } from "../cityjson-add";
 import { errorMessage, fileNameFromPath, proxyFeedRequestUrl, readLimitedBody } from "../helpers";
@@ -59,8 +59,8 @@ export function CityJsonSource() {
     source.setError(null);
     try {
       const result = await openLocalDataFileWithFallback({
-        filters: [{ name: "CityJSON", extensions: ["json", "cityjson"] }],
-        accept: ".json,.cityjson",
+        filters: [{ name: "CityJSON / CityGML", extensions: ["json", "cityjson", "gml", "xml"] }],
+        accept: ".json,.cityjson,.gml,.xml",
         readText: true,
         maxBytes: CITYJSON_MAX_BYTES,
       });
@@ -71,7 +71,7 @@ export function CityJsonSource() {
       if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
         throw new Error(t("addData.cityjson.error.tooLarge"));
       }
-      const model = readCityJson(result.text, t);
+      const model = await readCityModel(result.text, t);
       // A CRS typed for the previous file doesn't apply to this one.
       if (selectedFile) setSourceCrs("");
       setSelectedFile({ path: result.path, model });
@@ -120,7 +120,7 @@ export function CityJsonSource() {
       }
       throw error;
     }
-    return { path, model: readCityJson(new TextDecoder().decode(bytes), t) };
+    return { path, model: await readCityModel(new TextDecoder().decode(bytes), t) };
   };
 
   const addCityModel = async (signal: AbortSignal) => {
