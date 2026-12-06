@@ -50,10 +50,12 @@ DuckDB-WASM, onnxruntime-web, PGlite, sql.js, pdf.js, laz-perf and others),
 plus prebuilt native build tools (rolldown, the Tauri CLI, Tailwind oxide,
 lightningcss). The recipe below runs `npm ci` in `build`, after the source
 scanner, so it does not yet meet that requirement: each of those has to be
-built from source (or dropped from the Android build) first. Meanwhile the
-signed GitHub Release APKs suit [IzzyOnDroid](https://apt.izzysoft.de/fdroid/),
-which takes inclusion requests at
-<https://codeberg.org/IzzyOnDroid/repodata/issues>.
+built from source (or dropped from the Android build) first. Meanwhile
+GeoLibre publishes its own F-Droid repository at
+<https://geolibre.app/fdroid/repo>, serving the signed GitHub Release APKs (see
+the "Self-hosted F-Droid repository" section of `docs/android.md`).
+IzzyOnDroid is not an option: its inclusion policy rejects apps whose code is
+largely written with generative AI tools, and apps that integrate LLM services.
 
 ## Submitting to F-Droid (one-time maintainer setup)
 
