@@ -66,6 +66,7 @@ export function CityJsonSource() {
       });
       if (!result) return;
       setLod("");
+      setMaterials(true);
       if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
       if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
         throw new Error(t("addData.cityjson.error.tooLarge"));
@@ -133,7 +134,8 @@ export function CityJsonSource() {
         display,
         // A level left from another file must not apply to this one.
         lod: lods.includes(lod) ? lod : undefined,
-        materials,
+        // The choice is offered, and so only applies, to a chosen file.
+        materials: mode === "file" ? materials : true,
         crs: sourceCrs,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
