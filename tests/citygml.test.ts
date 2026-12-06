@@ -156,6 +156,19 @@ describe("parseCityGml", () => {
     const ids = read.objects.map((object) => object.id);
     assert.equal(ids.filter((id) => id.startsWith("c")).length, 1);
     assert.deepEqual(read.objects.find((object) => object.id === "c")!.parents.sort(), ["b", "x"]);
+
+    // Written inside a property that is read, then linked from another object.
+    const inline = parseCityGml(
+      model(
+        building("w", `<bldg:consistsOfBuildingPart>${part("d")}</bldg:consistsOfBuildingPart>`) +
+          building("v", link("d")),
+      ),
+    );
+    assert.equal(inline.objects.filter((object) => object.id.startsWith("d")).length, 1);
+    assert.deepEqual(inline.objects.find((object) => object.id === "d")!.parents.sort(), [
+      "v",
+      "w",
+    ]);
   });
 
   it("finds a coordinate system among very many members", () => {
@@ -496,5 +509,88 @@ describe("parseCityGml", () => {
       ),
       false,
     );
+  });
+});
+
+describe("CityGML textures", () => {
+  const SQUARE =
+    `<core:cityObjectMember><bldg:Building gml:id="b"><bldg:lod2MultiSurface><gml:MultiSurface>` +
+    `<gml:surfaceMember><gml:Polygon gml:id="face"><gml:exterior><gml:LinearRing gml:id="ring">` +
+    `<gml:posList srsDimension="3">0 0 0 1 0 0 1 1 0 0 0 0</gml:posList>` +
+    `</gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>` +
+    `</gml:MultiSurface></bldg:lod2MultiSurface></bldg:Building></core:cityObjectMember>`;
+  const texture = (parameterization: string) =>
+    `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>visual</app:theme>` +
+    `<app:surfaceDataMember><app:ParameterizedTexture>` +
+    `<app:imageURI>appearance/roof.jpg</app:imageURI><app:wrapMode>wrap</app:wrapMode>` +
+    `${parameterization}</app:ParameterizedTexture></app:surfaceDataMember>` +
+    `</app:Appearance></app:appearanceMember>`;
+  const check = (source: string) => {
+    const read = parseCityGml(source);
+    assert.deepEqual(read.textures, [{ image: "appearance/roof.jpg", wrap: "wrap" }]);
+    assert.deepEqual(read.objects[0].geometries[0].faces[0].texture, {
+      index: 0,
+      uv: [
+        [
+          [0, 0],
+          [3, 0],
+          [3, 3],
+        ],
+      ],
+    });
+  };
+
+  it("reads 2.0 coordinates that name their ring", () => {
+    check(
+      model(
+        SQUARE +
+          texture(
+            `<app:target uri="#face"><app:TexCoordList>` +
+              `<app:textureCoordinates ring="#ring">0 0 3 0 3 3 0 0</app:textureCoordinates>` +
+              `</app:TexCoordList></app:target>`,
+          ),
+      ),
+    );
+  });
+
+  it("reads 3.0 coordinates followed by their ring", () => {
+    check(
+      model(
+        SQUARE +
+          texture(
+            `<app:textureParameterization><app:TextureAssociation><app:target>#face</app:target>` +
+              `<app:textureParameterization><app:TexCoordList>` +
+              `<app:textureCoordinates>0 0 3 0 3 3 0 0</app:textureCoordinates>` +
+              `<app:ring>#ring</app:ring></app:TexCoordList></app:textureParameterization>` +
+              `</app:TextureAssociation></app:textureParameterization>`,
+          ),
+        "3.0",
+      ),
+    );
+  });
+
+  it("reads a texture the first theme links to one defined in a later theme", () => {
+    const coordinates =
+      `<app:target uri="#face"><app:TexCoordList>` +
+      `<app:textureCoordinates ring="#ring">0 0 3 0 3 3 0 0</app:textureCoordinates>` +
+      `</app:TexCoordList></app:target>`;
+    const appearances =
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>first</app:theme>` +
+      `<app:surfaceDataMember><app:ParameterizedTexture>` +
+      `<app:imageURI>appearance/other.jpg</app:imageURI></app:ParameterizedTexture>` +
+      `</app:surfaceDataMember>` +
+      `<app:surfaceDataMember xlink:href="#shared" xmlns:xlink="http://www.w3.org/1999/xlink"/>` +
+      `</app:Appearance></app:appearanceMember>` +
+      `<app:appearanceMember xmlns:app="a"><app:Appearance><app:theme>second</app:theme>` +
+      `<app:surfaceDataMember><app:ParameterizedTexture gml:id="shared">` +
+      `<app:imageURI>appearance/roof.jpg</app:imageURI><app:wrapMode>wrap</app:wrapMode>` +
+      `${coordinates}</app:ParameterizedTexture></app:surfaceDataMember>` +
+      `</app:Appearance></app:appearanceMember>`;
+    const read = parseCityGml(model(SQUARE + appearances));
+    assert.deepEqual(
+      read.textures?.map((item) => item?.image),
+      ["appearance/other.jpg", "appearance/roof.jpg"],
+    );
+    assert.equal(read.objects[0].geometries[0].faces[0].texture?.index, 1);
   });
 });

@@ -10,13 +10,14 @@
  * openings are their object's faces. A geometry's level of detail is the one its
  * property names (`lod2Solid` is 2). A face takes the diffuse color of the
  * `X3DMaterial` that targets it or the nearest geometry holding it, from the
- * file's first material theme. An implicit geometry is its prototype placed
+ * file's first material theme, and the texture a `ParameterizedTexture` of the
+ * first texture theme gives its rings. An implicit geometry is its prototype placed
  * by its matrix at its reference point. A geometry given by a link (`xlink:href`)
  * to one in the same file is read where the link stands, unless its object
  * already has it at that level.
  *
- * Not read yet, and reported in the warnings: textures, and implicit geometries
- * kept in another file.
+ * Reported in the warnings: textures, which aren't drawn yet, and implicit
+ * geometries kept in another file.
  *
  * Uses the global DOMParser (a browser API; tests install linkedom's).
  */
@@ -28,10 +29,13 @@ import {
   MAX_INSTANCE_POINTS,
   type CityGeometry,
   type CityFace,
+  type CityFaceTexture,
   type CityJsonModel,
   type CityJsonSkipped,
   type CityObject,
   type CityPoint,
+  type CityTexture,
+  type CityUv,
 } from "./cityjson";
 
 /** Properties whose element is an object of its own, a child of the one holding it. */
@@ -173,15 +177,24 @@ function findElement(element: Element, name: string): Element | null {
   return null;
 }
 
+/** The texture coordinates of one ring, as its `LinearRing` writes its points. */
+interface RingTexture {
+  index: number;
+  uv: CityUv[];
+}
+
 /**
- * A face's rings, unclosed, and whether a hole had to be left out; null when
- * its exterior can't be read.
+ * A face's rings, unclosed, with its texture when every ring has coordinates in
+ * the same image, and whether a hole had to be left out; null when its exterior
+ * can't be read.
  */
 function readFace(
   element: Element,
   dimension: number,
-): { rings: CityPoint[][]; holesLeftOut: boolean } | null {
+  skins: ReadonlyMap<Element, RingTexture>,
+): { rings: CityPoint[][]; holesLeftOut: boolean; texture?: CityFaceTexture } | null {
   const rings: CityPoint[][] = [];
+  const textures: (RingTexture | undefined)[] = [];
   let holesLeftOut = false;
   let outer = false;
   for (const boundary of childrenOf(element)) {
@@ -191,24 +204,37 @@ function readFace(
     const ring = findElement(boundary, "LinearRing");
     const points =
       ring && readPositions(ring, Number(attributeOf(ring, "srsDimension")) || dimension);
+    const skin = ring ? skins.get(ring) : undefined;
+    let uv = skin && points && skin.uv.length === points.length ? skin.uv : undefined;
     if (points && points.length > 1) {
       const [first, last] = [points[0], points[points.length - 1]];
-      if (first.every((value, axis) => value === last[axis])) points.pop();
+      if (first.every((value, axis) => value === last[axis])) {
+        points.pop();
+        uv = uv?.slice(0, -1);
+      }
     }
     if (!points || points.length < 3) {
       if (exterior) return null;
       holesLeftOut = true;
       continue;
     }
+    const texture = uv && { index: skin!.index, uv };
     if (exterior) {
       outer = true;
       rings.unshift(points);
+      textures.unshift(texture);
     } else {
       rings.push(points);
+      textures.push(texture);
     }
   }
   // Holes without a boundary to cut them from are not a face.
-  return outer ? { rings, holesLeftOut } : null;
+  if (!outer) return null;
+  const index = textures[0]?.index;
+  if (index === undefined || textures.some((item) => item?.index !== index)) {
+    return { rings, holesLeftOut };
+  }
+  return { rings, holesLeftOut, texture: { index, uv: textures.map((item) => item!.uv) } };
 }
 
 /** The geometries of one object being read, by level of detail. */
@@ -251,6 +277,8 @@ interface Reading {
   byId: Map<string, Element>;
   /** The geometry elements a material targets. */
   colors: Map<Element, CityColor>;
+  /** The textured rings. */
+  skins: Map<Element, RingTexture>;
   skipped: CityJsonSkipped;
   /** Numbers the objects that have no `gml:id`. */
   unnamed: number;
@@ -307,7 +335,7 @@ function addFace(reading: Reading, draft: Draft, element: Element, context: Cont
   if (!seen) draft.seen.set(key, (seen = new Set()));
   if (seen.has(element)) return;
   seen.add(element);
-  const read = readFace(element, context.dimension);
+  const read = readFace(element, context.dimension, reading.skins);
   if (!read) {
     reading.skipped.invalidGeometries += 1;
     return;
@@ -315,7 +343,12 @@ function addFace(reading: Reading, draft: Draft, element: Element, context: Cont
   // The face is kept without the hole, as CityJSON's are.
   if (read.holesLeftOut) reading.skipped.invalidGeometries += 1;
   const color = colorOf(reading, element) ?? context.color ?? null;
-  const face: CityFace = { rings: read.rings, semantic: context.semantic, color };
+  const face: CityFace = {
+    rings: read.rings,
+    semantic: context.semantic,
+    color,
+    ...(read.texture ? { texture: read.texture } : {}),
+  };
   geometryAt(draft, context.lod).faces.push(face);
 }
 
@@ -483,7 +516,7 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
         lod: next.lod,
         semantic: next.semantic,
         dimension: next.dimension,
-        color: colorOf(reading, element) ?? next.color,
+        color: colorOf(reading, element),
         target: href.startsWith("#") ? href.slice(1) : "",
       });
     }
@@ -645,13 +678,22 @@ function placeInstances(reading: Reading): void {
   }
 }
 
+/** A surface data element and the theme of the appearance that holds it. */
+interface SurfaceData {
+  theme: string;
+  element: Element;
+}
+
 /**
- * The colors the `X3DMaterial`s of the first theme give their targets. A
- * material for back faces only is left out.
+ * Every surface data in the document's appearances by kind (`X3DMaterial`,
+ * `ParameterizedTexture`), with its theme, in one walk. A member written as a
+ * link to one defined elsewhere counts under the theme that links it.
  */
-function readColors(root: Element, byId: ReadonlyMap<string, Element>): Map<Element, CityColor> {
-  const colors = new Map<Element, CityColor>();
-  let chosen: string | undefined;
+function surfaceData(
+  root: Element,
+  byId: ReadonlyMap<string, Element>,
+): Map<string, SurfaceData[]> {
+  const found = new Map<string, SurfaceData[]>();
   const stack = [root];
   while (stack.length) {
     const element = stack.pop()!;
@@ -662,24 +704,118 @@ function readColors(root: Element, byId: ReadonlyMap<string, Element>): Map<Elem
     }
     const theme = children.find((child) => nameOf(child) === "theme")?.textContent?.trim() ?? "";
     for (const member of children) {
-      const material = childrenOf(member).find((child) => nameOf(child) === "X3DMaterial");
-      if (!material) continue;
-      chosen ??= theme;
-      if (theme !== chosen) continue;
-      const parts = childrenOf(material);
-      const value = (name: string) =>
-        parts.find((part) => nameOf(part) === name)?.textContent?.trim();
-      const diffuse = numbers(value("diffuseColor") ?? "0.8 0.8 0.8");
-      if (diffuse?.length !== 3 || /^(false|0)$/.test(value("isFront") ?? "")) continue;
-      const color = materialColor(diffuse as CityPoint, Number(value("transparency") ?? 0));
-      for (const part of parts) {
-        if (nameOf(part) !== "target") continue;
-        const target = byId.get((part.textContent ?? "").trim().replace(/^#/, ""));
-        if (target) colors.set(target, color);
-      }
+      const href = attributeOf(member, "href");
+      const linked = href?.startsWith("#") ? byId.get(href.slice(1)) : undefined;
+      const data = linked ?? childrenOf(member)[0];
+      if (!data) continue;
+      const kind = nameOf(data);
+      const list = found.get(kind) ?? [];
+      list.push({ theme, element: data });
+      found.set(kind, list);
+    }
+  }
+  return found;
+}
+
+/** The text of an element's child, trimmed. */
+function childText(element: Element, name: string): string | undefined {
+  return childrenOf(element)
+    .find((child) => nameOf(child) === name)
+    ?.textContent?.trim();
+}
+
+/** Whether surface data is for back faces only, which aren't drawn. */
+function isBackOnly(element: Element): boolean {
+  return /^(false|0)$/.test(childText(element, "isFront") ?? "");
+}
+
+/**
+ * The colors the `X3DMaterial`s of the first theme give their targets. A
+ * material for back faces only is left out.
+ */
+function readColors(
+  data: ReadonlyMap<string, SurfaceData[]>,
+  byId: ReadonlyMap<string, Element>,
+): Map<Element, CityColor> {
+  const colors = new Map<Element, CityColor>();
+  const materials = data.get("X3DMaterial") ?? [];
+  for (const { theme, element } of materials) {
+    if (theme !== materials[0].theme || isBackOnly(element)) continue;
+    const diffuse = numbers(childText(element, "diffuseColor") ?? "0.8 0.8 0.8");
+    if (diffuse?.length !== 3) continue;
+    const color = materialColor(
+      diffuse as CityPoint,
+      Number(childText(element, "transparency") ?? 0),
+    );
+    for (const part of childrenOf(element)) {
+      if (nameOf(part) !== "target") continue;
+      const target = byId.get((part.textContent ?? "").trim().replace(/^#/, ""));
+      if (target) colors.set(target, color);
     }
   }
   return colors;
+}
+
+/**
+ * Add the rings a `TexCoordList` textures. 1.0 and 2.0 name the ring on each
+ * list of coordinates; 3.0 writes the lists, then their rings in the same order.
+ */
+function readTexCoordList(
+  list: Element,
+  index: number,
+  byId: ReadonlyMap<string, Element>,
+  skins: Map<Element, RingTexture>,
+): void {
+  const parts = childrenOf(list);
+  const listed = parts.filter((part) => nameOf(part) === "ring");
+  parts
+    .filter((part) => nameOf(part) === "textureCoordinates")
+    .forEach((part, position) => {
+      const name = attributeOf(part, "ring") ?? listed[position]?.textContent?.trim();
+      const ring = name ? byId.get(name.replace(/^#/, "")) : undefined;
+      const values = numbers(part.textContent);
+      if (!ring || !values || values.length % 2 !== 0) return;
+      const uv: CityUv[] = [];
+      for (let at = 0; at < values.length; at += 2) uv.push([values[at], values[at + 1]]);
+      skins.set(ring, { index, uv });
+    });
+}
+
+/**
+ * The images and textured rings of the first theme's `ParameterizedTexture`s.
+ * A texture for back faces only is left out, as are generated coordinates
+ * (`TexCoordGen`) and georeferenced textures.
+ */
+function readTextures(
+  data: ReadonlyMap<string, SurfaceData[]>,
+  byId: ReadonlyMap<string, Element>,
+): { textures: CityTexture[]; skins: Map<Element, RingTexture> } {
+  const textures: CityTexture[] = [];
+  const indices = new Map<string, number>();
+  const skins = new Map<Element, RingTexture>();
+  const found = data.get("ParameterizedTexture") ?? [];
+  for (const { theme, element } of found) {
+    const image = childText(element, "imageURI");
+    if (theme !== found[0].theme || isBackOnly(element) || !image) continue;
+    const wrap = childText(element, "wrapMode") ?? null;
+    const key = JSON.stringify([image, wrap]);
+    let index = indices.get(key);
+    if (index === undefined) {
+      index = textures.push({ image, wrap }) - 1;
+      indices.set(key, index);
+    }
+    const stack = [element];
+    while (stack.length) {
+      const part = stack.pop()!;
+      if (nameOf(part) === "TexCoordList") {
+        readTexCoordList(part, index, byId, skins);
+        continue;
+      }
+      // One at a time: a node can have more children than a call takes arguments.
+      for (const child of childrenOf(part)) stack.push(child);
+    }
+  }
+  return { textures, skins };
 }
 
 /** The elements with a `gml:id`, the first of each id. */
@@ -750,12 +886,15 @@ export function parseCityGml(source: string): CityJsonModel {
   }
 
   const byId = indexIds(root);
+  const appearances = surfaceData(root, byId);
+  const { textures, skins } = readTextures(appearances, byId);
   const reading: Reading = {
     drafts: [],
     links: [],
     instances: [],
     byId,
-    colors: readColors(root, byId),
+    colors: readColors(appearances, byId),
+    skins,
     skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
     unnamed: 0,
     ids: new Set(),
@@ -796,6 +935,7 @@ export function parseCityGml(source: string): CityJsonModel {
     version,
     referenceSystem: srsName || null,
     objects,
+    ...(textures.length ? { textures } : {}),
     coordinatesLookGeographic: geographic,
     skipped: reading.skipped,
   };
