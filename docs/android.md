@@ -284,8 +284,10 @@ is one-time Play Console onboarding.
    up, since losing it requires a Play support reset.
 3. **Upload the AAB** from the `geolibre-android-play-aab` CI artifact, or from
    the release's `geolibre-android.aab` asset once that artifact has expired. The
-   `versionCode` is derived from the version in `tauri.conf.json` and must
-   increase on every upload.
+   `versionCode` is `bundle.android.versionCode` in `tauri.android.conf.json`,
+   kept equal to `major * 1_000_000 + minor * 1_000 + patch` of the version in
+   `tauri.conf.json` (a test fails if they disagree), so bump both together. It
+   must increase on every upload.
 4. **Store listing assets:** 512×512 icon, a **1024×500 feature graphic**, and
    at least two phone screenshots. Add 7-inch and 10-inch tablet screenshots
    too — Play down-ranks apps without them, and a GIS workspace is genuinely
