@@ -997,6 +997,19 @@ describe("isCityJsonPath", () => {
     assert.ok(await isCityModelPath("a.json", { size, range, bytes: denied }, 100));
   });
 
+  it("never reads a whole XML file to find out what it is", async () => {
+    const { reads, bytes } = counted();
+    assert.equal(
+      await isCityModelPath("a.gml", { size: async () => undefined, range: denied, bytes }, 100),
+      false,
+    );
+    assert.equal(
+      await isCityModelPath("a.xml", { size: denied, range: denied, bytes }, 100),
+      false,
+    );
+    assert.equal(reads.whole, 0);
+  });
+
   it("reads the whole file once when the size or a range is denied", async () => {
     for (const access of [
       { size: async () => undefined, range: denied },

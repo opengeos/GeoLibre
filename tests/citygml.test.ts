@@ -4,6 +4,8 @@ import { DOMParser } from "linkedom";
 import { type CityJsonError, isCityModelFile } from "../apps/geolibre-desktop/src/lib/cityjson";
 import { parseCityGml } from "../apps/geolibre-desktop/src/lib/citygml";
 import { orientCityGml } from "../apps/geolibre-desktop/src/lib/citygml-crs";
+import { buildCityJsonLayers } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
+import type { TFunction } from "i18next";
 
 before(() => {
   (globalThis as { DOMParser?: unknown }).DOMParser = DOMParser;
@@ -96,6 +98,66 @@ describe("parseCityGml", () => {
     assert.deepEqual(byId.get("hidden")?.parents, ["c"]);
     assert.equal(byId.get("hidden")?.geometries[0].faces.length, 1);
     assert.equal(read.skipped.invalidObjects, 1);
+  });
+
+  it("reads a part reached inline and by a link as one object", () => {
+    const part = (id: string, inside = "") =>
+      `<bldg:BuildingPart gml:id="${id}"><bldg:lod1MultiSurface><gml:MultiSurface><gml:surfaceMember>` +
+      `${polygon(`p-${id}`, "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember></gml:MultiSurface></bldg:lod1MultiSurface>` +
+      `${inside}</bldg:BuildingPart>`;
+    const building = (id: string, inside: string) =>
+      `<core:cityObjectMember><bldg:Building gml:id="${id}">${inside}</bldg:Building></core:cityObjectMember>`;
+    const link = (id: string) => `<bldg:consistsOfBuildingPart xlink:href="#${id}"/>`;
+    const read = parseCityGml(
+      model(
+        // "c" is linked first, then read again inside "b", which is linked next.
+        building("x", link("c")) +
+          building("y", link("b")) +
+          building(
+            "z",
+            `<core:generalizesTo>${part("b", `<bldg:consistsOfBuildingPart>${part("c")}</bldg:consistsOfBuildingPart>`)}</core:generalizesTo>`,
+          ),
+      ),
+    );
+    const ids = read.objects.map((object) => object.id);
+    assert.equal(ids.filter((id) => id.startsWith("c")).length, 1);
+    assert.deepEqual(read.objects.find((object) => object.id === "c")!.parents.sort(), ["b", "x"]);
+  });
+
+  it("finds a coordinate system among very many members", () => {
+    const members = "<core:cityObjectMember/>".repeat(150_000);
+    const text = model(members)
+      .replace(/<gml:boundedBy>.*?<\/gml:boundedBy>/, "")
+      .replace(
+        "<core:cityObjectMember/>",
+        `<core:cityObjectMember><bldg:Building gml:id="a" srsName="urn:ogc:def:crs:EPSG::28992"/></core:cityObjectMember>`,
+      );
+    assert.equal(parseCityGml(text).referenceSystem, "urn:ogc:def:crs:EPSG::28992");
+  });
+
+  it("reads the file's axis order only for the file's own coordinate system", async () => {
+    const t = ((key: string) => key) as unknown as TFunction;
+    const gml = model(
+      `<core:cityObjectMember><bldg:Building gml:id="a"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+        `<gml:surfaceMember>${polygon("p", "52 4.9 3 52 4.901 3 52.001 4.901 3 52 4.9 3")}</gml:surfaceMember>` +
+        `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>`,
+      "2.0",
+      "urn:ogc:def:crs:EPSG::4326",
+    );
+    const first = async (crs: string) => {
+      const { layers } = await buildCityJsonLayers(
+        parseCityGml(gml),
+        { path: "a.gml", name: "a", t },
+        { display: "footprints", crs },
+      );
+      let position: unknown = (layers[0].geojson!.features[0].geometry as { coordinates: unknown })
+        .coordinates;
+      while (Array.isArray(position) && Array.isArray(position[0])) position = position[0];
+      return (position as number[]).slice(0, 2).map((value) => Math.round(value * 10) / 10);
+    };
+    // The file's CRS is latitude first; one entered is read as written.
+    assert.deepEqual(await first(""), [4.9, 52]);
+    assert.deepEqual(await first("EPSG:4326"), [52, 4.9]);
   });
 
   it("leaves out a polygon that only has holes", () => {

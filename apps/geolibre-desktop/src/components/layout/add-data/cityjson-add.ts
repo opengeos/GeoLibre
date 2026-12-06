@@ -38,9 +38,9 @@ export function cityLayerName(path: string, fallback: string): string {
 /** Read a CityJSON or CityGML document, with its errors translated. */
 export async function readCityModel(text: string, t: TFunction): Promise<CityJsonModel> {
   try {
-    return /^\uFEFF?\s*</.test(text)
-      ? await orientCityGml(parseCityGml(text))
-      : parseCityJson(text);
+    // A CityGML model keeps the file's axis order here: the order to use
+    // depends on the coordinate system in effect, known only when it is added.
+    return /^\uFEFF?\s*</.test(text) ? parseCityGml(text) : parseCityJson(text);
   } catch (error) {
     if (error instanceof CityJsonError) throw new Error(t(`addData.cityjson.error.${error.code}`));
     throw error;
@@ -70,7 +70,11 @@ export async function buildCityJsonLayers(
 ): Promise<CityJsonLayers> {
   let built: CityJsonImport;
   try {
-    built = await buildCityJsonImport(model, options);
+    // The file's own coordinate system, and so its axis order, applies unless
+    // another one was entered, whose coordinates are read as written.
+    const oriented =
+      model.format === "citygml" && !options.crs?.trim() ? await orientCityGml(model) : model;
+    built = await buildCityJsonImport(oriented, options);
   } catch (error) {
     if (error instanceof CityJsonImportError) {
       throw new Error(t(`addData.cityjson.error.${error.code}`, { crs: error.crs }));

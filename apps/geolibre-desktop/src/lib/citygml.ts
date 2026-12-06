@@ -208,8 +208,8 @@ interface Reading {
   unnamed: number;
   /** The ids given so far, so every object's is its own. */
   ids: Set<string>;
-  /** The object elements read, so a link to one that was already read adds nothing. */
-  read: Set<Element>;
+  /** The object read from each element, so one reached twice is one object. */
+  read: Map<Element, Draft>;
   /** Members written as a link to the object, to read where it is defined. */
   partLinks: { parent: Draft; target: string; context: Context }[];
 }
@@ -292,7 +292,14 @@ function readObject(
   parent: Draft | null,
   inherited: Context,
 ): Draft {
-  reading.read.add(element);
+  const earlier = reading.read.get(element);
+  if (earlier) {
+    // Reached again, inline and by a link: the same object, with one more parent.
+    if (parent && !earlier.object.parents.includes(parent.object.id)) {
+      earlier.object.parents.push(parent.object.id);
+    }
+    return earlier;
+  }
   const draft: Draft = {
     object: {
       id: objectId(reading, attributeOf(element, "id")),
@@ -304,6 +311,7 @@ function readObject(
     seen: new Map(),
   };
   reading.drafts.push(draft);
+  reading.read.set(element, draft);
   // A relief component states its level of detail as an element of its own.
   const stated = childrenOf(element).find((child) => nameOf(child) === "lod");
   const context: Context = {
@@ -470,12 +478,12 @@ function firstSrsName(root: Element): string | undefined {
   const named = (element: Element | null) => element && attributeOf(element, "srsName")?.trim();
   const envelope = named(findElement(root, "Envelope"));
   if (envelope) return envelope;
-  const stack = [root];
-  while (stack.length) {
-    const element = stack.shift()!;
-    const found = named(element);
+  const queue = [root];
+  for (let index = 0; index < queue.length; index += 1) {
+    const found = named(queue[index]);
     if (found) return found;
-    stack.push(...childrenOf(element));
+    // One at a time: a root can have more children than a call takes arguments.
+    for (const child of childrenOf(queue[index])) queue.push(child);
   }
   return undefined;
 }
@@ -515,7 +523,7 @@ export function parseCityGml(source: string): CityJsonModel {
     skipped: { instances: 0, invalidObjects: 0, invalidGeometries: 0, textures: false },
     unnamed: 0,
     ids: new Set(),
-    read: new Set(),
+    read: new Map(),
     partLinks: [],
   };
   const context: Context = { lod: null, semantic: null, dimension: 3 };
@@ -529,7 +537,7 @@ export function parseCityGml(source: string): CityJsonModel {
     const { parent, target, context: inherited } = reading.partLinks[index];
     const element = reading.byId.get(target);
     if (!element) reading.skipped.invalidObjects += 1;
-    else if (!reading.read.has(element)) readObject(reading, element, parent, inherited);
+    else readObject(reading, element, parent, inherited);
   }
   for (const link of reading.links) followLink(reading, link);
 
