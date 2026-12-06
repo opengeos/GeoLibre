@@ -175,10 +175,10 @@ jobs:
         # Self-hosted F-Droid repository at geolibre.app/fdroid/repo, serving
         # the signed APKs of the latest release (see packaging/fdroid-repo).
         # Skipped on pull requests and wherever the signing secrets are absent
-        # (forks), so the rest of the site still builds and deploys. GitHub API
-        # errors fail the step instead of skipping: a skip publishes the site
-        # without /fdroid/repo, and a half-read release list could fall back
-        # to an older release.
+        # (forks), so the rest of the site still builds and deploys. Otherwise
+        # GitHub API errors, or no release with both APKs, fail the step instead
+        # of skipping: a skip publishes the site without /fdroid/repo, and a
+        # half-read release list could fall back to an older release.
         id: fdroid_apks
         if: github.event_name != 'pull_request'
         env:
@@ -204,8 +204,11 @@ jobs:
             fi
           done
           if [ -z "$tag" ]; then
-            echo "::warning::None of the last 10 releases has both Android APKs; skipping /fdroid/repo."
-            exit 0
+            # Fail rather than skip: the Pages artifact replaces the whole
+            # site, so a skip would take /fdroid/repo offline. A failure keeps
+            # the previous deploy live.
+            echo "::error::None of the last 10 releases has both Android APKs."
+            exit 1
           fi
           echo "Publishing the APKs of $tag."
           apk_dir="$RUNNER_TEMP/fdroid-apks"
@@ -219,6 +222,11 @@ jobs:
           touch -d "$published" "$apk_dir"/*.apk
           echo "dir=$apk_dir" >> "$GITHUB_OUTPUT"
 
+      - name: Install fdroidserver
+        # Its own step, so package build scripts never see the signing key.
+        if: steps.fdroid_apks.outputs.dir != ''
+        run: python -m pip install fdroidserver==2.4.6
+
       - name: Add F-Droid repository to site
         # Only this step sees the index signing key.
         if: steps.fdroid_apks.outputs.dir != ''
@@ -227,10 +235,7 @@ jobs:
           FDROID_REPO_KEYSTORE_PASSWORD: ${{ secrets.FDROID_REPO_KEYSTORE_PASSWORD }}
           APK_DIR: ${{ steps.fdroid_apks.outputs.dir }}
         shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install fdroidserver==2.4.6
-          scripts/build-fdroid-repo.sh "$APK_DIR" site/fdroid/repo
+        run: scripts/build-fdroid-repo.sh "$APK_DIR" site/fdroid/repo
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

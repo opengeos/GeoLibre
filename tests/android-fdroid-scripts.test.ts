@@ -305,6 +305,29 @@ describe("Self-hosted F-Droid repository", () => {
     assert.match(config, /^keystore: keystore\.p12$/m);
   });
 
+  it("keeps the app metadata in step with the fdroiddata recipe", () => {
+    const fields = (text: string) => {
+      const out = new Map<string, string>();
+      // Top-level scalar keys and the Categories list.
+      for (const match of text.matchAll(/^([A-Z][A-Za-z]+): (.+)$/gm)) {
+        out.set(match[1], match[2].trim());
+      }
+      const categories = text.match(/^Categories:\n((?: {2}- .+\n)+)/m)?.[1] ?? "";
+      out.set("Categories", categories.trim());
+      return out;
+    };
+    const repo = fields(
+      readFileSync("packaging/fdroid-repo/metadata/org.geolibre.app.yml", "utf8"),
+    );
+    const recipe = fields(readFileSync("packaging/fdroid/org.geolibre.app.yml", "utf8"));
+    for (const [key, value] of repo) {
+      assert.equal(value, recipe.get(key), `${key} differs from the fdroiddata recipe`);
+    }
+    for (const key of ["Categories", "License", "AuthorName", "AuthorWebSite", "AutoName"]) {
+      assert.ok(repo.has(key), `self-hosted metadata sets ${key}`);
+    }
+  });
+
   it("serves the repository at the address the install docs give", () => {
     const config = readFileSync("packaging/fdroid-repo/config.yml", "utf8");
     const url = config.match(/^repo_url: (\S+)$/m)?.[1];

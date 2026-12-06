@@ -1,11 +1,13 @@
 # App metadata for the self-hosted repository. Name, summary, description,
 # icon and per-release changelogs come from fastlane/metadata/android, which
-# scripts/build-fdroid-repo.sh copies next to this file.
+# scripts/build-fdroid-repo.sh copies next to this file. The fields shared with
+# packaging/fdroid/org.geolibre.app.yml must match it (a test checks this).
 Categories:
   - Navigation
   - Science & Education
 License: MIT
 AuthorName: Qiusheng Wu
+AuthorWebSite: https://geolibre.app
 WebSite: https://geolibre.app
 SourceCode: https://github.com/opengeos/GeoLibre
 IssueTracker: https://github.com/opengeos/GeoLibre/issues
