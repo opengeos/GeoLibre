@@ -282,6 +282,46 @@ describe("parseCityGml", () => {
     assert.equal(read.objects[1].geometries[0].faces[0].color, null);
   });
 
+  it("keeps the surface of an implicit geometry, a linked reference point and a missing matrix", () => {
+    const shape =
+      `<core:relativeGMLGeometry><gml:MultiSurface><gml:surfaceMember>` +
+      `${polygon("leaf", "0 0 0 1 0 0 0 0 1 0 0 0")}</gml:surfaceMember></gml:MultiSurface>` +
+      `</core:relativeGMLGeometry>`;
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="b"><bldg:boundedBy><bldg:WallSurface>` +
+          `<bldg:lod3ImplicitRepresentation><core:ImplicitGeometry>${shape}` +
+          `<core:referencePoint xlink:href="#anchor"/></core:ImplicitGeometry>` +
+          `</bldg:lod3ImplicitRepresentation></bldg:WallSurface></bldg:boundedBy></bldg:Building>` +
+          `</core:cityObjectMember>` +
+          `<gml:Point gml:id="anchor"><gml:pos>10 20 3</gml:pos></gml:Point>`,
+      ),
+    );
+    const face = read.objects[0].geometries[0].faces[0];
+    assert.equal(face.semantic, "WallSurface");
+    assert.deepEqual(face.rings[0][0], [10, 20, 3]);
+    assert.equal(read.skipped.instances, 0);
+  });
+
+  it("gives a linked face the color of the geometry that links it", () => {
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="b"><bldg:lod2MultiSurface>` +
+          `<gml:MultiSurface gml:id="red"><gml:surfaceMember xlink:href="#poly"/></gml:MultiSurface>` +
+          `</bldg:lod2MultiSurface></bldg:Building></core:cityObjectMember>` +
+          `<core:cityObjectMember><bldg:Building gml:id="c"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+          `<gml:surfaceMember>${polygon("poly", "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember>` +
+          `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>` +
+          `<app:appearanceMember xmlns:app="http://www.opengis.net/citygml/appearance/2.0"><app:Appearance>` +
+          `<app:surfaceDataMember><app:X3DMaterial><app:diffuseColor>1 0 0</app:diffuseColor>` +
+          `<app:target>#red</app:target></app:X3DMaterial></app:surfaceDataMember></app:Appearance>` +
+          `</app:appearanceMember>`,
+      ),
+    );
+    const linked = read.objects.find((object) => object.id === "b")!.geometries[0].faces[0];
+    assert.deepEqual(linked.color, [255, 0, 0, 255]);
+  });
+
   it("rejects other documents and versions", () => {
     const code = (text: string) => {
       try {

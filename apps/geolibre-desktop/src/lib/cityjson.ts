@@ -228,7 +228,6 @@ export function materialColor([r, g, b]: CityPoint, transparency: number): CityC
 function readMaterials(appearance: unknown): Materials {
   const block = isRecord(appearance) ? appearance : {};
   const theme = block["default-theme-material"];
-  const byte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
   return {
     colors: (Array.isArray(block.materials) ? block.materials : []).map((material) => {
       if (!isRecord(material) || !isTriple(material.diffuseColor)) return null;

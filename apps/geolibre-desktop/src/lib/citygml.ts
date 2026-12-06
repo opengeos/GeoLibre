@@ -223,6 +223,8 @@ interface Link {
   lod: string | null;
   semantic: string | null;
   dimension: number;
+  /** The color of the geometry that holds the link, for a target with none of its own. */
+  color?: CityColor;
   target: string;
 }
 
@@ -238,6 +240,8 @@ interface Instance {
   draft: Draft;
   lod: string;
   element: Element;
+  /** The surface that holds it, for a prototype face with no semantic of its own. */
+  semantic: string | null;
 }
 
 interface Reading {
@@ -433,7 +437,7 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
   const implicit = /^lod(\d)ImplicitRepresentation$/.exec(name);
   if (implicit) {
     // Placed once everything is read, as its prototype may be written later.
-    reading.instances.push({ draft, lod: implicit[1], element });
+    reading.instances.push({ draft, lod: implicit[1], element, semantic: context.semantic });
     return;
   }
   const level = /^lod(\d)/.exec(name);
@@ -470,6 +474,7 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
         lod: next.lod,
         semantic: next.semantic,
         dimension: next.dimension,
+        color: colorOf(reading, element) ?? next.color,
         target: href.startsWith("#") ? href.slice(1) : "",
       });
     }
@@ -525,7 +530,7 @@ function followLink(reading: Reading, link: Link): void {
     }
   };
   const target = reading.byId.get(link.target);
-  if (target) visit(target, link.semantic, 0, link.dimension);
+  if (target) visit(target, link.semantic, 0, link.dimension, link.color);
   if (!found) reading.skipped.invalidGeometries += 1;
 }
 
@@ -535,6 +540,8 @@ function resolved(reading: Reading, element: Element): Element | undefined {
   if (href === undefined) return element;
   return href.startsWith("#") ? reading.byId.get(href.slice(1)) : undefined;
 }
+
+const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
 /** The geometries of an implicit geometry's prototype, in its own coordinates. */
 function readPrototype(reading: Reading, element: Element, lod: string): CityGeometry | null {
@@ -550,7 +557,7 @@ function readPrototype(reading: Reading, element: Element, lod: string): CityGeo
     instances: [],
     partLinks: [],
     read: new Map(),
-    ids: new Set(reading.ids),
+    ids: new Set(),
   };
   walk(own, element, draft, { lod, semantic: null, dimension: 3 });
   for (const link of own.links) followLink(own, link);
@@ -561,14 +568,17 @@ function readPrototype(reading: Reading, element: Element, lod: string): CityGeo
 function placeInstances(reading: Reading): void {
   const prototypes = new Map<Element, { geometry: CityGeometry | null; points: number }>();
   let budget = MAX_INSTANCE_POINTS;
-  for (const { draft, lod, element } of reading.instances) {
+  for (const { draft, lod, element, semantic } of reading.instances) {
     const written = findElement(element, "ImplicitGeometry");
     const instance = written ?? resolved(reading, element);
     const part = (name: string) =>
       instance && childrenOf(instance).find((child) => nameOf(child) === name);
-    const matrix = numbers(part("transformationMatrix")?.textContent ?? null);
+    // The matrix is optional: without one the prototype is only moved.
+    const matrixElement = part("transformationMatrix");
+    const matrix = matrixElement ? numbers(matrixElement.textContent ?? null) : IDENTITY;
     const point = part("referencePoint");
-    const position = point && findElement(point, "Point");
+    const anchor = point && resolved(reading, point);
+    const position = anchor && findElement(anchor, "Point");
     const reference = position ? readPositions(position, 3)?.[0] : undefined;
     const relative = part("relativeGMLGeometry") ?? part("relativeGeometry");
     const shape =
@@ -613,7 +623,11 @@ function placeInstances(reading: Reading): void {
     ];
     const target = geometryAt(draft, lod);
     for (const face of template.faces) {
-      target.faces.push({ ...face, rings: face.rings.map((ring) => ring.map(place)) });
+      target.faces.push({
+        ...face,
+        semantic: face.semantic ?? semantic,
+        rings: face.rings.map((ring) => ring.map(place)),
+      });
     }
     for (const line of template.lines) target.lines.push(line.map(place));
     for (const dot of template.points) target.points.push(place(dot));
