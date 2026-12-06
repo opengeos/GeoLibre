@@ -294,3 +294,50 @@ describe("F-Droid repository metadata invariants", () => {
     assert.match(recipe, /^AutoUpdateMode: Version$/m);
   });
 });
+
+describe("Self-hosted F-Droid repository", () => {
+  it("reads the index signing secrets from the environment only", () => {
+    const config = readFileSync("packaging/fdroid-repo/config.yml", "utf8");
+    // fdroidserver resolves `{env: NAME}`; a literal value here would publish
+    // the keystore password in the repository.
+    assert.match(config, /^keystorepass: \{ ?env: FDROID_REPO_KEYSTORE_PASSWORD ?\}$/m);
+    assert.match(config, /^keypass: \{ ?env: FDROID_REPO_KEYSTORE_PASSWORD ?\}$/m);
+    assert.match(config, /^keystore: keystore\.p12$/m);
+  });
+
+  it("keeps the app metadata in step with the fdroiddata recipe", () => {
+    const fields = (text: string) => {
+      const out = new Map<string, string>();
+      // Top-level scalar keys and the Categories list.
+      for (const match of text.matchAll(/^([A-Z][A-Za-z]+): (.+)$/gm)) {
+        out.set(match[1], match[2].trim());
+      }
+      const categories = text.match(/^Categories:\n((?: {2}- .+\n)+)/m)?.[1] ?? "";
+      out.set("Categories", categories.trim());
+      return out;
+    };
+    const repo = fields(
+      readFileSync("packaging/fdroid-repo/metadata/org.geolibre.app.yml", "utf8"),
+    );
+    const recipe = fields(readFileSync("packaging/fdroid/org.geolibre.app.yml", "utf8"));
+    for (const [key, value] of repo) {
+      assert.equal(value, recipe.get(key), `${key} differs from the fdroiddata recipe`);
+    }
+    for (const key of ["Categories", "License", "AuthorName", "AuthorWebSite", "AutoName"]) {
+      assert.ok(repo.has(key), `self-hosted metadata sets ${key}`);
+    }
+  });
+
+  it("serves the repository at the address the install docs give", () => {
+    const config = readFileSync("packaging/fdroid-repo/config.yml", "utf8");
+    const url = config.match(/^repo_url: (\S+)$/m)?.[1];
+    assert.equal(url, "https://geolibre.app/fdroid/repo");
+    const downloads = readFileSync("docs/downloads.md", "utf8");
+    assert.ok(downloads.includes(`${url}?fingerprint=`), "docs link the repository");
+    // The website workflow writes the repository to the matching site path.
+    const pages = readFileSync(".github/workflows/pages.yml", "utf8");
+    // Match the actual invocation (not a comment) and its output path.
+    const outDir = pages.match(/^\s*run: scripts\/build-fdroid-repo\.sh "\$APK_DIR" (\S+)$/m)?.[1];
+    assert.equal(outDir, `site${new URL(url ?? "").pathname}`);
+  });
+});
