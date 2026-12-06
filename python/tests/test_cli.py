@@ -467,6 +467,59 @@ class TestCliRenderAndDiff:
             "±85.0511287798° (the Web Mercator limit)." in capsys.readouterr().err
         )
 
+        mid_latitude_collapse_out = tmp_path / "mid-latitude-collapse.png"
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(mid_latitude_collapse_out),
+                    "--bbox=0,10.00000000001,1,10.00000000002",
+                ]
+            )
+            == 2
+        )
+        assert (
+            "Invalid --bbox: no latitude span left after serializing south and north "
+            "to 10 decimal places." in capsys.readouterr().err
+        )
+
+        serialized_collapse_out = tmp_path / "serialized-collapse.pdf"
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(serialized_collapse_out),
+                    "--bbox=-0.000001,85.05112877979,0.000001,86",
+                ]
+            )
+            == 2
+        )
+        assert (
+            "Invalid --bbox: no latitude span left after serializing south and north "
+            "to 10 decimal places." in capsys.readouterr().err
+        )
+
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(tmp_path / "serialized-longitude-collapse.pdf"),
+                    "--bbox=0.00000000001,0,0.00000000002,1",
+                ]
+            )
+            == 2
+        )
+        assert (
+            "Invalid --bbox: no longitude span left after serializing west and east "
+            "to 10 decimal places." in capsys.readouterr().err
+        )
+
         global_out = tmp_path / "global.png"
         assert (
             main(

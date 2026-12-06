@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 _WEB_MERCATOR_MAX_LAT = 85.0511287798
+_GEOPDF_GPTS_PRECISION = 10
 
 
 @dataclass
@@ -67,6 +68,22 @@ def _collect_feature_coords(geom: dict[str, Any], pts: list[tuple[float, float]]
 
 def _clamp_web_mercator_lat(lat: float) -> float:
     return max(-_WEB_MERCATOR_MAX_LAT, min(_WEB_MERCATOR_MAX_LAT, lat))
+
+
+def _format_geopdf_gpts_coordinate(value: float) -> str:
+    return f"{value:.{_GEOPDF_GPTS_PRECISION}f}"
+
+
+def _serialized_geopdf_bounds(
+    bbox: tuple[float, float, float, float],
+) -> tuple[str, str, str, str]:
+    west, south, east, north = bbox
+    return (
+        _format_geopdf_gpts_coordinate(west),
+        _format_geopdf_gpts_coordinate(_clamp_web_mercator_lat(south)),
+        _format_geopdf_gpts_coordinate(east),
+        _format_geopdf_gpts_coordinate(_clamp_web_mercator_lat(north)),
+    )
 
 
 def _bounded_web_mercator_lat_span(
@@ -633,8 +650,7 @@ def _render_geopdf_bytes(
     vp_x1, vp_y_bot = _project(east, south, bbox, width, height, margin)
     pdf_vp_y0 = height - vp_y_bot
     pdf_vp_y1 = height - vp_y_top
-    gpts_south = _clamp_web_mercator_lat(south)
-    gpts_north = _clamp_web_mercator_lat(north)
+    gpts_west, gpts_south, gpts_east, gpts_north = _serialized_geopdf_bounds(bbox)
     web_mercator_wkt = (
         'PROJCS["WGS 84 / Pseudo-Mercator",'
         'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,'
@@ -677,8 +693,8 @@ def _render_geopdf_bytes(
         (
             f"<< /Type /Measure /Subtype /GEO /Bounds [0 0 0 1 1 1 1 0] "
             f"/LPTS [0 0 0 1 1 1 1 0] "
-            f"/GPTS [{gpts_south:.10f} {west:.10f} {gpts_north:.10f} {west:.10f} "
-            f"{gpts_north:.10f} {east:.10f} {gpts_south:.10f} {east:.10f}] "
+            f"/GPTS [{gpts_south} {gpts_west} {gpts_north} {gpts_west} "
+            f"{gpts_north} {gpts_east} {gpts_south} {gpts_east}] "
             f"/GCS 7 0 R >>"
         ).encode("ascii"),
         f"<< /Type /PROJCS /WKT ({web_mercator_wkt}) /EPSG 3857 >>".encode("ascii"),
@@ -754,10 +770,24 @@ def render_project(
             raise ValueError("Invalid --bbox: require west < east and south < north.")
         south = _clamp_web_mercator_lat(south)
         north = _clamp_web_mercator_lat(north)
+        gpts_west, gpts_south, gpts_east, gpts_north = _serialized_geopdf_bounds(
+            (west, south, east, north)
+        )
         if south >= north:
             raise ValueError(
                 "Invalid --bbox: no latitude span left after clamping south and north "
-                f"to ±{_WEB_MERCATOR_MAX_LAT:.10f}° (the Web Mercator limit)."
+                f"to ±{_format_geopdf_gpts_coordinate(_WEB_MERCATOR_MAX_LAT)}° "
+                "(the Web Mercator limit)."
+            )
+        if gpts_south == gpts_north:
+            raise ValueError(
+                "Invalid --bbox: no latitude span left after serializing south and north "
+                f"to {_GEOPDF_GPTS_PRECISION} decimal places."
+            )
+        if gpts_west == gpts_east:
+            raise ValueError(
+                "Invalid --bbox: no longitude span left after serializing west and east "
+                f"to {_GEOPDF_GPTS_PRECISION} decimal places."
             )
         resolved_bbox = (west, south, east, north)
 
