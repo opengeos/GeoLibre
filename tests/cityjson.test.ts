@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { buildElevation3dLayers } from "../packages/plugins/src/plugins/deckgl-viz/elevation";
 import { describe, it } from "node:test";
 import {
   CityJsonError,
@@ -24,7 +25,9 @@ import {
 } from "../apps/geolibre-desktop/src/lib/cityjson-layers";
 import { extrusionBaseValue, extrusionHeightValue, type LayerStyle } from "../packages/core/src";
 import {
+  cityJsonHasMaterials,
   cityJsonLods,
+  type CityMultiPolygon,
   cityJsonSurfaces,
   cityJsonSurfacesInSlices,
   cityJsonWires,
@@ -110,7 +113,7 @@ describe("parseCityJson", () => {
       instances: 1,
       invalidObjects: 0,
       invalidGeometries: 1,
-      appearance: false,
+      textures: false,
     });
   });
 });
@@ -297,7 +300,7 @@ describe("CityJSON structure", () => {
     const model = parseCityJson(
       doc(
         { b: { type: "Building", geometry: [solids] } },
-        { version: "1.1", appearance: { materials: [] } },
+        { version: "1.1", appearance: { textures: [{ type: "PNG", image: "a.png" }] } },
       ),
     );
     const [geometry] = model.objects[0].geometries;
@@ -306,7 +309,7 @@ describe("CityJSON structure", () => {
       geometry.faces.map((face) => face.semantic),
       [null, "RoofSurface"],
     );
-    assert.equal(model.skipped.appearance, true);
+    assert.equal(model.skipped.textures, true);
   });
 
   it("calls small coordinates geographic", () => {
@@ -1151,5 +1154,106 @@ describe("CityJSON points and lines", () => {
       ),
     );
     assert.deepEqual(model.objects[0].geometries[0].points, [[11, 2, 8]]);
+  });
+});
+
+describe("CityJSON materials", () => {
+  const model = parseCityJson(
+    JSON.stringify({
+      type: "CityJSON",
+      version: "2.0",
+      transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+      vertices: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [0, 1, 1],
+      ],
+      appearance: {
+        "default-theme-material": "summer",
+        materials: [{ diffuseColor: [1, 0, 0], transparency: 0.5 }, { diffuseColor: [0, 0, 1] }],
+      },
+      "geometry-templates": {
+        templates: [
+          { type: "MultiSurface", boundaries: [[[0, 1, 2]]], material: { summer: { value: 1 } } },
+        ],
+        "vertices-templates": [
+          [0, 0, 0],
+          [1, 0, 0],
+          [0, 1, 1],
+        ],
+      },
+      CityObjects: {
+        a: {
+          type: "Building",
+          geometry: [
+            {
+              type: "Solid",
+              lod: "2",
+              boundaries: [[[[0, 1, 2]], [[0, 2, 1]]]],
+              material: { winter: { value: 1 }, summer: { values: [[0, null]] } },
+            },
+          ],
+        },
+        tree: {
+          type: "SolitaryVegetationObject",
+          geometry: [
+            {
+              type: "GeometryInstance",
+              template: 0,
+              boundaries: [0],
+              transformationMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            },
+          ],
+        },
+      },
+    }),
+  );
+  const faceColors = (materials?: boolean) =>
+    (cityJsonSurfaces(model, undefined, materials).other.features[0].geometry as CityMultiPolygon)
+      .faceColors;
+
+  it("colors faces from the default theme, templates included", () => {
+    const colors = model.objects.map((object) =>
+      object.geometries[0].faces.map((face) => face.color),
+    );
+    assert.deepEqual(colors, [[[255, 0, 0, 128], null], [[0, 0, 255, 255]]]);
+    assert.equal(cityJsonHasMaterials(model), true);
+    assert.equal(model.skipped.textures, false);
+  });
+
+  it("carries the colors beside the faces, only when wanted", () => {
+    assert.deepEqual(faceColors(), [[255, 0, 0, 128], null]);
+    assert.equal(faceColors(false), undefined);
+  });
+
+  it("fills a face with its color, shaded, under the layer's opacity", () => {
+    const props: Record<string, unknown>[] = [];
+    class FakeLayer {
+      constructor(given: Record<string, unknown>) {
+        props.push(given);
+      }
+    }
+    const deck = { layers: { GeoJsonLayer: FakeLayer, IconLayer: FakeLayer } };
+    const layer = {
+      id: "l",
+      type: "geojson",
+      opacity: 1,
+      metadata: { shadeFaces: true },
+      geojson: cityJsonSurfaces(model).other,
+      style: { fillColor: "#000000", fillOpacity: 0.5, strokeColor: "#000000", strokeWidth: 0 },
+    };
+    buildElevation3dLayers(
+      deck as unknown as Parameters<typeof buildElevation3dLayers>[0],
+      layer as unknown as Parameters<typeof buildElevation3dLayers>[1],
+    );
+    const { data, getFillColor } = props[0] as {
+      data: { features: { shade: number }[] };
+      getFillColor: (face: unknown) => number[];
+    };
+    const [red, plain] = data.features;
+    const [r, g, b, a] = getFillColor(red);
+    assert.deepEqual([r, g, b], [255 * red.shade, 0, 0]);
+    assert.ok(Math.abs(a - 64) < 1);
+    assert.deepEqual(getFillColor(plain).slice(0, 3), [0, 0, 0]);
   });
 });

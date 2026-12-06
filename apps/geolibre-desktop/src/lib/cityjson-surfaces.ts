@@ -13,7 +13,7 @@ import type {
   MultiPolygon,
   Position,
 } from "geojson";
-import type { CityGeometry, CityJsonModel, CityObject } from "./cityjson";
+import type { CityColor, CityGeometry, CityJsonModel, CityObject } from "./cityjson";
 import {
   cityJsonHeights,
   cityProperties,
@@ -82,6 +82,19 @@ function surfaceKind(type: string, semantic: string | null): CitySurfaceKind {
   return semantic && Object.hasOwn(KIND_BY_SEMANTIC, semantic)
     ? KIND_BY_SEMANTIC[semantic]
     : "other";
+}
+
+/**
+ * A surface group's faces. `faceColors`, one per polygon, holds the file's own
+ * colors; it is not a property, so it stays out of tables and popups.
+ */
+export type CityMultiPolygon = MultiPolygon & { faceColors?: (CityColor | null)[] };
+
+/** Whether any face of a model has a material color. */
+export function cityJsonHasMaterials(model: CityJsonModel): boolean {
+  return model.objects.some((object) =>
+    object.geometries.some((geometry) => geometry.faces.some((face) => face.color)),
+  );
 }
 
 /** The levels among some geometries, as written, by rank. */
@@ -233,9 +246,9 @@ export function cityJsonWires(model: CityJsonModel, lod?: string): CityWires {
  */
 export async function cityJsonSurfacesInSlices(
   model: CityJsonModel,
-  { lod, ...options }: SliceOptions & { lod?: string } = {},
+  { lod, materials, ...options }: SliceOptions & { lod?: string; materials?: boolean } = {},
 ): Promise<CitySurfaces> {
-  const builder = surfaceBuilder(model, lod);
+  const builder = surfaceBuilder(model, lod, materials);
   await inSlices(model.objects, builder.add, options);
   return builder.result();
 }
@@ -247,16 +260,21 @@ export async function cityJsonSurfacesInSlices(
  * @param model - The parsed model.
  * @param lod - The level of detail to draw, as written; each object's highest
  *   when omitted.
+ * @param materials - Whether to keep the faces' material colors.
  * @returns The features of each surface group.
  */
-export function cityJsonSurfaces(model: CityJsonModel, lod?: string): CitySurfaces {
-  const builder = surfaceBuilder(model, lod);
+export function cityJsonSurfaces(
+  model: CityJsonModel,
+  lod?: string,
+  materials?: boolean,
+): CitySurfaces {
+  const builder = surfaceBuilder(model, lod, materials);
   for (const object of model.objects) builder.add(object);
   return builder.result();
 }
 
 /** Collects the surface features of a model, one object at a time. */
-function surfaceBuilder(model: CityJsonModel, lod?: string) {
+function surfaceBuilder(model: CityJsonModel, lod?: string, materials = true) {
   const target = lod ? lodRank(lod) : Infinity;
   const { ranges, lowest: datum, grounds, standsInParts } = cityJsonHeights(model);
   const features = Object.fromEntries(
@@ -272,18 +290,25 @@ function surfaceBuilder(model: CityJsonModel, lod?: string) {
     const range = ranges.get(object.id)!;
     const ground = grounds.get(object.id)!;
     const polygons: Partial<Record<CitySurfaceKind, Position[][][]>> = {};
+    const colors: Partial<Record<CitySurfaceKind, (CityColor | null)[]>> = {};
     for (const face of detail.faces) {
       const rings: Position[][] = face.rings.map((ring) =>
         [...ring, ring[0]].map(([x, y, z]) => [x, y, z - datum]),
       );
-      (polygons[surfaceKind(object.type, face.semantic)] ??= []).push(rings);
+      const kind = surfaceKind(object.type, face.semantic);
+      (polygons[kind] ??= []).push(rings);
+      (colors[kind] ??= []).push(materials ? face.color : null);
     }
     for (const kind of CITY_SURFACE_KINDS) {
       const coordinates = polygons[kind];
       if (!coordinates) continue;
       features[kind].push({
         type: "Feature",
-        geometry: { type: "MultiPolygon", coordinates },
+        geometry: {
+          type: "MultiPolygon",
+          coordinates,
+          ...(colors[kind]!.some(Boolean) ? { faceColors: colors[kind] } : {}),
+        } as CityMultiPolygon,
         properties: drawnProperties(object, detail.lod, kind, range, ground),
       });
     }
