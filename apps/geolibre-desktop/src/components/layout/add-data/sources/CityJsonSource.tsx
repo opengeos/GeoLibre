@@ -44,6 +44,8 @@ export function CityJsonSource() {
   useEffect(() => () => abortRef.current?.abort(), []);
   const [lod, setLod] = useState("");
   const [materials, setMaterials] = useState(true);
+  // True from choosing a file until it is read: it can take seconds.
+  const [reading, setReading] = useState(false);
   // The dialog renders on every progress step: walk the model once.
   const lods = useMemo(
     () => (selectedFile ? cityJsonLods(selectedFile.model) : []),
@@ -57,6 +59,7 @@ export function CityJsonSource() {
 
   const handleChooseFile = async () => {
     source.setError(null);
+    setReading(true);
     try {
       const result = await openLocalDataFileWithFallback({
         filters: [{ name: "CityJSON / CityGML", extensions: ["json", "cityjson", "gml", "xml"] }],
@@ -89,6 +92,8 @@ export function CityJsonSource() {
           ? t("addData.cityjson.error.tooLarge")
           : errorMessage(error, t("addData.cityjson.error.read")),
       );
+    } finally {
+      setReading(false);
     }
   };
 
@@ -167,14 +172,14 @@ export function CityJsonSource() {
       onBeforeLayerIdChange={source.setBeforeLayerId}
       onSubmit={handleSubmit}
       error={source.error}
-      submitDisabled={source.isSubmitting}
+      submitDisabled={source.isSubmitting || reading}
     >
       <div className="space-y-3">
         <div className="space-y-1.5">
           <Label htmlFor="cityjson-mode">{t("addData.common.sourceType")}</Label>
           <Select
             id="cityjson-mode"
-            disabled={source.isSubmitting}
+            disabled={source.isSubmitting || reading}
             value={mode}
             onChange={(event) => {
               setMode(event.target.value as CityJsonMode);
@@ -192,7 +197,7 @@ export function CityJsonSource() {
               type="button"
               variant="outline"
               onClick={handleChooseFile}
-              disabled={source.isSubmitting}
+              disabled={source.isSubmitting || reading}
             >
               <FileUp className="me-2 h-3.5 w-3.5" />
               {t("addData.common.chooseFile")}
@@ -214,6 +219,12 @@ export function CityJsonSource() {
             />
           </div>
         )}
+
+        {reading ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {t("addData.cityjson.reading")}
+          </p>
+        ) : null}
 
         {selectedFile ? (
           <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-xs">
