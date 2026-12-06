@@ -698,6 +698,10 @@
     "description": "OpenFreeMap və ya Protomaps fonunu, boş fonu, yaxud MapLibre üslub URL-ini seçin.",
     "descriptionNoProtomaps": "OpenFreeMap fonunu, boş fonu, yaxud MapLibre üslub URL-ini seçin.",
     "applyCustom": "Tətbiq et",
+    "labelLanguage": "Etiket dili",
+    "labelLanguageAuto": "İnterfeys dili",
+    "labelLanguageStyle": "Əsas xəritə üslubunda olduğu kimi",
+    "labelLanguageHint": "Vektor əsas xəritələrdə yer adları. Bu dildə adı olmayan yerlər əsas xəritənin öz etiketini saxlayır.",
     "invalidUrl": "Etibarlı HTTP və ya HTTPS üslub URL-i daxil edin.",
     "sectionMoon": "Ay",
     "sectionMars": "Mars",
@@ -804,6 +808,10 @@
       "landxml": {
         "label": "LandXML layı əlavə et",
         "description": "LandXML TIN səthlərini, üfüqi trasları, şaquli profil metaverilənlərini və ölçmə nöqtələrini mənbə CRS-dən yenidən proyeksiyalayaraq idxal edin."
+      },
+      "cityjson": {
+        "label": "CityJSON layı əlavə et",
+        "description": "CityJSON 1.1 və ya 2.0 şəhər modelini 3D səthlər kimi, yaxud öz hündürlüklərinə qədər qaldırılmış obyekt konturları kimi idxal edin."
       },
       "indoorgml": {
         "label": "IndoorGML layı əlavə et",
@@ -1228,6 +1236,79 @@
       "crsHelp": "Yalnız koordinatlar artıq WGS84 uzunluğu və enliyi ilə verildikdə boş saxlayın. LandXML koordinatları şimal istiqamətli koordinat, şərq istiqamətli koordinat və yüksəklik kimi oxunur.",
       "detectedCoordinateSystem": "LandXML koordinat sistemi: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSON URL-i",
+      "file": "CityJSON faylı",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} şəhər obyekti.",
+      "summary_other": "{{count}} şəhər obyekti.",
+      "reading": "Model oxunur…",
+      "progress": "Model qurulur: {{total}} obyektdən {{done}}.",
+      "stop": "Dayandır",
+      "display": "Göstərmə üsulu",
+      "displaySurfaces": "3D səthlər",
+      "displayFootprints": "Hündürlüyə qaldırılmış konturlar",
+      "lod": "Detallaşma səviyyəsi",
+      "lodHighest": "Hər obyektin ən yüksək səviyyəsi",
+      "lodValue": "LoD {{lod}}",
+      "materials": "Faylın material rənglərindən istifadə et",
+      "lodHelp": "Bu səviyyəsi olmayan obyekt ondan aşağı ən yaxın səviyyə ilə, yaxud ən aşağı səviyyəsi ilə çəkilir.",
+      "crs": "Mənbə CRS",
+      "crsHelp": "Faylda göstərilən koordinat sistemini istifadə etmək üçün boş saxlayın. Fayl heç bir sistem göstərmirsə və ya səhv sistem göstərirsə, EPSG kodu daxil edin.",
+      "layer": {
+        "lines": "{{name}} (xətlər)",
+        "points": "{{name}} (nöqtələr)",
+        "terrain": "{{name}} – relyef",
+        "water": "{{name}} – su",
+        "vegetation": "{{name}} – bitki örtüyü",
+        "transport": "{{name}} – nəqliyyat",
+        "bridge": "{{name}} – körpülər",
+        "tunnel": "{{name}} – tunellər",
+        "furniture": "{{name}} – şəhər mebeli",
+        "installation": "{{name}} – bina qurğuları",
+        "opening": "{{name}} – qapılar və pəncərələr",
+        "ground": "{{name}} – zəmin",
+        "wall": "{{name}} – divarlar",
+        "roof": "{{name}} – damlar",
+        "other": "{{name}} – digər səthlər",
+        "volumes": "{{name}} – həcmlər",
+        "flat": "{{name}} – səthlər"
+      },
+      "warning": {
+        "title": "“{{name}}” haqqında qeydlər",
+        "titleMany_one": "{{count}} şəhər modeli haqqında qeydlər",
+        "titleMany_other": "{{count}} şəhər modeli haqqında qeydlər",
+        "instances_one": "{{count}} həndəsə nüsxəsini yerləşdirmək mümkün olmadı.",
+        "instances_other": "{{count}} həndəsə nüsxəsini yerləşdirmək mümkün olmadı.",
+        "invalidGeometries_one": "{{count}} həndəsəni oxumaq mümkün olmadı.",
+        "invalidGeometries_other": "{{count}} həndəsəni oxumaq mümkün olmadı.",
+        "hulls_one": "{{count}} kontur yalnız öz nöqtələrinin xarici sərhədidir.",
+        "hulls_other": "{{count}} kontur yalnız öz nöqtələrinin xarici sərhədidir.",
+        "textures": "Faylın teksturları hələ göstərilmir.",
+        "invalidObjects_one": "{{count}} şəhər obyektini oxumaq mümkün olmadı.",
+        "invalidObjects_other": "{{count}} şəhər obyektini oxumaq mümkün olmadı.",
+        "terrain_one": "{{count}} relyef obyekti yalnız 3D səthlər kimi çəkilir.",
+        "terrain_other": "{{count}} relyef obyekti yalnız 3D səthlər kimi çəkilir.",
+        "partials_one": "{{count}} kontur natamamdır.",
+        "partials_other": "{{count}} kontur natamamdır.",
+        "assumedCrs": "Fayl koordinat sistemi göstərmədiyi üçün uzunluq və enlik qəbul edildi."
+      },
+      "error": {
+        "invalidJson": "Fayl etibarlı JSON deyil.",
+        "notCityJson": "Fayl CityJSON sənədi deyil.",
+        "version": "Yalnız CityJSON 1.1 və 2.0 dəstəklənir.",
+        "transform": "Bu CityJSON faylında etibarlı çevirmə (transform) yoxdur.",
+        "fileMissing": "CityJSON faylının məlumatları yoxdur.",
+        "read": "Bu CityJSON faylını oxumaq mümkün olmadı.",
+        "chooseFile": "CityJSON faylı seçin.",
+        "url": "CityJSON URL-i daxil edin.",
+        "tooLarge": "Bu CityJSON faylı 200 MB-dan böyükdür.",
+        "missingCrs": "Bu CityJSON faylı koordinat sistemi göstərmir və onun koordinatları uzunluq/enlik deyil. Onun CRS-ini daxil edin.",
+        "unknownCrs": "Dəstəklənməyən koordinat sistemi: {{crs}}",
+        "nothingToDraw": "Bu CityJSON faylında çəkiləcək səth və ya bərk cisim yoxdur."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "IndoorGML URL-i",
@@ -1297,6 +1378,7 @@
       "crsPresetLabel": "Geniş yayılmış koordinat sistemləri...",
       "crsHelp": "Çertyoj artıq uzunluq/enlik koordinatlarındadırsa (WGS84), boş saxlayın. Əks halda onu yenidən proyeksiyalamaq üçün çertyojun koordinat sisteminin EPSG kodunu daxil edin.",
       "elevation3d": "Z dəyərlərini 3D-də göstər",
+      "elevation3dHelp": "Horizontalları, 3D poliliniyaları və planalma nöqtələrini xəritədə düz deyil, koordinatlarının Z dəyərlərində çəkir. Çertyojda hündürlük məlumatı yoxdursa, nəzərə alınmır. Sorğulama və obyektlərin vurğulanması MapLibre göstərmə mühərriki ilə 3D-də işləyir; Üslub paneli istənilən vaxt 2D-yə qaytarır.",
       "readError": "Bu CAD faylını oxumaq mümkün olmadı.",
       "errorNoLayers": "Bu CAD faylında lay tapılmadı.",
       "errorChooseFile": "Əvvəlcə CAD (DXF/DWG) faylı seçin.",
@@ -2207,14 +2289,35 @@
     "nmeaLoadingDevices": "Qoşalaşdırılmış cihazlar yüklənir…",
     "nmeaNoPairedDevices": "Qoşalaşdırılmış cihaz yoxdur",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE, dəstəklənmir)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "Qoşalaşdırılmış cihazları yenilə",
     "nmeaConnectReceiver": "Qəbuledicini qoş",
     "nmeaAndroidBluetoothHint": "Əvvəlcə GPS qəbuledicinizi Android-in Bluetooth parametrlərində qoşalaşdırın, sonra burada seçin. GeoLibre onun NMEA axınını, o cümlədən qəbuledicinin bildirdiyi RTK mövqe statusunu klassik Bluetooth (Serial Port Profile) vasitəsilə oxuyur.",
+    "nmeaBleTitle": "Bluetooth LE qəbuledicisi",
+    "nmeaBleScan": "BLE qəbuledicilərini axtar",
+    "nmeaBleScanning": "BLE qəbulediciləri axtarılır…",
+    "nmeaBleNoDevices": "Yaxınlıqda BLE NMEA qəbuledicisi tapılmadı. Qəbuledicinin açıq olduğuna və siqnal yaydığına əmin olun.",
+    "nmeaBleConnect": "Qoşul",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Nordic UART, u-blox SPS və ya HM-10 serial xidmətləri təqdim edən yaxınlıqdakı Bluetooth Low Energy qəbuledicilərini axtarır.",
     "nmeaBluetoothOff": "Bluetooth söndürülüb. Android parametrlərində yandırıb yenidən cəhd edin.",
     "nmeaBluetoothPermissionDenied": "Bluetooth qəbuledicisinə qoşulmaq üçün GeoLibre-yə Yaxınlıqdakı cihazlar icazəsi lazımdır. Android-in tətbiq parametrlərində icazə verib yenidən cəhd edin.",
     "nmeaBluetoothConnectFailed": "Qəbulediciyə qoşulmaq mümkün olmadı. Onun yandırıldığına, əhatə dairəsində olduğuna və başqa tətbiqə qoşulmadığına əmin olun.",
     "nmeaBluetoothBusy": "Əvvəlki qoşulma cəhdi hələ davam edir. Bir neçə saniyə gözləyib yenidən cəhd edin.",
     "nmeaBluetoothNotPaired": "Bu qəbuledici artıq qoşalaşdırılmayıb. Onu Android-in Bluetooth parametrlərində yenidən qoşalaşdırın, sonra siyahını yeniləyin.",
+    "nmeaBluetoothNotFound": "Bu Bluetooth LE qəbuledicisi artıq əlçatan deyil. Yenidən axtarın və onu siyahıdan seçin.",
+    "nmeaTcpTitle": "TCP (şəbəkə)",
+    "nmeaTcpHost": "Host",
+    "nmeaTcpPort": "Port",
+    "nmeaTcpGpsd": "gpsd protokolu (?WATCH)",
+    "nmeaTcpConnect": "TCP ilə qoşul",
+    "nmeaTcpHint": "Yerli qəbuledici ötürmə tətbiqinə (127.0.0.1), gpsd-yə (port 2947), RTKLIB str2str/RTKNAVI-yə və ya şəbəkə GNSS qəbuledicisinə qoşulun.",
+    "nmeaTcpUnsupported": "TCP (şəbəkə) qəbulediciləri yalnız GeoLibre masaüstü və mobil tətbiqlərində mövcuddur, çünki brauzerlər birbaşa TCP soketləri aça bilmir.",
+    "nmeaTcpTimeout": "TCP serverinə qoşularkən və ya ondan oxuyarkən vaxt bitdi. Host və portun əlçatan olduğunu və NMEA ötürdüyünü yoxlayın.",
+    "tcpNeedsHost": "TCP hostunu və ya IP ünvanını daxil edin.",
+    "tcpBadPort": "1 ilə 65535 arasında port daxil edin.",
+    "tcpBadHost": "Hostu yoxlayın: IPv6 ünvanını [::1] kimi kvadrat mötərizədə, portu isə rəqəmlə yazın.",
+    "tcpBadCharacters": "TCP hostu boşluq və ya idarəetmə simvolları ehtiva edə bilməz.",
     "ntripTitle": "RTK düzəlişləri (NTRIP)",
     "ntripHost": "Caster hostu",
     "ntripPort": "Port",
@@ -4085,6 +4188,13 @@
         "usage": "İstifadə və qoşulmuş tətbiqlər",
         "revokeUnconfirmed": "Burada hesabdan çıxıldı, lakin OpenAI sessiyanın bitdiyini təsdiqləmədi. Əmin olmaq üçün ChatGPT parametrlərində GeoLibre-ni ayırın.",
         "desktopOnly": "ChatGPT ilə giriş GeoLibre masaüstü tətbiqində mövcuddur."
+      },
+      "anthropic": {
+        "planTitle": "Claude Pro və ya Max planından istifadə edirsiniz?",
+        "planDesktop": "Anthropic üçüncü tərəf tətbiqlərinə Claude planı ilə daxil olmağa icazə vermir, ona görə də tətbiqdaxili köməkçi Anthropic API açarı tələb edir. Açıq xəritəni bunun əvəzinə Claude planınızla idarə etmək üçün Parametrlər → Başlanğıc bölməsində “Süni intellekt agentlərinə xəritəni idarə etməyə icazə ver” seçimini aktiv edin və GeoLibre MCP serverini Claude Desktop və ya Claude Code-dan qoşun.",
+        "planWeb": "Anthropic üçüncü tərəf tətbiqlərinə Claude planı ilə daxil olmağa icazə vermir, ona görə də tətbiqdaxili köməkçi Anthropic API açarı tələb edir. GeoLibre masaüstü tətbiqində açıq xəritəni GeoLibre MCP serveri vasitəsilə Claude Desktop və ya Claude Code-dan Claude planınızla idarə edə bilərsiniz.",
+        "openStartupSettings": "Başlanğıc parametrlərini aç",
+        "mcpDocs": "MCP quraşdırma bələdçisi"
       }
     },
     "geoEditor": {
@@ -4502,6 +4612,7 @@
       "gpx": "GPX layı",
       "geopdf": "GeoPDF layı",
       "landxml": "LandXML layı",
+      "cityjson": "CityJSON layı",
       "indoorgml": "IndoorGML layı",
       "polyline": "Kodlaşdırılmış polixətt",
       "mbtiles": "MBTiles layı",
@@ -4793,6 +4904,7 @@
       "shareHostUnavailable": "Əlçatan deyil: bu quraşdırmanın paylaşma serveri ünvanı etibarsızdır.",
       "capabilityDenied": "Cari rolunuz üçün əlçatan deyil.",
       "exportHtmlEllipsis": "HTML kimi ixrac et...",
+      "exportLightweightHtmlEllipsis": "Yüngül HTML kimi ixrac et...",
       "htmlFile": "HTML",
       "collaborateEllipsis": "Birgə işlə...",
       "printEllipsis": "Çap et...",
@@ -5117,6 +5229,9 @@
       "exportHtmlAsDesc": "Fayl adı daxil edin. Yadda saxla düyməsini kliklədikdə HTML səhifəsi brauzerinizin endirmələr qovluğuna endiriləcək.",
       "exportHtmlFileName": "Fayl adı",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "Yüngül HTML kimi ixrac et",
+      "lightweightHtmlSkipped": "Yüngül səhifə çəkə bilmədiyi layları buraxır: {{names}}. Onları saxlamaq üçün “HTML kimi ixrac et”dən istifadə edin.",
+      "lightweightHtmlUnclustered": "Yüngül səhifə klasterləşdirilmiş layları ayrı-ayrı nöqtələr kimi çəkir: {{names}}. Klasterləri saxlamaq üçün “HTML kimi ixrac et”dən istifadə edin.",
       "exportLayerStylesEllipsis": "Lay üslublarını ixrac et…",
       "exportLayerStylesAsTitle": "Lay üslublarını ixrac et",
       "exportLayerStylesAsDesc": "Fayl adını daxil edin. «Yadda saxla» düyməsini kliklədikdə üslublar faylı brauzerinizin endirmələr qovluğuna endiriləcək.",
@@ -5274,6 +5389,8 @@
       "importing": "Məlumatlar idxal edilir…",
       "parsing": "{{name}} təhlil edilir…",
       "largeOsmPbfConfirm": "{{name}} təxminən {{sizeMb}} MB-dır. Təhlil çox yaddaş istifadə edə bilər. Davam edilsin?",
+      "addedCityJsonLayers_one": "{{count}} CityJSON layı əlavə edildi.",
+      "addedCityJsonLayers_other": "{{count}} CityJSON layı əlavə edildi.",
       "addedOsmPbfLayers_one": "{{name}} faylından {{count}} lay əlavə edildi.",
       "addedOsmPbfLayers_other": "{{name}} faylından {{count}} lay əlavə edildi.",
       "osmPbfNoFeatures": "{{name}} içində obyekt tapılmadı.",
@@ -5422,6 +5539,7 @@
       "addedAsLayer_other": "{{count}} obyekt xəritəyə \"{{name}}\" adı ilə əlavə edildi.",
       "addAsQueryLayer": "Sorğu layı kimi əlavə et",
       "addAsQueryLayerHint": "Nəticəni yenilənəndə bu SQL sorğusunu təkrar icra edən dinamik lay kimi əlavə et",
+      "autoUpdateQueryLayer": "Avtomatik yenilə",
       "addedAsQueryLayer_one": "{{count}} obyekt xəritəyə \"{{name}}\" adlı sorğu layı kimi əlavə edildi. SQL sorğusunu yenidən icra etmək üçün onu Laylar panelindən yeniləyin.",
       "addedAsQueryLayer_other": "{{count}} obyekt xəritəyə \"{{name}}\" adlı sorğu layı kimi əlavə edildi. SQL sorğusunu yenidən icra etmək üçün onu Laylar panelindən yeniləyin.",
       "savedAs": "{{label}} {{name}} adı ilə yadda saxlandı.",
@@ -6183,6 +6301,7 @@
     "adding": "{{asset}} əlavə edilir…",
     "added": "{{asset}} xəritəyə əlavə edildi.",
     "addUnsupported": "Xəritəyə yalnız GeoTIFF/COG, GeoJSON, GeoParquet, PMTiles və Zarr resursları əlavə edilə bilər",
+    "addIcebergUnsupported": "Bu GeoLibre mühiti Iceberg cədvəllərini əlavə edə bilmir",
     "addFailed": "Resursu əlavə etmək mümkün olmadı",
     "addNoSourceLayers": "Bu arxivdə göstəriləcək lay yoxdur",
     "addNoTarget": "Bu resursda göstəriləcək heç nə yoxdur",
@@ -6198,6 +6317,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "Nöqtə buludu",
     "formatUnknown": "Naməlum format",
@@ -7327,7 +7447,12 @@
       "cancel": "Ləğv et",
       "cancelled": "Ləğv edildi. Xəritəyə heç nə əlavə olunmadı.",
       "outputPlaceholder": "Nəticə burada görünəcək.",
-      "resolutionRange": "Ayırdetmə (0-{{max}})"
+      "resolutionRange": "Ayırdetmə (0-{{max}})",
+      "keepLinked": "Əlaqəli saxla (giriş məlumatları və ya idarəetmə elementləri dəyişəndə avtomatik yenilə)",
+      "bindParameter": "{{name}} parametrini idarəetmə elementinə bağla",
+      "bindNone": "Sabit dəyər",
+      "linkedSourceChanged": "“{{tool}}” icra olunarkən mənbə lay dəyişdi; aktual əlaqəli lay yaratmaq üçün lütfən yenidən işə salın.",
+      "aoiClearedPassthrough": "Maraq sahəsi parametri təmizlənib; “{{layer}}” “{{tool}}” alətindən dəyişdirilmədən ötürülür."
     },
     "toolMeta": {
       "vector": {
@@ -10828,7 +10953,8 @@
       "verticalScale": "Şaquli şişirtmə",
       "verticalScaleTooltip": "Hər koordinatın Z dəyərini vurur. 1 həqiqi yüksəklikləri göstərir; daha böyük dəyərlər relyefi vurğulayır.",
       "offset": "Yüksəklik sürüşməsi (m)",
-      "offsetTooltip": "Hər obyektə əlavə edilən sabit hündürlük (metrlə); məsələn, marşrutu 3D binaların və ya relyefin üzərinə qaldırmaq üçün."
+      "offsetTooltip": "Hər obyektə əlavə edilən sabit hündürlük (metrlə); məsələn, marşrutu 3D binaların və ya relyefin üzərinə qaldırmaq üçün.",
+      "footer": "deck.gl vasitəsilə koordinatların Z dəyərlərində 3D-də göstərilir. Dəyişikliklər dərhal tətbiq olunur. Sorğulama və obyektlərin vurğulanması MapLibre göstərmə mühərriki ilə işləyir."
     },
     "diagrams": {
       "heading": "Diaqramlar",
@@ -11652,6 +11778,8 @@
     "removeLayerConfirmTitle": "Lay çıxarılsın?",
     "removeLayerConfirmBody": "Bu əməliyyat {{name}} layını layihədən və xəritədən çıxarır.",
     "thisLayerFallback": "bu lay",
+    "removeLayerDependents_one": "{{names}} ondan hesablanır və yenilənməyi dayandıracaq.",
+    "removeLayerDependents_other": "{{names}} ondan hesablanır və yenilənməyi dayandıracaq.",
     "refreshingAuto": "Avtomatik yenilənir...",
     "refreshing": "Yenilənir...",
     "refreshVectorControlError": "Bu layı yeniləmək mümkün olmadı. Vektor layı əlavə et panelini yenidən açmağa çalışın.",
@@ -13509,6 +13637,138 @@
       "invalidPadding": "0 ilə {{max}} arasında kənar boşluğu faizi daxil edin.",
       "invalidMaxFeatures": "Maksimum obyekt sayı üçün müsbət tam ədəd daxil edin və ya boş buraxın.",
       "exportFailed": "Obyekt şəkillərini ixrac etmək mümkün olmadı."
+    }
+  },
+  "appControls": {
+    "title": "Tətbiq idarəetmə elementləri",
+    "updating": "Əlaqəli laylar yenilənir…",
+    "liveBadge_one": "{{count}} canlı",
+    "liveBadge_other": "{{count}} canlı",
+    "liveLayersHint_one": "{{count}} reaktiv lay giriş məlumatları və ya idarəetmə elementləri dəyişəndə avtomatik yenilənir.",
+    "liveLayersHint_other": "{{count}} reaktiv lay giriş məlumatları və ya idarəetmə elementləri dəyişəndə avtomatik yenilənir.",
+    "resetDefaults": "İdarəetmə elementlərini standart dəyərlərə qaytar",
+    "addParameter": "Parametr idarəetmə elementi əlavə et",
+    "removeParameter": "Parametri sil",
+    "enabled": "Aktiv",
+    "disabled": "Deaktiv",
+    "captureAoiView": "Cari xəritə görünüşündən istifadə et",
+    "updateAoiView": "Xəritə görünüşündən yenilə",
+    "clearAoi": "Təmizlə",
+    "labelPlaceholder": "məs. Bufer radiusu",
+    "idPlaceholder": "məs. buffer_km",
+    "typeLabel": "İdarəetmə elementinin növü",
+    "optionsPlaceholder": "məs. km, mil",
+    "fields": {
+      "label": "Etiket",
+      "id": "ID (istəyə bağlı)",
+      "options": "Seçimlər (vergüllə ayrılmış)",
+      "min": "Min",
+      "max": "Maks",
+      "step": "Addım",
+      "unit": "Ölçü vahidi",
+      "default": "Standart"
+    },
+    "startDateLabel": "Başlanğıc tarixi",
+    "endDateLabel": "Bitmə tarixi",
+    "dateStartLabel": "{{label}} – başlanğıc",
+    "dateEndLabel": "{{label}} – son",
+    "create": "Yarat",
+    "emptyHint": "Reaktiv xəritə tətbiqi qurmaq üçün sürgülər, açılan siyahılar, açarlar, tarix aralıqları və ya maraq sahəsi elementləri əlavə edin.",
+    "types": {
+      "number": "Ədəd sürgüsü",
+      "select": "Açılan siyahı",
+      "boolean": "Açar",
+      "dateRange": "Tarix aralığı",
+      "aoi": "Maraq sahəsi"
+    },
+    "errorLabelRequired": "Parametr üçün etiket daxil edin.",
+    "errorInvalidId": "ID hərf və ya alt xətt ilə başlamalı və yalnız hərflərdən, rəqəmlərdən, alt xətlərdən və ya defislərdən ibarət olmalıdır.",
+    "errorDuplicateId": "“{{id}}” parametri artıq mövcuddur.",
+    "errorInvalidRange": "Maks Min-dən böyük və ya ona bərabər olmalıdır.",
+    "errorOptionsRequired": "Ən azı bir seçim daxil edin.",
+    "errorDatesRequired": "Həm başlanğıc, həm də bitmə tarixini daxil edin.",
+    "errorDateOrder": "Bitmə tarixi başlanğıc tarixi ilə eyni və ya ondan sonra olmalıdır.",
+    "errors": {
+      "noDerivation": "“{{layer}}” layının reaktiv törəməsi yoxdur.",
+      "unknownTool": "Naməlum vektor aləti “{{tool}}”.",
+      "sqlNoGeometry": "“{{layer}}” üçün SQL törəməsi həndəsə sütunu qaytarmadı.",
+      "sqlRemoteDisallowed": "“{{layer}}” üçün reaktiv SQL törəməsi xarici fayllara və ya uzaq URL-lərə avtomatik müraciət edə bilməz.",
+      "sqlInputsChanged": "Sorğu yenilənərkən parametrlər və ya mənbə laylar dəyişdi. Lütfən, “Sorğu layı kimi əlavə et” düyməsinə yenidən klikləyin.",
+      "modelNotFound": "“{{layer}}” reaktiv layı üçün “{{model}}” modeli tapılmadı.",
+      "modelUnsupportedProvider": "Reaktiv model icrası yalnız vektor alətlərini dəstəkləyir (alınan: {{provider}}).",
+      "modelMissingOutput": "“{{model}}” modeli “{{output}}” nəticəsini vermədi.",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "Dəstəklənməyən lay törəməsi növü.",
+      "upstreamFailed": "Yuxarı axındakı “{{upstream}}” layı uğursuz olduğu üçün buraxıldı.",
+      "missingInputLayer": "“{{layer}}” layının giriş laylarından biri artıq layihədə deyil.",
+      "circularDependency": "Dövri reaktiv asılılıq aşkarlandı.",
+      "blockedByCycle": "Yuxarı axındakı dövri reaktiv asılılıq səbəbindən bloklanıb."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "İş sahəsi rejimini dəyiş",
+    "switcherTitle": "İş sahəsi rejimini dəyiş",
+    "switcherDefault": "İş sahəsi",
+    "menuHeading": "İş sahəsi rejimləri",
+    "commandGroup": "İş sahəsi",
+    "switchCommand": "İş sahəsini dəyiş: {{mode}}",
+    "explorer": {
+      "label": "Kəşfiyyatçı",
+      "description": "Əsas fayl və veb-lay idarəetmə elementləri ilə sadə xəritə kətanı."
+    },
+    "analyst": {
+      "label": "Analitik",
+      "description": "SQL, məkan emalı, bulud cədvəlləri və atribut iş axınları."
+    },
+    "cartographer": {
+      "label": "Kartoqraf",
+      "description": "Simvolika, etiketlər, çap düzənləri və hekayə xəritələri."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D və məsafədən zondlama",
+      "description": "COG-lar, Zarr, STAC, LiDAR, 3D Tiles və relyef analizi."
+    },
+    "field": {
+      "label": "Çöl işləri",
+      "description": "GPS trekləri, coğrafi etiketli fotolar, oflayn plitələr və yığcam panellər."
+    },
+    "developer": {
+      "label": "Tərtibatçı",
+      "description": "Diaqnostika, plaginlər və bütün məlumat mənbələri ilə tam alət dəsti."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "Avtokartoqrafiya xülasəsi və sürətli üslub idarəetmə elementləri",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_one": "{{count}} obyekt",
+    "featureCount_other": "{{count}} obyekt",
+    "fieldCount_one": "{{count}} sahə",
+    "fieldCount_other": "{{count}} sahə",
+    "dismiss": "Xülasəni bağla",
+    "opacity": "Qeyri-şəffaflıq",
+    "pointSize": "Nöqtə ölçüsü",
+    "strokeWidth": "Xəttin qalınlığı",
+    "colorRamp": "Rəng şkalası",
+    "labels": "Etiketlər",
+    "reset": "Sıfırla",
+    "modes": {
+      "single": "Tək simvol",
+      "categorized": "Kateqoriyalara bölünmüş",
+      "graduated": "Dərəcələndirilmiş",
+      "heatmap": "İstilik xəritəsi"
+    },
+    "geometry": {
+      "point": "nöqtələr",
+      "line": "xətlər",
+      "polygon": "poliqonlar",
+      "mixed": "qarışıq həndəsələr"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Mavilər",
+      "rdbu": "RdBu",
+      "spectral": "Spektral"
     }
   }
 }

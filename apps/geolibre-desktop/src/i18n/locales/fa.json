@@ -698,6 +698,10 @@
     "description": "یک پس‌زمینه OpenFreeMap یا Protomaps، پس‌زمینه خالی یا نشانی سبک MapLibre انتخاب کنید.",
     "descriptionNoProtomaps": "یک پس‌زمینه OpenFreeMap، پس‌زمینه خالی یا نشانی سبک MapLibre انتخاب کنید.",
     "applyCustom": "اعمال",
+    "labelLanguage": "زبان برچسب‌ها",
+    "labelLanguageAuto": "زبان رابط کاربری",
+    "labelLanguageStyle": "همانند سبک نقشهٔ پایه",
+    "labelLanguageHint": "نام مکان‌ها روی نقشه‌های پایهٔ برداری. مکان‌هایی که در این زبان نامی ندارند، برچسب خود نقشهٔ پایه را نگه می‌دارند.",
     "invalidUrl": "یک نشانی شیوهٔ نمایش معتبر HTTP یا HTTPS وارد کنید.",
     "sectionMoon": "ماه",
     "sectionMars": "مریخ",
@@ -804,6 +808,10 @@
       "landxml": {
         "label": "افزودن لایهٔ LandXML",
         "description": "سطوح TIN، محورهای افقی، فرادادهٔ نیم‌رخ‌های قائم و نقاط نقشه‌برداری را از LandXML وارد کنید و از سیستم مختصات مبدأ تبدیل تصویر کنید."
+      },
+      "cityjson": {
+        "label": "افزودن لایهٔ CityJSON",
+        "description": "یک مدل شهری CityJSON 1.1 یا 2.0 را به‌صورت سطوح سه‌بعدی، یا به‌صورت ردپای اشیا که تا ارتفاعشان برجسته شده‌اند، وارد کنید."
       },
       "indoorgml": {
         "label": "افزودن لایهٔ IndoorGML",
@@ -1228,6 +1236,79 @@
       "crsHelp": "فقط هنگامی خالی بگذارید که مختصات از پیش طول و عرض جغرافیایی WGS84 باشد. مختصات LandXML به‌صورت شمالی، شرقی و ارتفاع خوانده می‌شود.",
       "detectedCoordinateSystem": "سیستم مختصات LandXML: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "نشانی CityJSON",
+      "file": "فایل CityJSON",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} شیء شهری.",
+      "summary_other": "{{count}} شیء شهری.",
+      "reading": "در حال خواندن مدل…",
+      "progress": "در حال ساخت مدل: {{done}} از {{total}} شیء.",
+      "stop": "توقف",
+      "display": "نمایش به‌صورت",
+      "displaySurfaces": "سطوح سه‌بعدی",
+      "displayFootprints": "ردپاهای برجسته‌شده",
+      "lod": "سطح جزئیات",
+      "lodHighest": "بالاترین سطح هر شیء",
+      "lodValue": "LoD {{lod}}",
+      "materials": "استفاده از رنگ مواد فایل",
+      "lodHelp": "شیئی که این سطح را ندارد با نزدیک‌ترین سطح پایین‌تر از آن، یا پایین‌ترین سطح خودش ترسیم می‌شود.",
+      "crs": "سیستم مختصات مبدأ",
+      "crsHelp": "برای استفاده از سیستم مختصاتی که فایل نام می‌برد، خالی بگذارید. اگر فایل هیچ سیستمی را نام نمی‌برد یا سیستم نادرستی را نام می‌برد، یک کد EPSG وارد کنید.",
+      "layer": {
+        "lines": "{{name}} (خطوط)",
+        "points": "{{name}} (نقاط)",
+        "terrain": "{{name}} - زمین‌سیما",
+        "water": "{{name}} - آب",
+        "vegetation": "{{name}} - پوشش گیاهی",
+        "transport": "{{name}} - حمل‌ونقل",
+        "bridge": "{{name}} - پل‌ها",
+        "tunnel": "{{name}} - تونل‌ها",
+        "furniture": "{{name}} - مبلمان شهری",
+        "installation": "{{name}} - تأسیسات ساختمان",
+        "opening": "{{name}} - درها و پنجره‌ها",
+        "ground": "{{name}} - زمین",
+        "wall": "{{name}} - دیوارها",
+        "roof": "{{name}} - بام‌ها",
+        "other": "{{name}} - سطوح دیگر",
+        "volumes": "{{name}} - حجم‌ها",
+        "flat": "{{name}} - سطوح"
+      },
+      "warning": {
+        "title": "یادداشت‌هایی دربارهٔ {{name}}",
+        "titleMany_one": "یادداشت‌هایی دربارهٔ {{count}} مدل شهری",
+        "titleMany_other": "یادداشت‌هایی دربارهٔ {{count}} مدل شهری",
+        "instances_one": "{{count}} نمونهٔ هندسی را نمی‌توان جای‌گذاری کرد.",
+        "instances_other": "{{count}} نمونهٔ هندسی را نمی‌توان جای‌گذاری کرد.",
+        "invalidGeometries_one": "{{count}} هندسه خوانده نشد.",
+        "invalidGeometries_other": "{{count}} هندسه خوانده نشد.",
+        "hulls_one": "{{count}} ردپا تنها پوستهٔ بیرونی نقاط خود است.",
+        "hulls_other": "{{count}} ردپا تنها پوستهٔ بیرونی نقاط خود هستند.",
+        "textures": "بافت‌های فایل هنوز نمایش داده نمی‌شوند.",
+        "invalidObjects_one": "{{count}} شیء شهری خوانده نشد.",
+        "invalidObjects_other": "{{count}} شیء شهری خوانده نشد.",
+        "terrain_one": "{{count}} شیء زمین‌سیما تنها به‌صورت سطوح سه‌بعدی ترسیم می‌شود.",
+        "terrain_other": "{{count}} شیء زمین‌سیما تنها به‌صورت سطوح سه‌بعدی ترسیم می‌شوند.",
+        "partials_one": "{{count}} ردپا ناقص است.",
+        "partials_other": "{{count}} ردپا ناقص هستند.",
+        "assumedCrs": "فایل هیچ سیستم مختصاتی را نام نمی‌برد، بنابراین طول و عرض جغرافیایی فرض شد."
+      },
+      "error": {
+        "invalidJson": "این فایل JSON معتبر نیست.",
+        "notCityJson": "این فایل یک سند CityJSON نیست.",
+        "version": "تنها CityJSON 1.1 و 2.0 پشتیبانی می‌شوند.",
+        "transform": "این فایل CityJSON تبدیل (transform) معتبری ندارد.",
+        "fileMissing": "داده‌های فایل CityJSON موجود نیست.",
+        "read": "خواندن این فایل CityJSON ممکن نبود.",
+        "chooseFile": "یک فایل CityJSON انتخاب کنید.",
+        "url": "یک نشانی CityJSON وارد کنید.",
+        "tooLarge": "این فایل CityJSON بزرگ‌تر از 200 MB است.",
+        "missingCrs": "این فایل CityJSON هیچ سیستم مختصاتی را نام نمی‌برد و مختصاتش طول/عرض جغرافیایی نیست. سیستم مختصات آن را وارد کنید.",
+        "unknownCrs": "سیستم مختصات پشتیبانی‌نشده: {{crs}}",
+        "nothingToDraw": "این فایل CityJSON هیچ سطح یا حجم توپری برای ترسیم ندارد."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "نشانی IndoorGML",
@@ -1297,6 +1378,7 @@
       "crsPresetLabel": "سیستم‌های مختصات پرکاربرد...",
       "crsHelp": "اگر نقشه از پیش در طول/عرض جغرافیایی (WGS84) است، این را خالی بگذارید. در غیر این صورت، کد EPSG سیستم مختصات نقشه را وارد کنید تا تصویر آن تبدیل شود.",
       "elevation3d": "نمایش سه‌بعدی مقادیر Z",
+      "elevation3dHelp": "منحنی‌های میزان، چندخطی‌های سه‌بعدی و نقاط نقشه‌برداری‌شده را به‌جای ترسیم تخت روی نقشه، در مقادیر Z مختصاتشان ترسیم می‌کند. اگر نقشه هیچ ارتفاعی نداشته باشد نادیده گرفته می‌شود. شناسایی و برجسته‌سازی عارضه‌ها با رندرکنندهٔ MapLibre به‌صورت سه‌بعدی کار می‌کند؛ پنل شیوهٔ نمایش هر زمان می‌تواند به دوبعدی برگردد.",
       "readError": "خواندن این فایل CAD ناموفق بود.",
       "errorNoLayers": "در این فایل CAD هیچ لایه‌ای یافت نشد.",
       "errorChooseFile": "نخست یک فایل CAD (DXF/DWG) انتخاب کنید.",
@@ -2207,14 +2289,35 @@
     "nmeaLoadingDevices": "در حال بارگیری دستگاه‌های جفت‌شده…",
     "nmeaNoPairedDevices": "هیچ دستگاه جفت‌شده‌ای نیست",
     "nmeaDeviceBleOnly": "{{name}} (بلوتوث کم‌مصرف، پشتیبانی نمی‌شود)",
+    "nmeaDeviceBle": "{{name}} (بلوتوث کم‌مصرف)",
     "nmeaRefreshDevices": "تازه‌سازی دستگاه‌های جفت‌شده",
     "nmeaConnectReceiver": "اتصال گیرنده",
     "nmeaAndroidBluetoothHint": "نخست گیرندهٔ GPS خود را در تنظیمات بلوتوث Android جفت کنید، سپس آن را اینجا برگزینید. GeoLibre جریان NMEA آن را از راه بلوتوث کلاسیک (Serial Port Profile) می‌خواند، از جمله وضعیت قفل RTK که گیرنده گزارش می‌کند.",
+    "nmeaBleTitle": "گیرندهٔ بلوتوث کم‌مصرف",
+    "nmeaBleScan": "جستجوی گیرنده‌های BLE",
+    "nmeaBleScanning": "در حال جستجوی گیرنده‌های BLE…",
+    "nmeaBleNoDevices": "هیچ گیرندهٔ NMEA بلوتوث کم‌مصرفی در نزدیکی یافت نشد. مطمئن شوید گیرنده روشن است و در حال اعلان است.",
+    "nmeaBleConnect": "اتصال",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "گیرنده‌های بلوتوث کم‌مصرف نزدیک را که سرویس‌های سریال Nordic UART، u-blox SPS یا HM-10 ارائه می‌کنند، جستجو می‌کند.",
     "nmeaBluetoothOff": "بلوتوث خاموش است. آن را در تنظیمات Android روشن کنید و دوباره تلاش کنید.",
     "nmeaBluetoothPermissionDenied": "برای اتصال به گیرندهٔ بلوتوث، GeoLibre به اجازهٔ «دستگاه‌های اطراف» نیاز دارد. آن را در تنظیمات برنامه در Android مجاز کنید و دوباره تلاش کنید.",
     "nmeaBluetoothConnectFailed": "اتصال به گیرنده ناموفق بود. مطمئن شوید روشن است، در برد قرار دارد و به برنامهٔ دیگری متصل نیست.",
     "nmeaBluetoothBusy": "تلاش پیشین برای اتصال هنوز در جریان است. چند ثانیه صبر کنید و دوباره تلاش کنید.",
     "nmeaBluetoothNotPaired": "آن گیرنده دیگر جفت نیست. آن را دوباره در تنظیمات بلوتوث Android جفت کنید، سپس فهرست را تازه‌سازی کنید.",
+    "nmeaBluetoothNotFound": "این گیرندهٔ بلوتوث کم‌مصرف دیگر در دسترس نیست. دوباره جستجو کنید و آن را از فهرست برگزینید.",
+    "nmeaTcpTitle": "TCP (شبکه)",
+    "nmeaTcpHost": "میزبان",
+    "nmeaTcpPort": "درگاه",
+    "nmeaTcpGpsd": "پروتکل gpsd (?WATCH)",
+    "nmeaTcpConnect": "اتصال TCP",
+    "nmeaTcpHint": "به یک برنامهٔ رلهٔ گیرندهٔ محلی (127.0.0.1)، gpsd (درگاه 2947)، RTKLIB str2str/RTKNAVI یا یک گیرندهٔ GNSS شبکه‌ای متصل شوید.",
+    "nmeaTcpUnsupported": "گیرنده‌های TCP (شبکه) تنها در برنامه‌های رومیزی و موبایل GeoLibre در دسترس‌اند، زیرا مرورگرها نمی‌توانند سوکت‌های TCP خام باز کنند.",
+    "nmeaTcpTimeout": "مهلت اتصال به سرور TCP یا خواندن از آن به پایان رسید. بررسی کنید که میزبان و درگاه در دسترس باشند و NMEA ارسال کنند.",
+    "tcpNeedsHost": "میزبان TCP یا نشانی IP را وارد کنید.",
+    "tcpBadPort": "درگاهی بین 1 و 65535 وارد کنید.",
+    "tcpBadHost": "میزبان را بررسی کنید: نشانی IPv6 را در کروشه بنویسید، مانند [::1]، و درگاه را به‌صورت عدد.",
+    "tcpBadCharacters": "میزبان TCP نمی‌تواند فاصله یا نویسه‌های کنترلی داشته باشد.",
     "ntripTitle": "تصحیح‌های RTK ‏(NTRIP)",
     "ntripHost": "میزبان کستر",
     "ntripPort": "درگاه",
@@ -4085,6 +4188,13 @@
         "usage": "مصرف و برنامه‌های متصل",
         "revokeUnconfirmed": "اینجا خارج شدید، اما OpenAI پایان نشست را تأیید نکرد. برای اطمینان، اتصال GeoLibre را در تنظیمات ChatGPT خود قطع کنید.",
         "desktopOnly": "ورود با ChatGPT در برنامهٔ دسکتاپ GeoLibre در دسترس است."
+      },
+      "anthropic": {
+        "planTitle": "از اشتراک Claude Pro یا Max استفاده می‌کنید؟",
+        "planDesktop": "Anthropic به برنامه‌های شخص ثالث اجازه نمی‌دهد با اشتراک Claude وارد شوند، بنابراین دستیار درون برنامه به کلید API ‏Anthropic نیاز دارد. برای هدایت نقشهٔ باز با اشتراک Claude خود، گزینهٔ «اجازه به عامل‌های هوش مصنوعی برای هدایت نقشه» را در تنظیمات ← آغاز روشن کنید و سرور MCP ‏GeoLibre را از Claude Desktop یا Claude Code متصل کنید.",
+        "planWeb": "Anthropic به برنامه‌های شخص ثالث اجازه نمی‌دهد با اشتراک Claude وارد شوند، بنابراین دستیار درون برنامه به کلید API ‏Anthropic نیاز دارد. در برنامهٔ رومیزی GeoLibre می‌توانید نقشهٔ باز را با اشتراک Claude خود از Claude Desktop یا Claude Code و با سرور MCP ‏GeoLibre هدایت کنید.",
+        "openStartupSettings": "باز کردن تنظیمات آغاز",
+        "mcpDocs": "راهنمای راه‌اندازی MCP"
       }
     },
     "geoEditor": {
@@ -4502,6 +4612,7 @@
       "gpx": "لایهٔ GPX",
       "geopdf": "لایهٔ GeoPDF",
       "landxml": "لایهٔ LandXML",
+      "cityjson": "لایهٔ CityJSON",
       "indoorgml": "لایهٔ IndoorGML",
       "polyline": "چندخطی کدگذاری‌شده",
       "mbtiles": "لایهٔ MBTiles",
@@ -4793,6 +4904,7 @@
       "shareHostUnavailable": "در دسترس نیست: نشانی سرور هم‌رسانی این استقرار معتبر نیست.",
       "capabilityDenied": "با نقش فعلی شما در دسترس نیست.",
       "exportHtmlEllipsis": "خروجی به‌صورت HTML...",
+      "exportLightweightHtmlEllipsis": "خروجی به‌صورت HTML سبک…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "هم‌کاری...",
       "printEllipsis": "چاپ...",
@@ -5117,6 +5229,9 @@
       "exportHtmlAsDesc": "یک نام فایل وارد کنید. با کلیک روی «ذخیره»، صفحهٔ HTML در پوشهٔ دانلودهای مرورگر شما ذخیره می‌شود.",
       "exportHtmlFileName": "نام فایل",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "خروجی به‌صورت HTML سبک",
+      "lightweightHtmlSkipped": "صفحهٔ سبک لایه‌هایی را که نمی‌تواند ترسیم کند کنار می‌گذارد: {{names}}. برای نگه داشتن آن‌ها از «خروجی به‌صورت HTML» استفاده کنید.",
+      "lightweightHtmlUnclustered": "صفحهٔ سبک لایه‌های خوشه‌بندی‌شده را به‌صورت نقاط جداگانه ترسیم می‌کند: {{names}}. برای نگه داشتن خوشه‌ها از «خروجی به‌صورت HTML» استفاده کنید.",
       "exportLayerStylesEllipsis": "خروجی شیوه‌های نمایش لایه…",
       "exportLayerStylesAsTitle": "خروجی شیوه‌های نمایش لایه",
       "exportLayerStylesAsDesc": "یک نام فایل وارد کنید. با کلیک روی «ذخیره»، فایل شیوه‌های نمایش در پوشهٔ بارگیری‌های مرورگر شما بارگیری می‌شود.",
@@ -5274,6 +5389,8 @@
       "importing": "در حال وارد کردن داده‌ها…",
       "parsing": "در حال تجزیهٔ {{name}}…",
       "largeOsmPbfConfirm": "حجم {{name}} حدود {{sizeMb}} مگابایت است. تجزیهٔ آن ممکن است حافظهٔ زیادی مصرف کند. ادامه می‌دهید؟",
+      "addedCityJsonLayers_one": "{{count}} لایهٔ CityJSON افزوده شد.",
+      "addedCityJsonLayers_other": "{{count}} لایهٔ CityJSON افزوده شد.",
       "addedOsmPbfLayers_one": "{{count}} لایه از {{name}} افزوده شد.",
       "addedOsmPbfLayers_other": "{{count}} لایه از {{name}} افزوده شد.",
       "osmPbfNoFeatures": "هیچ عارضه‌ای در {{name}} پیدا نشد.",
@@ -5422,6 +5539,7 @@
       "addedAsLayer_other": "{{count}} عارضه با نام «{{name}}» به نقشه افزوده شد.",
       "addAsQueryLayer": "افزودن به‌عنوان لایهٔ پرس‌وجو",
       "addAsQueryLayerHint": "نتیجه را به‌عنوان لایه‌ای زنده بیفزایید که هنگام تازه‌سازی این SQL را دوباره اجرا می‌کند",
+      "autoUpdateQueryLayer": "به‌روزرسانی خودکار",
       "addedAsQueryLayer_one": "{{count}} عارضه به‌عنوان لایهٔ پرس‌وجوی «{{name}}» به نقشه افزوده شد. برای اجرای دوبارهٔ SQL، آن را از پنل لایه‌ها تازه کنید.",
       "addedAsQueryLayer_other": "{{count}} عارضه به‌عنوان لایهٔ پرس‌وجوی «{{name}}» به نقشه افزوده شد. برای اجرای دوبارهٔ SQL، آن را از پنل لایه‌ها تازه کنید.",
       "savedAs": "{{label}} با نام {{name}} ذخیره شد.",
@@ -6119,6 +6237,7 @@
     "adding": "در حال افزودن {{asset}}…",
     "added": "{{asset}} به نقشه افزوده شد.",
     "addUnsupported": "تنها دارایی‌های GeoTIFF/COG، GeoJSON، GeoParquet و PMTiles را می‌توان به نقشه افزود",
+    "addIcebergUnsupported": "این میزبان GeoLibre نمی‌تواند جدول‌های Iceberg بیفزاید",
     "addFailed": "افزودن دارایی با شکست مواجه شد",
     "addNoSourceLayers": "این بایگانی هیچ لایه‌ای برای ترسیم فهرست نکرده است",
     "addNoTarget": "این دارایی چیزی برای ترسیم فهرست نمی‌کند",
@@ -6134,6 +6253,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "ابر نقاط",
     "formatUnknown": "قالب ناشناخته",
@@ -7263,7 +7383,12 @@
       "cancel": "لغو",
       "cancelled": "لغو شد. چیزی به نقشه افزوده نشد.",
       "outputPlaceholder": "خروجی اینجا نمایان می‌شود.",
-      "resolutionRange": "تفکیک‌پذیری (۰-{{max}})"
+      "resolutionRange": "تفکیک‌پذیری (۰-{{max}})",
+      "keepLinked": "پیوند حفظ شود (به‌روزرسانی خودکار با تغییر ورودی‌ها یا کنترل‌ها)",
+      "bindParameter": "پیوند {{name}} به کنترل",
+      "bindNone": "مقدار ثابت",
+      "linkedSourceChanged": "لایهٔ مبدأ هنگام اجرای «{{tool}}» تغییر کرد؛ لطفاً برای ایجاد یک لایهٔ پیوندی به‌روز دوباره اجرا کنید.",
+      "aoiClearedPassthrough": "پارامتر ناحیهٔ مورد نظر پاک شده است؛ «{{layer}}» بدون تغییر از «{{tool}}» عبور داده می‌شود."
     },
     "toolMeta": {
       "vector": {
@@ -10764,7 +10889,8 @@
       "verticalScale": "اغراق عمودی",
       "verticalScaleTooltip": "مقدار Z هر مختصات را ضرب می‌کند. مقدار ۱ ارتفاع‌های واقعی را ترسیم می‌کند؛ مقادیر بزرگ‌تر ناهمواری را برجسته می‌کنند.",
       "offset": "جابه‌جایی ارتفاع (متر)",
-      "offsetTooltip": "ارتفاع ثابتی بر حسب متر که به هر عارضه افزوده می‌شود، مثلاً برای بالا بردن یک رد از روی ساختمان‌های سه‌بعدی یا زمین."
+      "offsetTooltip": "ارتفاع ثابتی بر حسب متر که به هر عارضه افزوده می‌شود، مثلاً برای بالا بردن یک رد از روی ساختمان‌های سه‌بعدی یا زمین.",
+      "footer": "با deck.gl به‌صورت سه‌بعدی در مقادیر Z مختصات رندر می‌شود. تغییرات بی‌درنگ اعمال می‌شوند. شناسایی و برجسته‌سازی عارضه‌ها با رندرکنندهٔ MapLibre کار می‌کند."
     },
     "diagrams": {
       "heading": "نمودارها",
@@ -11588,6 +11714,8 @@
     "removeLayerConfirmTitle": "لایه حذف شود؟",
     "removeLayerConfirmBody": "این کار {{name}} را از پروژه و نقشه حذف می‌کند.",
     "thisLayerFallback": "این لایه",
+    "removeLayerDependents_one": "{{names}} از آن محاسبه می‌شود و دیگر به‌روز نخواهد شد.",
+    "removeLayerDependents_other": "{{names}} از آن محاسبه می‌شوند و دیگر به‌روز نخواهند شد.",
     "refreshingAuto": "در حال تازه‌سازی خودکار...",
     "refreshing": "در حال تازه‌سازی...",
     "refreshVectorControlError": "تازه‌سازی این لایه ناموفق بود. پنل «افزودن لایهٔ برداری» را دوباره باز کنید.",
@@ -13509,6 +13637,138 @@
       "invalidPadding": "درصد حاشیه را بین 0 و {{max}} وارد کنید.",
       "invalidMaxFeatures": "برای حداکثر عوارض یک عدد صحیح مثبت وارد کنید، یا آن را خالی بگذارید.",
       "exportFailed": "برون‌بری تصاویر عوارض ممکن نبود."
+    }
+  },
+  "appControls": {
+    "title": "کنترل‌های برنامه",
+    "updating": "در حال به‌روزرسانی لایه‌های پیوندی…",
+    "liveBadge_one": "{{count}} زنده",
+    "liveBadge_other": "{{count}} زنده",
+    "liveLayersHint_one": "{{count}} لایهٔ واکنشی با تغییر ورودی‌ها یا کنترل‌ها به‌طور خودکار به‌روز می‌شود.",
+    "liveLayersHint_other": "{{count}} لایهٔ واکنشی با تغییر ورودی‌ها یا کنترل‌ها به‌طور خودکار به‌روز می‌شوند.",
+    "resetDefaults": "بازنشانی کنترل‌ها به پیش‌فرض",
+    "addParameter": "افزودن کنترل پارامتر",
+    "removeParameter": "حذف پارامتر",
+    "enabled": "فعال",
+    "disabled": "غیرفعال",
+    "captureAoiView": "استفاده از نمای کنونی نقشه",
+    "updateAoiView": "به‌روزرسانی از نمای نقشه",
+    "clearAoi": "پاک کردن",
+    "labelPlaceholder": "مثلاً شعاع حریم",
+    "idPlaceholder": "مثلاً buffer_km",
+    "typeLabel": "نوع کنترل",
+    "optionsPlaceholder": "مثلاً km, miles",
+    "fields": {
+      "label": "برچسب",
+      "id": "شناسه (اختیاری)",
+      "options": "گزینه‌ها (جداشده با ویرگول)",
+      "min": "کمینه",
+      "max": "بیشینه",
+      "step": "گام",
+      "unit": "یکا",
+      "default": "پیش‌فرض"
+    },
+    "startDateLabel": "تاریخ آغاز",
+    "endDateLabel": "تاریخ پایان",
+    "dateStartLabel": "آغاز {{label}}",
+    "dateEndLabel": "پایان {{label}}",
+    "create": "ایجاد",
+    "emptyHint": "برای ساخت یک برنامهٔ نقشهٔ واکنشی، لغزنده، فهرست کشویی، کلید، بازهٔ تاریخ یا کنترل ناحیهٔ مورد نظر بیفزایید.",
+    "types": {
+      "number": "لغزندهٔ عددی",
+      "select": "فهرست کشویی",
+      "boolean": "کلید",
+      "dateRange": "بازهٔ تاریخ",
+      "aoi": "ناحیهٔ مورد نظر"
+    },
+    "errorLabelRequired": "یک برچسب برای پارامتر وارد کنید.",
+    "errorInvalidId": "شناسه باید با یک حرف یا زیرخط آغاز شود و تنها از حروف، ارقام، زیرخط یا خط تیره تشکیل شود.",
+    "errorDuplicateId": "پارامتر «{{id}}» از پیش وجود دارد.",
+    "errorInvalidRange": "بیشینه باید بزرگ‌تر یا برابر با کمینه باشد.",
+    "errorOptionsRequired": "دست‌کم یک گزینه وارد کنید.",
+    "errorDatesRequired": "هر دو تاریخ آغاز و پایان را وارد کنید.",
+    "errorDateOrder": "تاریخ پایان باید برابر یا پس از تاریخ آغاز باشد.",
+    "errors": {
+      "noDerivation": "لایهٔ «{{layer}}» اشتقاق واکنشی ندارد.",
+      "unknownTool": "ابزار برداری ناشناخته «{{tool}}».",
+      "sqlNoGeometry": "اشتقاق SQL برای «{{layer}}» ستون هندسه‌ای برنگرداند.",
+      "sqlRemoteDisallowed": "اشتقاق SQL واکنشی برای «{{layer}}» نمی‌تواند به‌طور خودکار به فایل‌های بیرونی یا نشانی‌های راه‌دور دسترسی یابد.",
+      "sqlInputsChanged": "پارامترها یا لایه‌های مبدأ هنگام تازه‌سازی پرس‌وجو تغییر کردند. لطفاً دوباره روی «افزودن به‌عنوان لایهٔ پرس‌وجو» کلیک کنید.",
+      "modelNotFound": "مدل «{{model}}» برای لایهٔ واکنشی «{{layer}}» یافت نشد.",
+      "modelUnsupportedProvider": "اجرای مدل واکنشی تنها از ابزارهای برداری پشتیبانی می‌کند (دریافت‌شده: {{provider}}).",
+      "modelMissingOutput": "مدل «{{model}}» خروجی «{{output}}» را تولید نکرد.",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "نوع اشتقاق لایه پشتیبانی نمی‌شود.",
+      "upstreamFailed": "رد شد، زیرا لایهٔ بالادست «{{upstream}}» ناموفق بود.",
+      "missingInputLayer": "یکی از لایه‌های ورودی «{{layer}}» دیگر در پروژه نیست.",
+      "circularDependency": "وابستگی واکنشی چرخه‌ای شناسایی شد.",
+      "blockedByCycle": "به‌دلیل یک وابستگی واکنشی چرخه‌ای در بالادست مسدود شد."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "تغییر حالت فضای کاری",
+    "switcherTitle": "تغییر حالت فضای کاری",
+    "switcherDefault": "فضای کاری",
+    "menuHeading": "حالت‌های فضای کاری",
+    "commandGroup": "فضای کاری",
+    "switchCommand": "تغییر فضای کاری: {{mode}}",
+    "explorer": {
+      "label": "کاوشگر",
+      "description": "بوم نقشهٔ ساده با کنترل‌های ضروری فایل و لایهٔ وب."
+    },
+    "analyst": {
+      "label": "تحلیلگر",
+      "description": "SQL، پردازش مکانی، جدول‌های ابری و گردش‌کارهای توصیفی."
+    },
+    "cartographer": {
+      "label": "نقشه‌نگار",
+      "description": "نمادشناسی، برچسب‌ها، چیدمان‌های چاپ و نقشه‌های داستانی."
+    },
+    "threeDRemoteSensing": {
+      "label": "سه‌بعدی و سنجش از دور",
+      "description": "COGها، Zarr، STAC، LiDAR، کاشی‌های سه‌بعدی و تحلیل زمین."
+    },
+    "field": {
+      "label": "میدانی",
+      "description": "مسیرهای GPS، عکس‌های دارای برچسب جغرافیایی، کاشی‌های آفلاین و پنل‌های فشرده."
+    },
+    "developer": {
+      "label": "توسعه‌دهنده",
+      "description": "مجموعه‌ابزار کامل با عیب‌یابی، افزونه‌ها و همهٔ منابع داده."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "خلاصهٔ نقشه‌نگاری خودکار و کنترل‌های سریع سبک",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_one": "{{count}} عارضه",
+    "featureCount_other": "{{count}} عارضه",
+    "fieldCount_one": "{{count}} فیلد",
+    "fieldCount_other": "{{count}} فیلد",
+    "dismiss": "بستن خلاصه",
+    "opacity": "کدری",
+    "pointSize": "اندازهٔ نقطه",
+    "strokeWidth": "ضخامت خط",
+    "colorRamp": "طیف رنگ",
+    "labels": "برچسب‌ها",
+    "reset": "بازنشانی",
+    "modes": {
+      "single": "یگانه",
+      "categorized": "دسته‌بندی‌شده",
+      "graduated": "درجه‌بندی‌شده",
+      "heatmap": "نقشهٔ حرارتی"
+    },
+    "geometry": {
+      "point": "نقاط",
+      "line": "خطوط",
+      "polygon": "چندضلعی‌ها",
+      "mixed": "هندسه‌های ترکیبی"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Blues",
+      "rdbu": "RdBu",
+      "spectral": "Spectral"
     }
   }
 }

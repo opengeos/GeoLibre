@@ -698,6 +698,10 @@
     "description": "აირჩიეთ OpenFreeMap-ის ან Protomaps-ის ფონი, ცარიელი ფონი ან MapLibre სტილის URL.",
     "descriptionNoProtomaps": "აირჩიეთ OpenFreeMap-ის ფონი, ცარიელი ფონი ან MapLibre სტილის URL.",
     "applyCustom": "გამოყენება",
+    "labelLanguage": "წარწერების ენა",
+    "labelLanguageAuto": "ინტერფეისის ენა",
+    "labelLanguageStyle": "როგორც საბაზისო რუკის სტილში",
+    "labelLanguageHint": "ადგილების სახელები ვექტორულ საბაზისო რუკებზე. ადგილები, რომლებსაც ამ ენაზე სახელი არ აქვთ, საბაზისო რუკის საკუთარ წარწერას ინარჩუნებენ.",
     "invalidUrl": "შეიყვანეთ სწორი HTTP ან HTTPS სტილის URL.",
     "sectionMoon": "მთვარე",
     "sectionMars": "მარსი",
@@ -804,6 +808,10 @@
       "landxml": {
         "label": "LandXML შრის დამატება",
         "description": "LandXML-ის TIN ზედაპირების, ჰორიზონტალური ტრასების, გრძივი პროფილის მეტამონაცემებისა და ტოპოგრაფიული წერტილების იმპორტი წყაროს CRS-იდან გადაპროექტებით."
+      },
+      "cityjson": {
+        "label": "CityJSON შრის დამატება",
+        "description": "CityJSON 1.1 ან 2.0 ქალაქის მოდელის იმპორტი 3D ზედაპირებად ან ობიექტების კონტურებად, ამოწეულს მათ სიმაღლემდე."
       },
       "indoorgml": {
         "label": "IndoorGML შრის დამატება",
@@ -1228,6 +1236,79 @@
       "crsHelp": "დატოვეთ ცარიელი მხოლოდ მაშინ, როცა კოორდინატები უკვე WGS84 გრძედსა და განედშია. LandXML კოორდინატები იკითხება როგორც northing, easting და სიმაღლე.",
       "detectedCoordinateSystem": "LandXML საკოორდინატო სისტემა: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSON-ის URL",
+      "file": "CityJSON ფაილი",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} ქალაქის ობიექტი.",
+      "summary_other": "{{count}} ქალაქის ობიექტი.",
+      "reading": "მოდელის კითხვა…",
+      "progress": "მოდელის აგება: {{done}} / {{total}} ობიექტი.",
+      "stop": "გაჩერება",
+      "display": "ჩვენების სახე",
+      "displaySurfaces": "3D ზედაპირები",
+      "displayFootprints": "ამოწეული კონტურები",
+      "lod": "დეტალიზაციის დონე",
+      "lodHighest": "თითოეული ობიექტის უმაღლესი",
+      "lodValue": "LoD {{lod}}",
+      "materials": "ფაილის მასალების ფერების გამოყენება",
+      "lodHelp": "ობიექტი, რომელსაც ეს დონე არ აქვს, იხატება მის ქვემოთ უახლოესი დონით ან თავისი უდაბლესი დონით.",
+      "crs": "წყაროს CRS",
+      "crsHelp": "დატოვეთ ცარიელი, რომ გამოიყენოთ ფაილში მითითებული საკოორდინატო სისტემა. შეიყვანეთ EPSG კოდი, თუ ფაილში ის მითითებული არ არის ან არასწორადაა მითითებული.",
+      "layer": {
+        "lines": "{{name}} (ხაზები)",
+        "points": "{{name}} (წერტილები)",
+        "terrain": "{{name}}: რელიეფი",
+        "water": "{{name}}: წყალი",
+        "vegetation": "{{name}}: მცენარეულობა",
+        "transport": "{{name}}: ტრანსპორტი",
+        "bridge": "{{name}}: ხიდები",
+        "tunnel": "{{name}}: გვირაბები",
+        "furniture": "{{name}}: ქალაქის ავეჯი",
+        "installation": "{{name}}: შენობის ინსტალაციები",
+        "opening": "{{name}}: კარები და ფანჯრები",
+        "ground": "{{name}}: გრუნტი",
+        "wall": "{{name}}: კედლები",
+        "roof": "{{name}}: სახურავები",
+        "other": "{{name}}: სხვა ზედაპირები",
+        "volumes": "{{name}}: მოცულობები",
+        "flat": "{{name}}: ზედაპირები"
+      },
+      "warning": {
+        "title": "შენიშვნები: „{{name}}“",
+        "titleMany_one": "შენიშვნები {{count}} ქალაქის მოდელზე",
+        "titleMany_other": "შენიშვნები {{count}} ქალაქის მოდელზე",
+        "instances_one": "{{count}} გეომეტრიის ეგზემპლარის განთავსება ვერ მოხერხდა.",
+        "instances_other": "{{count}} გეომეტრიის ეგზემპლარის განთავსება ვერ მოხერხდა.",
+        "invalidGeometries_one": "{{count}} გეომეტრიის წაკითხვა ვერ მოხერხდა.",
+        "invalidGeometries_other": "{{count}} გეომეტრიის წაკითხვა ვერ მოხერხდა.",
+        "hulls_one": "{{count}} კონტური მხოლოდ თავისი წერტილების გარე საზღვარია.",
+        "hulls_other": "{{count}} კონტური მხოლოდ თავისი წერტილების გარე საზღვარია.",
+        "textures": "ფაილის ტექსტურები ჯერ არ ჩანს.",
+        "invalidObjects_one": "{{count}} ქალაქის ობიექტის წაკითხვა ვერ მოხერხდა.",
+        "invalidObjects_other": "{{count}} ქალაქის ობიექტის წაკითხვა ვერ მოხერხდა.",
+        "terrain_one": "{{count}} რელიეფის ობიექტი მხოლოდ 3D ზედაპირებად იხატება.",
+        "terrain_other": "{{count}} რელიეფის ობიექტი მხოლოდ 3D ზედაპირებად იხატება.",
+        "partials_one": "{{count}} კონტური არასრულია.",
+        "partials_other": "{{count}} კონტური არასრულია.",
+        "assumedCrs": "ფაილში საკოორდინატო სისტემა მითითებული არ არის, ამიტომ ნაგულისხმევად აღებულია გრძედი და განედი."
+      },
+      "error": {
+        "invalidJson": "ფაილი სწორი JSON არ არის.",
+        "notCityJson": "ფაილი CityJSON დოკუმენტი არ არის.",
+        "version": "მხარდაჭერილია მხოლოდ CityJSON 1.1 და 2.0.",
+        "transform": "ამ CityJSON ფაილს სწორი გარდაქმნა (transform) არ აქვს.",
+        "fileMissing": "CityJSON ფაილის მონაცემები აკლია.",
+        "read": "ამ CityJSON ფაილის წაკითხვა ვერ მოხერხდა.",
+        "chooseFile": "აირჩიეთ CityJSON ფაილი.",
+        "url": "შეიყვანეთ CityJSON-ის URL.",
+        "tooLarge": "ეს CityJSON ფაილი 200 მბ-ზე დიდია.",
+        "missingCrs": "ამ CityJSON ფაილში საკოორდინატო სისტემა მითითებული არ არის და მისი კოორდინატები გრძედი/განედი არ არის. შეიყვანეთ მისი CRS.",
+        "unknownCrs": "მხარდაუჭერელი საკოორდინატო სისტემა: {{crs}}",
+        "nothingToDraw": "ამ CityJSON ფაილში დასახატი ზედაპირები ან სხეულები არ არის."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "IndoorGML URL",
@@ -1297,6 +1378,7 @@
       "crsPresetLabel": "გავრცელებული საკოორდინატო სისტემები...",
       "crsHelp": "დატოვეთ ცარიელი, თუ ნახაზი უკვე გრძედი/განედშია (WGS84). წინააღმდეგ შემთხვევაში, გადასაპროექტებლად შეიყვანეთ ნახაზის საკოორდინატო სისტემის EPSG კოდი.",
       "elevation3d": "Z მნიშვნელობების 3D-ში გამოსახვა",
+      "elevation3dHelp": "ჰორიზონტალებს, 3D პოლიხაზებს და აზომილ წერტილებს ხატავს მათი კოორდინატების Z მნიშვნელობებზე და არა რუკაზე ბრტყლად. იგნორირდება, თუ ნახაზს სიმაღლეები არ აქვს. იდენტიფიცირება და ობიექტების მონიშვნა 3D-ში MapLibre რენდერერით მუშაობს; სტილის პანელი ნებისმიერ დროს აბრუნებს 2D-ზე.",
       "readError": "ამ CAD ფაილის წაკითხვა ვერ მოხერხდა.",
       "errorNoLayers": "ამ CAD ფაილში შრეები ვერ მოიძებნა.",
       "errorChooseFile": "ჯერ აირჩიეთ CAD (DXF/DWG) ფაილი.",
@@ -2207,14 +2289,35 @@
     "nmeaLoadingDevices": "დაწყვილებული მოწყობილობები იტვირთება…",
     "nmeaNoPairedDevices": "დაწყვილებული მოწყობილობები არ არის",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE, მხარდაჭერილი არ არის)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "დაწყვილებული მოწყობილობების განახლება",
     "nmeaConnectReceiver": "მიმღების დაკავშირება",
     "nmeaAndroidBluetoothHint": "ჯერ დააწყვილეთ GPS მიმღები Android-ის Bluetooth-ის პარამეტრებში, შემდეგ აირჩიეთ ის აქ. GeoLibre მის NMEA ნაკადს კლასიკური Bluetooth-ით (Serial Port Profile) კითხულობს, მათ შორის RTK ფიქსაციის სტატუსს, რომელსაც მიმღები იტყობინება.",
+    "nmeaBleTitle": "Bluetooth LE მიმღები",
+    "nmeaBleScan": "BLE მიმღებების ძიება",
+    "nmeaBleScanning": "BLE მიმღებების ძიება…",
+    "nmeaBleNoDevices": "ახლოს BLE NMEA მიმღებები ვერ მოიძებნა. დარწმუნდით, რომ მიმღები ჩართულია და სიგნალს ავრცელებს.",
+    "nmeaBleConnect": "დაკავშირება",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "ეძებს ახლომდებარე Bluetooth Low Energy მიმღებებს, რომლებიც Nordic UART, u-blox SPS ან HM-10 სერიულ სერვისებს გვთავაზობენ.",
     "nmeaBluetoothOff": "Bluetooth გამორთულია. ჩართეთ ის Android-ის პარამეტრებში და სცადეთ ხელახლა.",
     "nmeaBluetoothPermissionDenied": "Bluetooth მიმღებთან დასაკავშირებლად GeoLibre-ს სჭირდება ნებართვა „ახლომდებარე მოწყობილობები“. დაუშვით ის Android-ის აპის პარამეტრებში და სცადეთ ხელახლა.",
     "nmeaBluetoothConnectFailed": "მიმღებთან დაკავშირება ვერ მოხერხდა. დარწმუნდით, რომ ის ჩართულია, წვდომის ზონაშია და სხვა აპთან არ არის დაკავშირებული.",
     "nmeaBluetoothBusy": "დაკავშირების წინა მცდელობა ჯერ კიდევ მიმდინარეობს. დაელოდეთ რამდენიმე წამს და სცადეთ ხელახლა.",
     "nmeaBluetoothNotPaired": "ეს მიმღები აღარ არის დაწყვილებული. ხელახლა დააწყვილეთ ის Android-ის Bluetooth-ის პარამეტრებში, შემდეგ განაახლეთ სია.",
+    "nmeaBluetoothNotFound": "ეს Bluetooth LE მიმღები აღარ არის ხელმისაწვდომი. ხელახლა მოძებნეთ და აირჩიეთ სიიდან.",
+    "nmeaTcpTitle": "TCP (ქსელი)",
+    "nmeaTcpHost": "ჰოსტი",
+    "nmeaTcpPort": "პორტი",
+    "nmeaTcpGpsd": "gpsd პროტოკოლი (?WATCH)",
+    "nmeaTcpConnect": "TCP-ით დაკავშირება",
+    "nmeaTcpHint": "დაუკავშირდით მიმღების ლოკალურ რეტრანსლაციის აპლიკაციას (127.0.0.1), gpsd-ს (პორტი 2947), RTKLIB str2str/RTKNAVI-ს ან ქსელურ GNSS მიმღებს.",
+    "nmeaTcpUnsupported": "TCP (ქსელური) მიმღებები ხელმისაწვდომია მხოლოდ GeoLibre-ის დესკტოპ და მობილურ აპლიკაციებში, რადგან ბრაუზერებს არ შეუძლიათ პირდაპირი TCP სოკეტების გახსნა.",
+    "nmeaTcpTimeout": "TCP სერვერთან დაკავშირების ან მისგან წაკითხვის დრო ამოიწურა. შეამოწმეთ, რომ ჰოსტი და პორტი ხელმისაწვდომია და NMEA-ს გადასცემს.",
+    "tcpNeedsHost": "შეიყვანეთ TCP ჰოსტი ან IP მისამართი.",
+    "tcpBadPort": "შეიყვანეთ პორტი 1-დან 65535-მდე.",
+    "tcpBadHost": "შეამოწმეთ ჰოსტი: IPv6 მისამართი ჩაწერეთ კვადრატულ ფრჩხილებში, მაგალითად [::1], ხოლო პორტი — რიცხვით.",
+    "tcpBadCharacters": "TCP ჰოსტი არ შეიძლება შეიცავდეს ჰარეებს ან მმართველ სიმბოლოებს.",
     "ntripTitle": "RTK შესწორებები (NTRIP)",
     "ntripHost": "კასტერის ჰოსტი",
     "ntripPort": "პორტი",
@@ -4085,6 +4188,13 @@
         "usage": "გამოყენება და დაკავშირებული აპები",
         "revokeUnconfirmed": "აქ გამოხვედით, მაგრამ OpenAI-მ სესიის დასრულება არ დაადასტურა. დარწმუნებისთვის გათიშეთ GeoLibre თქვენი ChatGPT-ის პარამეტრებში.",
         "desktopOnly": "ChatGPT-ით შესვლა ხელმისაწვდომია GeoLibre-ის სამაგიდო აპლიკაციაში."
+      },
+      "anthropic": {
+        "planTitle": "იყენებთ Claude Pro ან Max გეგმას?",
+        "planDesktop": "Anthropic არ აძლევს მესამე მხარის აპლიკაციებს Claude-ის გეგმით შესვლის უფლებას, ამიტომ აპლიკაციაში ჩაშენებულ ასისტენტს Anthropic API გასაღები სჭირდება. თუ გსურთ ღია რუკის მართვა თქვენი Claude-ის გეგმით, ჩართეთ „AI აგენტებისთვის რუკის მართვის დაშვება“ განყოფილებაში პარამეტრები → გაშვება და დააკავშირეთ GeoLibre-ის MCP სერვერი Claude Desktop-იდან ან Claude Code-იდან.",
+        "planWeb": "Anthropic არ აძლევს მესამე მხარის აპლიკაციებს Claude-ის გეგმით შესვლის უფლებას, ამიტომ აპლიკაციაში ჩაშენებულ ასისტენტს Anthropic API გასაღები სჭირდება. GeoLibre-ის დესკტოპ აპლიკაციაში ღია რუკის მართვა შეგიძლიათ თქვენი Claude-ის გეგმით Claude Desktop-იდან ან Claude Code-იდან, GeoLibre-ის MCP სერვერის მეშვეობით.",
+        "openStartupSettings": "გაშვების პარამეტრების გახსნა",
+        "mcpDocs": "MCP-ის დაყენების სახელმძღვანელო"
       }
     },
     "geoEditor": {
@@ -4502,6 +4612,7 @@
       "gpx": "GPX შრე",
       "geopdf": "GeoPDF შრე",
       "landxml": "LandXML შრე",
+      "cityjson": "CityJSON შრე",
       "indoorgml": "IndoorGML შრე",
       "polyline": "დაშიფრული პოლიხაზი",
       "mbtiles": "MBTiles შრე",
@@ -4793,6 +4904,7 @@
       "shareHostUnavailable": "მიუწვდომელია: ამ განთავსების გაზიარების სერვერის მისამართი არასწორია.",
       "capabilityDenied": "თქვენი ამჟამინდელი როლით მიუწვდომელია.",
       "exportHtmlEllipsis": "ექსპორტი HTML-ად...",
+      "exportLightweightHtmlEllipsis": "ექსპორტი მსუბუქ HTML-ად...",
       "htmlFile": "HTML",
       "collaborateEllipsis": "თანამშრომლობა...",
       "printEllipsis": "ბეჭდვა...",
@@ -5117,6 +5229,9 @@
       "exportHtmlAsDesc": "შეიყვანეთ ფაილის სახელი. „შენახვა“-ზე დაწკაპუნებისას HTML გვერდი ჩამოიტვირთება თქვენი ბრაუზერის ჩამოტვირთვების საქაღალდეში.",
       "exportHtmlFileName": "ფაილის სახელი",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "ექსპორტი მსუბუქ HTML-ად",
+      "lightweightHtmlSkipped": "მსუბუქი გვერდი გამოტოვებს შრეებს, რომელთა დახატვაც არ შეუძლია: {{names}}. მათ შესანარჩუნებლად გამოიყენეთ „ექსპორტი HTML-ად“.",
+      "lightweightHtmlUnclustered": "მსუბუქი გვერდი კლასტერიზებულ შრეებს ცალკეულ წერტილებად ხატავს: {{names}}. კლასტერების შესანარჩუნებლად გამოიყენეთ „ექსპორტი HTML-ად“.",
       "exportLayerStylesEllipsis": "შრეების სტილების ექსპორტი…",
       "exportLayerStylesAsTitle": "შრეების სტილების ექსპორტი",
       "exportLayerStylesAsDesc": "შეიყვანეთ ფაილის სახელი. „შენახვა“-ზე დაწკაპუნებისას სტილების ფაილი ჩამოიტვირთება თქვენი ბრაუზერის ჩამოტვირთვების საქაღალდეში.",
@@ -5274,6 +5389,8 @@
       "importing": "მონაცემების იმპორტი…",
       "parsing": "მუშავდება {{name}}…",
       "largeOsmPbfConfirm": "{{name}} დაახლოებით {{sizeMb}} მბ-ია. დამუშავებამ შეიძლება ბევრი მეხსიერება გამოიყენოს. გაგრძელდეს?",
+      "addedCityJsonLayers_one": "დაემატა {{count}} CityJSON შრე.",
+      "addedCityJsonLayers_other": "დაემატა {{count}} CityJSON შრე.",
       "addedOsmPbfLayers_one": "{{name}}-დან დაემატა {{count}} შრე.",
       "addedOsmPbfLayers_other": "{{name}}-დან დაემატა {{count}} შრე.",
       "osmPbfNoFeatures": "{{name}}-ში ობიექტები ვერ მოიძებნა.",
@@ -5422,6 +5539,7 @@
       "addedAsLayer_other": "რუკას დაემატა {{count}} ობიექტი როგორც „{{name}}“.",
       "addAsQueryLayer": "მოთხოვნის შრედ დამატება",
       "addAsQueryLayerHint": "შედეგის დამატება ცოცხალ შრედ, რომელიც განახლებისას ხელახლა უშვებს ამ SQL-ს",
+      "autoUpdateQueryLayer": "ავტოგანახლება",
       "addedAsQueryLayer_one": "რუკას დაემატა {{count}} ობიექტი მოთხოვნის შრედ „{{name}}“. განაახლეთ იგი შრეების პანელიდან, რომ SQL ხელახლა გაეშვას.",
       "addedAsQueryLayer_other": "რუკას დაემატა {{count}} ობიექტი მოთხოვნის შრედ „{{name}}“. განაახლეთ იგი შრეების პანელიდან, რომ SQL ხელახლა გაეშვას.",
       "savedAs": "{{label}} შენახულია როგორც {{name}}.",
@@ -6119,6 +6237,7 @@
     "adding": "მიმდინარეობს {{asset}}-ის დამატება…",
     "added": "{{asset}} დაემატა რუკაზე.",
     "addUnsupported": "რუკაზე შეიძლება დაემატოს მხოლოდ GeoTIFF/COG, GeoJSON, GeoParquet და PMTiles აქტივები",
+    "addIcebergUnsupported": "ამ GeoLibre გარემოს არ შეუძლია Iceberg ცხრილების დამატება",
     "addFailed": "აქტივის დამატება ვერ მოხერხდა",
     "addNoSourceLayers": "ეს არქივი არ შეიცავს დასახატ ფენებს",
     "addNoTarget": "ამ აქტივში დასახატი არაფერია მითითებული",
@@ -6134,6 +6253,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "წერტილოვანი ღრუბელი",
     "formatUnknown": "უცნობი ფორმატი",
@@ -7263,7 +7383,12 @@
       "cancel": "გაუქმება",
       "cancelled": "გაუქმდა. რუკაზე არაფერი დამატებულა.",
       "outputPlaceholder": "შედეგი აქ გამოჩნდება.",
-      "resolutionRange": "გარჩევადობა (0-{{max}})"
+      "resolutionRange": "გარჩევადობა (0-{{max}})",
+      "keepLinked": "კავშირის შენარჩუნება (ავტომატური განახლება შემავალი მონაცემების ან მართვის ელემენტების ცვლილებისას)",
+      "bindParameter": "{{name}}-ის მართვის ელემენტთან მიბმა",
+      "bindNone": "ფიქსირებული მნიშვნელობა",
+      "linkedSourceChanged": "„{{tool}}“-ის შესრულებისას წყარო შრე შეიცვალა; განახლებული დაკავშირებული შრის შესაქმნელად გთხოვთ, ხელახლა გაუშვათ.",
+      "aoiClearedPassthrough": "საინტერესო არის პარამეტრი გასუფთავებულია; „{{layer}}“ „{{tool}}“-ში უცვლელად გადაიცემა."
     },
     "toolMeta": {
       "vector": {
@@ -10764,7 +10889,8 @@
       "verticalScale": "ვერტიკალური გაზვიადება",
       "verticalScaleTooltip": "ამრავლებს თითოეული კოორდინატის Z მნიშვნელობას. 1 აჩვენებს ნამდვილ სიმაღლეებს; მაღალი მნიშვნელობები ხაზს უსვამს რელიეფს.",
       "offset": "სიმაღლის წანაცვლება (მ)",
-      "offsetTooltip": "მუდმივი სიმაღლე მეტრებში, დამატებული ყოველ ობიექტს, მაგ. ტრეკის 3D შენობებზე ან რელიეფზე ასაწევად."
+      "offsetTooltip": "მუდმივი სიმაღლე მეტრებში, დამატებული ყოველ ობიექტს, მაგ. ტრეკის 3D შენობებზე ან რელიეფზე ასაწევად.",
+      "footer": "გამოისახება 3D-ში კოორდინატების Z მნიშვნელობებზე deck.gl-ის მეშვეობით. ცვლილებები მაშინვე გამოიყენება. იდენტიფიცირება და ობიექტების მონიშვნა MapLibre რენდერერით მუშაობს."
     },
     "diagrams": {
       "heading": "დიაგრამები",
@@ -11588,6 +11714,8 @@
     "removeLayerConfirmTitle": "მოვაშოროთ შრე?",
     "removeLayerConfirmBody": "ეს მოაშორებს {{name}}-ს პროექტიდან და რუკიდან.",
     "thisLayerFallback": "ეს შრე",
+    "removeLayerDependents_one": "{{names}} მისგან გამოითვლება და განახლებას შეწყვეტს.",
+    "removeLayerDependents_other": "{{names}} მისგან გამოითვლება და განახლებას შეწყვეტს.",
     "refreshingAuto": "ავტო-განახლება მიმდინარეობს...",
     "refreshing": "მიმდინარეობს განახლება...",
     "refreshVectorControlError": "ამ შრის განახლება ვერ მოხერხდა. სცადეთ „ვექტორული შრის დამატების“ პანელის ხელახლა გახსნა.",
@@ -13509,6 +13637,138 @@
       "invalidPadding": "შეიყვანეთ შიდა დაშორების პროცენტი 0-სა და {{max}}-ს შორის.",
       "invalidMaxFeatures": "ობიექტების მაქსიმუმისთვის შეიყვანეთ დადებითი მთელი რიცხვი ან დატოვეთ ცარიელი.",
       "exportFailed": "ობიექტების სურათების გატანა ვერ მოხერხდა."
+    }
+  },
+  "appControls": {
+    "title": "აპლიკაციის მართვის ელემენტები",
+    "updating": "დაკავშირებული შრეების განახლება…",
+    "liveBadge_one": "{{count}} ცოცხალი",
+    "liveBadge_other": "{{count}} ცოცხალი",
+    "liveLayersHint_one": "{{count}} რეაქტიული შრე ავტომატურად განახლდება, როცა შემავალი მონაცემები ან მართვის ელემენტები იცვლება.",
+    "liveLayersHint_other": "{{count}} რეაქტიული შრე ავტომატურად განახლდება, როცა შემავალი მონაცემები ან მართვის ელემენტები იცვლება.",
+    "resetDefaults": "მართვის ელემენტების ნაგულისხმევ მნიშვნელობებზე დაბრუნება",
+    "addParameter": "პარამეტრის მართვის ელემენტის დამატება",
+    "removeParameter": "პარამეტრის მოშორება",
+    "enabled": "ჩართული",
+    "disabled": "გამორთული",
+    "captureAoiView": "რუკის მიმდინარე ხედის გამოყენება",
+    "updateAoiView": "რუკის ხედიდან განახლება",
+    "clearAoi": "გასუფთავება",
+    "labelPlaceholder": "მაგ. ბუფერის რადიუსი",
+    "idPlaceholder": "მაგ. buffer_km",
+    "typeLabel": "მართვის ელემენტის ტიპი",
+    "optionsPlaceholder": "მაგ. კმ, მილი",
+    "fields": {
+      "label": "წარწერა",
+      "id": "ID (არასავალდებულო)",
+      "options": "ვარიანტები (მძიმით გამოყოფილი)",
+      "min": "მინ",
+      "max": "მაქს",
+      "step": "ბიჯი",
+      "unit": "ერთეული",
+      "default": "ნაგულისხმევი"
+    },
+    "startDateLabel": "დაწყების თარიღი",
+    "endDateLabel": "დასრულების თარიღი",
+    "dateStartLabel": "{{label}}: დასაწყისი",
+    "dateEndLabel": "{{label}}: დასასრული",
+    "create": "შექმნა",
+    "emptyHint": "დაამატეთ სლაიდერები, ჩამოსაშლელი სიები, გადამრთველები, თარიღების დიაპაზონები ან საინტერესო არის ელემენტები რეაქტიული რუკის აპლიკაციის ასაგებად.",
+    "types": {
+      "number": "რიცხვითი სლაიდერი",
+      "select": "ჩამოსაშლელი სია",
+      "boolean": "გადამრთველი",
+      "dateRange": "თარიღების დიაპაზონი",
+      "aoi": "საინტერესო არე"
+    },
+    "errorLabelRequired": "შეიყვანეთ პარამეტრის წარწერა.",
+    "errorInvalidId": "ID უნდა იწყებოდეს ასოთი ან ქვედა ტირით და შეიცავდეს მხოლოდ ასოებს, ციფრებს, ქვედა ტირეებს ან დეფისებს.",
+    "errorDuplicateId": "პარამეტრი „{{id}}“ უკვე არსებობს.",
+    "errorInvalidRange": "მაქს უნდა იყოს მინ-ზე მეტი ან ტოლი.",
+    "errorOptionsRequired": "შეიყვანეთ მინიმუმ ერთი ვარიანტი.",
+    "errorDatesRequired": "შეიყვანეთ დაწყების და დასრულების თარიღები.",
+    "errorDateOrder": "დასრულების თარიღი დაწყების თარიღზე ადრე არ უნდა იყოს.",
+    "errors": {
+      "noDerivation": "შრეს „{{layer}}“ რეაქტიული წარმოება არ აქვს.",
+      "unknownTool": "უცნობი ვექტორული ხელსაწყო „{{tool}}“.",
+      "sqlNoGeometry": "„{{layer}}“-ის SQL წარმოებამ გეომეტრიის სვეტი არ დააბრუნა.",
+      "sqlRemoteDisallowed": "„{{layer}}“-ის რეაქტიულ SQL წარმოებას არ შეუძლია ავტომატურად მიმართოს გარე ფაილებს ან დისტანციურ URL-ებს.",
+      "sqlInputsChanged": "მოთხოვნის განახლებისას პარამეტრები ან წყარო შრეები შეიცვალა. გთხოვთ, ხელახლა დააწკაპუნოთ „მოთხოვნის შრედ დამატება“-ზე.",
+      "modelNotFound": "რეაქტიული შრისთვის „{{layer}}“ მოდელი „{{model}}“ ვერ მოიძებნა.",
+      "modelUnsupportedProvider": "რეაქტიული მოდელის შესრულება მხოლოდ ვექტორულ ხელსაწყოებს უჭერს მხარს (მიღებულია: {{provider}}).",
+      "modelMissingOutput": "მოდელმა „{{model}}“ არ გამოსცა შედეგი „{{output}}“.",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "შრის წარმოების მხარდაუჭერელი ტიპი.",
+      "upstreamFailed": "გამოტოვებულია, რადგან ზედა ნაკადის შრე „{{upstream}}“ ვერ შესრულდა.",
+      "missingInputLayer": "„{{layer}}“-ის ერთ-ერთი შემავალი შრე პროექტში აღარ არის.",
+      "circularDependency": "აღმოჩენილია წრიული რეაქტიული დამოკიდებულება.",
+      "blockedByCycle": "დაბლოკილია ზედა ნაკადის წრიული რეაქტიული დამოკიდებულებით."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "სამუშაო სივრცის რეჟიმის გადართვა",
+    "switcherTitle": "სამუშაო სივრცის რეჟიმის გადართვა",
+    "switcherDefault": "სამუშაო სივრცე",
+    "menuHeading": "სამუშაო სივრცის რეჟიმები",
+    "commandGroup": "სამუშაო სივრცე",
+    "switchCommand": "სამუშაო სივრცის გადართვა: {{mode}}",
+    "explorer": {
+      "label": "მკვლევარი",
+      "description": "სუფთა რუკის ტილო ფაილებისა და ვებ-შრეების ძირითადი მართვის ელემენტებით."
+    },
+    "analyst": {
+      "label": "ანალიტიკოსი",
+      "description": "SQL, სივრცითი დამუშავება, ღრუბლოვანი ცხრილები და ატრიბუტებთან მუშაობა."
+    },
+    "cartographer": {
+      "label": "კარტოგრაფი",
+      "description": "სიმბოლიკა, წარწერები, ბეჭდვის განლაგებები და ისტორიის რუკები."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D და დისტანციური ზონდირება",
+      "description": "COG, Zarr, STAC, LiDAR, 3D Tiles და რელიეფის ანალიზი."
+    },
+    "field": {
+      "label": "საველე",
+      "description": "GPS ტრეკები, გეოტეგიანი ფოტოები, ოფლაინ ფილები და კომპაქტური პანელები."
+    },
+    "developer": {
+      "label": "დეველოპერი",
+      "description": "ხელსაწყოების სრული ნაკრები დიაგნოსტიკით, პლაგინებით და ყველა მონაცემთა წყაროთი."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "ავტოკარტოგრაფიის შეჯამება და სტილის სწრაფი მართვა",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_one": "{{count}} ობიექტი",
+    "featureCount_other": "{{count}} ობიექტი",
+    "fieldCount_one": "{{count}} ველი",
+    "fieldCount_other": "{{count}} ველი",
+    "dismiss": "შეჯამების დახურვა",
+    "opacity": "გაუმჭვირვალობა",
+    "pointSize": "წერტილის ზომა",
+    "strokeWidth": "ხაზის სისქე",
+    "colorRamp": "ფერთა გრადიენტი",
+    "labels": "წარწერები",
+    "reset": "განულება",
+    "modes": {
+      "single": "ერთი სიმბოლო",
+      "categorized": "კატეგორიზებული",
+      "graduated": "გრადუირებული",
+      "heatmap": "სითბური რუკა"
+    },
+    "geometry": {
+      "point": "წერტილები",
+      "line": "ხაზები",
+      "polygon": "პოლიგონები",
+      "mixed": "შერეული გეომეტრიები"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "ლურჯები",
+      "rdbu": "RdBu",
+      "spectral": "სპექტრული"
     }
   }
 }

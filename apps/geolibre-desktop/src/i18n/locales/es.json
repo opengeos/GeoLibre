@@ -2289,14 +2289,35 @@
     "nmeaLoadingDevices": "Cargando dispositivos emparejados…",
     "nmeaNoPairedDevices": "No hay dispositivos emparejados",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE, no compatible)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "Actualizar dispositivos emparejados",
     "nmeaConnectReceiver": "Conectar receptor",
     "nmeaAndroidBluetoothHint": "Empareje primero su receptor GPS en los ajustes de Bluetooth de Android y luego elíjalo aquí. GeoLibre lee su flujo NMEA por Bluetooth clásico (Serial Port Profile), incluido el estado de fijación RTK que comunica el receptor.",
+    "nmeaBleTitle": "Receptor Bluetooth LE",
+    "nmeaBleScan": "Buscar receptores BLE",
+    "nmeaBleScanning": "Buscando receptores BLE…",
+    "nmeaBleNoDevices": "No se encontraron receptores NMEA BLE cercanos. Compruebe que el receptor está encendido y emitiendo.",
+    "nmeaBleConnect": "Conectar",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Busca receptores Bluetooth Low Energy cercanos que ofrezcan servicios serie Nordic UART, u-blox SPS o HM-10.",
     "nmeaBluetoothOff": "El Bluetooth está desactivado. Actívelo en los ajustes de Android e inténtelo de nuevo.",
     "nmeaBluetoothPermissionDenied": "GeoLibre necesita el permiso Dispositivos cercanos para conectarse a un receptor Bluetooth. Concédalo en los ajustes de la aplicación en Android e inténtelo de nuevo.",
     "nmeaBluetoothConnectFailed": "No se pudo conectar con el receptor. Compruebe que está encendido, dentro del alcance y que no está conectado a otra aplicación.",
     "nmeaBluetoothBusy": "El intento de conexión anterior sigue en curso. Espere unos segundos e inténtelo de nuevo.",
     "nmeaBluetoothNotPaired": "Ese receptor ya no está emparejado. Vuelva a emparejarlo en los ajustes de Bluetooth de Android y luego actualice la lista.",
+    "nmeaBluetoothNotFound": "Ese receptor Bluetooth LE ya no está disponible. Vuelva a buscar y selecciónelo en la lista.",
+    "nmeaTcpTitle": "TCP (red)",
+    "nmeaTcpHost": "Host",
+    "nmeaTcpPort": "Puerto",
+    "nmeaTcpGpsd": "Protocolo gpsd (?WATCH)",
+    "nmeaTcpConnect": "Conectar por TCP",
+    "nmeaTcpHint": "Conéctese a una aplicación local de retransmisión del receptor (127.0.0.1), a gpsd (puerto 2947), a RTKLIB str2str/RTKNAVI o a un receptor GNSS de red.",
+    "nmeaTcpUnsupported": "Los receptores TCP (red) solo están disponibles en las aplicaciones de escritorio y móviles de GeoLibre, porque los navegadores no pueden abrir sockets TCP directos.",
+    "nmeaTcpTimeout": "Se agotó el tiempo al conectar con el servidor TCP o al leer de él. Compruebe que el host y el puerto son accesibles y transmiten NMEA.",
+    "tcpNeedsHost": "Introduzca el host TCP o la dirección IP.",
+    "tcpBadPort": "Introduzca un puerto entre 1 y 65535.",
+    "tcpBadHost": "Revise el host: escriba una dirección IPv6 entre corchetes, como [::1], y el puerto como un número.",
+    "tcpBadCharacters": "El host TCP no puede contener espacios ni caracteres de control.",
     "ntripTitle": "Correcciones RTK (NTRIP)",
     "ntripHost": "Host del caster",
     "ntripPort": "Puerto",
@@ -4167,6 +4188,13 @@
         "usage": "Uso y aplicaciones conectadas",
         "revokeUnconfirmed": "Se cerró la sesión aquí, pero OpenAI no confirmó el fin de la sesión. Desconecte GeoLibre en la configuración de ChatGPT para asegurarse.",
         "desktopOnly": "El inicio de sesión con ChatGPT está disponible en la aplicación de escritorio de GeoLibre."
+      },
+      "anthropic": {
+        "planTitle": "¿Usa un plan Claude Pro o Max?",
+        "planDesktop": "Anthropic no permite que las aplicaciones de terceros inicien sesión con un plan de Claude, por lo que el asistente integrado requiere una clave de API de Anthropic. Para controlar el mapa abierto con su plan de Claude, active «Permitir que los agentes de IA controlen el mapa» en Configuración → Inicio y conecte el servidor MCP de GeoLibre desde Claude Desktop o Claude Code.",
+        "planWeb": "Anthropic no permite que las aplicaciones de terceros inicien sesión con un plan de Claude, por lo que el asistente integrado requiere una clave de API de Anthropic. En la aplicación de escritorio de GeoLibre, puede controlar el mapa abierto con su plan de Claude desde Claude Desktop o Claude Code mediante el servidor MCP de GeoLibre.",
+        "openStartupSettings": "Abrir la configuración de Inicio",
+        "mcpDocs": "Guía de configuración de MCP"
       }
     },
     "geoEditor": {
@@ -5203,6 +5231,7 @@
       "exportHtmlFileNamePlaceholder": "mi-mapa.html",
       "exportLightweightHtmlAsTitle": "Exportar como HTML ligero",
       "lightweightHtmlSkipped": "La página ligera deja fuera las capas que no puede dibujar: {{names}}. Para conservarlas, use Exportar como HTML.",
+      "lightweightHtmlUnclustered": "La página ligera dibuja las capas agrupadas como puntos individuales: {{names}}. Para conservar los grupos, use Exportar como HTML.",
       "exportLayerStylesEllipsis": "Exportar estilos de capa…",
       "exportLayerStylesAsTitle": "Exportar estilos de capa",
       "exportLayerStylesAsDesc": "Introduzca un nombre de archivo. El archivo de estilos se descargará en la carpeta de descargas de su navegador al hacer clic en Guardar.",
@@ -5510,6 +5539,7 @@
       "addedAsLayer_other": "Se añadieron {{count}} entidades al mapa como «{{name}}».",
       "addAsQueryLayer": "Añadir como capa de consulta",
       "addAsQueryLayerHint": "Añadir el resultado como una capa dinámica que vuelve a ejecutar esta consulta SQL al actualizarse",
+      "autoUpdateQueryLayer": "Actualización automática",
       "addedAsQueryLayer_one": "Se añadió {{count}} entidad al mapa como capa de consulta «{{name}}». Actualícela desde el panel de Capas para volver a ejecutar la consulta SQL.",
       "addedAsQueryLayer_other": "Se añadieron {{count}} entidades al mapa como capa de consulta «{{name}}». Actualícela desde el panel de Capas para volver a ejecutar la consulta SQL.",
       "savedAs": "Se guardó {{label}} como {{name}}.",
@@ -6207,6 +6237,7 @@
     "adding": "Añadiendo {{asset}}…",
     "added": "{{asset}} añadido al mapa.",
     "addUnsupported": "Solo se pueden añadir al mapa recursos GeoTIFF/COG, GeoJSON, GeoParquet y PMTiles",
+    "addIcebergUnsupported": "Este host de GeoLibre no puede añadir tablas Iceberg",
     "addFailed": "No se pudo añadir el recurso",
     "addNoSourceLayers": "Este archivo no incluye capas que dibujar",
     "addNoTarget": "Este recurso no incluye nada que dibujar",
@@ -6222,6 +6253,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "Nube de puntos",
     "formatUnknown": "Formato desconocido",
@@ -7351,7 +7383,12 @@
       "cancel": "Cancelar",
       "cancelled": "Cancelado. No se añadió nada al mapa.",
       "outputPlaceholder": "El resultado aparecerá aquí.",
-      "resolutionRange": "Resolución (0-{{max}})"
+      "resolutionRange": "Resolución (0-{{max}})",
+      "keepLinked": "Mantener vinculada (actualizar automáticamente cuando cambien las entradas o los controles)",
+      "bindParameter": "Vincular {{name}} a un control",
+      "bindNone": "Valor fijo",
+      "linkedSourceChanged": "La capa de origen cambió mientras se ejecutaba «{{tool}}»; vuelva a ejecutarla para crear una capa vinculada actualizada.",
+      "aoiClearedPassthrough": "El parámetro de área de interés está vacío; «{{layer}}» pasa por «{{tool}}» sin cambios."
     },
     "toolMeta": {
       "vector": {
@@ -11677,6 +11714,8 @@
     "removeLayerConfirmTitle": "¿Quitar capa?",
     "removeLayerConfirmBody": "Esto quita {{name}} del proyecto y del mapa.",
     "thisLayerFallback": "esta capa",
+    "removeLayerDependents_one": "{{names}} se calcula a partir de ella y dejará de actualizarse.",
+    "removeLayerDependents_other": "{{names}} se calculan a partir de ella y dejarán de actualizarse.",
     "refreshingAuto": "Actualizando automáticamente...",
     "refreshing": "Actualizando...",
     "refreshVectorControlError": "No se pudo actualizar esta capa. Intente volver a abrir el panel Añadir capa vectorial.",
@@ -13598,6 +13637,138 @@
       "invalidPadding": "Introduzca un porcentaje de relleno entre 0 y {{max}}.",
       "invalidMaxFeatures": "Introduzca un número entero positivo para el máximo de entidades, o déjelo en blanco.",
       "exportFailed": "No se pudieron exportar las imágenes de entidades."
+    }
+  },
+  "appControls": {
+    "title": "Controles de la aplicación",
+    "updating": "Actualizando las capas vinculadas…",
+    "liveBadge_one": "{{count}} en vivo",
+    "liveBadge_other": "{{count}} en vivo",
+    "liveLayersHint_one": "{{count}} capa reactiva se actualiza automáticamente cuando cambian las entradas o los controles.",
+    "liveLayersHint_other": "{{count}} capas reactivas se actualizan automáticamente cuando cambian las entradas o los controles.",
+    "resetDefaults": "Restablecer los controles a sus valores predeterminados",
+    "addParameter": "Añadir control de parámetro",
+    "removeParameter": "Quitar parámetro",
+    "enabled": "Activado",
+    "disabled": "Desactivado",
+    "captureAoiView": "Usar la vista actual del mapa",
+    "updateAoiView": "Actualizar desde la vista del mapa",
+    "clearAoi": "Borrar",
+    "labelPlaceholder": "p. ej., Radio del búfer",
+    "idPlaceholder": "p. ej., buffer_km",
+    "typeLabel": "Tipo de control",
+    "optionsPlaceholder": "p. ej., km, millas",
+    "fields": {
+      "label": "Etiqueta",
+      "id": "ID (opcional)",
+      "options": "Opciones (separadas por comas)",
+      "min": "Mín.",
+      "max": "Máx.",
+      "step": "Paso",
+      "unit": "Unidad",
+      "default": "Predeterminado"
+    },
+    "startDateLabel": "Fecha de inicio",
+    "endDateLabel": "Fecha de fin",
+    "dateStartLabel": "{{label}} (inicio)",
+    "dateEndLabel": "{{label}} (fin)",
+    "create": "Crear",
+    "emptyHint": "Añada controles deslizantes, listas desplegables, interruptores, rangos de fechas o áreas de interés para crear una aplicación de mapa reactiva.",
+    "types": {
+      "number": "Control deslizante numérico",
+      "select": "Lista desplegable",
+      "boolean": "Interruptor",
+      "dateRange": "Rango de fechas",
+      "aoi": "Área de interés"
+    },
+    "errorLabelRequired": "Introduzca una etiqueta para el parámetro.",
+    "errorInvalidId": "El ID debe empezar por una letra o un guion bajo y usar solo letras, dígitos, guiones bajos o guiones.",
+    "errorDuplicateId": "El parámetro «{{id}}» ya existe.",
+    "errorInvalidRange": "Máx. debe ser mayor o igual que Mín.",
+    "errorOptionsRequired": "Introduzca al menos una opción.",
+    "errorDatesRequired": "Introduzca las fechas de inicio y de fin.",
+    "errorDateOrder": "La fecha de fin debe ser igual o posterior a la fecha de inicio.",
+    "errors": {
+      "noDerivation": "La capa «{{layer}}» no tiene derivación reactiva.",
+      "unknownTool": "Herramienta vectorial desconocida «{{tool}}».",
+      "sqlNoGeometry": "La derivación SQL de «{{layer}}» no devolvió ninguna columna de geometría.",
+      "sqlRemoteDisallowed": "La derivación SQL reactiva de «{{layer}}» no puede acceder automáticamente a archivos externos ni a URL remotas.",
+      "sqlInputsChanged": "Los parámetros o las capas de origen cambiaron mientras se actualizaba la consulta. Vuelva a hacer clic en Añadir como capa de consulta.",
+      "modelNotFound": "No se encontró el modelo «{{model}}» para la capa reactiva «{{layer}}».",
+      "modelUnsupportedProvider": "La ejecución reactiva de modelos solo admite herramientas vectoriales (se recibió {{provider}}).",
+      "modelMissingOutput": "El modelo «{{model}}» no generó la salida «{{output}}».",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "Tipo de derivación de capa no admitido.",
+      "upstreamFailed": "Omitida porque falló la capa anterior «{{upstream}}».",
+      "missingInputLayer": "Una capa de entrada de «{{layer}}» ya no está en el proyecto.",
+      "circularDependency": "Se detectó una dependencia reactiva circular.",
+      "blockedByCycle": "Bloqueado por una dependencia reactiva circular en un paso anterior."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "Cambiar el modo del espacio de trabajo",
+    "switcherTitle": "Cambiar el modo del espacio de trabajo",
+    "switcherDefault": "Espacio de trabajo",
+    "menuHeading": "Modos de espacio de trabajo",
+    "commandGroup": "Espacio de trabajo",
+    "switchCommand": "Cambiar espacio de trabajo: {{mode}}",
+    "explorer": {
+      "label": "Explorador",
+      "description": "Lienzo de mapa despejado con los controles esenciales de archivos y capas web."
+    },
+    "analyst": {
+      "label": "Analista",
+      "description": "SQL, procesamiento espacial, tablas en la nube y flujos de trabajo con atributos."
+    },
+    "cartographer": {
+      "label": "Cartógrafo",
+      "description": "Simbología, etiquetas, diseños de impresión y mapas narrativos."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D y teledetección",
+      "description": "COG, Zarr, STAC, LiDAR, teselas 3D y análisis del terreno."
+    },
+    "field": {
+      "label": "Campo",
+      "description": "Tracks GPS, fotos georreferenciadas, teselas sin conexión y paneles compactos."
+    },
+    "developer": {
+      "label": "Desarrollador",
+      "description": "Conjunto completo de herramientas con diagnósticos, complementos y todas las fuentes de datos."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "Resumen de cartografía automática y controles rápidos de estilo",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_one": "{{count}} entidad",
+    "featureCount_other": "{{count}} entidades",
+    "fieldCount_one": "{{count}} campo",
+    "fieldCount_other": "{{count}} campos",
+    "dismiss": "Descartar resumen",
+    "opacity": "Opacidad",
+    "pointSize": "Tamaño de punto",
+    "strokeWidth": "Ancho de trazo",
+    "colorRamp": "Rampa de color",
+    "labels": "Etiquetas",
+    "reset": "Restablecer",
+    "modes": {
+      "single": "Única",
+      "categorized": "Categorizada",
+      "graduated": "Graduada",
+      "heatmap": "Mapa de calor"
+    },
+    "geometry": {
+      "point": "puntos",
+      "line": "líneas",
+      "polygon": "polígonos",
+      "mixed": "geometrías mixtas"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Azules",
+      "rdbu": "RdBu",
+      "spectral": "Espectral"
     }
   }
 }

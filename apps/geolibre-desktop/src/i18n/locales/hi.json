@@ -698,6 +698,10 @@
     "description": "OpenFreeMap या Protomaps पृष्ठभूमि, खाली पृष्ठभूमि या MapLibre शैली URL चुनें।",
     "descriptionNoProtomaps": "OpenFreeMap पृष्ठभूमि, खाली पृष्ठभूमि या MapLibre शैली URL चुनें।",
     "applyCustom": "लागू करें",
+    "labelLanguage": "लेबल भाषा",
+    "labelLanguageAuto": "इंटरफ़ेस भाषा",
+    "labelLanguageStyle": "बेसमैप स्टाइल के अनुसार",
+    "labelLanguageHint": "वेक्टर बेसमैप पर स्थानों के नाम। जिन स्थानों का इस भाषा में नाम नहीं है, वे बेसमैप का अपना लेबल रखते हैं।",
     "invalidUrl": "एक मान्य HTTP या HTTPS स्टाइल URL दर्ज करें।",
     "sectionMoon": "चंद्रमा",
     "sectionMars": "मंगल",
@@ -804,6 +808,10 @@
       "landxml": {
         "label": "LandXML लेयर जोड़ें",
         "description": "स्रोत CRS से रीप्रोजेक्शन के साथ LandXML TIN सतहें, क्षैतिज संरेखण, ऊर्ध्वाधर प्रोफ़ाइल मेटाडेटा और सर्वेक्षण बिंदु आयात करें।"
+      },
+      "cityjson": {
+        "label": "CityJSON लेयर जोड़ें",
+        "description": "CityJSON 1.1 या 2.0 शहरी मॉडल को 3D सतहों के रूप में, या उनकी ऊँचाई तक एक्सट्रूड किए गए ऑब्जेक्ट फ़ुटप्रिंट के रूप में आयात करें।"
       },
       "indoorgml": {
         "label": "IndoorGML लेयर जोड़ें",
@@ -1228,6 +1236,79 @@
       "crsHelp": "केवल तभी खाली छोड़ें जब निर्देशांक पहले से WGS84 देशांतर और अक्षांश में हों। LandXML निर्देशांक नॉर्थिंग, ईस्टिंग और ऊँचाई के रूप में पढ़े जाते हैं।",
       "detectedCoordinateSystem": "LandXML निर्देशांक प्रणाली: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSON URL",
+      "file": "CityJSON फ़ाइल",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} शहरी ऑब्जेक्ट।",
+      "summary_other": "{{count}} शहरी ऑब्जेक्ट।",
+      "reading": "मॉडल पढ़ा जा रहा है…",
+      "progress": "मॉडल बनाया जा रहा है: {{total}} में से {{done}} ऑब्जेक्ट।",
+      "stop": "रोकें",
+      "display": "इस रूप में दिखाएँ",
+      "displaySurfaces": "3D सतहें",
+      "displayFootprints": "एक्सट्रूड किए गए फ़ुटप्रिंट",
+      "lod": "विवरण स्तर",
+      "lodHighest": "हर ऑब्जेक्ट का सबसे ऊँचा",
+      "lodValue": "LoD {{lod}}",
+      "materials": "फ़ाइल के मटीरियल रंगों का उपयोग करें",
+      "lodHelp": "जिस ऑब्जेक्ट में यह स्तर नहीं है, उसे इससे नीचे के सबसे नज़दीकी स्तर से, या उसके सबसे निचले स्तर से बनाया जाता है।",
+      "crs": "स्रोत CRS",
+      "crsHelp": "फ़ाइल में बताई गई निर्देशांक प्रणाली इस्तेमाल करने के लिए खाली छोड़ें। अगर फ़ाइल कोई प्रणाली नहीं बताती या गलत बताती है, तो EPSG कोड दर्ज करें।",
+      "layer": {
+        "lines": "{{name}} (रेखाएँ)",
+        "points": "{{name}} (बिंदु)",
+        "terrain": "{{name}} भूभाग",
+        "water": "{{name}} जल",
+        "vegetation": "{{name}} वनस्पति",
+        "transport": "{{name}} परिवहन",
+        "bridge": "{{name}} पुल",
+        "tunnel": "{{name}} सुरंगें",
+        "furniture": "{{name}} शहरी फ़र्नीचर",
+        "installation": "{{name}} भवन संस्थापन",
+        "opening": "{{name}} दरवाज़े और खिड़कियाँ",
+        "ground": "{{name}} ज़मीन",
+        "wall": "{{name}} दीवारें",
+        "roof": "{{name}} छतें",
+        "other": "{{name}} अन्य सतहें",
+        "volumes": "{{name}} आयतन",
+        "flat": "{{name}} सतहें"
+      },
+      "warning": {
+        "title": "{{name}} पर टिप्पणियाँ",
+        "titleMany_one": "{{count}} शहरी मॉडल पर टिप्पणियाँ",
+        "titleMany_other": "{{count}} शहरी मॉडलों पर टिप्पणियाँ",
+        "instances_one": "{{count}} ज्यामिति इंस्टेंस को रखा नहीं जा सका।",
+        "instances_other": "{{count}} ज्यामिति इंस्टेंस को रखा नहीं जा सका।",
+        "invalidGeometries_one": "{{count}} ज्यामिति पढ़ी नहीं जा सकी।",
+        "invalidGeometries_other": "{{count}} ज्यामितियाँ पढ़ी नहीं जा सकीं।",
+        "hulls_one": "{{count}} फ़ुटप्रिंट केवल अपने बिंदुओं की बाहरी रूपरेखा है।",
+        "hulls_other": "{{count}} फ़ुटप्रिंट केवल अपने बिंदुओं की बाहरी रूपरेखा हैं।",
+        "textures": "फ़ाइल के टेक्सचर अभी नहीं दिखाए जाते।",
+        "invalidObjects_one": "{{count}} शहरी ऑब्जेक्ट पढ़ा नहीं जा सका।",
+        "invalidObjects_other": "{{count}} शहरी ऑब्जेक्ट पढ़े नहीं जा सके।",
+        "terrain_one": "{{count}} भूभाग ऑब्जेक्ट केवल 3D सतहों के रूप में बनाया जाता है।",
+        "terrain_other": "{{count}} भूभाग ऑब्जेक्ट केवल 3D सतहों के रूप में बनाए जाते हैं।",
+        "partials_one": "{{count}} फ़ुटप्रिंट अधूरा है।",
+        "partials_other": "{{count}} फ़ुटप्रिंट अधूरे हैं।",
+        "assumedCrs": "फ़ाइल कोई निर्देशांक प्रणाली नहीं बताती, इसलिए देशांतर और अक्षांश मान लिए गए।"
+      },
+      "error": {
+        "invalidJson": "फ़ाइल मान्य JSON नहीं है।",
+        "notCityJson": "फ़ाइल CityJSON दस्तावेज़ नहीं है।",
+        "version": "केवल CityJSON 1.1 और 2.0 समर्थित हैं।",
+        "transform": "इस CityJSON फ़ाइल में कोई मान्य transform नहीं है।",
+        "fileMissing": "CityJSON फ़ाइल डेटा मौजूद नहीं है।",
+        "read": "यह CityJSON फ़ाइल पढ़ी नहीं जा सकी।",
+        "chooseFile": "एक CityJSON फ़ाइल चुनें।",
+        "url": "एक CityJSON URL दर्ज करें।",
+        "tooLarge": "यह CityJSON फ़ाइल 200 MB से बड़ी है।",
+        "missingCrs": "यह CityJSON फ़ाइल कोई निर्देशांक प्रणाली नहीं बताती और इसके निर्देशांक देशांतर/अक्षांश नहीं हैं। इसका CRS दर्ज करें।",
+        "unknownCrs": "असमर्थित निर्देशांक प्रणाली: {{crs}}",
+        "nothingToDraw": "इस CityJSON फ़ाइल में बनाने के लिए कोई सतह या ठोस नहीं है।"
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "IndoorGML URL",
@@ -1297,6 +1378,7 @@
       "crsPresetLabel": "सामान्य निर्देशांक प्रणालियाँ...",
       "crsHelp": "यदि ड्राइंग पहले से ही longitude/latitude (WGS84) में है तो इसे खाली छोड़ें। अन्यथा इसे रीप्रोजेक्ट करने के लिए ड्राइंग की निर्देशांक प्रणाली का EPSG कोड दर्ज करें।",
       "elevation3d": "Z मानों को 3D में रेंडर करें",
+      "elevation3dHelp": "कंटूर, 3D पॉलीलाइन और सर्वेक्षित बिंदुओं को मानचित्र पर समतल बनाने के बजाय उनके निर्देशांक Z मानों पर बनाता है। ड्रॉइंग में कोई ऊँचाई न होने पर इसे अनदेखा किया जाता है। पहचान और फ़ीचर हाइलाइटिंग MapLibre रेंडरर के साथ 3D में काम करते हैं; स्टाइल पैनल किसी भी समय 2D पर वापस ला सकता है।",
       "readError": "यह CAD फ़ाइल नहीं पढ़ी जा सकी।",
       "errorNoLayers": "इस CAD फ़ाइल में कोई लेयर नहीं मिली।",
       "errorChooseFile": "पहले एक CAD (DXF/DWG) फ़ाइल चुनें।",
@@ -2207,14 +2289,35 @@
     "nmeaLoadingDevices": "पेयर किए गए डिवाइस लोड हो रहे हैं…",
     "nmeaNoPairedDevices": "कोई पेयर किया गया डिवाइस नहीं",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE, समर्थित नहीं)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "पेयर किए गए डिवाइस रीफ़्रेश करें",
     "nmeaConnectReceiver": "रिसीवर कनेक्ट करें",
     "nmeaAndroidBluetoothHint": "पहले Android की ब्लूटूथ सेटिंग में अपना GPS रिसीवर पेयर करें, फिर उसे यहाँ चुनें। GeoLibre उसकी NMEA स्ट्रीम क्लासिक ब्लूटूथ (Serial Port Profile) पर पढ़ता है, जिसमें रिसीवर द्वारा बताई गई RTK फ़िक्स स्थिति भी शामिल है।",
+    "nmeaBleTitle": "Bluetooth LE रिसीवर",
+    "nmeaBleScan": "BLE रिसीवर स्कैन करें",
+    "nmeaBleScanning": "BLE रिसीवर स्कैन किए जा रहे हैं…",
+    "nmeaBleNoDevices": "आस-पास कोई BLE NMEA रिसीवर नहीं मिला। सुनिश्चित करें कि रिसीवर चालू है और विज्ञापन (advertising) कर रहा है।",
+    "nmeaBleConnect": "कनेक्ट करें",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Nordic UART, u-blox SPS या HM-10 सीरियल सेवाएँ देने वाले आस-पास के Bluetooth Low Energy रिसीवर स्कैन करता है।",
     "nmeaBluetoothOff": "ब्लूटूथ बंद है। इसे Android की सेटिंग में चालू करें और फिर से प्रयास करें।",
     "nmeaBluetoothPermissionDenied": "ब्लूटूथ रिसीवर से कनेक्ट करने के लिए GeoLibre को “आस-पास के डिवाइस” अनुमति चाहिए। Android की ऐप सेटिंग में इसकी अनुमति दें और फिर से प्रयास करें।",
     "nmeaBluetoothConnectFailed": "रिसीवर से कनेक्ट नहीं किया जा सका। सुनिश्चित करें कि वह चालू है, रेंज में है और किसी दूसरे ऐप से कनेक्ट नहीं है।",
     "nmeaBluetoothBusy": "कनेक्शन का पिछला प्रयास अभी चल रहा है। कुछ सेकंड प्रतीक्षा करें और फिर से प्रयास करें।",
     "nmeaBluetoothNotPaired": "वह रिसीवर अब पेयर नहीं है। उसे Android की ब्लूटूथ सेटिंग में दोबारा पेयर करें, फिर सूची रीफ़्रेश करें।",
+    "nmeaBluetoothNotFound": "वह Bluetooth LE रिसीवर अब उपलब्ध नहीं है। फिर से स्कैन करें और उसे सूची से चुनें।",
+    "nmeaTcpTitle": "TCP (नेटवर्क)",
+    "nmeaTcpHost": "होस्ट",
+    "nmeaTcpPort": "पोर्ट",
+    "nmeaTcpGpsd": "gpsd प्रोटोकॉल (?WATCH)",
+    "nmeaTcpConnect": "TCP कनेक्ट करें",
+    "nmeaTcpHint": "किसी स्थानीय रिसीवर रिले ऐप (127.0.0.1), gpsd (पोर्ट 2947), RTKLIB str2str/RTKNAVI या नेटवर्क GNSS रिसीवर से कनेक्ट करें।",
+    "nmeaTcpUnsupported": "TCP (नेटवर्क) रिसीवर केवल GeoLibre डेस्कटॉप और मोबाइल ऐप में उपलब्ध हैं, क्योंकि ब्राउज़र रॉ TCP सॉकेट नहीं खोल सकते।",
+    "nmeaTcpTimeout": "TCP सर्वर से कनेक्ट करने या उससे पढ़ने का समय समाप्त हो गया। जाँचें कि होस्ट और पोर्ट पहुँच योग्य हैं और NMEA स्ट्रीम कर रहे हैं।",
+    "tcpNeedsHost": "TCP होस्ट या IP पता दर्ज करें।",
+    "tcpBadPort": "1 और 65535 के बीच का पोर्ट दर्ज करें।",
+    "tcpBadHost": "होस्ट जाँचें: IPv6 पता कोष्ठकों में लिखें, जैसे [::1], और पोर्ट संख्या के रूप में।",
+    "tcpBadCharacters": "TCP होस्ट में स्पेस या नियंत्रण वर्ण नहीं हो सकते।",
     "ntripTitle": "RTK करेक्शन (NTRIP)",
     "ntripHost": "कास्टर होस्ट",
     "ntripPort": "पोर्ट",
@@ -4085,6 +4188,13 @@
         "usage": "उपयोग और कनेक्ट किए गए ऐप",
         "revokeUnconfirmed": "यहाँ साइन आउट हो गया, लेकिन OpenAI ने सत्र समाप्त होने की पुष्टि नहीं की। सुनिश्चित करने के लिए अपनी ChatGPT सेटिंग्स में GeoLibre को डिस्कनेक्ट करें।",
         "desktopOnly": "ChatGPT से साइन इन GeoLibre डेस्कटॉप ऐप में उपलब्ध है।"
+      },
+      "anthropic": {
+        "planTitle": "Claude Pro या Max प्लान का उपयोग कर रहे हैं?",
+        "planDesktop": "Anthropic तृतीय-पक्ष ऐप्स को Claude प्लान से साइन इन करने की अनुमति नहीं देता, इसलिए ऐप के भीतर के सहायक को Anthropic API कुंजी चाहिए। इसके बजाय अपने Claude प्लान से खुले मानचित्र को चलाने के लिए, सेटिंग्स → स्टार्टअप में \"AI एजेंटों को मानचित्र चलाने दें\" चालू करें और Claude Desktop या Claude Code से GeoLibre MCP सर्वर कनेक्ट करें।",
+        "planWeb": "Anthropic तृतीय-पक्ष ऐप्स को Claude प्लान से साइन इन करने की अनुमति नहीं देता, इसलिए ऐप के भीतर के सहायक को Anthropic API कुंजी चाहिए। GeoLibre डेस्कटॉप ऐप में, आप GeoLibre MCP सर्वर के ज़रिए Claude Desktop या Claude Code से अपने Claude प्लान के साथ खुले मानचित्र को चला सकते हैं।",
+        "openStartupSettings": "स्टार्टअप सेटिंग्स खोलें",
+        "mcpDocs": "MCP सेटअप गाइड"
       }
     },
     "geoEditor": {
@@ -4502,6 +4612,7 @@
       "gpx": "GPX लेयर",
       "geopdf": "GeoPDF लेयर",
       "landxml": "LandXML लेयर",
+      "cityjson": "CityJSON लेयर",
       "indoorgml": "IndoorGML लेयर",
       "polyline": "एन्कोडेड पॉलीलाइन",
       "mbtiles": "MBTiles लेयर",
@@ -4793,6 +4904,7 @@
       "shareHostUnavailable": "अनुपलब्ध: इस परिनियोजन के साझाकरण सर्वर का पता अमान्य है।",
       "capabilityDenied": "आपकी वर्तमान भूमिका के साथ उपलब्ध नहीं है।",
       "exportHtmlEllipsis": "HTML के रूप में निर्यात करें...",
+      "exportLightweightHtmlEllipsis": "हल्के HTML के रूप में निर्यात करें…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "सहयोग करें...",
       "printEllipsis": "प्रिंट करें...",
@@ -5117,6 +5229,9 @@
       "exportHtmlAsDesc": "एक फ़ाइल नाम दर्ज करें। सहेजें पर क्लिक करने पर HTML पेज आपके ब्राउज़र के डाउनलोड फ़ोल्डर में डाउनलोड हो जाएगा।",
       "exportHtmlFileName": "फ़ाइल नाम",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "हल्के HTML के रूप में निर्यात करें",
+      "lightweightHtmlSkipped": "हल्का पेज उन लेयरों को छोड़ देता है जिन्हें वह नहीं बना सकता: {{names}}। उन्हें बनाए रखने के लिए \"HTML के रूप में निर्यात करें\" का उपयोग करें।",
+      "lightweightHtmlUnclustered": "हल्का पेज क्लस्टर की गई लेयरों को अलग-अलग बिंदुओं के रूप में बनाता है: {{names}}। क्लस्टर बनाए रखने के लिए \"HTML के रूप में निर्यात करें\" का उपयोग करें।",
       "exportLayerStylesEllipsis": "लेयर शैलियाँ निर्यात करें…",
       "exportLayerStylesAsTitle": "लेयर शैलियाँ निर्यात करें",
       "exportLayerStylesAsDesc": "एक फ़ाइल नाम दर्ज करें। सहेजें पर क्लिक करने पर शैली फ़ाइल आपके ब्राउज़र के डाउनलोड फ़ोल्डर में डाउनलोड हो जाएगी।",
@@ -5274,6 +5389,8 @@
       "importing": "डेटा आयात किया जा रहा है…",
       "parsing": "{{name}} पार्स किया जा रहा है…",
       "largeOsmPbfConfirm": "{{name}} लगभग {{sizeMb}} MB का है। इसे पार्स करने में बहुत मेमोरी लग सकती है। जारी रखें?",
+      "addedCityJsonLayers_one": "{{count}} CityJSON लेयर जोड़ी गई।",
+      "addedCityJsonLayers_other": "{{count}} CityJSON लेयर जोड़ी गईं।",
       "addedOsmPbfLayers_one": "{{name}} से {{count}} लेयर जोड़ी गई।",
       "addedOsmPbfLayers_other": "{{name}} से {{count}} लेयर जोड़ी गईं।",
       "osmPbfNoFeatures": "{{name}} में कोई फ़ीचर नहीं मिला।",
@@ -5422,6 +5539,7 @@
       "addedAsLayer_other": "{{count}} फ़ीचर को मानचित्र में \"{{name}}\" के रूप में जोड़ा गया।",
       "addAsQueryLayer": "क्वेरी लेयर के रूप में जोड़ें",
       "addAsQueryLayerHint": "परिणाम को एक लाइव लेयर के रूप में जोड़ें जो रिफ़्रेश होने पर यह SQL फिर से चलाती है",
+      "autoUpdateQueryLayer": "स्वतः अपडेट",
       "addedAsQueryLayer_one": "क्वेरी लेयर \"{{name}}\" के रूप में {{count}} फ़ीचर मानचित्र में जोड़ी गई। SQL फिर से चलाने के लिए इसे लेयर पैनल से रिफ़्रेश करें।",
       "addedAsQueryLayer_other": "क्वेरी लेयर \"{{name}}\" के रूप में {{count}} फ़ीचर मानचित्र में जोड़ी गईं। SQL फिर से चलाने के लिए इसे लेयर पैनल से रिफ़्रेश करें।",
       "savedAs": "{{label}} को {{name}} के रूप में सहेजा गया।",
@@ -6119,6 +6237,7 @@
     "adding": "{{asset}} जोड़ा जा रहा है…",
     "added": "{{asset}} मानचित्र में जोड़ा गया।",
     "addUnsupported": "मानचित्र में केवल GeoTIFF/COG, GeoJSON, GeoParquet और PMTiles एसेट जोड़ी जा सकती हैं",
+    "addIcebergUnsupported": "यह GeoLibre होस्ट Iceberg तालिकाएँ नहीं जोड़ सकता",
     "addFailed": "एसेट नहीं जोड़ी जा सकी",
     "addNoSourceLayers": "इस संग्रह में बनाने के लिए कोई लेयर सूचीबद्ध नहीं है",
     "addNoTarget": "इस एसेट में बनाने के लिए कुछ भी सूचीबद्ध नहीं है",
@@ -6134,6 +6253,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "पॉइंट क्लाउड",
     "formatUnknown": "अज्ञात प्रारूप",
@@ -7263,7 +7383,12 @@
       "cancel": "रद्द करें",
       "cancelled": "रद्द किया गया। मानचित्र में कुछ नहीं जोड़ा गया।",
       "outputPlaceholder": "आउटपुट यहाँ दिखाई देगा।",
-      "resolutionRange": "रिज़ॉल्यूशन (0-{{max}})"
+      "resolutionRange": "रिज़ॉल्यूशन (0-{{max}})",
+      "keepLinked": "लिंक बनाए रखें (इनपुट या नियंत्रण बदलने पर अपने-आप अपडेट)",
+      "bindParameter": "{{name}} को नियंत्रण से जोड़ें",
+      "bindNone": "निश्चित मान",
+      "linkedSourceChanged": "\"{{tool}}\" चलाते समय स्रोत लेयर बदल गई; अद्यतन लिंक की गई लेयर बनाने के लिए कृपया फिर से चलाएँ।",
+      "aoiClearedPassthrough": "AOI पैरामीटर साफ़ है; \"{{layer}}\" को \"{{tool}}\" से बिना बदलाव के गुज़ारा जा रहा है।"
     },
     "toolMeta": {
       "vector": {
@@ -10764,7 +10889,8 @@
       "verticalScale": "ऊर्ध्वाधर अतिशयोक्ति",
       "verticalScaleTooltip": "प्रत्येक निर्देशांक के Z मान को गुणा करता है। 1 वास्तविक ऊंचाई दिखाता है; बड़े मान राहत को अधिक उभारते हैं।",
       "offset": "ऊंचाई ऑफ़सेट (m)",
-      "offsetTooltip": "प्रत्येक फ़ीचर में जोड़ी गई स्थिर ऊंचाई (मीटर में), उदाहरण के लिए किसी ट्रैक को 3D इमारतों या भू-भाग से ऊपर उठाने के लिए।"
+      "offsetTooltip": "प्रत्येक फ़ीचर में जोड़ी गई स्थिर ऊंचाई (मीटर में), उदाहरण के लिए किसी ट्रैक को 3D इमारतों या भू-भाग से ऊपर उठाने के लिए।",
+      "footer": "deck.gl के ज़रिए निर्देशांक Z मानों पर 3D में रेंडर किया गया। बदलाव तुरंत लागू होते हैं। पहचान और फ़ीचर हाइलाइटिंग MapLibre रेंडरर के साथ काम करते हैं।"
     },
     "diagrams": {
       "heading": "आरेख",
@@ -11588,6 +11714,8 @@
     "removeLayerConfirmTitle": "लेयर हटाएं?",
     "removeLayerConfirmBody": "यह {{name}} को प्रोजेक्ट और मानचित्र से हटा देता है।",
     "thisLayerFallback": "यह लेयर",
+    "removeLayerDependents_one": "{{names}} की गणना इसी से होती है और यह अपडेट होना बंद कर देगी।",
+    "removeLayerDependents_other": "{{names}} की गणना इसी से होती है और ये अपडेट होना बंद कर देंगी।",
     "refreshingAuto": "स्वतः रीफ़्रेश हो रहा है...",
     "refreshing": "रीफ़्रेश हो रहा है...",
     "refreshVectorControlError": "इस लेयर को रीफ़्रेश नहीं किया जा सका। Add Vector Layer पैनल को फिर से खोलने का प्रयास करें।",
@@ -13509,6 +13637,138 @@
       "invalidPadding": "0 और {{max}} के बीच पैडिंग प्रतिशत दर्ज करें।",
       "invalidMaxFeatures": "अधिकतम फ़ीचर के लिए धनात्मक पूर्ण संख्या दर्ज करें, या इसे खाली छोड़ें।",
       "exportFailed": "फ़ीचर छवियाँ निर्यात नहीं की जा सकीं।"
+    }
+  },
+  "appControls": {
+    "title": "ऐप नियंत्रण",
+    "updating": "लिंक की गई लेयर अपडेट की जा रही हैं…",
+    "liveBadge_one": "{{count}} लाइव",
+    "liveBadge_other": "{{count}} लाइव",
+    "liveLayersHint_one": "{{count}} रिएक्टिव लेयर इनपुट या नियंत्रण बदलने पर अपने-आप अपडेट होती है।",
+    "liveLayersHint_other": "{{count}} रिएक्टिव लेयर इनपुट या नियंत्रण बदलने पर अपने-आप अपडेट होती हैं।",
+    "resetDefaults": "नियंत्रणों को डिफ़ॉल्ट पर रीसेट करें",
+    "addParameter": "पैरामीटर नियंत्रण जोड़ें",
+    "removeParameter": "पैरामीटर हटाएँ",
+    "enabled": "सक्षम",
+    "disabled": "अक्षम",
+    "captureAoiView": "वर्तमान मानचित्र दृश्य का उपयोग करें",
+    "updateAoiView": "मानचित्र दृश्य से अपडेट करें",
+    "clearAoi": "साफ़ करें",
+    "labelPlaceholder": "उदा. बफ़र त्रिज्या",
+    "idPlaceholder": "उदा. buffer_km",
+    "typeLabel": "नियंत्रण प्रकार",
+    "optionsPlaceholder": "उदा. km, miles",
+    "fields": {
+      "label": "लेबल",
+      "id": "ID (वैकल्पिक)",
+      "options": "विकल्प (अल्पविराम से अलग)",
+      "min": "न्यूनतम",
+      "max": "अधिकतम",
+      "step": "चरण",
+      "unit": "इकाई",
+      "default": "डिफ़ॉल्ट"
+    },
+    "startDateLabel": "आरंभ तिथि",
+    "endDateLabel": "समाप्ति तिथि",
+    "dateStartLabel": "{{label}} आरंभ",
+    "dateEndLabel": "{{label}} समाप्ति",
+    "create": "बनाएँ",
+    "emptyHint": "एक रिएक्टिव मानचित्र ऐप बनाने के लिए स्लाइडर, ड्रॉपडाउन, टॉगल, तिथि सीमाएँ या AOI नियंत्रण जोड़ें।",
+    "types": {
+      "number": "संख्या स्लाइडर",
+      "select": "ड्रॉपडाउन",
+      "boolean": "टॉगल",
+      "dateRange": "तिथि सीमा",
+      "aoi": "रुचि क्षेत्र"
+    },
+    "errorLabelRequired": "पैरामीटर के लिए एक लेबल दर्ज करें।",
+    "errorInvalidId": "ID किसी अक्षर या अंडरस्कोर से शुरू होनी चाहिए और उसमें केवल अक्षर, अंक, अंडरस्कोर या हाइफ़न हों।",
+    "errorDuplicateId": "पैरामीटर \"{{id}}\" पहले से मौजूद है।",
+    "errorInvalidRange": "अधिकतम, न्यूनतम से बड़ा या उसके बराबर होना चाहिए।",
+    "errorOptionsRequired": "कम से कम एक विकल्प दर्ज करें।",
+    "errorDatesRequired": "आरंभ और समाप्ति दोनों तिथियाँ दर्ज करें।",
+    "errorDateOrder": "समाप्ति तिथि आरंभ तिथि के दिन या उसके बाद होनी चाहिए।",
+    "errors": {
+      "noDerivation": "लेयर \"{{layer}}\" की कोई रिएक्टिव व्युत्पत्ति नहीं है।",
+      "unknownTool": "अज्ञात वेक्टर टूल \"{{tool}}\"।",
+      "sqlNoGeometry": "\"{{layer}}\" की SQL व्युत्पत्ति ने कोई ज्यामिति कॉलम नहीं लौटाया।",
+      "sqlRemoteDisallowed": "\"{{layer}}\" की रिएक्टिव SQL व्युत्पत्ति बाहरी फ़ाइलों या रिमोट URL तक अपने-आप नहीं पहुँच सकती।",
+      "sqlInputsChanged": "क्वेरी रिफ़्रेश करते समय पैरामीटर या स्रोत लेयर बदल गईं। कृपया \"क्वेरी लेयर के रूप में जोड़ें\" पर फिर से क्लिक करें।",
+      "modelNotFound": "रिएक्टिव लेयर \"{{layer}}\" के लिए मॉडल \"{{model}}\" नहीं मिला।",
+      "modelUnsupportedProvider": "रिएक्टिव मॉडल निष्पादन केवल वेक्टर टूल का समर्थन करता है (मिला: {{provider}})।",
+      "modelMissingOutput": "मॉडल \"{{model}}\" ने आउटपुट \"{{output}}\" नहीं दिया।",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "असमर्थित लेयर व्युत्पत्ति प्रकार।",
+      "upstreamFailed": "छोड़ा गया क्योंकि अपस्ट्रीम लेयर \"{{upstream}}\" विफल रही।",
+      "missingInputLayer": "\"{{layer}}\" की एक इनपुट लेयर अब प्रोजेक्ट में नहीं है।",
+      "circularDependency": "चक्रीय रिएक्टिव निर्भरता का पता चला।",
+      "blockedByCycle": "अपस्ट्रीम चक्रीय रिएक्टिव निर्भरता के कारण अवरुद्ध।"
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "वर्कस्पेस मोड बदलें",
+    "switcherTitle": "वर्कस्पेस मोड बदलें",
+    "switcherDefault": "वर्कस्पेस",
+    "menuHeading": "वर्कस्पेस मोड",
+    "commandGroup": "वर्कस्पेस",
+    "switchCommand": "वर्कस्पेस बदलें: {{mode}}",
+    "explorer": {
+      "label": "एक्सप्लोरर",
+      "description": "आवश्यक फ़ाइल और वेब-लेयर नियंत्रणों के साथ साफ़ मानचित्र कैनवास।"
+    },
+    "analyst": {
+      "label": "विश्लेषक",
+      "description": "SQL, स्थानिक प्रोसेसिंग, क्लाउड तालिकाएँ और एट्रिब्यूट वर्कफ़्लो।"
+    },
+    "cartographer": {
+      "label": "मानचित्रकार",
+      "description": "सिम्बोलॉजी, लेबल, प्रिंट लेआउट और स्टोरी मैप।"
+    },
+    "threeDRemoteSensing": {
+      "label": "3D और रिमोट सेंसिंग",
+      "description": "COG, Zarr, STAC, LiDAR, 3D टाइल और भूभाग विश्लेषण।"
+    },
+    "field": {
+      "label": "फ़ील्ड",
+      "description": "GPS ट्रैक, जियोटैग की गई फ़ोटो, ऑफ़लाइन टाइल और कॉम्पैक्ट पैनल।"
+    },
+    "developer": {
+      "label": "डेवलपर",
+      "description": "डायग्नोस्टिक्स, प्लगइन और सभी डेटा स्रोतों के साथ पूरा टूलसेट।"
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "स्वचालित कार्टोग्राफ़ी सारांश और त्वरित स्टाइल नियंत्रण",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_one": "{{count}} फ़ीचर",
+    "featureCount_other": "{{count}} फ़ीचर",
+    "fieldCount_one": "{{count}} फ़ील्ड",
+    "fieldCount_other": "{{count}} फ़ील्ड",
+    "dismiss": "सारांश बंद करें",
+    "opacity": "अपारदर्शिता",
+    "pointSize": "पॉइंट आकार",
+    "strokeWidth": "स्ट्रोक चौड़ाई",
+    "colorRamp": "कलर रैंप",
+    "labels": "लेबल",
+    "reset": "रीसेट करें",
+    "modes": {
+      "single": "एकल",
+      "categorized": "वर्गीकृत",
+      "graduated": "क्रमिक",
+      "heatmap": "हीटमैप"
+    },
+    "geometry": {
+      "point": "बिंदु",
+      "line": "रेखाएँ",
+      "polygon": "बहुभुज",
+      "mixed": "मिश्रित ज्यामितियाँ"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Blues",
+      "rdbu": "RdBu",
+      "spectral": "Spectral"
     }
   }
 }

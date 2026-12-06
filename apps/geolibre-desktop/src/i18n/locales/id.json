@@ -680,6 +680,10 @@
     "description": "Pilih latar belakang OpenFreeMap atau Protomaps, latar belakang kosong, atau URL gaya MapLibre.",
     "descriptionNoProtomaps": "Pilih latar belakang OpenFreeMap, latar belakang kosong, atau URL gaya MapLibre.",
     "applyCustom": "Terapkan",
+    "labelLanguage": "Bahasa label",
+    "labelLanguageAuto": "Bahasa antarmuka",
+    "labelLanguageStyle": "Sesuai gaya peta dasar",
+    "labelLanguageHint": "Nama tempat pada peta dasar vektor. Tempat tanpa nama dalam bahasa ini tetap memakai label bawaan peta dasar.",
     "invalidUrl": "Masukkan URL gaya HTTP atau HTTPS yang valid.",
     "sectionMoon": "Bulan",
     "sectionMars": "Mars",
@@ -786,6 +790,10 @@
       "landxml": {
         "label": "Tambahkan Layer LandXML",
         "description": "Impor permukaan TIN, alinyemen horizontal, metadata profil vertikal, dan titik survei LandXML dengan proyeksi ulang dari CRS sumber."
+      },
+      "cityjson": {
+        "label": "Tambahkan layer CityJSON",
+        "description": "Impor model kota CityJSON 1.1 atau 2.0 sebagai permukaan 3D, atau sebagai tapak objek yang diekstrusi sesuai tingginya."
       },
       "indoorgml": {
         "label": "Tambahkan Layer IndoorGML",
@@ -1203,6 +1211,71 @@
       "crsHelp": "Biarkan kosong hanya jika koordinat sudah dalam bujur dan lintang WGS84. Koordinat LandXML dibaca sebagai northing, easting, dan elevasi.",
       "detectedCoordinateSystem": "Sistem koordinat LandXML: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "URL CityJSON",
+      "file": "File CityJSON",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_other": "{{count}} objek kota.",
+      "reading": "Membaca model…",
+      "progress": "Membangun model: {{done}} dari {{total}} objek.",
+      "stop": "Hentikan",
+      "display": "Tampilkan sebagai",
+      "displaySurfaces": "Permukaan 3D",
+      "displayFootprints": "Tapak yang diekstrusi",
+      "lod": "Tingkat detail",
+      "lodHighest": "Tertinggi dari setiap objek",
+      "lodValue": "LoD {{lod}}",
+      "materials": "Gunakan warna material dari file",
+      "lodHelp": "Objek tanpa tingkat ini digambar dengan tingkat terdekat di bawahnya, atau tingkat terendahnya.",
+      "crs": "CRS sumber",
+      "crsHelp": "Biarkan kosong untuk memakai sistem koordinat yang disebutkan file. Masukkan kode EPSG jika file tidak menyebutkannya atau menyebutkan yang salah.",
+      "layer": {
+        "lines": "{{name}} (garis)",
+        "points": "{{name}} (titik)",
+        "terrain": "{{name}} medan",
+        "water": "{{name}} perairan",
+        "vegetation": "{{name}} vegetasi",
+        "transport": "{{name}} transportasi",
+        "bridge": "{{name}} jembatan",
+        "tunnel": "{{name}} terowongan",
+        "furniture": "{{name}} perabot kota",
+        "installation": "{{name}} instalasi bangunan",
+        "opening": "{{name}} pintu dan jendela",
+        "ground": "{{name}} tanah",
+        "wall": "{{name}} dinding",
+        "roof": "{{name}} atap",
+        "other": "{{name}} permukaan lain",
+        "volumes": "{{name}} volume",
+        "flat": "{{name}} permukaan"
+      },
+      "warning": {
+        "title": "Catatan tentang {{name}}",
+        "titleMany_other": "Catatan tentang {{count}} model kota",
+        "instances_other": "{{count}} instans geometri tidak dapat ditempatkan.",
+        "invalidGeometries_other": "{{count}} geometri tidak dapat dibaca.",
+        "hulls_other": "{{count}} tapak hanya berupa garis luar dari titik-titiknya.",
+        "textures": "Tekstur file belum ditampilkan.",
+        "invalidObjects_other": "{{count}} objek kota tidak dapat dibaca.",
+        "terrain_other": "{{count}} objek medan hanya digambar sebagai permukaan 3D.",
+        "partials_other": "{{count}} tapak tidak lengkap.",
+        "assumedCrs": "File tidak menyebutkan sistem koordinat, jadi diasumsikan bujur dan lintang."
+      },
+      "error": {
+        "invalidJson": "File ini bukan JSON yang valid.",
+        "notCityJson": "File ini bukan dokumen CityJSON.",
+        "version": "Hanya CityJSON 1.1 dan 2.0 yang didukung.",
+        "transform": "File CityJSON ini tidak memiliki transform yang valid.",
+        "fileMissing": "Data file CityJSON tidak ada.",
+        "read": "Tidak dapat membaca file CityJSON ini.",
+        "chooseFile": "Pilih file CityJSON.",
+        "url": "Masukkan URL CityJSON.",
+        "tooLarge": "File CityJSON ini lebih besar dari 200 MB.",
+        "missingCrs": "File CityJSON ini tidak menyebutkan sistem koordinat dan koordinatnya bukan bujur/lintang. Masukkan CRS-nya.",
+        "unknownCrs": "Sistem koordinat tidak didukung: {{crs}}",
+        "nothingToDraw": "File CityJSON ini tidak memiliki permukaan atau solid untuk digambar."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "URL IndoorGML",
@@ -1271,6 +1344,7 @@
       "crsPresetLabel": "Sistem koordinat umum...",
       "crsHelp": "Biarkan kosong jika gambar sudah dalam bujur/lintang (WGS84). Jika tidak, masukkan kode EPSG sistem koordinat gambar untuk memproyeksikannya ulang.",
       "elevation3d": "Render nilai Z dalam 3D",
+      "elevation3dHelp": "Menggambar kontur, polyline 3D, dan titik survei pada nilai Z koordinatnya, bukan rata di peta. Diabaikan jika gambar tidak memuat elevasi. Identifikasi dan penyorotan fitur berfungsi dalam 3D dengan renderer MapLibre; panel Gaya dapat beralih kembali ke 2D kapan saja.",
       "readError": "Tidak dapat membaca file CAD ini.",
       "errorNoLayers": "Tidak ada layer yang ditemukan dalam file CAD ini.",
       "errorChooseFile": "Pilih file CAD (DXF/DWG) terlebih dahulu.",
@@ -2148,14 +2222,35 @@
     "nmeaLoadingDevices": "Memuat perangkat yang dipasangkan…",
     "nmeaNoPairedDevices": "Tidak ada perangkat yang dipasangkan",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE, tidak didukung)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "Segarkan perangkat yang dipasangkan",
     "nmeaConnectReceiver": "Hubungkan penerima",
     "nmeaAndroidBluetoothHint": "Pasangkan penerima GPS Anda terlebih dahulu di pengaturan Bluetooth Android, lalu pilih di sini. GeoLibre membaca aliran NMEA-nya melalui Bluetooth klasik (Serial Port Profile), termasuk status fix RTK yang dilaporkan penerima.",
+    "nmeaBleTitle": "Penerima Bluetooth LE",
+    "nmeaBleScan": "Pindai penerima BLE",
+    "nmeaBleScanning": "Memindai penerima BLE…",
+    "nmeaBleNoDevices": "Tidak ada penerima NMEA BLE di sekitar. Pastikan penerima menyala dan sedang beriklan.",
+    "nmeaBleConnect": "Hubungkan",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Memindai penerima Bluetooth Low Energy di sekitar yang menyediakan layanan serial Nordic UART, u-blox SPS, atau HM-10.",
     "nmeaBluetoothOff": "Bluetooth dimatikan. Aktifkan di pengaturan Android lalu coba lagi.",
     "nmeaBluetoothPermissionDenied": "GeoLibre memerlukan izin Perangkat di sekitar untuk terhubung ke penerima Bluetooth. Izinkan di pengaturan aplikasi Android lalu coba lagi.",
     "nmeaBluetoothConnectFailed": "Tidak dapat terhubung ke penerima. Pastikan penerima menyala, berada dalam jangkauan, dan tidak terhubung ke aplikasi lain.",
     "nmeaBluetoothBusy": "Upaya koneksi sebelumnya masih berjalan. Tunggu beberapa detik lalu coba lagi.",
     "nmeaBluetoothNotPaired": "Penerima itu tidak lagi dipasangkan. Pasangkan lagi di pengaturan Bluetooth Android, lalu segarkan daftar.",
+    "nmeaBluetoothNotFound": "Penerima Bluetooth LE tersebut sudah tidak tersedia. Pindai lagi dan pilih dari daftar.",
+    "nmeaTcpTitle": "TCP (jaringan)",
+    "nmeaTcpHost": "Host",
+    "nmeaTcpPort": "Port",
+    "nmeaTcpGpsd": "Protokol gpsd (?WATCH)",
+    "nmeaTcpConnect": "Hubungkan TCP",
+    "nmeaTcpHint": "Hubungkan ke aplikasi relai penerima lokal (127.0.0.1), gpsd (port 2947), RTKLIB str2str/RTKNAVI, atau penerima GNSS jaringan.",
+    "nmeaTcpUnsupported": "Penerima TCP (jaringan) hanya tersedia di aplikasi desktop dan seluler GeoLibre, karena browser tidak dapat membuka soket TCP mentah.",
+    "nmeaTcpTimeout": "Waktu habis saat menghubungkan ke atau membaca dari server TCP. Pastikan host dan port dapat dijangkau dan sedang mengalirkan NMEA.",
+    "tcpNeedsHost": "Masukkan host TCP atau alamat IP.",
+    "tcpBadPort": "Masukkan port antara 1 dan 65535.",
+    "tcpBadHost": "Periksa host: tulis alamat IPv6 dalam kurung siku, seperti [::1], dan port sebagai angka.",
+    "tcpBadCharacters": "Host TCP tidak boleh berisi spasi atau karakter kontrol.",
     "ntripTitle": "Koreksi RTK (NTRIP)",
     "ntripHost": "Host caster",
     "ntripPort": "Port",
@@ -4003,6 +4098,13 @@
         "usage": "Penggunaan dan aplikasi terhubung",
         "revokeUnconfirmed": "Sudah keluar di sini, tetapi OpenAI tidak mengonfirmasi bahwa sesi telah diakhiri. Putuskan GeoLibre di pengaturan ChatGPT Anda untuk memastikan.",
         "desktopOnly": "Masuk dengan ChatGPT tersedia di aplikasi desktop GeoLibre."
+      },
+      "anthropic": {
+        "planTitle": "Memakai paket Claude Pro atau Max?",
+        "planDesktop": "Anthropic tidak mengizinkan aplikasi pihak ketiga masuk dengan paket Claude, sehingga asisten dalam aplikasi memerlukan kunci API Anthropic. Untuk mengendalikan peta yang terbuka dengan paket Claude Anda, aktifkan \"Izinkan agen AI mengendalikan peta\" di Pengaturan → Saat Memulai lalu hubungkan server MCP GeoLibre dari Claude Desktop atau Claude Code.",
+        "planWeb": "Anthropic tidak mengizinkan aplikasi pihak ketiga masuk dengan paket Claude, sehingga asisten dalam aplikasi memerlukan kunci API Anthropic. Di aplikasi desktop GeoLibre, Anda dapat mengendalikan peta yang terbuka dengan paket Claude dari Claude Desktop atau Claude Code menggunakan server MCP GeoLibre.",
+        "openStartupSettings": "Buka pengaturan Saat Memulai",
+        "mcpDocs": "Panduan penyiapan MCP"
       }
     },
     "geoEditor": {
@@ -4420,6 +4522,7 @@
       "gpx": "Layer GPX",
       "geopdf": "Layer GeoPDF",
       "landxml": "Layer LandXML",
+      "cityjson": "Layer CityJSON",
       "indoorgml": "Layer IndoorGML",
       "polyline": "Polyline Terenkode",
       "mbtiles": "Layer MBTiles",
@@ -4711,6 +4814,7 @@
       "shareHostUnavailable": "Tidak tersedia: alamat server pembagian pada penerapan ini tidak valid.",
       "capabilityDenied": "Tidak tersedia dengan peran Anda saat ini.",
       "exportHtmlEllipsis": "Ekspor sebagai HTML...",
+      "exportLightweightHtmlEllipsis": "Ekspor sebagai HTML ringan…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "Kolaborasi...",
       "printEllipsis": "Cetak...",
@@ -5021,6 +5125,9 @@
       "exportHtmlAsDesc": "Masukkan nama file. Halaman HTML akan diunduh ke folder unduhan browser Anda saat Anda mengklik Simpan.",
       "exportHtmlFileName": "Nama file",
       "exportHtmlFileNamePlaceholder": "peta-saya.html",
+      "exportLightweightHtmlAsTitle": "Ekspor sebagai HTML ringan",
+      "lightweightHtmlSkipped": "Halaman ringan menghilangkan layer yang tidak dapat digambarnya: {{names}}. Gunakan Ekspor sebagai HTML untuk mempertahankannya.",
+      "lightweightHtmlUnclustered": "Halaman ringan menggambar layer berkluster sebagai titik individual: {{names}}. Gunakan Ekspor sebagai HTML untuk mempertahankan klusternya.",
       "exportLayerStylesEllipsis": "Ekspor Gaya Layer…",
       "exportLayerStylesAsTitle": "Ekspor gaya layer",
       "exportLayerStylesAsDesc": "Masukkan nama file. File gaya akan diunduh ke folder unduhan browser Anda saat Anda mengklik Simpan.",
@@ -5170,6 +5277,7 @@
       "importing": "Mengimpor data…",
       "parsing": "Mengurai {{name}}…",
       "largeOsmPbfConfirm": "{{name}} berukuran sekitar {{sizeMb}} MB. Penguraiannya dapat memakai banyak memori. Lanjutkan?",
+      "addedCityJsonLayers_other": "Menambahkan {{count}} layer CityJSON.",
       "addedOsmPbfLayers_other": "{{count}} layer ditambahkan dari {{name}}.",
       "osmPbfNoFeatures": "Tidak ada fitur yang ditemukan di {{name}}.",
       "couldNotParse": "Tidak dapat mengurai {{name}}: {{message}}",
@@ -5313,6 +5421,7 @@
       "addedAsLayer_other": "Menambahkan {{count}} fitur ke peta sebagai \"{{name}}\".",
       "addAsQueryLayer": "Tambahkan sebagai layer kueri",
       "addAsQueryLayerHint": "Tambahkan hasil sebagai layer langsung yang menjalankan ulang SQL ini saat disegarkan",
+      "autoUpdateQueryLayer": "Perbarui otomatis",
       "addedAsQueryLayer_other": "Menambahkan {{count}} fitur ke peta sebagai layer kueri \"{{name}}\". Segarkan dari panel Layer untuk menjalankan ulang SQL.",
       "savedAs": "Tersimpan {{label}} sebagai {{name}}.",
       "noRows": "Pernyataan dieksekusi. Tidak ada baris yang dikembalikan.",
@@ -6007,6 +6116,7 @@
     "adding": "Menambahkan {{asset}}…",
     "added": "{{asset}} ditambahkan ke peta.",
     "addUnsupported": "Hanya aset GeoTIFF/COG, GeoJSON, GeoParquet, dan PMTiles yang dapat ditambahkan ke peta",
+    "addIcebergUnsupported": "Host GeoLibre ini tidak dapat menambahkan tabel Iceberg",
     "addFailed": "Tidak dapat menambahkan aset",
     "addNoSourceLayers": "Arsip ini tidak mencantumkan lapisan untuk digambar",
     "addNoTarget": "Aset ini tidak mencantumkan apa pun untuk digambar",
@@ -6022,6 +6132,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "Point cloud",
     "formatUnknown": "Format tidak dikenal",
@@ -7135,7 +7246,12 @@
       "cancel": "Batal",
       "cancelled": "Dibatalkan. Tidak ada yang ditambahkan ke peta.",
       "outputPlaceholder": "Keluaran akan muncul di sini.",
-      "resolutionRange": "Resolusi (0-{{max}})"
+      "resolutionRange": "Resolusi (0-{{max}})",
+      "keepLinked": "Tetap tertaut (perbarui otomatis saat input atau kontrol berubah)",
+      "bindParameter": "Ikat {{name}} ke kontrol",
+      "bindNone": "Nilai tetap",
+      "linkedSourceChanged": "Layer sumber berubah saat menjalankan \"{{tool}}\"; jalankan ulang untuk membuat layer tertaut yang terbaru.",
+      "aoiClearedPassthrough": "Parameter area yang diminati dikosongkan; \"{{layer}}\" diteruskan melalui \"{{tool}}\" tanpa perubahan."
     },
     "toolMeta": {
       "vector": {
@@ -10594,7 +10710,8 @@
       "verticalScale": "Eksagerasi vertikal",
       "verticalScaleTooltip": "Mengalikan nilai Z setiap koordinat. 1 merender ketinggian sebenarnya; nilai lebih besar menekankan relief.",
       "offset": "Offset ketinggian (m)",
-      "offsetTooltip": "Tinggi konstan dalam meter yang ditambahkan ke setiap fitur, misalnya untuk mengangkat trek di atas bangunan atau medan 3D."
+      "offsetTooltip": "Tinggi konstan dalam meter yang ditambahkan ke setiap fitur, misalnya untuk mengangkat trek di atas bangunan atau medan 3D.",
+      "footer": "Dirender dalam 3D pada nilai Z koordinat melalui deck.gl. Perubahan langsung diterapkan. Identifikasi dan penyorotan fitur berfungsi dengan renderer MapLibre."
     },
     "diagrams": {
       "heading": "Diagram",
@@ -11413,6 +11530,7 @@
     "removeLayerConfirmTitle": "Hapus layer?",
     "removeLayerConfirmBody": "Ini menghapus {{name}} dari proyek dan peta.",
     "thisLayerFallback": "layer ini",
+    "removeLayerDependents_other": "{{names}} dihitung dari layer ini dan akan berhenti diperbarui.",
     "refreshingAuto": "Menyegarkan otomatis...",
     "refreshing": "Menyegarkan...",
     "refreshVectorControlError": "Tidak dapat menyegarkan layer ini. Coba buka kembali panel Tambahkan Layer Vektor.",
@@ -13315,6 +13433,134 @@
       "invalidPadding": "Masukkan persentase padding antara 0 dan {{max}}.",
       "invalidMaxFeatures": "Masukkan bilangan bulat positif untuk maks fitur, atau biarkan kosong.",
       "exportFailed": "Tidak dapat mengekspor gambar fitur."
+    }
+  },
+  "appControls": {
+    "title": "Kontrol Aplikasi",
+    "updating": "Memperbarui layer tertaut…",
+    "liveBadge_other": "{{count}} langsung",
+    "liveLayersHint_other": "{{count}} layer reaktif diperbarui otomatis saat input atau kontrol berubah.",
+    "resetDefaults": "Atur ulang kontrol ke default",
+    "addParameter": "Tambahkan kontrol parameter",
+    "removeParameter": "Hapus parameter",
+    "enabled": "Aktif",
+    "disabled": "Nonaktif",
+    "captureAoiView": "Gunakan tampilan peta saat ini",
+    "updateAoiView": "Perbarui dari tampilan peta",
+    "clearAoi": "Hapus",
+    "labelPlaceholder": "mis. Radius Buffer",
+    "idPlaceholder": "mis. buffer_km",
+    "typeLabel": "Jenis kontrol",
+    "optionsPlaceholder": "mis. km, miles",
+    "fields": {
+      "label": "Label",
+      "id": "ID (opsional)",
+      "options": "Opsi (dipisahkan koma)",
+      "min": "Min",
+      "max": "Maks",
+      "step": "Langkah",
+      "unit": "Satuan",
+      "default": "Default"
+    },
+    "startDateLabel": "Tanggal awal",
+    "endDateLabel": "Tanggal akhir",
+    "dateStartLabel": "Awal {{label}}",
+    "dateEndLabel": "Akhir {{label}}",
+    "create": "Buat",
+    "emptyHint": "Tambahkan slider, dropdown, sakelar, rentang tanggal, atau kontrol area yang diminati untuk membangun aplikasi peta reaktif.",
+    "types": {
+      "number": "Slider angka",
+      "select": "Dropdown",
+      "boolean": "Sakelar",
+      "dateRange": "Rentang tanggal",
+      "aoi": "Area yang diminati"
+    },
+    "errorLabelRequired": "Masukkan label untuk parameter.",
+    "errorInvalidId": "ID harus diawali huruf atau garis bawah dan hanya memakai huruf, angka, garis bawah, atau tanda hubung.",
+    "errorDuplicateId": "Parameter \"{{id}}\" sudah ada.",
+    "errorInvalidRange": "Maks harus lebih besar dari atau sama dengan Min.",
+    "errorOptionsRequired": "Masukkan setidaknya satu opsi.",
+    "errorDatesRequired": "Masukkan tanggal awal dan tanggal akhir.",
+    "errorDateOrder": "Tanggal akhir harus sama dengan atau setelah tanggal awal.",
+    "errors": {
+      "noDerivation": "Layer \"{{layer}}\" tidak memiliki derivasi reaktif.",
+      "unknownTool": "Alat vektor \"{{tool}}\" tidak dikenal.",
+      "sqlNoGeometry": "Derivasi SQL untuk \"{{layer}}\" tidak mengembalikan kolom geometri.",
+      "sqlRemoteDisallowed": "Derivasi SQL reaktif untuk \"{{layer}}\" tidak dapat mengakses file eksternal atau URL jarak jauh secara otomatis.",
+      "sqlInputsChanged": "Parameter atau layer sumber berubah saat menyegarkan kueri. Klik Tambahkan sebagai layer kueri lagi.",
+      "modelNotFound": "Model \"{{model}}\" tidak ditemukan untuk layer reaktif \"{{layer}}\".",
+      "modelUnsupportedProvider": "Eksekusi model reaktif hanya mendukung alat vektor (didapat {{provider}}).",
+      "modelMissingOutput": "Model \"{{model}}\" tidak menghasilkan output \"{{output}}\".",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "Jenis derivasi layer tidak didukung.",
+      "upstreamFailed": "Dilewati karena layer hulu \"{{upstream}}\" gagal.",
+      "missingInputLayer": "Salah satu layer input \"{{layer}}\" sudah tidak ada di proyek.",
+      "circularDependency": "Terdeteksi dependensi reaktif melingkar.",
+      "blockedByCycle": "Diblokir oleh dependensi reaktif melingkar di hulu."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "Ganti mode ruang kerja",
+    "switcherTitle": "Ganti mode ruang kerja",
+    "switcherDefault": "Ruang kerja",
+    "menuHeading": "Mode ruang kerja",
+    "commandGroup": "Ruang kerja",
+    "switchCommand": "Ganti ruang kerja: {{mode}}",
+    "explorer": {
+      "label": "Penjelajah",
+      "description": "Kanvas peta yang bersih dengan kontrol file dan layer web yang penting."
+    },
+    "analyst": {
+      "label": "Analis",
+      "description": "SQL, pemrosesan spasial, tabel cloud, dan alur kerja atribut."
+    },
+    "cartographer": {
+      "label": "Kartografer",
+      "description": "Simbologi, label, tata letak cetak, dan peta cerita."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D & penginderaan jauh",
+      "description": "COG, Zarr, STAC, LiDAR, tile 3D, dan analisis medan."
+    },
+    "field": {
+      "label": "Lapangan",
+      "description": "Trek GPS, foto bergeotag, tile offline, dan panel ringkas."
+    },
+    "developer": {
+      "label": "Pengembang",
+      "description": "Perangkat lengkap dengan diagnostik, plugin, dan semua sumber data."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "Ringkasan kartografi otomatis dan kontrol gaya cepat",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_other": "{{count}} fitur",
+    "fieldCount_other": "{{count}} bidang",
+    "dismiss": "Tutup ringkasan",
+    "opacity": "Opasitas",
+    "pointSize": "Ukuran titik",
+    "strokeWidth": "Lebar garis tepi",
+    "colorRamp": "Gradasi warna",
+    "labels": "Label",
+    "reset": "Atur ulang",
+    "modes": {
+      "single": "Tunggal",
+      "categorized": "Berkategori",
+      "graduated": "Bertingkat",
+      "heatmap": "Peta panas"
+    },
+    "geometry": {
+      "point": "titik",
+      "line": "garis",
+      "polygon": "poligon",
+      "mixed": "geometri campuran"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Biru",
+      "rdbu": "RdBu",
+      "spectral": "Spektral"
     }
   }
 }
