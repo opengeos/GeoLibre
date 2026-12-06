@@ -198,6 +198,8 @@ describe("parseCityGml", () => {
     assert.deepEqual(await first("", "EPSG:4326"), [52, 4.9]);
     // CRS84 is longitude first: its own order and the one as written agree.
     assert.deepEqual(await first("urn:ogc:def:crs:OGC:1.3:CRS84", "EPSG:4326"), [52, 4.9]);
+    // CRS84 entered for a file in EPSG:4326 is not that system: read as written.
+    assert.deepEqual(await first(own, "urn:ogc:def:crs:OGC:1.3:CRS84"), [52, 4.9]);
   });
 
   it("reads a group's members written inside a Role, inline or as a link", () => {

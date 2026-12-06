@@ -74,8 +74,11 @@ export async function buildCityJsonLayers(
     // The file's own axis order applies when no coordinate system was entered
     // and when the one entered is the file's own. Another one, or one for a
     // file that names none, is read as written: X east.
-    const typed = cityJsonEpsgCode(options.crs?.trim() ?? "");
-    const own = model.referenceSystem ? cityJsonEpsgCode(model.referenceSystem) : null;
+    // CRS84 and EPSG:4326 share a code but not an axis order: not the same system.
+    const systemOf = (name: string) =>
+      /CRS:?84h?$/i.test(name.trim()) ? "CRS84" : cityJsonEpsgCode(name);
+    const typed = systemOf(options.crs?.trim() ?? "");
+    const own = model.referenceSystem ? systemOf(model.referenceSystem) : null;
     const keepsOrder = !options.crs?.trim() || (typed !== null && typed === own);
     const oriented = model.format === "citygml" && keepsOrder ? await orientCityGml(model) : model;
     built = await buildCityJsonImport(oriented, options);
