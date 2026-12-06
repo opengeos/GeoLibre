@@ -465,6 +465,21 @@ function rootNamespace(root: Element): string {
   return attributeOf(root, prefix || "xmlns") ?? root.namespaceURI ?? "";
 }
 
+/** The `srsName` of the envelope, else of the first element that has one. */
+function firstSrsName(root: Element): string | undefined {
+  const named = (element: Element | null) => element && attributeOf(element, "srsName")?.trim();
+  const envelope = named(findElement(root, "Envelope"));
+  if (envelope) return envelope;
+  const stack = [root];
+  while (stack.length) {
+    const element = stack.shift()!;
+    const found = named(element);
+    if (found) return found;
+    stack.push(...childrenOf(element));
+  }
+  return undefined;
+}
+
 /**
  * Read a CityGML document.
  *
@@ -531,7 +546,7 @@ export function parseCityGml(source: string): CityJsonModel {
       }
     }
   }
-  const srsName = /\ssrsName\s*=\s*(["'])(.*?)\1/.exec(text)?.[2]?.trim();
+  const srsName = firstSrsName(root);
   return {
     format: "citygml",
     version,

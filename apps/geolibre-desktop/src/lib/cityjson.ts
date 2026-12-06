@@ -79,7 +79,7 @@ export function isCityJsonFileName(name: string): boolean {
 export function declaresCityGml(sample: string): boolean {
   // The root is the first element: not one named in a comment or further down.
   const start = sample.replace(
-    /^(?:[\s\uFEFF]|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i,
+    /^(?:[\s\uFEFF]|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(?:\[[\s\S]*?\]\s*)?>)*/i,
     "",
   );
   const tag = /^<(?:[\w.-]+:)?CityModel(?=[\s>/])[^>]*>/.exec(start)?.[0];

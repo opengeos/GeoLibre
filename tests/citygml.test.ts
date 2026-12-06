@@ -221,6 +221,13 @@ describe("parseCityGml", () => {
     assert.throws(() => parseCityGml(three), { code: "gmlVersion" });
   });
 
+  it("takes the coordinate system from the elements, not from a comment", async () => {
+    const text = `<!-- srsName="urn:ogc:def:crs:EPSG::4326" -->${model(BUILDING, "2.0", "urn:ogc:def:crs:OGC:1.3:CRS84")}`;
+    const read = await orientCityGml(parseCityGml(text));
+    assert.equal(read.referenceSystem, "urn:ogc:def:crs:OGC:1.3:CRS84");
+    assert.deepEqual(read.objects[0].geometries[0].faces[0].rings[0][0], [100, 200, 5]);
+  });
+
   it("is recognised by its root in a .gml or .xml file", async () => {
     const check = (name: string, text: string) => {
       const bytes = new TextEncoder().encode(text);
@@ -233,6 +240,16 @@ describe("parseCityGml", () => {
     assert.ok(await check("a.gml", model("")));
     assert.ok(await check("a.xml", model("")));
     assert.equal(await check("a.gml", "<wfs:FeatureCollection/>"), false);
+    // A DOCTYPE with an internal subset is skipped whole.
+    assert.ok(
+      await check(
+        "a.gml",
+        `<?xml version="1.0"?><!DOCTYPE core:CityModel [<!ENTITY a "b">]>${model("")}`.replace(
+          '<?xml version="1.0"?>',
+          "",
+        ),
+      ),
+    );
     // A name in a comment or further down is not the root.
     assert.equal(
       await check(
