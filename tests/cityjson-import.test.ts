@@ -205,13 +205,13 @@ describe("cityJsonNotices", () => {
     assert.deepEqual(cityJsonNotices(model().skipped, built), [{ kind: "assumedCrs", count: 1 }]);
     assert.deepEqual(
       cityJsonNotices(
-        { ...model().skipped, instances: 2, appearance: true },
+        { ...model().skipped, instances: 2, textures: true },
         { ...nothing, terrainLeftOut: 3 },
       ),
       [
         { kind: "instances", count: 2 },
         { kind: "terrain", count: 3 },
-        { kind: "appearance", count: 1 },
+        { kind: "textures", count: 1 },
       ],
     );
   });

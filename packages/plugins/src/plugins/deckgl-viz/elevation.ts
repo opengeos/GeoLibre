@@ -273,8 +273,11 @@ export function buildElevation3dLayers(
   const featureFill = (feature: unknown): [number, number, number, number] => {
     if (isSelected(feature)) return [...SELECTED_COLOR, 255];
     if (!shaded) return fillColor;
-    const { shade } = feature as ShadedFeature;
-    const [r, g, b, a] = fillColor;
+    const { shade, color } = feature as ShadedFeature;
+    // The layer's fill opacity still applies over a face's own color.
+    const [r, g, b, a] = color
+      ? [color[0], color[1], color[2], (color[3] * fillColor[3]) / 255]
+      : fillColor;
     return [r * shade, g * shade, b * shade, a];
   };
 

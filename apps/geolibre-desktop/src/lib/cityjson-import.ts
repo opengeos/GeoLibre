@@ -66,6 +66,8 @@ export interface CityJsonImportOptions extends SliceOptions {
   display: CityJsonDisplay;
   /** The level of detail of the 3D surfaces, as written; each object's highest when omitted. */
   lod?: string;
+  /** Whether the 3D surfaces take the file's material colors; true when omitted. */
+  materials?: boolean;
   /** A coordinate system given by the user, over the one the file names. */
   crs?: string;
 }
@@ -123,7 +125,7 @@ function modelCode(model: CityJsonModel, given: string): { code: number; assumed
  */
 export async function buildCityJsonImport(
   model: CityJsonModel,
-  { display, lod, crs = "", ...slices }: CityJsonImportOptions,
+  { display, lod, materials = true, crs = "", ...slices }: CityJsonImportOptions,
 ): Promise<CityJsonImport> {
   const { code, assumed } = modelCode(model, crs);
   const convert = await cityJsonConverter(code);
@@ -148,7 +150,7 @@ export async function buildCityJsonImport(
   let partials = 0;
   let terrainLeftOut = 0;
   if (display === "surfaces") {
-    const surfaces = await cityJsonSurfacesInSlices(inMetres, { ...slices, lod });
+    const surfaces = await cityJsonSurfacesInSlices(inMetres, { ...slices, lod, materials });
     for (const kind of CITY_SURFACE_KINDS) {
       add(kind, surfaces[kind], surfaceStyle(kind), {
         shadeFaces: true,
@@ -190,7 +192,7 @@ export type CityJsonNoticeKind =
   | "hulls"
   | "partials"
   | "terrain"
-  | "appearance"
+  | "textures"
   | "assumedCrs";
 
 /**
@@ -213,7 +215,7 @@ export function cityJsonNotices(
     ["terrain", built.terrainLeftOut],
     ["hulls", built.hulls],
     ["partials", built.partials],
-    ["appearance", skipped.appearance ? 1 : 0],
+    ["textures", skipped.textures ? 1 : 0],
   ];
   return counts.filter(([, count]) => count > 0).map(([kind, count]) => ({ kind, count }));
 }

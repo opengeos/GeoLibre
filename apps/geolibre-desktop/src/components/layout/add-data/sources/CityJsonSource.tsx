@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { ResponseLimitError } from "../../../../lib/bounded-response";
 import { CITYJSON_MAX_BYTES, exceedsByteLimit, type CityJsonModel } from "../../../../lib/cityjson";
 import type { CityJsonDisplay } from "../../../../lib/cityjson-import";
-import { cityJsonLods } from "../../../../lib/cityjson-surfaces";
+import { cityJsonHasMaterials, cityJsonLods } from "../../../../lib/cityjson-surfaces";
 import {
   FileTooLargeError,
   openLocalDataFileWithFallback,
@@ -43,9 +43,15 @@ export function CityJsonSource() {
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => () => abortRef.current?.abort(), []);
   const [lod, setLod] = useState("");
+  const [materials, setMaterials] = useState(true);
   // The dialog renders on every progress step: walk the model once.
   const lods = useMemo(
     () => (selectedFile ? cityJsonLods(selectedFile.model) : []),
+    [selectedFile],
+  );
+
+  const hasMaterials = useMemo(
+    () => !!selectedFile && cityJsonHasMaterials(selectedFile.model),
     [selectedFile],
   );
 
@@ -60,6 +66,7 @@ export function CityJsonSource() {
       });
       if (!result) return;
       setLod("");
+      setMaterials(true);
       if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
       if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
         throw new Error(t("addData.cityjson.error.tooLarge"));
@@ -127,6 +134,8 @@ export function CityJsonSource() {
         display,
         // A level left from another file must not apply to this one.
         lod: lods.includes(lod) ? lod : undefined,
+        // The choice is offered, and so only applies, to a chosen file.
+        materials: mode === "file" ? materials : true,
         crs: sourceCrs,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
@@ -252,6 +261,18 @@ export function CityJsonSource() {
             </Select>
             <p className="text-xs text-muted-foreground">{t("addData.cityjson.lodHelp")}</p>
           </div>
+        ) : null}
+
+        {display === "surfaces" && hasMaterials ? (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={materials}
+              disabled={source.isSubmitting}
+              onChange={(event) => setMaterials(event.target.checked)}
+            />
+            {t("addData.cityjson.materials")}
+          </label>
         ) : null}
 
         <div className="space-y-1.5">
