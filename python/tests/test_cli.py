@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import struct
 import zlib
 from pathlib import Path
@@ -18,7 +19,7 @@ from geolibre.cli import (
     validate_project,
 )
 from geolibre.cli.diff import compare_png_images, decode_png
-from geolibre.cli.render import encode_png
+from geolibre.cli.render import _compute_layers_bbox, _project, encode_png
 
 
 def _sample_project(
@@ -336,7 +337,10 @@ class TestCliRenderAndDiff:
         pdf_bytes = pdf_out.read_bytes()
         assert pdf_bytes.startswith(b"%PDF-1.7")
         assert b"/Subtype /GEO" in pdf_bytes
-        assert b"/EPSG 4326" in pdf_bytes
+        assert b"/Type /PROJCS" in pdf_bytes
+        assert b"/EPSG 3857" in pdf_bytes
+        assert b'EXTENSION["PROJ4","+proj=merc +a=6378137 +b=6378137' in pdf_bytes
+        assert b'AUTHORITY["EPSG","3857"]' in pdf_bytes
         assert b"/ExtGState" in pdf_bytes
 
         atlas_dir = tmp_path / "atlas"
@@ -368,6 +372,114 @@ class TestCliRenderAndDiff:
         # Invalid bbox / small dimensions error cleanly
         assert main(["render", str(proj), "-o", str(png_out), "--bbox", "1,2"]) == 2
         assert main(["render", str(proj), "-o", str(png_out), "--width", "8"]) == 2
+
+    def test_render_uses_web_mercator_aspect_ratio(self, tmp_path: Path) -> None:
+        bbox = (12.822, 37.445, 14.404, 38.815)
+        west, south, east, north = bbox
+        top_left = _project(west, north, bbox, 1000, 1000)
+        bottom_right = _project(east, south, bbox, 1000, 1000)
+        drawn_ratio = (bottom_right[0] - top_left[0]) / (bottom_right[1] - top_left[1])
+
+        south_rad = math.radians(south)
+        north_rad = math.radians(north)
+        mercator_height = math.log(
+            math.tan(math.pi / 4 + north_rad / 2) / math.tan(math.pi / 4 + south_rad / 2)
+        )
+        expected_ratio = math.radians(east - west) / mercator_height
+
+        assert drawn_ratio == pytest.approx(expected_ratio, rel=0.01)
+        assert all(
+            math.isfinite(value)
+            for point in (
+                _project(west, -90.0, (west, -90.0, east, 90.0), 1000, 1000),
+                _project(east, 90.0, (west, -90.0, east, 90.0), 1000, 1000),
+            )
+            for value in point
+        )
+        polar_bbox = _compute_layers_bbox(
+            [
+                {
+                    "geojson": {
+                        "features": [{"geometry": {"type": "Point", "coordinates": [0.0, 90.0]}}]
+                    }
+                }
+            ]
+        )
+        assert polar_bbox[1] < polar_bbox[3] <= 85.0511287798
+
+        polar_project = tmp_path / "polar.geolibre.json"
+        polar_project.write_text(
+            json.dumps(
+                {
+                    "layers": [
+                        {
+                            "geojson": {
+                                "type": "FeatureCollection",
+                                "features": [
+                                    {
+                                        "type": "Feature",
+                                        "geometry": {
+                                            "type": "Point",
+                                            "coordinates": [0.0, 90.0],
+                                        },
+                                        "properties": {},
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        polar_pdf = tmp_path / "polar.pdf"
+        render_project(polar_project, polar_pdf)
+        gpts = polar_pdf.read_bytes().split(b"/GPTS [", 1)[1].split(b"]", 1)[0].split()
+        assert float(gpts[0]) < float(gpts[2])
+
+        polar_atlas = tmp_path / "polar-atlas"
+        render_project(polar_project, polar_atlas, fmt="atlas")
+        manifest = json.loads((polar_atlas / "atlas-manifest.json").read_text(encoding="utf-8"))
+        page_bbox = manifest["pages"][0]["bbox"]
+        assert page_bbox[1] < page_bbox[3] <= 85.0511287798
+
+    def test_render_clamps_explicit_bbox(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        proj = tmp_path / "map.geolibre.json"
+        proj.write_text(json.dumps(_sample_project()), encoding="utf-8")
+
+        invalid_out = tmp_path / "invalid.png"
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(invalid_out),
+                    "--bbox=-10,86,10,89",
+                ]
+            )
+            == 2
+        )
+        assert "Invalid --bbox: require west < east and south < north." in capsys.readouterr().err
+
+        global_out = tmp_path / "global.png"
+        assert (
+            main(
+                [
+                    "render",
+                    str(proj),
+                    "-o",
+                    str(global_out),
+                    "--bbox=-180,-90,180,90",
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        report = json.loads(capsys.readouterr().out)
+        assert report["bbox"] == pytest.approx([-180.0, -85.0511287798, 180.0, 85.0511287798])
 
     def test_structural_and_visual_png_diff(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
