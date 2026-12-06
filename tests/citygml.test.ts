@@ -196,6 +196,8 @@ describe("parseCityGml", () => {
     assert.deepEqual(await first(own, "EPSG:4326"), [4.9, 52]);
     // A file that names none takes the system entered, as written.
     assert.deepEqual(await first("", "EPSG:4326"), [52, 4.9]);
+    // CRS84 is longitude first: its own order and the one as written agree.
+    assert.deepEqual(await first("urn:ogc:def:crs:OGC:1.3:CRS84", "EPSG:4326"), [52, 4.9]);
   });
 
   it("reads a group's members written inside a Role, inline or as a link", () => {
@@ -229,6 +231,25 @@ describe("parseCityGml", () => {
       [],
     );
     assert.equal(byId.get("g")?.geometries.length ?? 0, 0);
+  });
+
+  it("counts an implicit geometry nested in a prototype as not drawn", () => {
+    const inner =
+      `<core:ImplicitGeometry><core:referencePoint><gml:Point><gml:pos>0 0 0</gml:pos></gml:Point>` +
+      `</core:referencePoint></core:ImplicitGeometry>`;
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="b"><bldg:lod3ImplicitRepresentation>` +
+          `<core:ImplicitGeometry><core:relativeGMLGeometry><gml:MultiSurface><gml:surfaceMember>` +
+          `${polygon("leaf", "0 0 0 1 0 0 0 0 1 0 0 0")}</gml:surfaceMember>` +
+          `<bldg:lod3ImplicitRepresentation>${inner}</bldg:lod3ImplicitRepresentation>` +
+          `</gml:MultiSurface></core:relativeGMLGeometry><core:referencePoint><gml:Point>` +
+          `<gml:pos>1 1 1</gml:pos></gml:Point></core:referencePoint></core:ImplicitGeometry>` +
+          `</bldg:lod3ImplicitRepresentation></bldg:Building></core:cityObjectMember>`,
+      ),
+    );
+    assert.equal(read.objects[0].geometries[0].faces.length, 1);
+    assert.equal(read.skipped.instances, 1);
   });
 
   it("leaves out a polygon that only has holes", () => {

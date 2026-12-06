@@ -335,7 +335,7 @@ function readGenericAttribute(element: Element, attributes: Record<string, unkno
     for (const child of childrenOf(element)) readGenericAttribute(child, attributes);
     return;
   }
-  if (kind === "genericAttributeSet" || kind === "GenericAttributeSet") {
+  if (/^genericAttributeSet$/i.test(kind)) {
     for (const child of childrenOf(element)) {
       if (GENERIC_ATTRIBUTE.test(nameOf(child))) readGenericAttribute(child, attributes);
     }
@@ -569,6 +569,8 @@ function readPrototype(reading: Reading, element: Element, lod: string): CityGeo
     ids: new Set(),
   };
   walk(own, element, draft, { lod, semantic: null, dimension: 3 });
+  // An implicit geometry inside a prototype is not drawn: say so.
+  reading.skipped.instances += own.instances.length;
   for (const link of own.links) followLink(own, link);
   return draft.object.geometries[0] ?? null;
 }
