@@ -206,6 +206,20 @@ describe("readArchiveModel", () => {
     assert.equal(readArchiveModel(others, model.length + 10).entry, "b.json");
   });
 
+  it("counts the entry it unpacks when a name repeats", () => {
+    const size = model.length;
+    const twice = mergeZips(
+      zip({
+        "a.json": "x".repeat(size + 5),
+        "b.json": `${model}${" ".repeat(10)}`,
+        "z.json": model,
+      }),
+      zip({ "b.json": "{}" }),
+    );
+    // The first b.json and a.json together use the budget, so z.json is the model the budget allows.
+    assert.equal(readArchiveModel(twice, 2 * size + 10).entry, "z.json");
+  });
+
   it("never unpacks more than an archive declares, whatever it holds", () => {
     const bytes = zip({ "a.city.json": "x".repeat(5000) });
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
