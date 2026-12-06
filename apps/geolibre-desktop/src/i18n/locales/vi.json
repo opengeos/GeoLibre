@@ -680,6 +680,10 @@
     "description": "Chọn nền OpenFreeMap hoặc Protomaps, nền trống hoặc URL kiểu MapLibre.",
     "descriptionNoProtomaps": "Chọn nền OpenFreeMap, nền trống hoặc URL kiểu MapLibre.",
     "applyCustom": "Áp dụng",
+    "labelLanguage": "Ngôn ngữ nhãn",
+    "labelLanguageAuto": "Ngôn ngữ giao diện",
+    "labelLanguageStyle": "Theo kiểu bản đồ nền",
+    "labelLanguageHint": "Tên địa danh trên bản đồ nền vectơ. Những nơi không có tên bằng ngôn ngữ này giữ nguyên nhãn gốc của bản đồ nền.",
     "invalidUrl": "Nhập URL kiểu HTTP hoặc HTTPS hợp lệ.",
     "sectionMoon": "Mặt Trăng",
     "sectionMars": "Sao Hỏa",
@@ -786,6 +790,10 @@
       "landxml": {
         "label": "Thêm lớp LandXML",
         "description": "Nhập bề mặt TIN, tuyến bình đồ, siêu dữ liệu trắc dọc và điểm đo đạc từ LandXML, có chiếu lại từ CRS nguồn."
+      },
+      "cityjson": {
+        "label": "Thêm lớp CityJSON",
+        "description": "Nhập mô hình đô thị CityJSON 1.1 hoặc 2.0 dưới dạng bề mặt 3D, hoặc dưới dạng đường bao đối tượng được đùn khối theo chiều cao."
       },
       "indoorgml": {
         "label": "Thêm lớp IndoorGML",
@@ -1203,6 +1211,71 @@
       "crsHelp": "Chỉ để trống khi tọa độ đã là kinh độ và vĩ độ WGS84. Tọa độ LandXML được đọc theo thứ tự tọa độ bắc (northing), tọa độ đông (easting) và cao độ.",
       "detectedCoordinateSystem": "Hệ tọa độ LandXML: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "URL CityJSON",
+      "file": "Tệp CityJSON",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_other": "{{count}} đối tượng đô thị.",
+      "reading": "Đang đọc mô hình…",
+      "progress": "Đang dựng mô hình: {{done}}/{{total}} đối tượng.",
+      "stop": "Dừng",
+      "display": "Hiển thị dưới dạng",
+      "displaySurfaces": "Bề mặt 3D",
+      "displayFootprints": "Đường bao được đùn khối",
+      "lod": "Mức chi tiết",
+      "lodHighest": "Mức cao nhất của từng đối tượng",
+      "lodValue": "LoD {{lod}}",
+      "materials": "Dùng màu vật liệu của tệp",
+      "lodHelp": "Đối tượng không có mức này sẽ được vẽ bằng mức gần nhất thấp hơn, hoặc mức thấp nhất của nó.",
+      "crs": "CRS nguồn",
+      "crsHelp": "Để trống để dùng hệ tọa độ do tệp chỉ định. Nhập mã EPSG khi tệp không chỉ định hoặc chỉ định sai.",
+      "layer": {
+        "lines": "{{name}} (đường)",
+        "points": "{{name}} (điểm)",
+        "terrain": "{{name}} địa hình",
+        "water": "{{name}} mặt nước",
+        "vegetation": "{{name}} thảm thực vật",
+        "transport": "{{name}} giao thông",
+        "bridge": "{{name}} cầu",
+        "tunnel": "{{name}} đường hầm",
+        "furniture": "{{name}} tiện ích đô thị",
+        "installation": "{{name}} cấu kiện công trình",
+        "opening": "{{name}} cửa đi và cửa sổ",
+        "ground": "{{name}} mặt đất",
+        "wall": "{{name}} tường",
+        "roof": "{{name}} mái",
+        "other": "{{name}} bề mặt khác",
+        "volumes": "{{name}} khối",
+        "flat": "{{name}} bề mặt"
+      },
+      "warning": {
+        "title": "Ghi chú về {{name}}",
+        "titleMany_other": "Ghi chú về {{count}} mô hình đô thị",
+        "instances_other": "Không thể đặt {{count}} thể hiện hình học.",
+        "invalidGeometries_other": "Không thể đọc {{count}} hình học.",
+        "hulls_other": "{{count}} đường bao chỉ là đường viền ngoài của các điểm.",
+        "textures": "Chưa hiển thị kết cấu (texture) của tệp.",
+        "invalidObjects_other": "Không thể đọc {{count}} đối tượng đô thị.",
+        "terrain_other": "{{count}} đối tượng địa hình chỉ được vẽ dưới dạng bề mặt 3D.",
+        "partials_other": "{{count}} đường bao không đầy đủ.",
+        "assumedCrs": "Tệp không chỉ định hệ tọa độ nên đã giả định là kinh độ và vĩ độ."
+      },
+      "error": {
+        "invalidJson": "Tệp không phải là JSON hợp lệ.",
+        "notCityJson": "Tệp không phải là tài liệu CityJSON.",
+        "version": "Chỉ hỗ trợ CityJSON 1.1 và 2.0.",
+        "transform": "Tệp CityJSON này không có transform hợp lệ.",
+        "fileMissing": "Thiếu dữ liệu tệp CityJSON.",
+        "read": "Không thể đọc tệp CityJSON này.",
+        "chooseFile": "Hãy chọn một tệp CityJSON.",
+        "url": "Hãy nhập URL CityJSON.",
+        "tooLarge": "Tệp CityJSON này lớn hơn 200 MB.",
+        "missingCrs": "Tệp CityJSON này không chỉ định hệ tọa độ và tọa độ của nó không phải kinh độ/vĩ độ. Hãy nhập CRS của tệp.",
+        "unknownCrs": "Hệ tọa độ không được hỗ trợ: {{crs}}",
+        "nothingToDraw": "Tệp CityJSON này không có bề mặt hay khối đặc nào để vẽ."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "URL IndoorGML",
@@ -1271,6 +1344,7 @@
       "crsPresetLabel": "Hệ tọa độ chung...",
       "crsHelp": "Để trống nếu bản vẽ đã có kinh độ/vĩ độ (WGS84). Nếu không, hãy nhập mã EPSG của hệ tọa độ của bản vẽ để điều chỉnh lại nó.",
       "elevation3d": "Hiển thị giá trị Z ở chế độ 3D",
+      "elevation3dHelp": "Vẽ đường đồng mức, đường polyline 3D và điểm khảo sát theo giá trị Z của tọa độ thay vì vẽ phẳng trên bản đồ. Bị bỏ qua khi bản vẽ không chứa độ cao. Nhận dạng và tô sáng đối tượng hoạt động ở chế độ 3D với trình kết xuất MapLibre; có thể chuyển lại 2D bất cứ lúc nào trong bảng Kiểu.",
       "readError": "Không thể đọc tệp CAD này.",
       "errorNoLayers": "Không tìm thấy lớp nào trong tệp CAD này.",
       "errorChooseFile": "Trước tiên hãy chọn tệp CAD (DXF/DWG).",
@@ -2159,14 +2233,35 @@
     "nmeaLoadingDevices": "Đang tải các thiết bị đã ghép nối…",
     "nmeaNoPairedDevices": "Không có thiết bị đã ghép nối",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE, không được hỗ trợ)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "Làm mới các thiết bị đã ghép nối",
     "nmeaConnectReceiver": "Kết nối bộ thu",
     "nmeaAndroidBluetoothHint": "Trước tiên hãy ghép nối bộ thu GPS trong cài đặt Bluetooth của Android, rồi chọn nó tại đây. GeoLibre đọc luồng NMEA của bộ thu qua Bluetooth cổ điển (Serial Port Profile), bao gồm cả trạng thái định vị RTK mà bộ thu báo cáo.",
+    "nmeaBleTitle": "Bộ thu Bluetooth LE",
+    "nmeaBleScan": "Quét bộ thu BLE",
+    "nmeaBleScanning": "Đang quét bộ thu BLE…",
+    "nmeaBleNoDevices": "Không tìm thấy bộ thu NMEA BLE nào ở gần. Hãy đảm bảo bộ thu đã bật và đang phát quảng bá.",
+    "nmeaBleConnect": "Kết nối",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Quét các bộ thu Bluetooth Low Energy ở gần cung cấp dịch vụ nối tiếp Nordic UART, u-blox SPS hoặc HM-10.",
     "nmeaBluetoothOff": "Bluetooth đang tắt. Hãy bật Bluetooth trong cài đặt của Android và thử lại.",
     "nmeaBluetoothPermissionDenied": "GeoLibre cần quyền Thiết bị ở gần để kết nối với bộ thu Bluetooth. Hãy cấp quyền này trong cài đặt ứng dụng của Android và thử lại.",
     "nmeaBluetoothConnectFailed": "Không thể kết nối với bộ thu. Hãy đảm bảo bộ thu đã bật, nằm trong phạm vi và không kết nối với ứng dụng khác.",
     "nmeaBluetoothBusy": "Lần kết nối trước vẫn đang chạy. Hãy đợi vài giây rồi thử lại.",
     "nmeaBluetoothNotPaired": "Bộ thu đó không còn được ghép nối. Hãy ghép nối lại trong cài đặt Bluetooth của Android, rồi làm mới danh sách.",
+    "nmeaBluetoothNotFound": "Bộ thu Bluetooth LE đó không còn khả dụng. Hãy quét lại và chọn từ danh sách.",
+    "nmeaTcpTitle": "TCP (mạng)",
+    "nmeaTcpHost": "Máy chủ",
+    "nmeaTcpPort": "Cổng",
+    "nmeaTcpGpsd": "Giao thức gpsd (?WATCH)",
+    "nmeaTcpConnect": "Kết nối TCP",
+    "nmeaTcpHint": "Kết nối với ứng dụng chuyển tiếp bộ thu cục bộ (127.0.0.1), gpsd (cổng 2947), RTKLIB str2str/RTKNAVI hoặc bộ thu GNSS qua mạng.",
+    "nmeaTcpUnsupported": "Bộ thu TCP (mạng) chỉ có trong ứng dụng GeoLibre cho máy tính và di động, vì trình duyệt không thể mở socket TCP thô.",
+    "nmeaTcpTimeout": "Hết thời gian khi kết nối hoặc đọc từ máy chủ TCP. Hãy kiểm tra máy chủ và cổng có thể truy cập và đang truyền NMEA.",
+    "tcpNeedsHost": "Hãy nhập máy chủ TCP hoặc địa chỉ IP.",
+    "tcpBadPort": "Hãy nhập cổng từ 1 đến 65535.",
+    "tcpBadHost": "Hãy kiểm tra máy chủ: viết địa chỉ IPv6 trong ngoặc vuông, chẳng hạn [::1], và cổng dưới dạng số.",
+    "tcpBadCharacters": "Máy chủ TCP không được chứa khoảng trắng hoặc ký tự điều khiển.",
     "ntripTitle": "Hiệu chỉnh RTK (NTRIP)",
     "ntripHost": "Máy chủ caster",
     "ntripPort": "Cổng",
@@ -4003,6 +4098,13 @@
         "usage": "Mức sử dụng và ứng dụng đã kết nối",
         "revokeUnconfirmed": "Đã đăng xuất tại đây, nhưng OpenAI chưa xác nhận kết thúc phiên. Hãy ngắt kết nối GeoLibre trong cài đặt ChatGPT để chắc chắn.",
         "desktopOnly": "Đăng nhập bằng ChatGPT có trong ứng dụng GeoLibre cho máy tính."
+      },
+      "anthropic": {
+        "planTitle": "Đang dùng gói Claude Pro hoặc Max?",
+        "planDesktop": "Anthropic không cho phép ứng dụng bên thứ ba đăng nhập bằng gói Claude, vì vậy trợ lý trong ứng dụng cần khóa API Anthropic. Để điều khiển bản đồ đang mở bằng gói Claude của bạn, hãy bật \"Cho phép tác tử AI điều khiển bản đồ\" trong Cài đặt → Khởi động và kết nối máy chủ MCP GeoLibre từ Claude Desktop hoặc Claude Code.",
+        "planWeb": "Anthropic không cho phép ứng dụng bên thứ ba đăng nhập bằng gói Claude, vì vậy trợ lý trong ứng dụng cần khóa API Anthropic. Trong ứng dụng GeoLibre cho máy tính, bạn có thể điều khiển bản đồ đang mở bằng gói Claude từ Claude Desktop hoặc Claude Code thông qua máy chủ MCP GeoLibre.",
+        "openStartupSettings": "Mở cài đặt Khởi động",
+        "mcpDocs": "Hướng dẫn thiết lập MCP"
       }
     },
     "geoEditor": {
@@ -4420,6 +4522,7 @@
       "gpx": "Lớp GPX",
       "geopdf": "Lớp GeoPDF",
       "landxml": "Lớp LandXML",
+      "cityjson": "Lớp CityJSON",
       "indoorgml": "Lớp IndoorGML",
       "polyline": "Polyline mã hóa",
       "mbtiles": "Lớp MBTiles",
@@ -4711,6 +4814,7 @@
       "shareHostUnavailable": "Không khả dụng: địa chỉ máy chủ chia sẻ của triển khai này không hợp lệ.",
       "capabilityDenied": "Không khả dụng với vai trò hiện tại của bạn.",
       "exportHtmlEllipsis": "Xuất dưới dạng HTML...",
+      "exportLightweightHtmlEllipsis": "Xuất dưới dạng HTML gọn nhẹ…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "Hợp tác...",
       "printEllipsis": "In...",
@@ -5021,6 +5125,9 @@
       "exportHtmlAsDesc": "Nhập tên tập tin. Trang HTML sẽ tải xuống thư mục tải xuống của trình duyệt khi bạn nhấp vào Lưu.",
       "exportHtmlFileName": "Tên tập tin",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "Xuất dưới dạng HTML gọn nhẹ",
+      "lightweightHtmlSkipped": "Trang gọn nhẹ bỏ qua các lớp không vẽ được: {{names}}. Dùng Xuất dưới dạng HTML để giữ lại chúng.",
+      "lightweightHtmlUnclustered": "Trang gọn nhẹ vẽ các lớp gom cụm thành từng điểm riêng lẻ: {{names}}. Dùng Xuất dưới dạng HTML để giữ các cụm.",
       "exportLayerStylesEllipsis": "Xuất kiểu lớp…",
       "exportLayerStylesAsTitle": "Xuất kiểu lớp",
       "exportLayerStylesAsDesc": "Nhập tên tệp. Tệp kiểu sẽ được tải xuống thư mục tải xuống của trình duyệt khi bạn nhấp Lưu.",
@@ -5170,6 +5277,7 @@
       "importing": "Đang nhập dữ liệu…",
       "parsing": "Đang phân tích cú pháp {{name}}…",
       "largeOsmPbfConfirm": "{{name}} có dung lượng khoảng {{sizeMb}} MB. Việc phân tích cú pháp có thể dùng nhiều bộ nhớ. Tiếp tục?",
+      "addedCityJsonLayers_other": "Đã thêm {{count}} lớp CityJSON.",
       "addedOsmPbfLayers_other": "Đã thêm {{count}} lớp từ {{name}}.",
       "osmPbfNoFeatures": "Không tìm thấy đối tượng nào trong {{name}}.",
       "couldNotParse": "Không thể phân tích cú pháp {{name}}: {{message}}",
@@ -5331,6 +5439,7 @@
       "addedAsLayer_other": "Đã thêm các đối tượng địa lý {{count}} vào bản đồ dưới dạng \"{{name}}\".",
       "addAsQueryLayer": "Thay đổi kích thước không gian làm việc SQL",
       "addAsQueryLayerHint": "Thêm kết quả dưới dạng lớp trực tiếp chạy lại SQL này khi được làm mới",
+      "autoUpdateQueryLayer": "Tự động cập nhật",
       "addedAsQueryLayer_other": "Đã thêm các đối tượng {{count}} vào bản đồ dưới dạng lớp truy vấn \"{{name}}\". Làm mới nó từ bảng điều khiển Lớp để chạy lại SQL.",
       "savedAs": "Đã lưu {{label}} thành {{name}}.",
       "noRows": "Tuyên bố được thực hiện. Không có hàng nào được trả lại.",
@@ -6007,6 +6116,7 @@
     "adding": "Đang thêm {{asset}}…",
     "added": "Đã thêm {{asset}} vào bản đồ.",
     "addUnsupported": "Chỉ có thể thêm nội dung GeoTIFF/COG, GeoJSON, GeoParquet và PMTiles vào bản đồ",
+    "addIcebergUnsupported": "Máy chủ GeoLibre này không thể thêm bảng Iceberg",
     "addFailed": "Không thể thêm nội dung",
     "addNoSourceLayers": "Kho lưu trữ này không liệt kê lớp nào để vẽ",
     "addNoTarget": "Tài sản này không liệt kê nội dung nào để vẽ",
@@ -6022,6 +6132,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "Đám mây điểm",
     "formatUnknown": "Định dạng không xác định",
@@ -7135,7 +7246,12 @@
       "cancel": "Hủy",
       "cancelled": "Đã hủy. Không có gì được thêm vào bản đồ.",
       "outputPlaceholder": "Đầu ra sẽ xuất hiện ở đây.",
-      "resolutionRange": "Độ phân giải (0-{{max}})"
+      "resolutionRange": "Độ phân giải (0-{{max}})",
+      "keepLinked": "Giữ liên kết (tự động cập nhật khi đầu vào hoặc điều khiển thay đổi)",
+      "bindParameter": "Liên kết {{name}} với điều khiển",
+      "bindNone": "Giá trị cố định",
+      "linkedSourceChanged": "Lớp nguồn đã thay đổi khi đang chạy \"{{tool}}\"; vui lòng chạy lại để tạo lớp liên kết mới nhất.",
+      "aoiClearedPassthrough": "Tham số khu vực quan tâm đã bị xóa; \"{{layer}}\" được chuyển qua \"{{tool}}\" mà không thay đổi."
     },
     "toolMeta": {
       "vector": {
@@ -10594,7 +10710,8 @@
       "verticalScale": "Phóng đại theo chiều dọc",
       "verticalScaleTooltip": "Nhân giá trị Z của mỗi tọa độ. 1 hiển thị độ cao thực; giá trị lớn hơn nhấn mạnh sự nhẹ nhõm.",
       "offset": "Độ lệch độ cao (m)",
-      "offsetTooltip": "Chiều cao không đổi tính bằng mét được thêm vào mọi tính năng, ví dụ: để nâng đường ray lên trên các tòa nhà hoặc địa hình 3D."
+      "offsetTooltip": "Chiều cao không đổi tính bằng mét được thêm vào mọi tính năng, ví dụ: để nâng đường ray lên trên các tòa nhà hoặc địa hình 3D.",
+      "footer": "Kết xuất 3D theo giá trị Z của tọa độ qua deck.gl. Thay đổi được áp dụng ngay. Nhận dạng và tô sáng đối tượng hoạt động với trình kết xuất MapLibre."
     },
     "diagrams": {
       "typeNone": "Không có",
@@ -11413,6 +11530,7 @@
     "removeLayerConfirmTitle": "Xóa lớp?",
     "removeLayerConfirmBody": "Thao tác này sẽ xóa {{name}} khỏi dự án và bản đồ.",
     "thisLayerFallback": "Chế độ kết xuất",
+    "removeLayerDependents_other": "{{names}} được tính từ lớp này và sẽ ngừng cập nhật.",
     "refreshingAuto": "Tự động làm mới...",
     "refreshing": "Đang làm mới...",
     "refreshVectorControlError": "Không thể làm mới lớp này. Hãy thử mở lại bảng Add Vector Layer.",
@@ -13315,6 +13433,134 @@
       "invalidPadding": "Hãy nhập tỷ lệ phần trăm đệm trong khoảng từ 0 đến {{max}}.",
       "invalidMaxFeatures": "Hãy nhập một số nguyên dương cho số đối tượng tối đa, hoặc để trống.",
       "exportFailed": "Không thể xuất ảnh đối tượng."
+    }
+  },
+  "appControls": {
+    "title": "Điều khiển ứng dụng",
+    "updating": "Đang cập nhật các lớp liên kết…",
+    "liveBadge_other": "{{count}} trực tiếp",
+    "liveLayersHint_other": "{{count}} lớp phản ứng tự động cập nhật khi đầu vào hoặc điều khiển thay đổi.",
+    "resetDefaults": "Đặt lại điều khiển về mặc định",
+    "addParameter": "Thêm điều khiển tham số",
+    "removeParameter": "Xóa tham số",
+    "enabled": "Đã bật",
+    "disabled": "Đã tắt",
+    "captureAoiView": "Dùng khung nhìn bản đồ hiện tại",
+    "updateAoiView": "Cập nhật từ khung nhìn bản đồ",
+    "clearAoi": "Xóa",
+    "labelPlaceholder": "ví dụ: Bán kính vùng đệm",
+    "idPlaceholder": "ví dụ: buffer_km",
+    "typeLabel": "Loại điều khiển",
+    "optionsPlaceholder": "ví dụ: km, miles",
+    "fields": {
+      "label": "Nhãn",
+      "id": "ID (tùy chọn)",
+      "options": "Tùy chọn (phân tách bằng dấu phẩy)",
+      "min": "Tối thiểu",
+      "max": "Tối đa",
+      "step": "Bước nhảy",
+      "unit": "Đơn vị",
+      "default": "Mặc định"
+    },
+    "startDateLabel": "Ngày bắt đầu",
+    "endDateLabel": "Ngày kết thúc",
+    "dateStartLabel": "{{label}} bắt đầu",
+    "dateEndLabel": "{{label}} kết thúc",
+    "create": "Tạo",
+    "emptyHint": "Thêm thanh trượt, danh sách thả xuống, công tắc, khoảng ngày hoặc điều khiển khu vực quan tâm để xây dựng ứng dụng bản đồ phản ứng.",
+    "types": {
+      "number": "Thanh trượt số",
+      "select": "Danh sách thả xuống",
+      "boolean": "Công tắc",
+      "dateRange": "Khoảng ngày",
+      "aoi": "Khu vực quan tâm"
+    },
+    "errorLabelRequired": "Hãy nhập nhãn cho tham số.",
+    "errorInvalidId": "ID phải bắt đầu bằng chữ cái hoặc dấu gạch dưới và chỉ dùng chữ cái, chữ số, dấu gạch dưới hoặc dấu gạch nối.",
+    "errorDuplicateId": "Tham số \"{{id}}\" đã tồn tại.",
+    "errorInvalidRange": "Giá trị tối đa phải lớn hơn hoặc bằng giá trị tối thiểu.",
+    "errorOptionsRequired": "Hãy nhập ít nhất một tùy chọn.",
+    "errorDatesRequired": "Hãy nhập cả ngày bắt đầu và ngày kết thúc.",
+    "errorDateOrder": "Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.",
+    "errors": {
+      "noDerivation": "Lớp \"{{layer}}\" không có định nghĩa dẫn xuất phản ứng.",
+      "unknownTool": "Công cụ vectơ không xác định \"{{tool}}\".",
+      "sqlNoGeometry": "Dẫn xuất SQL cho \"{{layer}}\" không trả về cột hình học.",
+      "sqlRemoteDisallowed": "Dẫn xuất SQL phản ứng cho \"{{layer}}\" không thể tự động truy cập tệp bên ngoài hoặc URL từ xa.",
+      "sqlInputsChanged": "Tham số hoặc lớp nguồn đã thay đổi trong khi làm mới truy vấn. Vui lòng nhấp lại Thêm làm lớp truy vấn.",
+      "modelNotFound": "Không tìm thấy mô hình \"{{model}}\" cho lớp phản ứng \"{{layer}}\".",
+      "modelUnsupportedProvider": "Thực thi mô hình phản ứng chỉ hỗ trợ công cụ vectơ (nhận được {{provider}}).",
+      "modelMissingOutput": "Mô hình \"{{model}}\" không tạo ra đầu ra \"{{output}}\".",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "Loại dẫn xuất lớp không được hỗ trợ.",
+      "upstreamFailed": "Đã bỏ qua vì lớp thượng nguồn \"{{upstream}}\" bị lỗi.",
+      "missingInputLayer": "Một lớp đầu vào của \"{{layer}}\" không còn trong dự án.",
+      "circularDependency": "Phát hiện phụ thuộc phản ứng vòng tròn.",
+      "blockedByCycle": "Bị chặn do phụ thuộc phản ứng vòng tròn ở thượng nguồn."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "Chuyển chế độ không gian làm việc",
+    "switcherTitle": "Chuyển chế độ không gian làm việc",
+    "switcherDefault": "Không gian làm việc",
+    "menuHeading": "Chế độ không gian làm việc",
+    "commandGroup": "Không gian làm việc",
+    "switchCommand": "Chuyển không gian làm việc: {{mode}}",
+    "explorer": {
+      "label": "Khám phá",
+      "description": "Khung bản đồ gọn gàng với các điều khiển tệp và lớp web thiết yếu."
+    },
+    "analyst": {
+      "label": "Nhà phân tích",
+      "description": "SQL, xử lý không gian, bảng trên đám mây và quy trình thuộc tính."
+    },
+    "cartographer": {
+      "label": "Nhà bản đồ học",
+      "description": "Ký hiệu hóa, nhãn, bố cục in và bản đồ câu chuyện."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D và viễn thám",
+      "description": "COG, Zarr, STAC, LiDAR, ô 3D và phân tích địa hình."
+    },
+    "field": {
+      "label": "Thực địa",
+      "description": "Vết GPS, ảnh gắn thẻ địa lý, ô bản đồ ngoại tuyến và bảng điều khiển nhỏ gọn."
+    },
+    "developer": {
+      "label": "Nhà phát triển",
+      "description": "Bộ công cụ đầy đủ với chẩn đoán, plugin và mọi nguồn dữ liệu."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "Tóm tắt bản đồ tự động và điều khiển kiểu nhanh",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_other": "{{count}} đối tượng",
+    "fieldCount_other": "{{count}} trường",
+    "dismiss": "Đóng tóm tắt",
+    "opacity": "Độ mờ đục",
+    "pointSize": "Kích thước điểm",
+    "strokeWidth": "Độ rộng nét viền",
+    "colorRamp": "Dải màu",
+    "labels": "Nhãn",
+    "reset": "Đặt lại",
+    "modes": {
+      "single": "Đơn",
+      "categorized": "Phân loại",
+      "graduated": "Phân cấp",
+      "heatmap": "Bản đồ nhiệt"
+    },
+    "geometry": {
+      "point": "điểm",
+      "line": "đường",
+      "polygon": "vùng",
+      "mixed": "hình học hỗn hợp"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Tông xanh lam",
+      "rdbu": "RdBu",
+      "spectral": "Quang phổ"
     }
   }
 }

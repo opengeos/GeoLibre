@@ -698,6 +698,10 @@
     "description": "Bir OpenFreeMap veya Protomaps arka planı, boş arka plan ya da MapLibre stil URL’si seçin.",
     "descriptionNoProtomaps": "Bir OpenFreeMap arka planı, boş arka plan ya da MapLibre stil URL’si seçin.",
     "applyCustom": "Uygula",
+    "labelLanguage": "Etiket dili",
+    "labelLanguageAuto": "Arayüz dili",
+    "labelLanguageStyle": "Altlık harita stilindeki gibi",
+    "labelLanguageHint": "Vektör altlık haritalardaki yer adları. Bu dilde adı olmayan yerler altlık haritanın kendi etiketini korur.",
     "invalidUrl": "Geçerli bir HTTP veya HTTPS stil URL'si girin.",
     "sectionMoon": "Ay",
     "sectionMars": "Mars",
@@ -804,6 +808,10 @@
       "landxml": {
         "label": "LandXML Katmanı Ekle",
         "description": "LandXML TIN yüzeylerini, yatay güzergâhları, düşey profil meta verilerini ve ölçüm noktalarını kaynak KRS'den yeniden izdüşümleyerek içe aktarın."
+      },
+      "cityjson": {
+        "label": "CityJSON katmanı ekle",
+        "description": "Bir CityJSON 1.1 veya 2.0 kent modelini 3B yüzeyler olarak ya da yüksekliklerine kadar yükseltilmiş nesne taban izleri olarak içe aktarın."
       },
       "indoorgml": {
         "label": "IndoorGML Katmanı Ekle",
@@ -1228,6 +1236,79 @@
       "crsHelp": "Yalnızca koordinatlar zaten WGS84 boylam ve enlem cinsindense boş bırakın. LandXML koordinatları kuzey, doğu ve yükseklik olarak okunur.",
       "detectedCoordinateSystem": "LandXML koordinat sistemi: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSON URL'si",
+      "file": "CityJSON dosyası",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} kent nesnesi.",
+      "summary_other": "{{count}} kent nesnesi.",
+      "reading": "Model okunuyor…",
+      "progress": "Model oluşturuluyor: {{done}} / {{total}} nesne.",
+      "stop": "Durdur",
+      "display": "Görüntüleme biçimi",
+      "displaySurfaces": "3B yüzeyler",
+      "displayFootprints": "Yükseltilmiş taban izleri",
+      "lod": "Ayrıntı düzeyi",
+      "lodHighest": "Her nesnenin en yükseği",
+      "lodValue": "LoD {{lod}}",
+      "materials": "Dosyanın malzeme renklerini kullan",
+      "lodHelp": "Bu düzeye sahip olmayan bir nesne, altındaki en yakın düzeyle ya da en düşük düzeyiyle çizilir.",
+      "crs": "Kaynak KRS",
+      "crsHelp": "Dosyada belirtilen koordinat sistemini kullanmak için boş bırakın. Dosya bir sistem belirtmiyorsa ya da yanlışını belirtiyorsa bir EPSG kodu girin.",
+      "layer": {
+        "lines": "{{name}} (çizgiler)",
+        "points": "{{name}} (noktalar)",
+        "terrain": "{{name}} arazi",
+        "water": "{{name}} su",
+        "vegetation": "{{name}} bitki örtüsü",
+        "transport": "{{name}} ulaşım",
+        "bridge": "{{name}} köprüler",
+        "tunnel": "{{name}} tüneller",
+        "furniture": "{{name}} kent mobilyaları",
+        "installation": "{{name}} bina donatıları",
+        "opening": "{{name}} kapılar ve pencereler",
+        "ground": "{{name}} zemin",
+        "wall": "{{name}} duvarlar",
+        "roof": "{{name}} çatılar",
+        "other": "{{name}} diğer yüzeyler",
+        "volumes": "{{name}} hacimler",
+        "flat": "{{name}} yüzeyler"
+      },
+      "warning": {
+        "title": "“{{name}}” ile ilgili notlar",
+        "titleMany_one": "{{count}} kent modeli ile ilgili notlar",
+        "titleMany_other": "{{count}} kent modeli ile ilgili notlar",
+        "instances_one": "{{count}} geometri örneği yerleştirilemedi.",
+        "instances_other": "{{count}} geometri örneği yerleştirilemedi.",
+        "invalidGeometries_one": "{{count}} geometri okunamadı.",
+        "invalidGeometries_other": "{{count}} geometri okunamadı.",
+        "hulls_one": "{{count}} taban izi yalnızca noktalarının dış sınırından oluşuyor.",
+        "hulls_other": "{{count}} taban izi yalnızca noktalarının dış sınırından oluşuyor.",
+        "textures": "Dosyanın dokuları henüz gösterilmiyor.",
+        "invalidObjects_one": "{{count}} kent nesnesi okunamadı.",
+        "invalidObjects_other": "{{count}} kent nesnesi okunamadı.",
+        "terrain_one": "{{count}} arazi nesnesi yalnızca 3B yüzey olarak çiziliyor.",
+        "terrain_other": "{{count}} arazi nesnesi yalnızca 3B yüzey olarak çiziliyor.",
+        "partials_one": "{{count}} taban izi eksik.",
+        "partials_other": "{{count}} taban izi eksik.",
+        "assumedCrs": "Dosya bir koordinat sistemi belirtmediği için boylam ve enlem varsayıldı."
+      },
+      "error": {
+        "invalidJson": "Dosya geçerli bir JSON değil.",
+        "notCityJson": "Dosya bir CityJSON belgesi değil.",
+        "version": "Yalnızca CityJSON 1.1 ve 2.0 desteklenir.",
+        "transform": "Bu CityJSON dosyasında geçerli bir dönüşüm (transform) yok.",
+        "fileMissing": "CityJSON dosya verisi eksik.",
+        "read": "Bu CityJSON dosyası okunamadı.",
+        "chooseFile": "Bir CityJSON dosyası seçin.",
+        "url": "Bir CityJSON URL'si girin.",
+        "tooLarge": "Bu CityJSON dosyası 200 MB'tan büyük.",
+        "missingCrs": "Bu CityJSON dosyası bir koordinat sistemi belirtmiyor ve koordinatları boylam/enlem değil. KRS'sini girin.",
+        "unknownCrs": "Desteklenmeyen koordinat sistemi: {{crs}}",
+        "nothingToDraw": "Bu CityJSON dosyasında çizilecek yüzey veya katı cisim yok."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "IndoorGML URL'si",
@@ -1297,6 +1378,7 @@
       "crsPresetLabel": "Yaygın koordinat sistemleri...",
       "crsHelp": "Çizim zaten boylam/enlem (WGS84) cinsindense boş bırakın. Aksi halde, yeniden izdüşümlemek için çizimin koordinat sisteminin EPSG kodunu girin.",
       "elevation3d": "Z değerlerini 3B olarak çiz",
+      "elevation3dHelp": "Eş yükselti eğrilerini, 3B çoklu çizgileri ve ölçülmüş noktaları harita üzerinde düz değil, koordinatlarının Z değerlerinde çizer. Çizimde yükseklik bilgisi yoksa yok sayılır. Tanımlama ve öğe vurgulama, MapLibre oluşturucusuyla 3B olarak çalışır; Stil paneli istediğiniz zaman 2B'ye geri döner.",
       "readError": "Bu CAD dosyası okunamadı.",
       "errorNoLayers": "Bu CAD dosyasında katman bulunamadı.",
       "errorChooseFile": "Önce bir CAD (DXF/DWG) dosyası seçin.",
@@ -2207,14 +2289,35 @@
     "nmeaLoadingDevices": "Eşleştirilmiş cihazlar yükleniyor…",
     "nmeaNoPairedDevices": "Eşleştirilmiş cihaz yok",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE, desteklenmiyor)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "Eşleştirilmiş cihazları yenile",
     "nmeaConnectReceiver": "Alıcıyı bağla",
     "nmeaAndroidBluetoothHint": "Önce GPS alıcınızı Android'in Bluetooth ayarlarında eşleştirin, ardından burada seçin. GeoLibre, alıcının bildirdiği RTK konum durumu dahil NMEA akışını klasik Bluetooth (Serial Port Profile) üzerinden okur.",
+    "nmeaBleTitle": "Bluetooth LE alıcısı",
+    "nmeaBleScan": "BLE alıcılarını tara",
+    "nmeaBleScanning": "BLE alıcıları taranıyor…",
+    "nmeaBleNoDevices": "Yakında BLE NMEA alıcısı bulunamadı. Alıcının açık olduğundan ve yayın yaptığından emin olun.",
+    "nmeaBleConnect": "Bağlan",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Nordic UART, u-blox SPS veya HM-10 seri hizmetleri sunan yakındaki Bluetooth Low Energy alıcılarını tarar.",
     "nmeaBluetoothOff": "Bluetooth kapalı. Android ayarlarından açıp tekrar deneyin.",
     "nmeaBluetoothPermissionDenied": "GeoLibre'nin bir Bluetooth alıcısına bağlanabilmesi için Yakındaki cihazlar izni gerekir. Android'in uygulama ayarlarından izin verip tekrar deneyin.",
     "nmeaBluetoothConnectFailed": "Alıcıya bağlanılamadı. Açık olduğundan, kapsama alanında bulunduğundan ve başka bir uygulamaya bağlı olmadığından emin olun.",
     "nmeaBluetoothBusy": "Önceki bağlantı denemesi hâlâ sürüyor. Birkaç saniye bekleyip tekrar deneyin.",
     "nmeaBluetoothNotPaired": "Bu alıcı artık eşleştirilmiş değil. Android'in Bluetooth ayarlarında yeniden eşleştirin, ardından listeyi yenileyin.",
+    "nmeaBluetoothNotFound": "Bu Bluetooth LE alıcısı artık kullanılamıyor. Yeniden tarayın ve listeden seçin.",
+    "nmeaTcpTitle": "TCP (ağ)",
+    "nmeaTcpHost": "Sunucu",
+    "nmeaTcpPort": "Bağlantı noktası",
+    "nmeaTcpGpsd": "gpsd protokolü (?WATCH)",
+    "nmeaTcpConnect": "TCP ile bağlan",
+    "nmeaTcpHint": "Yerel bir alıcı aktarma uygulamasına (127.0.0.1), gpsd'ye (bağlantı noktası 2947), RTKLIB str2str/RTKNAVI'ye veya bir ağ GNSS alıcısına bağlanın.",
+    "nmeaTcpUnsupported": "TCP (ağ) alıcıları yalnızca GeoLibre masaüstü ve mobil uygulamalarında kullanılabilir, çünkü tarayıcılar ham TCP soketleri açamaz.",
+    "nmeaTcpTimeout": "TCP sunucusuna bağlanırken veya sunucudan okurken zaman aşımı oluştu. Sunucu ve bağlantı noktasının erişilebilir olduğunu ve NMEA akışı gönderdiğini kontrol edin.",
+    "tcpNeedsHost": "TCP sunucusunu veya IP adresini girin.",
+    "tcpBadPort": "1 ile 65535 arasında bir bağlantı noktası girin.",
+    "tcpBadHost": "Sunucuyu kontrol edin: IPv6 adresini [::1] gibi köşeli parantez içinde, bağlantı noktasını ise sayı olarak yazın.",
+    "tcpBadCharacters": "TCP sunucusu boşluk veya denetim karakteri içeremez.",
     "ntripTitle": "RTK düzeltmeleri (NTRIP)",
     "ntripHost": "Caster ana bilgisayarı",
     "ntripPort": "Bağlantı noktası",
@@ -4085,6 +4188,13 @@
         "usage": "Kullanım ve bağlı uygulamalar",
         "revokeUnconfirmed": "Burada oturum kapatıldı, ancak OpenAI oturumun sonlandırıldığını onaylamadı. Emin olmak için ChatGPT ayarlarınızdan GeoLibre bağlantısını kesin.",
         "desktopOnly": "ChatGPT ile oturum açma, GeoLibre masaüstü uygulamasında kullanılabilir."
+      },
+      "anthropic": {
+        "planTitle": "Claude Pro veya Max planı mı kullanıyorsunuz?",
+        "planDesktop": "Anthropic, üçüncü taraf uygulamaların bir Claude planıyla oturum açmasına izin vermez; bu yüzden uygulama içi asistan bir Anthropic API anahtarı gerektirir. Açık haritayı bunun yerine Claude planınızla yönetmek için Ayarlar → Başlangıç'ta “Yapay zeka ajanlarının haritayı yönetmesine izin ver” seçeneğini açın ve GeoLibre MCP sunucusunu Claude Desktop veya Claude Code'dan bağlayın.",
+        "planWeb": "Anthropic, üçüncü taraf uygulamaların bir Claude planıyla oturum açmasına izin vermez; bu yüzden uygulama içi asistan bir Anthropic API anahtarı gerektirir. GeoLibre masaüstü uygulamasında, açık haritayı GeoLibre MCP sunucusu aracılığıyla Claude Desktop veya Claude Code'dan Claude planınızla yönetebilirsiniz.",
+        "openStartupSettings": "Başlangıç ayarlarını aç",
+        "mcpDocs": "MCP kurulum kılavuzu"
       }
     },
     "geoEditor": {
@@ -4502,6 +4612,7 @@
       "gpx": "GPX Katmanı",
       "geopdf": "GeoPDF katmanı",
       "landxml": "LandXML Katmanı",
+      "cityjson": "CityJSON katmanı",
       "indoorgml": "IndoorGML Katmanı",
       "polyline": "Kodlanmış Çoklu Çizgi",
       "mbtiles": "MBTiles Katmanı",
@@ -4793,6 +4904,7 @@
       "shareHostUnavailable": "Kullanılamıyor: bu dağıtımın paylaşım sunucusu adresi geçersiz.",
       "capabilityDenied": "Mevcut rolünüzle kullanılamıyor.",
       "exportHtmlEllipsis": "HTML Olarak Dışa Aktar...",
+      "exportLightweightHtmlEllipsis": "Hafif HTML Olarak Dışa Aktar...",
       "htmlFile": "HTML",
       "collaborateEllipsis": "İş Birliği Yap...",
       "printEllipsis": "Yazdır...",
@@ -5117,6 +5229,9 @@
       "exportHtmlAsDesc": "Bir dosya adı girin. Kaydet'e tıkladığınızda HTML sayfası tarayıcınızın indirilenler klasörüne indirilir.",
       "exportHtmlFileName": "Dosya adı",
       "exportHtmlFileNamePlaceholder": "haritam.html",
+      "exportLightweightHtmlAsTitle": "Hafif HTML olarak dışa aktar",
+      "lightweightHtmlSkipped": "Hafif sayfa, çizemediği katmanları dışarıda bırakır: {{names}}. Bunları korumak için HTML Olarak Dışa Aktar'ı kullanın.",
+      "lightweightHtmlUnclustered": "Hafif sayfa, kümelenmiş katmanları tek tek noktalar olarak çizer: {{names}}. Kümeleri korumak için HTML Olarak Dışa Aktar'ı kullanın.",
       "exportLayerStylesEllipsis": "Katman Stillerini Dışa Aktar…",
       "exportLayerStylesAsTitle": "Katman stillerini dışa aktar",
       "exportLayerStylesAsDesc": "Bir dosya adı girin. Kaydet'e tıkladığınızda stil dosyası tarayıcınızın indirilenler klasörüne indirilir.",
@@ -5274,6 +5389,8 @@
       "importing": "Veriler içe aktarılıyor…",
       "parsing": "{{name}} ayrıştırılıyor…",
       "largeOsmPbfConfirm": "{{name}} yaklaşık {{sizeMb}} MB boyutunda. Ayrıştırma çok fazla bellek kullanabilir. Devam edilsin mi?",
+      "addedCityJsonLayers_one": "{{count}} CityJSON katmanı eklendi.",
+      "addedCityJsonLayers_other": "{{count}} CityJSON katmanı eklendi.",
       "addedOsmPbfLayers_one": "{{name}} dosyasından {{count}} katman eklendi.",
       "addedOsmPbfLayers_other": "{{name}} dosyasından {{count}} katman eklendi.",
       "osmPbfNoFeatures": "{{name}} içinde öğe bulunamadı.",
@@ -5422,6 +5539,7 @@
       "addedAsLayer_other": "{{count}} öğe haritaya \"{{name}}\" olarak eklendi.",
       "addAsQueryLayer": "Sorgu katmanı olarak ekle",
       "addAsQueryLayerHint": "Sonucu, yenilendiğinde bu SQL'i yeniden çalıştıran canlı bir katman olarak ekle",
+      "autoUpdateQueryLayer": "Otomatik güncelle",
       "addedAsQueryLayer_one": "{{count}} öğe haritaya \"{{name}}\" sorgu katmanı olarak eklendi. SQL'i yeniden çalıştırmak için Katmanlar panelinden yenileyin.",
       "addedAsQueryLayer_other": "{{count}} öğe haritaya \"{{name}}\" sorgu katmanı olarak eklendi. SQL'i yeniden çalıştırmak için Katmanlar panelinden yenileyin.",
       "savedAs": "{{label}}, {{name}} olarak kaydedildi.",
@@ -6119,6 +6237,7 @@
     "adding": "{{asset}} ekleniyor…",
     "added": "{{asset}} haritaya eklendi.",
     "addUnsupported": "Haritaya yalnızca GeoTIFF/COG, GeoJSON, GeoParquet ve PMTiles varlıkları eklenebilir",
+    "addIcebergUnsupported": "Bu GeoLibre ortamı Iceberg tabloları ekleyemiyor",
     "addFailed": "Varlık eklenemedi",
     "addNoSourceLayers": "Bu arşiv çizilecek katman listelemiyor",
     "addNoTarget": "Bu varlık çizilecek hiçbir şey listelemiyor",
@@ -6134,6 +6253,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "Nokta bulutu",
     "formatUnknown": "Bilinmeyen biçim",
@@ -7263,7 +7383,12 @@
       "cancel": "İptal",
       "cancelled": "İptal edildi. Haritaya hiçbir şey eklenmedi.",
       "outputPlaceholder": "Çıktı burada görünecek.",
-      "resolutionRange": "Çözünürlük (0-{{max}})"
+      "resolutionRange": "Çözünürlük (0-{{max}})",
+      "keepLinked": "Bağlı tut (girdiler veya denetimler değiştiğinde otomatik güncelle)",
+      "bindParameter": "{{name}} parametresini denetime bağla",
+      "bindNone": "Sabit değer",
+      "linkedSourceChanged": "“{{tool}}” çalışırken kaynak katman değişti; güncel bir bağlı katman oluşturmak için lütfen yeniden çalıştırın.",
+      "aoiClearedPassthrough": "İlgi alanı parametresi temizlendi; “{{layer}}”, “{{tool}}” aracından değiştirilmeden geçiriliyor."
     },
     "toolMeta": {
       "vector": {
@@ -10764,7 +10889,8 @@
       "verticalScale": "Dikey abartı",
       "verticalScaleTooltip": "Her koordinatın Z değerini çarpar. 1 gerçek yükseklikleri işler; daha büyük değerler girinti çıkıntıyı vurgular.",
       "offset": "Yükseklik kayması (m)",
-      "offsetTooltip": "Her öğeye eklenen, metre cinsinden sabit yükseklik; örn. bir izi 3B binaların veya arazinin üzerine kaldırmak için."
+      "offsetTooltip": "Her öğeye eklenen, metre cinsinden sabit yükseklik; örn. bir izi 3B binaların veya arazinin üzerine kaldırmak için.",
+      "footer": "deck.gl ile koordinat Z değerlerinde 3B olarak işlenir. Değişiklikler anında uygulanır. Tanımlama ve öğe vurgulama MapLibre oluşturucusuyla çalışır."
     },
     "diagrams": {
       "heading": "Diyagramlar",
@@ -11588,6 +11714,8 @@
     "removeLayerConfirmTitle": "Katman kaldırılsın mı?",
     "removeLayerConfirmBody": "Bu işlem {{name}} öğesini projeden ve haritadan kaldırır.",
     "thisLayerFallback": "bu katman",
+    "removeLayerDependents_one": "{{names}} bundan hesaplanıyor ve güncellenmeyi bırakacak.",
+    "removeLayerDependents_other": "{{names}} bundan hesaplanıyor ve güncellenmeyi bırakacak.",
     "refreshingAuto": "Otomatik yenileniyor...",
     "refreshing": "Yenileniyor...",
     "refreshVectorControlError": "Bu katman yenilenemedi. Vektör Katmanı Ekle panelini yeniden açmayı deneyin.",
@@ -13509,6 +13637,138 @@
       "invalidPadding": "0 ile {{max}} arasında bir dolgu yüzdesi girin.",
       "invalidMaxFeatures": "En fazla öğe için pozitif bir tam sayı girin veya boş bırakın.",
       "exportFailed": "Öğe görüntüleri dışa aktarılamadı."
+    }
+  },
+  "appControls": {
+    "title": "Uygulama Denetimleri",
+    "updating": "Bağlı katmanlar güncelleniyor…",
+    "liveBadge_one": "{{count}} canlı",
+    "liveBadge_other": "{{count}} canlı",
+    "liveLayersHint_one": "{{count}} reaktif katman, girdiler veya denetimler değiştiğinde otomatik olarak güncellenir.",
+    "liveLayersHint_other": "{{count}} reaktif katman, girdiler veya denetimler değiştiğinde otomatik olarak güncellenir.",
+    "resetDefaults": "Denetimleri varsayılanlara sıfırla",
+    "addParameter": "Parametre denetimi ekle",
+    "removeParameter": "Parametreyi kaldır",
+    "enabled": "Etkin",
+    "disabled": "Devre dışı",
+    "captureAoiView": "Geçerli harita görünümünü kullan",
+    "updateAoiView": "Harita görünümünden güncelle",
+    "clearAoi": "Temizle",
+    "labelPlaceholder": "örn. Tampon Yarıçapı",
+    "idPlaceholder": "örn. buffer_km",
+    "typeLabel": "Denetim türü",
+    "optionsPlaceholder": "örn. km, mil",
+    "fields": {
+      "label": "Etiket",
+      "id": "Kimlik (isteğe bağlı)",
+      "options": "Seçenekler (virgülle ayrılmış)",
+      "min": "Min",
+      "max": "Maks",
+      "step": "Adım",
+      "unit": "Birim",
+      "default": "Varsayılan"
+    },
+    "startDateLabel": "Başlangıç tarihi",
+    "endDateLabel": "Bitiş tarihi",
+    "dateStartLabel": "{{label}} başlangıcı",
+    "dateEndLabel": "{{label}} bitişi",
+    "create": "Oluştur",
+    "emptyHint": "Reaktif bir harita uygulaması oluşturmak için kaydırıcılar, açılır listeler, anahtarlar, tarih aralıkları veya ilgi alanı denetimleri ekleyin.",
+    "types": {
+      "number": "Sayı kaydırıcısı",
+      "select": "Açılır liste",
+      "boolean": "Anahtar",
+      "dateRange": "Tarih aralığı",
+      "aoi": "İlgi alanı"
+    },
+    "errorLabelRequired": "Parametre için bir etiket girin.",
+    "errorInvalidId": "Kimlik bir harf veya alt çizgiyle başlamalı ve harf, rakam, alt çizgi ya da kısa çizgi içermelidir.",
+    "errorDuplicateId": "“{{id}}” parametresi zaten var.",
+    "errorInvalidRange": "Maks, Min değerinden büyük veya ona eşit olmalıdır.",
+    "errorOptionsRequired": "En az bir seçenek girin.",
+    "errorDatesRequired": "Hem başlangıç hem bitiş tarihini girin.",
+    "errorDateOrder": "Bitiş tarihi, başlangıç tarihiyle aynı veya ondan sonra olmalıdır.",
+    "errors": {
+      "noDerivation": "“{{layer}}” katmanının reaktif bir türetimi yok.",
+      "unknownTool": "Bilinmeyen vektör aracı “{{tool}}”.",
+      "sqlNoGeometry": "“{{layer}}” için SQL türetimi bir geometri sütunu döndürmedi.",
+      "sqlRemoteDisallowed": "“{{layer}}” için reaktif SQL türetimi harici dosyalara veya uzak URL'lere otomatik olarak erişemez.",
+      "sqlInputsChanged": "Sorgu yenilenirken parametreler veya kaynak katmanlar değişti. Lütfen Sorgu katmanı olarak ekle'ye yeniden tıklayın.",
+      "modelNotFound": "“{{layer}}” reaktif katmanı için “{{model}}” modeli bulunamadı.",
+      "modelUnsupportedProvider": "Reaktif model yürütme yalnızca vektör araçlarını destekler (alınan: {{provider}}).",
+      "modelMissingOutput": "“{{model}}” modeli “{{output}}” çıktısını üretmedi.",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "Desteklenmeyen katman türetimi türü.",
+      "upstreamFailed": "Üst akıştaki “{{upstream}}” katmanı başarısız olduğu için atlandı.",
+      "missingInputLayer": "“{{layer}}” katmanının bir girdi katmanı artık projede değil.",
+      "circularDependency": "Döngüsel reaktif bağımlılık algılandı.",
+      "blockedByCycle": "Üst akıştaki döngüsel bir reaktif bağımlılık nedeniyle engellendi."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "Çalışma alanı modunu değiştir",
+    "switcherTitle": "Çalışma alanı modunu değiştir",
+    "switcherDefault": "Çalışma alanı",
+    "menuHeading": "Çalışma alanı modları",
+    "commandGroup": "Çalışma alanı",
+    "switchCommand": "Çalışma alanını değiştir: {{mode}}",
+    "explorer": {
+      "label": "Gezgin",
+      "description": "Temel dosya ve web katmanı denetimleriyle sade harita tuvali."
+    },
+    "analyst": {
+      "label": "Analist",
+      "description": "SQL, mekânsal işleme, bulut tabloları ve öznitelik iş akışları."
+    },
+    "cartographer": {
+      "label": "Kartograf",
+      "description": "Semboloji, etiketler, yazdırma düzenleri ve hikaye haritaları."
+    },
+    "threeDRemoteSensing": {
+      "label": "3B ve uzaktan algılama",
+      "description": "COG'ler, Zarr, STAC, LiDAR, 3D Tiles ve arazi analizi."
+    },
+    "field": {
+      "label": "Saha",
+      "description": "GPS izleri, coğrafi etiketli fotoğraflar, çevrimdışı döşemeler ve kompakt paneller."
+    },
+    "developer": {
+      "label": "Geliştirici",
+      "description": "Tanılama, eklentiler ve tüm veri kaynaklarıyla eksiksiz araç seti."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "Otomatik kartografya özeti ve hızlı stil denetimleri",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_one": "{{count}} öğe",
+    "featureCount_other": "{{count}} öğe",
+    "fieldCount_one": "{{count}} alan",
+    "fieldCount_other": "{{count}} alan",
+    "dismiss": "Özeti kapat",
+    "opacity": "Opaklık",
+    "pointSize": "Nokta boyutu",
+    "strokeWidth": "Çizgi kalınlığı",
+    "colorRamp": "Renk skalası",
+    "labels": "Etiketler",
+    "reset": "Sıfırla",
+    "modes": {
+      "single": "Tek sembol",
+      "categorized": "Kategorize edilmiş",
+      "graduated": "Kademeli",
+      "heatmap": "Isı haritası"
+    },
+    "geometry": {
+      "point": "noktalar",
+      "line": "çizgiler",
+      "polygon": "poligonlar",
+      "mixed": "karışık geometriler"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Maviler",
+      "rdbu": "RdBu",
+      "spectral": "Spektral"
     }
   }
 }

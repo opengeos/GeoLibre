@@ -698,6 +698,10 @@
     "description": "Wählen Sie einen OpenFreeMap- oder Protomaps-Hintergrund, einen leeren Hintergrund oder eine MapLibre-Stil-URL.",
     "descriptionNoProtomaps": "Wählen Sie einen OpenFreeMap-Hintergrund, einen leeren Hintergrund oder eine MapLibre-Stil-URL.",
     "applyCustom": "Anwenden",
+    "labelLanguage": "Sprache der Beschriftungen",
+    "labelLanguageAuto": "Sprache der Oberfläche",
+    "labelLanguageStyle": "Wie im Stil der Hintergrundkarte",
+    "labelLanguageHint": "Ortsnamen auf Vektor-Hintergrundkarten. Orte ohne Namen in dieser Sprache behalten die Beschriftung der Hintergrundkarte.",
     "invalidUrl": "Geben Sie eine gültige HTTP- oder HTTPS-Style-URL ein.",
     "sectionMoon": "Der Mond",
     "sectionMars": "Mars",
@@ -804,6 +808,10 @@
       "landxml": {
         "label": "LandXML-Ebene hinzufügen",
         "description": "Importiert LandXML-TIN-Oberflächen, Trassenachsen, Metadaten von Höhenprofilen und Vermessungspunkte mit Umprojektion aus dem Quell-KBS."
+      },
+      "cityjson": {
+        "label": "CityJSON-Ebene hinzufügen",
+        "description": "Importiert ein CityJSON-1.1- oder -2.0-Stadtmodell als 3D-Flächen oder als Objektgrundrisse, auf ihre Höhe extrudiert."
       },
       "indoorgml": {
         "label": "IndoorGML-Ebene hinzufügen",
@@ -1228,6 +1236,79 @@
       "crsHelp": "Nur leer lassen, wenn die Koordinaten bereits in WGS84-Länge und -Breite vorliegen. LandXML-Koordinaten werden als Hochwert, Rechtswert und Höhe gelesen.",
       "detectedCoordinateSystem": "LandXML-Koordinatensystem: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSON-URL",
+      "file": "CityJSON-Datei",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} Stadtobjekt.",
+      "summary_other": "{{count}} Stadtobjekte.",
+      "reading": "Modell wird gelesen…",
+      "progress": "Modell wird aufgebaut: {{done}} von {{total}} Objekten.",
+      "stop": "Stoppen",
+      "display": "Anzeigen als",
+      "displaySurfaces": "3D-Flächen",
+      "displayFootprints": "Extrudierte Grundrisse",
+      "lod": "Detaillierungsgrad",
+      "lodHighest": "Höchste Stufe jedes Objekts",
+      "lodValue": "LoD {{lod}}",
+      "materials": "Materialfarben der Datei verwenden",
+      "lodHelp": "Ein Objekt ohne diese Stufe wird mit der nächstniedrigeren Stufe gezeichnet, andernfalls mit seiner niedrigsten.",
+      "crs": "Quell-KBS",
+      "crsHelp": "Leer lassen, um das in der Datei angegebene Koordinatensystem zu verwenden. Geben Sie einen EPSG-Code ein, wenn die Datei keines oder ein falsches angibt.",
+      "layer": {
+        "lines": "{{name}} (Linien)",
+        "points": "{{name}} (Punkte)",
+        "terrain": "Gelände von {{name}}",
+        "water": "Gewässer von {{name}}",
+        "vegetation": "Vegetation von {{name}}",
+        "transport": "Verkehr von {{name}}",
+        "bridge": "Brücken von {{name}}",
+        "tunnel": "Tunnel von {{name}}",
+        "furniture": "Stadtmobiliar von {{name}}",
+        "installation": "Gebäudeinstallationen von {{name}}",
+        "opening": "Türen und Fenster von {{name}}",
+        "ground": "Bodenflächen von {{name}}",
+        "wall": "Wände von {{name}}",
+        "roof": "Dächer von {{name}}",
+        "other": "Sonstige Flächen von {{name}}",
+        "volumes": "Volumen von {{name}}",
+        "flat": "Flächen von {{name}}"
+      },
+      "warning": {
+        "title": "Hinweise zu {{name}}",
+        "titleMany_one": "Hinweise zu {{count}} Stadtmodell",
+        "titleMany_other": "Hinweise zu {{count}} Stadtmodellen",
+        "instances_one": "{{count}} Geometrieinstanz konnte nicht platziert werden.",
+        "instances_other": "{{count}} Geometrieinstanzen konnten nicht platziert werden.",
+        "invalidGeometries_one": "{{count}} Geometrie konnte nicht gelesen werden.",
+        "invalidGeometries_other": "{{count}} Geometrien konnten nicht gelesen werden.",
+        "hulls_one": "{{count}} Grundriss ist nur die Umrisslinie seiner Punkte.",
+        "hulls_other": "{{count}} Grundrisse sind nur die Umrisslinie ihrer Punkte.",
+        "textures": "Die Texturen der Datei werden noch nicht angezeigt.",
+        "invalidObjects_one": "{{count}} Stadtobjekt konnte nicht gelesen werden.",
+        "invalidObjects_other": "{{count}} Stadtobjekte konnten nicht gelesen werden.",
+        "terrain_one": "{{count}} Geländeobjekt wird nur als 3D-Flächen gezeichnet.",
+        "terrain_other": "{{count}} Geländeobjekte werden nur als 3D-Flächen gezeichnet.",
+        "partials_one": "{{count}} Grundriss ist unvollständig.",
+        "partials_other": "{{count}} Grundrisse sind unvollständig.",
+        "assumedCrs": "Die Datei nennt kein Koordinatensystem, daher wurden Länge und Breite angenommen."
+      },
+      "error": {
+        "invalidJson": "Die Datei ist kein gültiges JSON.",
+        "notCityJson": "Die Datei ist kein CityJSON-Dokument.",
+        "version": "Nur CityJSON 1.1 und 2.0 werden unterstützt.",
+        "transform": "Diese CityJSON-Datei hat keine gültige Transformation.",
+        "fileMissing": "Die Daten der CityJSON-Datei fehlen.",
+        "read": "Diese CityJSON-Datei konnte nicht gelesen werden.",
+        "chooseFile": "Wählen Sie eine CityJSON-Datei.",
+        "url": "Geben Sie eine CityJSON-URL ein.",
+        "tooLarge": "Diese CityJSON-Datei ist größer als 200 MB.",
+        "missingCrs": "Diese CityJSON-Datei nennt kein Koordinatensystem, und ihre Koordinaten sind keine Länge/Breite. Geben Sie ihr KBS ein.",
+        "unknownCrs": "Nicht unterstütztes Koordinatensystem: {{crs}}",
+        "nothingToDraw": "Diese CityJSON-Datei enthält keine darstellbaren Flächen oder Körper."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "IndoorGML-URL",
@@ -1297,6 +1378,7 @@
       "crsPresetLabel": "Gängige Koordinatensysteme...",
       "crsHelp": "Leer lassen, wenn die Zeichnung bereits in Länge/Breite (WGS84) vorliegt. Andernfalls geben Sie den EPSG-Code des Koordinatensystems der Zeichnung ein, um sie umzuprojizieren.",
       "elevation3d": "Z-Werte in 3D darstellen",
+      "elevation3dHelp": "Zeichnet Höhenlinien, 3D-Polylinien und Vermessungspunkte auf der Höhe ihrer Z-Koordinaten statt flach auf der Karte. Wird ignoriert, wenn die Zeichnung keine Höhenwerte enthält. Identifizieren und Objekthervorhebung funktionieren in 3D mit dem MapLibre-Renderer; im Stil-Panel lässt sich jederzeit wieder auf 2D umschalten.",
       "readError": "Diese CAD-Datei konnte nicht gelesen werden.",
       "errorNoLayers": "In dieser CAD-Datei wurden keine Ebenen gefunden.",
       "errorChooseFile": "Wählen Sie zuerst eine CAD-Datei (DXF/DWG) aus.",
@@ -2207,14 +2289,35 @@
     "nmeaLoadingDevices": "Gekoppelte Geräte werden geladen…",
     "nmeaNoPairedDevices": "Keine gekoppelten Geräte",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE, nicht unterstützt)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "Gekoppelte Geräte aktualisieren",
     "nmeaConnectReceiver": "Empfänger verbinden",
     "nmeaAndroidBluetoothHint": "Koppeln Sie Ihren GPS-Empfänger zuerst in den Bluetooth-Einstellungen von Android und wählen Sie ihn dann hier aus. GeoLibre liest seinen NMEA-Datenstrom über klassisches Bluetooth (Serial Port Profile), einschließlich des RTK-Fix-Status, den der Empfänger meldet.",
+    "nmeaBleTitle": "Bluetooth-LE-Empfänger",
+    "nmeaBleScan": "Nach BLE-Empfängern suchen",
+    "nmeaBleScanning": "Suche nach BLE-Empfängern…",
+    "nmeaBleNoDevices": "Keine BLE-NMEA-Empfänger in der Nähe gefunden. Stellen Sie sicher, dass der Empfänger eingeschaltet ist und sichtbar sendet.",
+    "nmeaBleConnect": "Verbinden",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Sucht nach Bluetooth-Low-Energy-Empfängern in der Nähe, die Nordic-UART-, u-blox-SPS- oder HM-10-Seriendienste anbieten.",
     "nmeaBluetoothOff": "Bluetooth ist ausgeschaltet. Schalten Sie es in den Android-Einstellungen ein und versuchen Sie es erneut.",
     "nmeaBluetoothPermissionDenied": "GeoLibre benötigt die Berechtigung „Geräte in der Nähe“, um sich mit einem Bluetooth-Empfänger zu verbinden. Erteilen Sie sie in den App-Einstellungen von Android und versuchen Sie es erneut.",
     "nmeaBluetoothConnectFailed": "Verbindung zum Empfänger nicht möglich. Stellen Sie sicher, dass er eingeschaltet, in Reichweite und nicht mit einer anderen App verbunden ist.",
     "nmeaBluetoothBusy": "Der vorherige Verbindungsversuch läuft noch. Warten Sie einige Sekunden und versuchen Sie es erneut.",
     "nmeaBluetoothNotPaired": "Dieser Empfänger ist nicht mehr gekoppelt. Koppeln Sie ihn erneut in den Bluetooth-Einstellungen von Android und aktualisieren Sie dann die Liste.",
+    "nmeaBluetoothNotFound": "Dieser Bluetooth-LE-Empfänger ist nicht mehr verfügbar. Suchen Sie erneut und wählen Sie ihn aus der Liste.",
+    "nmeaTcpTitle": "TCP (Netzwerk)",
+    "nmeaTcpHost": "Host",
+    "nmeaTcpPort": "Port",
+    "nmeaTcpGpsd": "gpsd-Protokoll (?WATCH)",
+    "nmeaTcpConnect": "TCP verbinden",
+    "nmeaTcpHint": "Verbindung zu einer lokalen Empfänger-Relay-App (127.0.0.1), gpsd (Port 2947), RTKLIB str2str/RTKNAVI oder einem GNSS-Netzwerkempfänger.",
+    "nmeaTcpUnsupported": "TCP-Empfänger (Netzwerk) sind nur in den Desktop- und Mobil-Apps von GeoLibre verfügbar, da Browser keine direkten TCP-Sockets öffnen können.",
+    "nmeaTcpTimeout": "Zeitüberschreitung beim Verbinden mit dem TCP-Server oder beim Lesen von ihm. Prüfen Sie, ob Host und Port erreichbar sind und NMEA senden.",
+    "tcpNeedsHost": "Geben Sie den TCP-Host oder die IP-Adresse ein.",
+    "tcpBadPort": "Geben Sie einen Port zwischen 1 und 65535 ein.",
+    "tcpBadHost": "Prüfen Sie den Host: Schreiben Sie eine IPv6-Adresse in eckigen Klammern, z. B. [::1], und einen Port als Zahl.",
+    "tcpBadCharacters": "Der TCP-Host darf keine Leerzeichen oder Steuerzeichen enthalten.",
     "ntripTitle": "RTK-Korrekturen (NTRIP)",
     "ntripHost": "Caster-Host",
     "ntripPort": "Port",
@@ -4085,6 +4188,13 @@
         "usage": "Nutzung und verbundene Apps",
         "revokeUnconfirmed": "Hier abgemeldet, aber OpenAI hat das Beenden der Sitzung nicht bestätigt. Trennen Sie GeoLibre zur Sicherheit in Ihren ChatGPT-Einstellungen.",
         "desktopOnly": "Die Anmeldung mit ChatGPT ist in der GeoLibre-Desktop-App verfügbar."
+      },
+      "anthropic": {
+        "planTitle": "Sie nutzen ein Claude-Pro- oder -Max-Abo?",
+        "planDesktop": "Anthropic erlaubt Drittanbieter-Apps keine Anmeldung mit einem Claude-Abo, daher benötigt der integrierte Assistent einen Anthropic-API-Schlüssel. Um die geöffnete Karte stattdessen mit Ihrem Claude-Abo zu steuern, aktivieren Sie „KI-Agenten die Steuerung der Karte erlauben“ unter Einstellungen → Start und verbinden Sie den GeoLibre-MCP-Server in Claude Desktop oder Claude Code.",
+        "planWeb": "Anthropic erlaubt Drittanbieter-Apps keine Anmeldung mit einem Claude-Abo, daher benötigt der integrierte Assistent einen Anthropic-API-Schlüssel. In der GeoLibre-Desktop-App können Sie die geöffnete Karte mit Ihrem Claude-Abo aus Claude Desktop oder Claude Code über den GeoLibre-MCP-Server steuern.",
+        "openStartupSettings": "Start-Einstellungen öffnen",
+        "mcpDocs": "MCP-Einrichtungsanleitung"
       }
     },
     "geoEditor": {
@@ -4502,6 +4612,7 @@
       "gpx": "GPX-Ebene",
       "geopdf": "GeoPDF-Ebene",
       "landxml": "LandXML-Ebene",
+      "cityjson": "CityJSON-Ebene",
       "indoorgml": "IndoorGML-Ebene",
       "polyline": "Kodierte Polyline",
       "mbtiles": "MBTiles-Ebene",
@@ -4793,6 +4904,7 @@
       "shareHostUnavailable": "Nicht verfügbar: Die Adresse des Freigabeservers dieser Bereitstellung ist ungültig.",
       "capabilityDenied": "Mit Ihrer aktuellen Rolle nicht verfügbar.",
       "exportHtmlEllipsis": "Als HTML exportieren...",
+      "exportLightweightHtmlEllipsis": "Als schlankes HTML exportieren…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "Zusammenarbeiten...",
       "printEllipsis": "Drucken...",
@@ -5117,6 +5229,9 @@
       "exportHtmlAsDesc": "Geben Sie einen Dateinamen ein. Die HTML-Seite wird beim Klicken auf Speichern in den Downloads-Ordner Ihres Browsers heruntergeladen.",
       "exportHtmlFileName": "Dateiname",
       "exportHtmlFileNamePlaceholder": "meine-karte.html",
+      "exportLightweightHtmlAsTitle": "Als schlankes HTML exportieren",
+      "lightweightHtmlSkipped": "Die schlanke Seite lässt Ebenen weg, die sie nicht zeichnen kann: {{names}}. Verwenden Sie Als HTML exportieren, um sie zu behalten.",
+      "lightweightHtmlUnclustered": "Die schlanke Seite zeichnet geclusterte Ebenen als einzelne Punkte: {{names}}. Verwenden Sie Als HTML exportieren, um die Cluster zu behalten.",
       "exportLayerStylesEllipsis": "Ebenenstile exportieren…",
       "exportLayerStylesAsTitle": "Ebenenstile exportieren",
       "exportLayerStylesAsDesc": "Geben Sie einen Dateinamen ein. Die Stildatei wird beim Klicken auf Speichern in den Downloads-Ordner Ihres Browsers heruntergeladen.",
@@ -5274,6 +5389,8 @@
       "importing": "Daten werden importiert…",
       "parsing": "{{name}} wird ausgewertet…",
       "largeOsmPbfConfirm": "{{name}} ist etwa {{sizeMb}} MB groß. Das Auswerten kann viel Arbeitsspeicher belegen. Fortfahren?",
+      "addedCityJsonLayers_one": "{{count}} CityJSON-Ebene hinzugefügt.",
+      "addedCityJsonLayers_other": "{{count}} CityJSON-Ebenen hinzugefügt.",
       "addedOsmPbfLayers_one": "{{count}} Ebene aus {{name}} hinzugefügt.",
       "addedOsmPbfLayers_other": "{{count}} Ebenen aus {{name}} hinzugefügt.",
       "osmPbfNoFeatures": "Keine Objekte in {{name}} gefunden.",
@@ -5422,6 +5539,7 @@
       "addedAsLayer_other": "{{count}} Objekte als „{{name}}“ zur Karte hinzugefügt.",
       "addAsQueryLayer": "Als Abfrageebene hinzufügen",
       "addAsQueryLayerHint": "Das Ergebnis als Live-Ebene hinzufügen, die dieses SQL bei einer Aktualisierung erneut ausführt",
+      "autoUpdateQueryLayer": "Automatisch aktualisieren",
       "addedAsQueryLayer_one": "{{count}} Objekt als Abfrageebene „{{name}}“ zur Karte hinzugefügt. Aktualisieren Sie sie im Ebenen-Panel, um das SQL erneut auszuführen.",
       "addedAsQueryLayer_other": "{{count}} Objekte als Abfrageebene „{{name}}“ zur Karte hinzugefügt. Aktualisieren Sie sie im Ebenen-Panel, um das SQL erneut auszuführen.",
       "savedAs": "{{label}} als {{name}} gespeichert.",
@@ -6119,6 +6237,7 @@
     "adding": "{{asset}} wird hinzugefügt…",
     "added": "{{asset}} zur Karte hinzugefügt.",
     "addUnsupported": "Nur GeoTIFF/COG-, GeoJSON-, GeoParquet- und PMTiles-Assets können zur Karte hinzugefügt werden",
+    "addIcebergUnsupported": "Dieser GeoLibre-Host kann keine Iceberg-Tabellen hinzufügen",
     "addFailed": "Asset konnte nicht hinzugefügt werden",
     "addNoSourceLayers": "Dieses Archiv führt keine zeichenbaren Ebenen auf",
     "addNoTarget": "Dieses Asset enthält nichts, das gezeichnet werden kann",
@@ -6134,6 +6253,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "Punktwolke",
     "formatUnknown": "Unbekanntes Format",
@@ -7263,7 +7383,12 @@
       "cancel": "Abbrechen",
       "cancelled": "Abgebrochen. Der Karte wurde nichts hinzugefügt.",
       "outputPlaceholder": "Die Ausgabe erscheint hier.",
-      "resolutionRange": "Auflösung (0-{{max}})"
+      "resolutionRange": "Auflösung (0-{{max}})",
+      "keepLinked": "Verknüpft lassen (automatisch aktualisieren, wenn sich Eingaben oder Steuerelemente ändern)",
+      "bindParameter": "{{name}} an Steuerelement binden",
+      "bindNone": "Fester Wert",
+      "linkedSourceChanged": "Die Quellebene hat sich während der Ausführung von „{{tool}}“ geändert; führen Sie das Werkzeug erneut aus, um eine aktuelle verknüpfte Ebene zu erstellen.",
+      "aoiClearedPassthrough": "Der Parameter für das Untersuchungsgebiet ist leer; „{{layer}}“ wird unverändert durch „{{tool}}“ geleitet."
     },
     "toolMeta": {
       "vector": {
@@ -10764,7 +10889,8 @@
       "verticalScale": "Vertikale Überhöhung",
       "verticalScaleTooltip": "Multipliziert den Z-Wert jeder Koordinate. 1 zeigt die tatsächlichen Höhen; größere Werte betonen das Relief.",
       "offset": "Höhenversatz (m)",
-      "offsetTooltip": "Konstante Höhe in Metern, die zu jedem Objekt addiert wird, z. B. um eine Strecke über 3D-Gebäude oder Gelände anzuheben."
+      "offsetTooltip": "Konstante Höhe in Metern, die zu jedem Objekt addiert wird, z. B. um eine Strecke über 3D-Gebäude oder Gelände anzuheben.",
+      "footer": "Mit deck.gl in 3D auf Höhe der Z-Koordinaten dargestellt. Änderungen werden sofort übernommen. Identifizieren und Objekthervorhebung funktionieren mit dem MapLibre-Renderer."
     },
     "diagrams": {
       "heading": "Diagramme",
@@ -11588,6 +11714,8 @@
     "removeLayerConfirmTitle": "Ebene entfernen?",
     "removeLayerConfirmBody": "Dadurch wird {{name}} aus dem Projekt und der Karte entfernt.",
     "thisLayerFallback": "diese Ebene",
+    "removeLayerDependents_one": "{{names}} wird daraus berechnet und nicht mehr aktualisiert.",
+    "removeLayerDependents_other": "{{names}} werden daraus berechnet und nicht mehr aktualisiert.",
     "refreshingAuto": "Automatische Aktualisierung läuft...",
     "refreshing": "Wird aktualisiert...",
     "refreshVectorControlError": "Diese Ebene konnte nicht aktualisiert werden. Versuchen Sie, das Panel „Vektorebene hinzufügen“ erneut zu öffnen.",
@@ -13509,6 +13637,138 @@
       "invalidPadding": "Geben Sie einen Randanteil in Prozent zwischen 0 und {{max}} ein.",
       "invalidMaxFeatures": "Geben Sie eine positive ganze Zahl für die maximale Objektanzahl ein oder lassen Sie das Feld leer.",
       "exportFailed": "Objektbilder konnten nicht exportiert werden."
+    }
+  },
+  "appControls": {
+    "title": "App-Steuerelemente",
+    "updating": "Verknüpfte Ebenen werden aktualisiert…",
+    "liveBadge_one": "{{count}} live",
+    "liveBadge_other": "{{count}} live",
+    "liveLayersHint_one": "{{count}} reaktive Ebene wird automatisch aktualisiert, wenn sich Eingaben oder Steuerelemente ändern.",
+    "liveLayersHint_other": "{{count}} reaktive Ebenen werden automatisch aktualisiert, wenn sich Eingaben oder Steuerelemente ändern.",
+    "resetDefaults": "Steuerelemente auf Standardwerte zurücksetzen",
+    "addParameter": "Parametersteuerelement hinzufügen",
+    "removeParameter": "Parameter entfernen",
+    "enabled": "Aktiviert",
+    "disabled": "Deaktiviert",
+    "captureAoiView": "Aktuelle Kartenansicht verwenden",
+    "updateAoiView": "Aus Kartenansicht aktualisieren",
+    "clearAoi": "Leeren",
+    "labelPlaceholder": "z. B. Pufferradius",
+    "idPlaceholder": "z. B. buffer_km",
+    "typeLabel": "Steuerelementtyp",
+    "optionsPlaceholder": "z. B. km, Meilen",
+    "fields": {
+      "label": "Bezeichnung",
+      "id": "ID (optional)",
+      "options": "Optionen (kommagetrennt)",
+      "min": "Min",
+      "max": "Max",
+      "step": "Schritt",
+      "unit": "Einheit",
+      "default": "Standard"
+    },
+    "startDateLabel": "Startdatum",
+    "endDateLabel": "Enddatum",
+    "dateStartLabel": "{{label}} Beginn",
+    "dateEndLabel": "{{label}} Ende",
+    "create": "Erstellen",
+    "emptyHint": "Fügen Sie Schieberegler, Auswahllisten, Schalter, Datumsbereiche oder Untersuchungsgebiete hinzu, um eine reaktive Karten-App zu erstellen.",
+    "types": {
+      "number": "Zahlenschieberegler",
+      "select": "Auswahlliste",
+      "boolean": "Schalter",
+      "dateRange": "Datumsbereich",
+      "aoi": "Untersuchungsgebiet"
+    },
+    "errorLabelRequired": "Geben Sie eine Bezeichnung für den Parameter ein.",
+    "errorInvalidId": "Die ID muss mit einem Buchstaben oder Unterstrich beginnen und darf nur Buchstaben, Ziffern, Unterstriche oder Bindestriche enthalten.",
+    "errorDuplicateId": "Parameter „{{id}}“ existiert bereits.",
+    "errorInvalidRange": "Max muss größer oder gleich Min sein.",
+    "errorOptionsRequired": "Geben Sie mindestens eine Option ein.",
+    "errorDatesRequired": "Geben Sie Start- und Enddatum ein.",
+    "errorDateOrder": "Das Enddatum muss am oder nach dem Startdatum liegen.",
+    "errors": {
+      "noDerivation": "Ebene „{{layer}}“ hat keine reaktive Ableitung.",
+      "unknownTool": "Unbekanntes Vektorwerkzeug „{{tool}}“.",
+      "sqlNoGeometry": "Die SQL-Ableitung für „{{layer}}“ hat keine Geometriespalte zurückgegeben.",
+      "sqlRemoteDisallowed": "Die reaktive SQL-Ableitung für „{{layer}}“ kann nicht automatisch auf externe Dateien oder entfernte URLs zugreifen.",
+      "sqlInputsChanged": "Parameter oder Quellebenen haben sich während der Aktualisierung der Abfrage geändert. Klicken Sie erneut auf Als Abfrageebene hinzufügen.",
+      "modelNotFound": "Modell „{{model}}“ für die reaktive Ebene „{{layer}}“ nicht gefunden.",
+      "modelUnsupportedProvider": "Die reaktive Modellausführung unterstützt nur Vektorwerkzeuge (erhalten: {{provider}}).",
+      "modelMissingOutput": "Modell „{{model}}“ hat die Ausgabe „{{output}}“ nicht erzeugt.",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "Nicht unterstützte Art der Ebenenableitung.",
+      "upstreamFailed": "Übersprungen, da die vorgelagerte Ebene „{{upstream}}“ fehlgeschlagen ist.",
+      "missingInputLayer": "Eine Eingabeebene von „{{layer}}“ ist nicht mehr im Projekt.",
+      "circularDependency": "Zirkuläre reaktive Abhängigkeit erkannt.",
+      "blockedByCycle": "Blockiert durch eine vorgelagerte zirkuläre reaktive Abhängigkeit."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "Arbeitsbereichsmodus wechseln",
+    "switcherTitle": "Arbeitsbereichsmodus wechseln",
+    "switcherDefault": "Arbeitsbereich",
+    "menuHeading": "Arbeitsbereichsmodi",
+    "commandGroup": "Arbeitsbereich",
+    "switchCommand": "Arbeitsbereich wechseln: {{mode}}",
+    "explorer": {
+      "label": "Erkunden",
+      "description": "Aufgeräumte Kartenfläche mit den wichtigsten Datei- und Webebenen-Steuerelementen."
+    },
+    "analyst": {
+      "label": "Analyse",
+      "description": "SQL, räumliche Verarbeitung, Cloud-Tabellen und Attribut-Workflows."
+    },
+    "cartographer": {
+      "label": "Kartografie",
+      "description": "Symbolisierung, Beschriftungen, Drucklayouts und Story Maps."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D & Fernerkundung",
+      "description": "COGs, Zarr, STAC, LiDAR, 3D-Tiles und Geländeanalyse."
+    },
+    "field": {
+      "label": "Feldarbeit",
+      "description": "GPS-Tracks, georeferenzierte Fotos, Offline-Kacheln und kompakte Panels."
+    },
+    "developer": {
+      "label": "Entwicklung",
+      "description": "Vollständiger Werkzeugsatz mit Diagnose, Plugins und allen Datenquellen."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "Zusammenfassung der automatischen Kartografie und Schnellstil-Steuerelemente",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_one": "{{count}} Objekt",
+    "featureCount_other": "{{count}} Objekte",
+    "fieldCount_one": "{{count}} Feld",
+    "fieldCount_other": "{{count}} Felder",
+    "dismiss": "Zusammenfassung schließen",
+    "opacity": "Deckkraft",
+    "pointSize": "Punktgröße",
+    "strokeWidth": "Strichstärke",
+    "colorRamp": "Farbverlauf",
+    "labels": "Beschriftungen",
+    "reset": "Zurücksetzen",
+    "modes": {
+      "single": "Einfach",
+      "categorized": "Kategorisiert",
+      "graduated": "Abgestuft",
+      "heatmap": "Heatmap"
+    },
+    "geometry": {
+      "point": "Punkte",
+      "line": "Linien",
+      "polygon": "Polygone",
+      "mixed": "gemischte Geometrien"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Blautöne",
+      "rdbu": "RdBu",
+      "spectral": "Spektral"
     }
   }
 }

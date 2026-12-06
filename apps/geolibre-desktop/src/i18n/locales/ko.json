@@ -680,6 +680,10 @@
     "description": "OpenFreeMap 또는 Protomaps 배경, 빈 배경, MapLibre 스타일 URL 중 하나를 선택하세요.",
     "descriptionNoProtomaps": "OpenFreeMap 배경, 빈 배경, MapLibre 스타일 URL 중 하나를 선택하세요.",
     "applyCustom": "적용",
+    "labelLanguage": "레이블 언어",
+    "labelLanguageAuto": "인터페이스 언어",
+    "labelLanguageStyle": "베이스맵 스타일 그대로",
+    "labelLanguageHint": "벡터 베이스맵의 지명입니다. 이 언어로 된 이름이 없는 장소는 베이스맵의 원래 레이블을 유지합니다.",
     "invalidUrl": "유효한 HTTP 또는 HTTPS 스타일 URL을 입력하세요.",
     "sectionMoon": "달",
     "sectionMars": "화성",
@@ -786,6 +790,10 @@
       "landxml": {
         "label": "LandXML 레이어 추가",
         "description": "LandXML TIN 표면, 평면 선형, 종단 메타데이터, 측량점을 원본 CRS에서 재투영하여 가져옵니다."
+      },
+      "cityjson": {
+        "label": "CityJSON 레이어 추가",
+        "description": "CityJSON 1.1 또는 2.0 도시 모델을 3D 면으로, 또는 높이만큼 돌출된 객체 외곽으로 가져옵니다."
       },
       "indoorgml": {
         "label": "IndoorGML 레이어 추가",
@@ -1203,6 +1211,71 @@
       "crsHelp": "좌표가 이미 WGS84 경도·위도인 경우에만 비워 두세요. LandXML 좌표는 북거, 동거, 표고 순서로 읽습니다.",
       "detectedCoordinateSystem": "LandXML 좌표계: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSON URL",
+      "file": "CityJSON 파일",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_other": "도시 객체 {{count}}개.",
+      "reading": "모델을 읽는 중…",
+      "progress": "모델 생성 중: 객체 {{total}}개 중 {{done}}개.",
+      "stop": "중지",
+      "display": "표시 방식",
+      "displaySurfaces": "3D 면",
+      "displayFootprints": "돌출된 외곽",
+      "lod": "세부 수준",
+      "lodHighest": "각 객체의 최고 수준",
+      "lodValue": "LoD {{lod}}",
+      "materials": "파일의 재질 색상 사용",
+      "lodHelp": "이 수준이 없는 객체는 그보다 낮은 가장 가까운 수준으로, 없으면 가장 낮은 수준으로 그립니다.",
+      "crs": "원본 CRS",
+      "crsHelp": "비워 두면 파일에 지정된 좌표계를 사용합니다. 지정된 좌표계가 없거나 잘못된 경우 EPSG 코드를 입력하세요.",
+      "layer": {
+        "lines": "{{name}} (선)",
+        "points": "{{name}} (점)",
+        "terrain": "{{name}} 지형",
+        "water": "{{name}} 수역",
+        "vegetation": "{{name}} 식생",
+        "transport": "{{name}} 교통",
+        "bridge": "{{name}} 교량",
+        "tunnel": "{{name}} 터널",
+        "furniture": "{{name}} 도시 시설물",
+        "installation": "{{name}} 건물 부속물",
+        "opening": "{{name}} 문과 창",
+        "ground": "{{name}} 지면",
+        "wall": "{{name}} 벽",
+        "roof": "{{name}} 지붕",
+        "other": "{{name}} 기타 면",
+        "volumes": "{{name}} 볼륨",
+        "flat": "{{name}} 면"
+      },
+      "warning": {
+        "title": "{{name}} 관련 참고 사항",
+        "titleMany_other": "도시 모델 {{count}}개 관련 참고 사항",
+        "instances_other": "지오메트리 인스턴스 {{count}}개를 배치할 수 없습니다.",
+        "invalidGeometries_other": "지오메트리 {{count}}개를 읽을 수 없습니다.",
+        "hulls_other": "외곽 {{count}}개는 점들의 윤곽선일 뿐입니다.",
+        "textures": "파일의 텍스처는 아직 표시되지 않습니다.",
+        "invalidObjects_other": "도시 객체 {{count}}개를 읽을 수 없습니다.",
+        "terrain_other": "지형 객체 {{count}}개는 3D 면으로만 그려집니다.",
+        "partials_other": "외곽 {{count}}개가 불완전합니다.",
+        "assumedCrs": "파일에 좌표계가 지정되어 있지 않아 경도/위도로 간주했습니다."
+      },
+      "error": {
+        "invalidJson": "유효한 JSON 파일이 아닙니다.",
+        "notCityJson": "CityJSON 문서가 아닙니다.",
+        "version": "CityJSON 1.1 및 2.0만 지원됩니다.",
+        "transform": "이 CityJSON 파일에 유효한 transform이 없습니다.",
+        "fileMissing": "CityJSON 파일 데이터가 없습니다.",
+        "read": "이 CityJSON 파일을 읽을 수 없습니다.",
+        "chooseFile": "CityJSON 파일을 선택하세요.",
+        "url": "CityJSON URL을 입력하세요.",
+        "tooLarge": "이 CityJSON 파일은 200 MB를 초과합니다.",
+        "missingCrs": "이 CityJSON 파일에는 좌표계가 지정되어 있지 않고 좌표도 경도/위도가 아닙니다. CRS를 입력하세요.",
+        "unknownCrs": "지원되지 않는 좌표계: {{crs}}",
+        "nothingToDraw": "이 CityJSON 파일에는 그릴 면이나 솔리드가 없습니다."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "IndoorGML URL",
@@ -1271,6 +1344,7 @@
       "crsPresetLabel": "자주 사용하는 좌표계...",
       "crsHelp": "도면이 이미 경도/위도(WGS84)로 되어 있으면 비워 두세요. 그렇지 않으면 도면의 좌표계 EPSG 코드를 입력하여 투영을 변환하세요.",
       "elevation3d": "Z 값을 3D로 렌더링",
+      "elevation3dHelp": "등고선, 3D 폴리라인, 측량점을 지도 위에 평면으로 그리지 않고 좌표의 Z 값 높이에 그립니다. 도면에 고도가 없으면 무시됩니다. MapLibre 렌더러에서는 식별과 피처 강조가 3D에서 작동하며, 스타일 패널에서 언제든 2D로 되돌릴 수 있습니다.",
       "readError": "이 CAD 파일을 읽을 수 없습니다.",
       "errorNoLayers": "이 CAD 파일에서 레이어를 찾을 수 없습니다.",
       "errorChooseFile": "먼저 CAD(DXF/DWG) 파일을 선택하세요.",
@@ -2148,14 +2222,35 @@
     "nmeaLoadingDevices": "페어링된 기기를 불러오는 중…",
     "nmeaNoPairedDevices": "페어링된 기기 없음",
     "nmeaDeviceBleOnly": "{{name}}(저전력 블루투스, 지원되지 않음)",
+    "nmeaDeviceBle": "{{name}}(저전력 블루투스)",
     "nmeaRefreshDevices": "페어링된 기기 새로 고침",
     "nmeaConnectReceiver": "수신기 연결",
     "nmeaAndroidBluetoothHint": "먼저 Android의 블루투스 설정에서 GPS 수신기를 페어링한 다음 여기에서 선택하세요. GeoLibre는 클래식 블루투스(Serial Port Profile)를 통해 수신기가 보고하는 RTK 측위 상태를 포함한 NMEA 스트림을 읽습니다.",
+    "nmeaBleTitle": "저전력 블루투스 수신기",
+    "nmeaBleScan": "BLE 수신기 검색",
+    "nmeaBleScanning": "BLE 수신기 검색 중…",
+    "nmeaBleNoDevices": "주변에서 BLE NMEA 수신기를 찾지 못했습니다. 수신기가 켜져 있고 광고 중인지 확인하세요.",
+    "nmeaBleConnect": "연결",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Nordic UART, u-blox SPS 또는 HM-10 시리얼 서비스를 제공하는 주변의 저전력 블루투스 수신기를 검색합니다.",
     "nmeaBluetoothOff": "블루투스가 꺼져 있습니다. Android 설정에서 켠 후 다시 시도하세요.",
     "nmeaBluetoothPermissionDenied": "블루투스 수신기에 연결하려면 GeoLibre에 근처 기기 권한이 필요합니다. Android의 앱 설정에서 허용한 후 다시 시도하세요.",
     "nmeaBluetoothConnectFailed": "수신기에 연결할 수 없습니다. 수신기가 켜져 있고, 범위 안에 있으며, 다른 앱에 연결되어 있지 않은지 확인하세요.",
     "nmeaBluetoothBusy": "이전 연결 시도가 아직 진행 중입니다. 몇 초 기다린 후 다시 시도하세요.",
     "nmeaBluetoothNotPaired": "해당 수신기는 더 이상 페어링되어 있지 않습니다. Android의 블루투스 설정에서 다시 페어링한 다음 목록을 새로 고치세요.",
+    "nmeaBluetoothNotFound": "해당 저전력 블루투스 수신기를 더 이상 사용할 수 없습니다. 다시 검색하여 목록에서 선택하세요.",
+    "nmeaTcpTitle": "TCP(네트워크)",
+    "nmeaTcpHost": "호스트",
+    "nmeaTcpPort": "포트",
+    "nmeaTcpGpsd": "gpsd 프로토콜(?WATCH)",
+    "nmeaTcpConnect": "TCP 연결",
+    "nmeaTcpHint": "로컬 수신기 중계 앱(127.0.0.1), gpsd(포트 2947), RTKLIB str2str/RTKNAVI 또는 네트워크 GNSS 수신기에 연결합니다.",
+    "nmeaTcpUnsupported": "브라우저는 원시 TCP 소켓을 열 수 없으므로 TCP(네트워크) 수신기는 GeoLibre 데스크톱 및 모바일 앱에서만 사용할 수 있습니다.",
+    "nmeaTcpTimeout": "TCP 서버에 연결하거나 읽는 중 시간이 초과되었습니다. 호스트와 포트에 접근할 수 있고 NMEA를 전송하고 있는지 확인하세요.",
+    "tcpNeedsHost": "TCP 호스트 또는 IP 주소를 입력하세요.",
+    "tcpBadPort": "1에서 65535 사이의 포트를 입력하세요.",
+    "tcpBadHost": "호스트를 확인하세요. IPv6 주소는 [::1]처럼 대괄호로 묶고, 포트는 숫자로 입력해야 합니다.",
+    "tcpBadCharacters": "TCP 호스트에는 공백이나 제어 문자를 사용할 수 없습니다.",
     "ntripTitle": "RTK 보정 데이터(NTRIP)",
     "ntripHost": "캐스터 호스트",
     "ntripPort": "포트",
@@ -4003,6 +4098,13 @@
         "usage": "사용량 및 연결된 앱",
         "revokeUnconfirmed": "여기서는 로그아웃되었지만 OpenAI가 세션 종료를 확인하지 않았습니다. 확실히 하려면 ChatGPT 설정에서 GeoLibre 연결을 해제하세요.",
         "desktopOnly": "ChatGPT로 로그인은 GeoLibre 데스크톱 앱에서 사용할 수 있습니다."
+      },
+      "anthropic": {
+        "planTitle": "Claude Pro 또는 Max 요금제를 사용 중이신가요?",
+        "planDesktop": "Anthropic은 타사 앱이 Claude 요금제로 로그인하는 것을 허용하지 않으므로 앱 내 어시스턴트에는 Anthropic API 키가 필요합니다. 대신 Claude 요금제로 열려 있는 지도를 제어하려면 설정 → 시작에서 \"AI 에이전트가 지도를 제어하도록 허용\"을 켜고 Claude Desktop 또는 Claude Code에서 GeoLibre MCP 서버에 연결하세요.",
+        "planWeb": "Anthropic은 타사 앱이 Claude 요금제로 로그인하는 것을 허용하지 않으므로 앱 내 어시스턴트에는 Anthropic API 키가 필요합니다. GeoLibre 데스크톱 앱에서는 GeoLibre MCP 서버를 사용해 Claude Desktop 또는 Claude Code에서 Claude 요금제로 열려 있는 지도를 제어할 수 있습니다.",
+        "openStartupSettings": "시작 설정 열기",
+        "mcpDocs": "MCP 설정 가이드"
       }
     },
     "geoEditor": {
@@ -4420,6 +4522,7 @@
       "gpx": "GPX 레이어",
       "geopdf": "GeoPDF 레이어",
       "landxml": "LandXML 레이어",
+      "cityjson": "CityJSON 레이어",
       "indoorgml": "IndoorGML 레이어",
       "polyline": "인코딩된 폴리라인",
       "mbtiles": "MBTiles 레이어",
@@ -4711,6 +4814,7 @@
       "shareHostUnavailable": "사용할 수 없음: 이 배포의 공유 서버 주소가 올바르지 않습니다.",
       "capabilityDenied": "현재 역할에서는 사용할 수 없습니다.",
       "exportHtmlEllipsis": "HTML로 내보내기...",
+      "exportLightweightHtmlEllipsis": "경량 HTML로 내보내기…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "공동 작업...",
       "printEllipsis": "인쇄...",
@@ -5021,6 +5125,9 @@
       "exportHtmlAsDesc": "파일 이름을 입력하세요. 저장을 클릭하면 HTML 페이지가 브라우저의 다운로드 폴더로 다운로드됩니다.",
       "exportHtmlFileName": "파일 이름",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "경량 HTML로 내보내기",
+      "lightweightHtmlSkipped": "경량 페이지에서는 그릴 수 없는 레이어가 제외됩니다: {{names}}. 유지하려면 HTML로 내보내기를 사용하세요.",
+      "lightweightHtmlUnclustered": "경량 페이지에서는 클러스터 레이어를 개별 점으로 그립니다: {{names}}. 클러스터를 유지하려면 HTML로 내보내기를 사용하세요.",
       "exportLayerStylesEllipsis": "레이어 스타일 내보내기…",
       "exportLayerStylesAsTitle": "레이어 스타일 내보내기",
       "exportLayerStylesAsDesc": "파일 이름을 입력하세요. 저장을 클릭하면 스타일 파일이 브라우저의 다운로드 폴더로 다운로드됩니다.",
@@ -5170,6 +5277,7 @@
       "importing": "데이터를 가져오는 중…",
       "parsing": "{{name}} 파싱 중…",
       "largeOsmPbfConfirm": "{{name}}의 크기는 약 {{sizeMb}}MB입니다. 파싱에 메모리를 많이 사용할 수 있습니다. 계속할까요?",
+      "addedCityJsonLayers_other": "CityJSON 레이어 {{count}}개를 추가했습니다.",
       "addedOsmPbfLayers_other": "{{name}}에서 레이어 {{count}}개를 추가했습니다.",
       "osmPbfNoFeatures": "{{name}}에서 피처를 찾을 수 없습니다.",
       "couldNotParse": "{{name}}을(를) 파싱할 수 없습니다: {{message}}",
@@ -5313,6 +5421,7 @@
       "addedAsLayer_other": "피처 {{count}}개를 \"{{name}}\"(으)로 지도에 추가했습니다.",
       "addAsQueryLayer": "쿼리 레이어로 추가",
       "addAsQueryLayerHint": "새로 고침할 때 이 SQL을 다시 실행하는 실시간 레이어로 결과를 추가합니다",
+      "autoUpdateQueryLayer": "자동 업데이트",
       "addedAsQueryLayer_other": "쿼리 레이어 \"{{name}}\"로 피처 {{count}}개를 지도에 추가했습니다. 레이어 패널에서 새로 고침하여 SQL을 다시 실행하세요.",
       "savedAs": "{{label}}을(를) {{name}}(으)로 저장했습니다.",
       "noRows": "문이 실행되었습니다. 반환된 행이 없습니다.",
@@ -6007,6 +6116,7 @@
     "adding": "{{asset}} 추가 중…",
     "added": "{{asset}}을(를) 지도에 추가했습니다.",
     "addUnsupported": "GeoTIFF/COG, GeoJSON, GeoParquet 및 PMTiles 자산만 지도에 추가할 수 있습니다",
+    "addIcebergUnsupported": "이 GeoLibre 호스트에서는 Iceberg 테이블을 추가할 수 없습니다",
     "addFailed": "자산을 추가하지 못했습니다",
     "addNoSourceLayers": "이 아카이브에는 그릴 레이어가 없습니다",
     "addNoTarget": "이 에셋에는 그릴 수 있는 항목이 없습니다",
@@ -6022,6 +6132,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "포인트 클라우드",
     "formatUnknown": "알 수 없는 형식",
@@ -7135,7 +7246,12 @@
       "cancel": "취소",
       "cancelled": "취소되었습니다. 지도에 추가된 항목이 없습니다.",
       "outputPlaceholder": "여기에 출력이 표시됩니다.",
-      "resolutionRange": "해상도(0-{{max}})"
+      "resolutionRange": "해상도(0-{{max}})",
+      "keepLinked": "연결 유지(입력이나 컨트롤이 바뀌면 자동 업데이트)",
+      "bindParameter": "{{name}}을(를) 컨트롤에 연결",
+      "bindNone": "고정 값",
+      "linkedSourceChanged": "\"{{tool}}\" 실행 중 원본 레이어가 변경되었습니다. 최신 연결 레이어를 만들려면 다시 실행하세요.",
+      "aoiClearedPassthrough": "관심 영역 매개변수가 지워졌습니다. \"{{layer}}\"을(를) \"{{tool}}\"에 변경 없이 통과시킵니다."
     },
     "toolMeta": {
       "vector": {
@@ -10594,7 +10710,8 @@
       "verticalScale": "수직 과장",
       "verticalScaleTooltip": "각 좌표의 Z 값에 곱해집니다. 1이면 실제 고도로 렌더링되며, 값이 클수록 지형 기복이 강조됩니다.",
       "offset": "고도 오프셋(m)",
-      "offsetTooltip": "모든 피처에 미터 단위로 일정하게 더해지는 높이입니다. 예를 들어 궤적을 3D 건물이나 지형 위로 띄우는 데 사용합니다."
+      "offsetTooltip": "모든 피처에 미터 단위로 일정하게 더해지는 높이입니다. 예를 들어 궤적을 3D 건물이나 지형 위로 띄우는 데 사용합니다.",
+      "footer": "deck.gl을 통해 좌표의 Z 값으로 3D 렌더링됩니다. 변경 사항은 즉시 적용됩니다. 식별과 피처 강조는 MapLibre 렌더러에서 작동합니다."
     },
     "diagrams": {
       "heading": "다이어그램",
@@ -11413,6 +11530,7 @@
     "removeLayerConfirmTitle": "레이어를 제거하시겠습니까?",
     "removeLayerConfirmBody": "{{name}}을(를) 프로젝트와 지도에서 제거합니다.",
     "thisLayerFallback": "이 레이어",
+    "removeLayerDependents_other": "{{names}}은(는) 이 레이어에서 계산되므로 더 이상 업데이트되지 않습니다.",
     "refreshingAuto": "자동 새로고침 중...",
     "refreshing": "새로고침 중...",
     "refreshVectorControlError": "이 레이어를 새로고침할 수 없습니다. 벡터 레이어 추가 패널을 다시 열어 보세요.",
@@ -13315,6 +13433,134 @@
       "invalidPadding": "여백 비율을 0에서 {{max}} 사이로 입력하세요.",
       "invalidMaxFeatures": "최대 피처 수는 양의 정수를 입력하거나 비워 두세요.",
       "exportFailed": "피처 이미지를 내보낼 수 없습니다."
+    }
+  },
+  "appControls": {
+    "title": "앱 컨트롤",
+    "updating": "연결된 레이어 업데이트 중…",
+    "liveBadge_other": "실시간 {{count}}개",
+    "liveLayersHint_other": "반응형 레이어 {{count}}개가 입력이나 컨트롤이 바뀌면 자동으로 업데이트됩니다.",
+    "resetDefaults": "컨트롤을 기본값으로 재설정",
+    "addParameter": "매개변수 컨트롤 추가",
+    "removeParameter": "매개변수 제거",
+    "enabled": "활성화됨",
+    "disabled": "비활성화됨",
+    "captureAoiView": "현재 지도 뷰 사용",
+    "updateAoiView": "지도 뷰에서 업데이트",
+    "clearAoi": "지우기",
+    "labelPlaceholder": "예: 버퍼 반경",
+    "idPlaceholder": "예: buffer_km",
+    "typeLabel": "컨트롤 유형",
+    "optionsPlaceholder": "예: km, miles",
+    "fields": {
+      "label": "레이블",
+      "id": "ID(선택 사항)",
+      "options": "옵션(쉼표로 구분)",
+      "min": "최솟값",
+      "max": "최댓값",
+      "step": "단계",
+      "unit": "단위",
+      "default": "기본값"
+    },
+    "startDateLabel": "시작 날짜",
+    "endDateLabel": "종료 날짜",
+    "dateStartLabel": "{{label}} 시작",
+    "dateEndLabel": "{{label}} 종료",
+    "create": "만들기",
+    "emptyHint": "슬라이더, 드롭다운, 토글, 날짜 범위 또는 관심 영역 컨트롤을 추가하여 반응형 지도 앱을 만드세요.",
+    "types": {
+      "number": "숫자 슬라이더",
+      "select": "드롭다운",
+      "boolean": "토글",
+      "dateRange": "날짜 범위",
+      "aoi": "관심 영역"
+    },
+    "errorLabelRequired": "매개변수의 레이블을 입력하세요.",
+    "errorInvalidId": "ID는 문자 또는 밑줄로 시작해야 하며 문자, 숫자, 밑줄, 하이픈만 사용할 수 있습니다.",
+    "errorDuplicateId": "매개변수 \"{{id}}\"이(가) 이미 있습니다.",
+    "errorInvalidRange": "최댓값은 최솟값보다 크거나 같아야 합니다.",
+    "errorOptionsRequired": "옵션을 하나 이상 입력하세요.",
+    "errorDatesRequired": "시작 날짜와 종료 날짜를 모두 입력하세요.",
+    "errorDateOrder": "종료 날짜는 시작 날짜와 같거나 그 이후여야 합니다.",
+    "errors": {
+      "noDerivation": "레이어 \"{{layer}}\"에 반응형 파생 정의가 없습니다.",
+      "unknownTool": "알 수 없는 벡터 도구 \"{{tool}}\"입니다.",
+      "sqlNoGeometry": "\"{{layer}}\"의 SQL 파생이 지오메트리 열을 반환하지 않았습니다.",
+      "sqlRemoteDisallowed": "\"{{layer}}\"의 반응형 SQL 파생은 외부 파일이나 원격 URL에 자동으로 접근할 수 없습니다.",
+      "sqlInputsChanged": "쿼리를 새로 고치는 동안 매개변수 또는 원본 레이어가 변경되었습니다. 쿼리 레이어로 추가를 다시 클릭하세요.",
+      "modelNotFound": "반응형 레이어 \"{{layer}}\"의 모델 \"{{model}}\"을(를) 찾을 수 없습니다.",
+      "modelUnsupportedProvider": "반응형 모델 실행은 벡터 도구만 지원합니다({{provider}} 지정됨).",
+      "modelMissingOutput": "모델 \"{{model}}\"이(가) 출력 \"{{output}}\"을(를) 생성하지 않았습니다.",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "지원되지 않는 레이어 파생 유형입니다.",
+      "upstreamFailed": "상위 레이어 \"{{upstream}}\"이(가) 실패하여 건너뛰었습니다.",
+      "missingInputLayer": "\"{{layer}}\"의 입력 레이어가 더 이상 프로젝트에 없습니다.",
+      "circularDependency": "순환 반응형 종속성이 감지되었습니다.",
+      "blockedByCycle": "상위의 순환 반응형 종속성 때문에 차단되었습니다."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "작업 공간 모드 전환",
+    "switcherTitle": "작업 공간 모드 전환",
+    "switcherDefault": "작업 공간",
+    "menuHeading": "작업 공간 모드",
+    "commandGroup": "작업 공간",
+    "switchCommand": "작업 공간 전환: {{mode}}",
+    "explorer": {
+      "label": "탐색자",
+      "description": "필수 파일 및 웹 레이어 컨트롤만 있는 깔끔한 지도 캔버스."
+    },
+    "analyst": {
+      "label": "분석가",
+      "description": "SQL, 공간 처리, 클라우드 테이블, 속성 워크플로."
+    },
+    "cartographer": {
+      "label": "지도 제작자",
+      "description": "심볼, 레이블, 인쇄 레이아웃, 스토리 맵."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D 및 원격 탐사",
+      "description": "COG, Zarr, STAC, LiDAR, 3D 타일, 지형 분석."
+    },
+    "field": {
+      "label": "현장",
+      "description": "GPS 트랙, 위치 태그 사진, 오프라인 타일, 간결한 패널."
+    },
+    "developer": {
+      "label": "개발자",
+      "description": "진단, 플러그인, 모든 데이터 소스를 포함한 전체 도구 모음."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "자동 지도 제작 요약 및 빠른 스타일 컨트롤",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_other": "피처 {{count}}개",
+    "fieldCount_other": "필드 {{count}}개",
+    "dismiss": "요약 닫기",
+    "opacity": "불투명도",
+    "pointSize": "포인트 크기",
+    "strokeWidth": "선 두께",
+    "colorRamp": "색상 램프",
+    "labels": "레이블",
+    "reset": "재설정",
+    "modes": {
+      "single": "단일",
+      "categorized": "범주 구분",
+      "graduated": "단계 구분",
+      "heatmap": "히트맵"
+    },
+    "geometry": {
+      "point": "점",
+      "line": "선",
+      "polygon": "폴리곤",
+      "mixed": "혼합 지오메트리"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "파랑 계열",
+      "rdbu": "RdBu",
+      "spectral": "스펙트럼"
     }
   }
 }

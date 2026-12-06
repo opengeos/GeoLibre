@@ -680,6 +680,10 @@
     "description": "選擇 OpenFreeMap 或 Protomaps 背景、空白背景或 MapLibre 樣式 URL。",
     "descriptionNoProtomaps": "選擇 OpenFreeMap 背景、空白背景或 MapLibre 樣式 URL。",
     "applyCustom": "應用",
+    "labelLanguage": "標註語言",
+    "labelLanguageAuto": "界面語言",
+    "labelLanguageStyle": "沿用底圖樣式",
+    "labelLanguageHint": "矢量底圖上的地名。沒有該語言名稱的地點將保留底圖自身的標註。",
     "invalidUrl": "請輸入有效的 HTTP 或 HTTPS 樣式 URL。",
     "sectionMoon": "月球",
     "sectionMars": "火星",
@@ -786,6 +790,10 @@
       "landxml": {
         "label": "添加 LandXML 圖層",
         "description": "導入 LandXML TIN 曲面、平面線形、縱斷面元數據和測量點，並按源座標參考系進行重投影。"
+      },
+      "cityjson": {
+        "label": "添加 CityJSON 圖層",
+        "description": "導入 CityJSON 1.1 或 2.0 城市模型，顯示為 3D 表面，或顯示為按高度拉伸的對象輪廓。"
       },
       "indoorgml": {
         "label": "添加 IndoorGML 圖層",
@@ -1203,6 +1211,71 @@
       "crsHelp": "僅當座標已經是 WGS84 經緯度時才留空。LandXML 座標按北座標、東座標和高程的順序讀取。",
       "detectedCoordinateSystem": "LandXML 座標系：{{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSON URL",
+      "file": "CityJSON 文件",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_other": "{{count}} 個城市對象。",
+      "reading": "正在讀取模型…",
+      "progress": "正在構建模型：已完成 {{done}} / {{total}} 個對象。",
+      "stop": "停止",
+      "display": "顯示方式",
+      "displaySurfaces": "3D 表面",
+      "displayFootprints": "拉伸的輪廓",
+      "lod": "細節層次",
+      "lodHighest": "各對象的最高層次",
+      "lodValue": "LoD {{lod}}",
+      "materials": "使用文件中的材質顏色",
+      "lodHelp": "不含此層次的對象將使用低於它的最接近層次繪製，若沒有則使用其最低層次。",
+      "crs": "源座標參考系",
+      "crsHelp": "留空則使用文件中指定的座標系。如果文件未指定座標系或指定有誤，請輸入 EPSG 代碼。",
+      "layer": {
+        "lines": "{{name}}（線）",
+        "points": "{{name}}（點）",
+        "terrain": "{{name}} 地形",
+        "water": "{{name}} 水體",
+        "vegetation": "{{name}} 植被",
+        "transport": "{{name}} 交通",
+        "bridge": "{{name}} 橋樑",
+        "tunnel": "{{name}} 隧道",
+        "furniture": "{{name}} 城市設施",
+        "installation": "{{name}} 建築附屬設施",
+        "opening": "{{name}} 門窗",
+        "ground": "{{name}} 地面",
+        "wall": "{{name}} 牆面",
+        "roof": "{{name}} 屋頂",
+        "other": "{{name}} 其他表面",
+        "volumes": "{{name}} 體塊",
+        "flat": "{{name}} 表面"
+      },
+      "warning": {
+        "title": "關於 {{name}} 的説明",
+        "titleMany_other": "關於 {{count}} 個城市模型的説明",
+        "instances_other": "{{count}} 個幾何實例無法放置。",
+        "invalidGeometries_other": "{{count}} 個幾何無法讀取。",
+        "hulls_other": "{{count}} 個輪廓僅為其點的外包輪廓。",
+        "textures": "暫不顯示文件中的紋理。",
+        "invalidObjects_other": "{{count}} 個城市對象無法讀取。",
+        "terrain_other": "{{count}} 個地形對象僅以 3D 表面繪製。",
+        "partials_other": "{{count}} 個輪廓不完整。",
+        "assumedCrs": "該文件未指定座標系，因此假定為經緯度。"
+      },
+      "error": {
+        "invalidJson": "該文件不是有效的 JSON。",
+        "notCityJson": "該文件不是 CityJSON 文檔。",
+        "version": "僅支持 CityJSON 1.1 和 2.0。",
+        "transform": "此 CityJSON 文件沒有有效的變換參數。",
+        "fileMissing": "缺少 CityJSON 文件數據。",
+        "read": "無法讀取此 CityJSON 文件。",
+        "chooseFile": "請選擇 CityJSON 文件。",
+        "url": "請輸入 CityJSON URL。",
+        "tooLarge": "此 CityJSON 文件超過 200 MB。",
+        "missingCrs": "此 CityJSON 文件未指定座標系，且其座標不是經緯度。請輸入其座標參考系。",
+        "unknownCrs": "不支持的座標系：{{crs}}",
+        "nothingToDraw": "此 CityJSON 文件沒有可繪製的表面或實體。"
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "IndoorGML URL",
@@ -1271,6 +1344,7 @@
       "crsPresetLabel": "常用座標系...",
       "crsHelp": "如果圖紙已經使用經緯度座標（WGS84），請留空。否則請輸入圖紙座標系的 EPSG 代碼以便重投影。",
       "elevation3d": "以 3D 方式渲染 Z 值",
+      "elevation3dHelp": "按座標 Z 值繪製等高線、三維多段線和測量點，而不是平鋪在地圖上。圖紙不含高程時忽略此選項。使用 MapLibre 渲染器時，識別和要素高亮可在 3D 中使用；可隨時在樣式面板中切換回 2D。",
       "readError": "無法讀取此 CAD 文件。",
       "errorNoLayers": "在此 CAD 文件中未找到任何圖層。",
       "errorChooseFile": "請先選擇一個 CAD（DXF/DWG）文件。",
@@ -2148,14 +2222,35 @@
     "nmeaLoadingDevices": "正在加載已配對的設備…",
     "nmeaNoPairedDevices": "沒有已配對的設備",
     "nmeaDeviceBleOnly": "{{name}}（低功耗藍牙，不支持）",
+    "nmeaDeviceBle": "{{name}}（低功耗藍牙）",
     "nmeaRefreshDevices": "刷新已配對的設備",
     "nmeaConnectReceiver": "連接接收機",
     "nmeaAndroidBluetoothHint": "請先在 Android 的藍牙設置中配對 GPS 接收機，然後在此處選擇它。GeoLibre 通過經典藍牙（Serial Port Profile）讀取其 NMEA 數據流，包括接收機報告的 RTK 定位狀態。",
+    "nmeaBleTitle": "低功耗藍牙接收機",
+    "nmeaBleScan": "掃描低功耗藍牙接收機",
+    "nmeaBleScanning": "正在掃描低功耗藍牙接收機…",
+    "nmeaBleNoDevices": "附近未找到低功耗藍牙 NMEA 接收機。請確保接收機已開機並正在廣播。",
+    "nmeaBleConnect": "連接",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "掃描附近提供 Nordic UART、u-blox SPS 或 HM-10 串口服務的低功耗藍牙接收機。",
     "nmeaBluetoothOff": "藍牙已關閉。請在 Android 設置中打開藍牙後重試。",
     "nmeaBluetoothPermissionDenied": "GeoLibre 需要「附近的設備」權限才能連接藍牙接收機。請在 Android 的應用設置中允許該權限後重試。",
     "nmeaBluetoothConnectFailed": "無法連接到接收機。請確保它已開機、在有效範圍內，且未連接到其他應用。",
     "nmeaBluetoothBusy": "上一次連接嘗試仍在進行。請等待幾秒後重試。",
     "nmeaBluetoothNotPaired": "該接收機已不再配對。請在 Android 的藍牙設置中重新配對，然後刷新列表。",
+    "nmeaBluetoothNotFound": "該低功耗藍牙接收機已不可用。請重新掃描並從列表中選擇。",
+    "nmeaTcpTitle": "TCP（網絡）",
+    "nmeaTcpHost": "主機",
+    "nmeaTcpPort": "端口",
+    "nmeaTcpGpsd": "gpsd 協議（?WATCH）",
+    "nmeaTcpConnect": "連接 TCP",
+    "nmeaTcpHint": "連接到本地接收機轉發應用（127.0.0.1）、gpsd（端口 2947）、RTKLIB str2str/RTKNAVI 或網絡 GNSS 接收機。",
+    "nmeaTcpUnsupported": "TCP（網絡）接收機僅在 GeoLibre 桌面版和移動版應用中可用，因為瀏覽器無法打開原始 TCP 套接字。",
+    "nmeaTcpTimeout": "連接或讀取 TCP 服務器超時。請檢查主機和端口是否可訪問並正在傳輸 NMEA 數據。",
+    "tcpNeedsHost": "請輸入 TCP 主機或 IP 地址。",
+    "tcpBadPort": "請輸入 1 到 65535 之間的端口。",
+    "tcpBadHost": "請檢查主機：IPv6 地址需寫在方括號中（如 [::1]），端口需為數字。",
+    "tcpBadCharacters": "TCP 主機不能包含空格或控制字符。",
     "ntripTitle": "RTK 改正數據（NTRIP）",
     "ntripHost": "Caster 主機",
     "ntripPort": "端口",
@@ -4003,6 +4098,13 @@
         "usage": "用量和已連接的應用",
         "revokeUnconfirmed": "已在此處退出登錄，但 OpenAI 未確認結束會話。為確保安全，請在 ChatGPT 設置中斷開 GeoLibre 的連接。",
         "desktopOnly": "使用 ChatGPT 登錄功能僅在 GeoLibre 桌面應用中可用。"
+      },
+      "anthropic": {
+        "planTitle": "正在使用 Claude Pro 或 Max 套餐？",
+        "planDesktop": "Anthropic 不允許第三方應用使用 Claude 套餐登錄，因此應用內助手需要 Anthropic API 密鑰。如需改用 Claude 套餐操控當前地圖，請在“設置 → 啓動”中開啓“允許 AI 代理操控地圖”，然後從 Claude Desktop 或 Claude Code 連接 GeoLibre MCP 服務器。",
+        "planWeb": "Anthropic 不允許第三方應用使用 Claude 套餐登錄，因此應用內助手需要 Anthropic API 密鑰。在 GeoLibre 桌面應用中，您可以通過 GeoLibre MCP 服務器，從 Claude Desktop 或 Claude Code 使用 Claude 套餐操控當前地圖。",
+        "openStartupSettings": "打開啓動設置",
+        "mcpDocs": "MCP 設置指南"
       }
     },
     "geoEditor": {
@@ -4420,6 +4522,7 @@
       "gpx": "GPX 圖層",
       "geopdf": "GeoPDF 圖層",
       "landxml": "LandXML 圖層",
+      "cityjson": "CityJSON 圖層",
       "indoorgml": "IndoorGML 圖層",
       "mbtiles": "MBTiles 圖層",
       "xyz": "XYZ 圖層",
@@ -4711,6 +4814,7 @@
       "shareHostUnavailable": "不可用：此部署的共享服務器地址無效。",
       "capabilityDenied": "當前角色無法使用此功能。",
       "exportHtmlEllipsis": "導出為 HTML...",
+      "exportLightweightHtmlEllipsis": "導出為輕量級 HTML…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "協作...",
       "printEllipsis": "打印...",
@@ -5020,6 +5124,9 @@
       "exportHtmlAsDesc": "請輸入文件名。點擊「保存」後，HTML 頁面將下載到您瀏覽器的下載文件夾。",
       "exportHtmlFileName": "文件名",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "導出為輕量級 HTML",
+      "lightweightHtmlSkipped": "輕量級頁面會省略無法繪製的圖層：{{names}}。如需保留，請使用“導出為 HTML”。",
+      "lightweightHtmlUnclustered": "輕量級頁面會將聚類圖層繪製為單獨的點：{{names}}。如需保留聚類，請使用“導出為 HTML”。",
       "exportLayerStylesEllipsis": "導出圖層樣式…",
       "exportLayerStylesAsTitle": "導出圖層樣式",
       "exportLayerStylesAsDesc": "請輸入文件名。點擊「保存」後，樣式文件將下載到您瀏覽器的下載文件夾。",
@@ -5170,6 +5277,7 @@
       "importing": "正在導入數據…",
       "parsing": "正在解析 {{name}}…",
       "largeOsmPbfConfirm": "{{name}} 約為 {{sizeMb}} MB。解析可能佔用大量內存。是否繼續？",
+      "addedCityJsonLayers_other": "已添加 {{count}} 個 CityJSON 圖層。",
       "addedOsmPbfLayers_other": "已從 {{name}} 添加 {{count}} 個圖層。",
       "osmPbfNoFeatures": "在 {{name}} 中未找到要素。",
       "couldNotParse": "無法解析 {{name}}：{{message}}",
@@ -5313,6 +5421,7 @@
       "addedAsLayer_other": "已將 {{count}} 個要素以「{{name}}」的名稱添加到地圖。",
       "addAsQueryLayer": "添加為查詢圖層",
       "addAsQueryLayerHint": "將結果添加為動態圖層，刷新時會重新運行此 SQL",
+      "autoUpdateQueryLayer": "自動更新",
       "addedAsQueryLayer_other": "已將 {{count}} 個要素作為查詢圖層「{{name}}」添加到地圖。可在圖層面板中刷新以重新運行 SQL。",
       "savedAs": "已將 {{label}} 保存為 {{name}}。",
       "noRows": "語句已執行。未返回任何行。",
@@ -6007,6 +6116,7 @@
     "adding": "正在添加 {{asset}}…",
     "added": "已將 {{asset}} 添加到地圖。",
     "addUnsupported": "只有 GeoTIFF/COG、GeoJSON、GeoParquet 和 PMTiles 資源可以添加到地圖",
+    "addIcebergUnsupported": "此 GeoLibre 宿主無法添加 Iceberg 表",
     "addFailed": "無法添加資源",
     "addNoSourceLayers": "此歸檔未列出可繪製的圖層",
     "cogUnsupported": "此 GeoLibre 主機無法可視化遠程 GeoTIFF 資源",
@@ -6014,6 +6124,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatUnknown": "未知格式",
     "notAddable": "無法添加",
     "addNoTarget": "此資產未列出可繪製的內容",
@@ -7135,7 +7246,12 @@
       "cancel": "取消",
       "cancelled": "已取消。未向地圖添加任何內容。",
       "outputPlaceholder": "輸出將顯示在此處。",
-      "resolutionRange": "分辨率（0-{{max}}）"
+      "resolutionRange": "分辨率（0-{{max}}）",
+      "keepLinked": "保持關聯（輸入或控件變化時自動更新）",
+      "bindParameter": "將 {{name}} 綁定到控件",
+      "bindNone": "固定值",
+      "linkedSourceChanged": "運行“{{tool}}”時源圖層發生了變化；請重新運行以創建最新的關聯圖層。",
+      "aoiClearedPassthrough": "感興趣區域參數已清除；“{{layer}}”將原樣通過“{{tool}}”。"
     },
     "toolMeta": {
       "vector": {
@@ -10594,7 +10710,8 @@
       "verticalScale": "垂直誇張係數",
       "verticalScaleTooltip": "將每個座標的 Z 值相乘。1 表示渲染真實高程，數值越大則地形起伏越明顯。",
       "offset": "海拔偏移（米）",
-      "offsetTooltip": "為每個要素添加的固定高度（米），例如可將軌跡抬升至 3D 建築或地形之上。"
+      "offsetTooltip": "為每個要素添加的固定高度（米），例如可將軌跡抬升至 3D 建築或地形之上。",
+      "footer": "通過 deck.gl 按座標 Z 值進行 3D 渲染。更改會實時生效。識別和要素高亮在 MapLibre 渲染器中可用。"
     },
     "diagrams": {
       "heading": "圖表符號",
@@ -11413,6 +11530,7 @@
     "removeLayerConfirmTitle": "是否移除圖層？",
     "removeLayerConfirmBody": "此操作會從項目和地圖中移除 {{name}}。",
     "thisLayerFallback": "此圖層",
+    "removeLayerDependents_other": "{{names}} 由該圖層計算得出，將停止更新。",
     "refreshingAuto": "正在自動刷新...",
     "refreshing": "正在刷新...",
     "refreshVectorControlError": "無法刷新此圖層。請嘗試重新打開「添加矢量圖層」面板。",
@@ -13315,6 +13433,134 @@
       "invalidPadding": "請輸入 0 到 {{max}} 之間的內邊距百分比。",
       "invalidMaxFeatures": "請為最大要素數輸入正整數，或留空。",
       "exportFailed": "無法導出要素圖像。"
+    }
+  },
+  "appControls": {
+    "title": "應用控件",
+    "updating": "正在更新關聯圖層…",
+    "liveBadge_other": "{{count}} 個實時",
+    "liveLayersHint_other": "{{count}} 個響應式圖層會在輸入或控件變化時自動更新。",
+    "resetDefaults": "將控件重置為默認值",
+    "addParameter": "添加參數控件",
+    "removeParameter": "移除參數",
+    "enabled": "已啓用",
+    "disabled": "已禁用",
+    "captureAoiView": "使用當前地圖視圖",
+    "updateAoiView": "從地圖視圖更新",
+    "clearAoi": "清除",
+    "labelPlaceholder": "例如 緩衝半徑",
+    "idPlaceholder": "例如 buffer_km",
+    "typeLabel": "控件類型",
+    "optionsPlaceholder": "例如 km, miles",
+    "fields": {
+      "label": "標籤",
+      "id": "ID（可選）",
+      "options": "選項（以逗號分隔）",
+      "min": "最小值",
+      "max": "最大值",
+      "step": "步長",
+      "unit": "單位",
+      "default": "默認值"
+    },
+    "startDateLabel": "開始日期",
+    "endDateLabel": "結束日期",
+    "dateStartLabel": "{{label}} 開始",
+    "dateEndLabel": "{{label}} 結束",
+    "create": "創建",
+    "emptyHint": "添加滑塊、下拉列表、開關、日期範圍或感興趣區域控件，構建響應式地圖應用。",
+    "types": {
+      "number": "數值滑塊",
+      "select": "下拉列表",
+      "boolean": "開關",
+      "dateRange": "日期範圍",
+      "aoi": "感興趣區域"
+    },
+    "errorLabelRequired": "請輸入參數的標籤。",
+    "errorInvalidId": "ID 必須以字母或下劃線開頭，且只能包含字母、數字、下劃線或連字符。",
+    "errorDuplicateId": "參數“{{id}}”已存在。",
+    "errorInvalidRange": "最大值必須大於或等於最小值。",
+    "errorOptionsRequired": "請至少輸入一個選項。",
+    "errorDatesRequired": "請輸入開始日期和結束日期。",
+    "errorDateOrder": "結束日期不能早於開始日期。",
+    "errors": {
+      "noDerivation": "圖層“{{layer}}”沒有響應式派生定義。",
+      "unknownTool": "未知的矢量工具“{{tool}}”。",
+      "sqlNoGeometry": "“{{layer}}”的 SQL 派生未返回幾何列。",
+      "sqlRemoteDisallowed": "“{{layer}}”的響應式 SQL 派生無法自動訪問外部文件或遠程 URL。",
+      "sqlInputsChanged": "刷新查詢時參數或源圖層發生了變化。請再次點擊“添加為查詢圖層”。",
+      "modelNotFound": "未找到響應式圖層“{{layer}}”所用的模型“{{model}}”。",
+      "modelUnsupportedProvider": "響應式模型執行僅支持矢量工具（當前為 {{provider}}）。",
+      "modelMissingOutput": "模型“{{model}}”未生成輸出“{{output}}”。",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "不支持的圖層派生類型。",
+      "upstreamFailed": "由於上游圖層“{{upstream}}”失敗，已跳過。",
+      "missingInputLayer": "“{{layer}}”的某個輸入圖層已不在項目中。",
+      "circularDependency": "檢測到循環響應式依賴。",
+      "blockedByCycle": "因上游存在循環響應式依賴而被阻止。"
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "切換工作區模式",
+    "switcherTitle": "切換工作區模式",
+    "switcherDefault": "工作區",
+    "menuHeading": "工作區模式",
+    "commandGroup": "工作區",
+    "switchCommand": "切換工作區：{{mode}}",
+    "explorer": {
+      "label": "瀏覽者",
+      "description": "簡潔的地圖畫布，提供基本的文件和網絡圖層控件。"
+    },
+    "analyst": {
+      "label": "分析師",
+      "description": "SQL、空間處理、雲端表格和屬性工作流。"
+    },
+    "cartographer": {
+      "label": "製圖師",
+      "description": "符號系統、標註、打印佈局和故事地圖。"
+    },
+    "threeDRemoteSensing": {
+      "label": "3D 與遙感",
+      "description": "COG、Zarr、STAC、LiDAR、3D 瓦片和地形分析。"
+    },
+    "field": {
+      "label": "外業",
+      "description": "GPS 軌跡、帶地理標記的照片、離線瓦片和緊湊面板。"
+    },
+    "developer": {
+      "label": "開發者",
+      "description": "包含診斷、插件和全部數據源的完整工具集。"
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "自動製圖摘要和快速樣式控件",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_other": "{{count}} 個要素",
+    "fieldCount_other": "{{count}} 個字段",
+    "dismiss": "關閉摘要",
+    "opacity": "不透明度",
+    "pointSize": "點大小",
+    "strokeWidth": "描邊寬度",
+    "colorRamp": "色帶",
+    "labels": "標註",
+    "reset": "重置",
+    "modes": {
+      "single": "單一",
+      "categorized": "分類",
+      "graduated": "分級",
+      "heatmap": "熱力圖"
+    },
+    "geometry": {
+      "point": "點",
+      "line": "線",
+      "polygon": "面",
+      "mixed": "混合幾何"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "藍色系",
+      "rdbu": "RdBu",
+      "spectral": "光譜"
     }
   }
 }

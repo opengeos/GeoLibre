@@ -698,6 +698,10 @@
     "description": "Kies een OpenFreeMap- of Protomaps-achtergrond, een lege achtergrond of een MapLibre-stijl-URL.",
     "descriptionNoProtomaps": "Kies een OpenFreeMap-achtergrond, een lege achtergrond of een MapLibre-stijl-URL.",
     "applyCustom": "Toepassen",
+    "labelLanguage": "Taal van labels",
+    "labelLanguageAuto": "Interfacetaal",
+    "labelLanguageStyle": "Zoals in de basiskaartstijl",
+    "labelLanguageHint": "Plaatsnamen op vectorbasiskaarten. Plaatsen zonder naam in deze taal behouden het eigen label van de basiskaart.",
     "invalidUrl": "Voer een geldige HTTP- of HTTPS-stijl-URL in.",
     "sectionMoon": "De Maan",
     "sectionMars": "Mars",
@@ -804,6 +808,10 @@
       "landxml": {
         "label": "LandXML-laag toevoegen",
         "description": "Importeer LandXML-TIN-oppervlakken, horizontale alignementen, metadata van lengteprofielen en meetpunten, met herprojectie vanuit het bron-CRS."
+      },
+      "cityjson": {
+        "label": "CityJSON-laag toevoegen",
+        "description": "Importeer een CityJSON 1.1- of 2.0-stadsmodel als 3D-oppervlakken, of als objectgrondvlakken geëxtrudeerd tot hun hoogte."
       },
       "indoorgml": {
         "label": "IndoorGML-laag toevoegen",
@@ -1228,6 +1236,79 @@
       "crsHelp": "Laat alleen leeg als de coördinaten al in WGS84-lengte- en breedtegraad zijn. LandXML-coördinaten worden gelezen als noordwaarde, oostwaarde en hoogte.",
       "detectedCoordinateSystem": "LandXML-coördinatenstelsel: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSON-URL",
+      "file": "CityJSON-bestand",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_one": "{{count}} stadsobject.",
+      "summary_other": "{{count}} stadsobjecten.",
+      "reading": "Model lezen…",
+      "progress": "Model opbouwen: {{done}} van {{total}} objecten.",
+      "stop": "Stoppen",
+      "display": "Weergeven als",
+      "displaySurfaces": "3D-oppervlakken",
+      "displayFootprints": "Geëxtrudeerde grondvlakken",
+      "lod": "Detailniveau",
+      "lodHighest": "Hoogste van elk object",
+      "lodValue": "LoD {{lod}}",
+      "materials": "Materiaalkleuren van het bestand gebruiken",
+      "lodHelp": "Een object zonder dit niveau wordt getekend met het dichtstbijzijnde lagere niveau, of met zijn laagste.",
+      "crs": "Bron-CRS",
+      "crsHelp": "Laat leeg om het coördinatenstelsel te gebruiken dat het bestand opgeeft. Voer een EPSG-code in als het er geen of het verkeerde opgeeft.",
+      "layer": {
+        "lines": "{{name}} (lijnen)",
+        "points": "{{name}} (punten)",
+        "terrain": "{{name}} terrein",
+        "water": "{{name}} water",
+        "vegetation": "{{name}} vegetatie",
+        "transport": "{{name}} vervoer",
+        "bridge": "{{name}} bruggen",
+        "tunnel": "{{name}} tunnels",
+        "furniture": "{{name}} straatmeubilair",
+        "installation": "{{name}} gebouwinstallaties",
+        "opening": "{{name}} deuren en ramen",
+        "ground": "{{name}} grondvlakken",
+        "wall": "{{name}} muren",
+        "roof": "{{name}} daken",
+        "other": "{{name}} overige oppervlakken",
+        "volumes": "{{name}} volumes",
+        "flat": "{{name}} oppervlakken"
+      },
+      "warning": {
+        "title": "Opmerkingen bij {{name}}",
+        "titleMany_one": "Opmerkingen bij {{count}} stadsmodel",
+        "titleMany_other": "Opmerkingen bij {{count}} stadsmodellen",
+        "instances_one": "{{count}} geometrie-instantie kon niet worden geplaatst.",
+        "instances_other": "{{count}} geometrie-instanties konden niet worden geplaatst.",
+        "invalidGeometries_one": "{{count}} geometrie kon niet worden gelezen.",
+        "invalidGeometries_other": "{{count}} geometrieën konden niet worden gelezen.",
+        "hulls_one": "{{count}} grondvlak is alleen de omtrek van zijn punten.",
+        "hulls_other": "{{count}} grondvlakken zijn alleen de omtrek van hun punten.",
+        "textures": "De texturen van het bestand worden nog niet weergegeven.",
+        "invalidObjects_one": "{{count}} stadsobject kon niet worden gelezen.",
+        "invalidObjects_other": "{{count}} stadsobjecten konden niet worden gelezen.",
+        "terrain_one": "{{count}} terreinobject wordt alleen als 3D-oppervlakken getekend.",
+        "terrain_other": "{{count}} terreinobjecten worden alleen als 3D-oppervlakken getekend.",
+        "partials_one": "{{count}} grondvlak is onvolledig.",
+        "partials_other": "{{count}} grondvlakken zijn onvolledig.",
+        "assumedCrs": "Het bestand geeft geen coördinatenstelsel op, dus is lengte- en breedtegraad aangenomen."
+      },
+      "error": {
+        "invalidJson": "Het bestand is geen geldige JSON.",
+        "notCityJson": "Het bestand is geen CityJSON-document.",
+        "version": "Alleen CityJSON 1.1 en 2.0 worden ondersteund.",
+        "transform": "Dit CityJSON-bestand heeft geen geldige transformatie.",
+        "fileMissing": "De gegevens van het CityJSON-bestand ontbreken.",
+        "read": "Kan dit CityJSON-bestand niet lezen.",
+        "chooseFile": "Kies een CityJSON-bestand.",
+        "url": "Voer een CityJSON-URL in.",
+        "tooLarge": "Dit CityJSON-bestand is groter dan 200 MB.",
+        "missingCrs": "Dit CityJSON-bestand geeft geen coördinatenstelsel op en de coördinaten zijn geen lengte-/breedtegraad. Voer het CRS in.",
+        "unknownCrs": "Niet-ondersteund coördinatenstelsel: {{crs}}",
+        "nothingToDraw": "Dit CityJSON-bestand bevat geen oppervlakken of volumes om te tekenen."
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "IndoorGML-URL",
@@ -1297,6 +1378,7 @@
       "crsPresetLabel": "Veelgebruikte coördinatenstelsels...",
       "crsHelp": "Laat leeg als de tekening al in lengte-/breedtegraad (WGS84) is. Voer anders de EPSG-code van het coördinatenstelsel van de tekening in om deze te herprojecteren.",
       "elevation3d": "Z-waarden in 3D weergeven",
+      "elevation3dHelp": "Tekent hoogtelijnen, 3D-polylijnen en meetpunten op hun Z-coördinaatwaarden in plaats van plat op de kaart. Wordt genegeerd als de tekening geen hoogtes bevat. Identificeren en objectmarkering werken in 3D met de MapLibre-renderer; het stijlpaneel schakelt op elk moment terug naar 2D.",
       "readError": "Kan dit CAD-bestand niet lezen.",
       "errorNoLayers": "Er zijn geen lagen gevonden in dit CAD-bestand.",
       "errorChooseFile": "Kies eerst een CAD-bestand (DXF/DWG).",
@@ -2207,14 +2289,35 @@
     "nmeaLoadingDevices": "Gekoppelde apparaten laden…",
     "nmeaNoPairedDevices": "Geen gekoppelde apparaten",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE, niet ondersteund)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "Gekoppelde apparaten vernieuwen",
     "nmeaConnectReceiver": "Ontvanger verbinden",
     "nmeaAndroidBluetoothHint": "Koppel uw GPS-ontvanger eerst in de Bluetooth-instellingen van Android en kies hem daarna hier. GeoLibre leest de NMEA-stroom via klassiek Bluetooth (Serial Port Profile), inclusief de RTK-fixstatus die de ontvanger meldt.",
+    "nmeaBleTitle": "Bluetooth LE-ontvanger",
+    "nmeaBleScan": "Zoeken naar BLE-ontvangers",
+    "nmeaBleScanning": "Zoeken naar BLE-ontvangers…",
+    "nmeaBleNoDevices": "Geen BLE NMEA-ontvangers in de buurt gevonden. Controleer of de ontvanger aan staat en zichtbaar is.",
+    "nmeaBleConnect": "Verbinden",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Zoekt naar Bluetooth Low Energy-ontvangers in de buurt die Nordic UART-, u-blox SPS- of HM-10-seriële services aanbieden.",
     "nmeaBluetoothOff": "Bluetooth is uitgeschakeld. Schakel het in via de instellingen van Android en probeer het opnieuw.",
     "nmeaBluetoothPermissionDenied": "GeoLibre heeft de toestemming ‘Apparaten in de buurt’ nodig om verbinding te maken met een Bluetooth-ontvanger. Sta deze toe in de app-instellingen van Android en probeer het opnieuw.",
     "nmeaBluetoothConnectFailed": "Kon geen verbinding maken met de ontvanger. Controleer of hij is ingeschakeld, binnen bereik is en niet met een andere app is verbonden.",
     "nmeaBluetoothBusy": "De vorige verbindingspoging is nog bezig. Wacht enkele seconden en probeer het opnieuw.",
     "nmeaBluetoothNotPaired": "Die ontvanger is niet meer gekoppeld. Koppel hem opnieuw in de Bluetooth-instellingen van Android en vernieuw daarna de lijst.",
+    "nmeaBluetoothNotFound": "Die Bluetooth LE-ontvanger is niet meer beschikbaar. Zoek opnieuw en kies hem uit de lijst.",
+    "nmeaTcpTitle": "TCP (netwerk)",
+    "nmeaTcpHost": "Host",
+    "nmeaTcpPort": "Poort",
+    "nmeaTcpGpsd": "gpsd-protocol (?WATCH)",
+    "nmeaTcpConnect": "TCP verbinden",
+    "nmeaTcpHint": "Maak verbinding met een lokale relay-app voor ontvangers (127.0.0.1), gpsd (poort 2947), RTKLIB str2str/RTKNAVI of een GNSS-netwerkontvanger.",
+    "nmeaTcpUnsupported": "TCP-ontvangers (netwerk) zijn alleen beschikbaar in de desktop- en mobiele apps van GeoLibre, omdat browsers geen ruwe TCP-sockets kunnen openen.",
+    "nmeaTcpTimeout": "Time-out bij het verbinden met of lezen van de TCP-server. Controleer of de host en poort bereikbaar zijn en NMEA streamen.",
+    "tcpNeedsHost": "Voer de TCP-host of het IP-adres in.",
+    "tcpBadPort": "Voer een poort in tussen 1 en 65535.",
+    "tcpBadHost": "Controleer de host: schrijf een IPv6-adres tussen haken, zoals [::1], en een poort als getal.",
+    "tcpBadCharacters": "De TCP-host mag geen spaties of besturingstekens bevatten.",
     "ntripTitle": "RTK-correcties (NTRIP)",
     "ntripHost": "Caster-host",
     "ntripPort": "Poort",
@@ -4085,6 +4188,13 @@
         "usage": "Gebruik en verbonden apps",
         "revokeUnconfirmed": "Hier afgemeld, maar OpenAI heeft het beëindigen van de sessie niet bevestigd. Verbreek voor de zekerheid de verbinding met GeoLibre in uw ChatGPT-instellingen.",
         "desktopOnly": "Aanmelden met ChatGPT is beschikbaar in de desktop-app van GeoLibre."
+      },
+      "anthropic": {
+        "planTitle": "Gebruikt u een Claude Pro- of Max-abonnement?",
+        "planDesktop": "Anthropic staat apps van derden niet toe aan te melden met een Claude-abonnement, dus de ingebouwde assistent vereist een Anthropic API-sleutel. Om de geopende kaart in plaats daarvan met uw Claude-abonnement aan te sturen, schakelt u ‘AI-agents de kaart laten aansturen’ in onder Instellingen → Opstarten en verbindt u de GeoLibre MCP-server vanuit Claude Desktop of Claude Code.",
+        "planWeb": "Anthropic staat apps van derden niet toe aan te melden met een Claude-abonnement, dus de ingebouwde assistent vereist een Anthropic API-sleutel. In de GeoLibre-desktopapp kunt u de geopende kaart met uw Claude-abonnement aansturen vanuit Claude Desktop of Claude Code via de GeoLibre MCP-server.",
+        "openStartupSettings": "Opstartinstellingen openen",
+        "mcpDocs": "Installatiehandleiding MCP"
       }
     },
     "geoEditor": {
@@ -4502,6 +4612,7 @@
       "gpx": "GPX-laag",
       "geopdf": "GeoPDF-laag",
       "landxml": "LandXML-laag",
+      "cityjson": "CityJSON-laag",
       "indoorgml": "IndoorGML-laag",
       "polyline": "Gecodeerde polylijn",
       "mbtiles": "MBTiles-laag",
@@ -4793,6 +4904,7 @@
       "shareHostUnavailable": "Niet beschikbaar: het adres van de deelserver van deze implementatie is ongeldig.",
       "capabilityDenied": "Niet beschikbaar met uw huidige rol.",
       "exportHtmlEllipsis": "Exporteren als HTML...",
+      "exportLightweightHtmlEllipsis": "Exporteren als lichtgewicht HTML...",
       "htmlFile": "HTML",
       "collaborateEllipsis": "Samenwerken...",
       "printEllipsis": "Afdrukken...",
@@ -5117,6 +5229,9 @@
       "exportHtmlAsDesc": "Voer een bestandsnaam in. De HTML-pagina wordt gedownload naar de downloadmap van uw browser wanneer u op Opslaan klikt.",
       "exportHtmlFileName": "Bestandsnaam",
       "exportHtmlFileNamePlaceholder": "mijn-kaart.html",
+      "exportLightweightHtmlAsTitle": "Exporteren als lichtgewicht HTML",
+      "lightweightHtmlSkipped": "De lichtgewicht pagina laat lagen weg die ze niet kan tekenen: {{names}}. Gebruik Exporteren als HTML om ze te behouden.",
+      "lightweightHtmlUnclustered": "De lichtgewicht pagina tekent geclusterde lagen als afzonderlijke punten: {{names}}. Gebruik Exporteren als HTML om de clusters te behouden.",
       "exportLayerStylesEllipsis": "Laagstijlen exporteren…",
       "exportLayerStylesAsTitle": "Laagstijlen exporteren",
       "exportLayerStylesAsDesc": "Voer een bestandsnaam in. Het stijlbestand wordt gedownload naar de downloadmap van uw browser wanneer u op Opslaan klikt.",
@@ -5274,6 +5389,8 @@
       "importing": "Gegevens importeren…",
       "parsing": "{{name}} verwerken…",
       "largeOsmPbfConfirm": "{{name}} is ongeveer {{sizeMb}} MB. Het verwerken kan veel geheugen gebruiken. Doorgaan?",
+      "addedCityJsonLayers_one": "{{count}} CityJSON-laag toegevoegd.",
+      "addedCityJsonLayers_other": "{{count}} CityJSON-lagen toegevoegd.",
       "addedOsmPbfLayers_one": "{{count}} laag toegevoegd uit {{name}}.",
       "addedOsmPbfLayers_other": "{{count}} lagen toegevoegd uit {{name}}.",
       "osmPbfNoFeatures": "Geen objecten gevonden in {{name}}.",
@@ -5422,6 +5539,7 @@
       "addedAsLayer_other": "{{count}} features toegevoegd aan de kaart als \"{{name}}\".",
       "addAsQueryLayer": "Toevoegen als query-laag",
       "addAsQueryLayerHint": "Voeg het resultaat toe als live laag die deze SQL opnieuw uitvoert bij vernieuwen",
+      "autoUpdateQueryLayer": "Automatisch bijwerken",
       "addedAsQueryLayer_one": "{{count}} object aan de kaart toegevoegd als query-laag \"{{name}}\". Vernieuw deze vanuit het Lagen-paneel om de SQL opnieuw uit te voeren.",
       "addedAsQueryLayer_other": "{{count}} objecten aan de kaart toegevoegd als query-laag \"{{name}}\". Vernieuw deze vanuit het Lagen-paneel om de SQL opnieuw uit te voeren.",
       "savedAs": "{{label}} opgeslagen als {{name}}.",
@@ -6119,6 +6237,7 @@
     "adding": "{{asset}} wordt toegevoegd…",
     "added": "{{asset}} toegevoegd aan de kaart.",
     "addUnsupported": "Alleen GeoTIFF/COG-, GeoJSON-, GeoParquet- en PMTiles-assets kunnen aan de kaart worden toegevoegd",
+    "addIcebergUnsupported": "Deze GeoLibre-host kan geen Iceberg-tabellen toevoegen",
     "addFailed": "Kan asset niet toevoegen",
     "addNoSourceLayers": "Dit archief bevat geen tekenbare lagen",
     "addNoTarget": "Deze asset bevat niets om te tekenen",
@@ -6134,6 +6253,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "Puntenwolk",
     "formatUnknown": "Onbekend formaat",
@@ -7263,7 +7383,12 @@
       "cancel": "Annuleren",
       "cancelled": "Geannuleerd. Er is niets aan de kaart toegevoegd.",
       "outputPlaceholder": "De uitvoer verschijnt hier.",
-      "resolutionRange": "Resolutie (0-{{max}})"
+      "resolutionRange": "Resolutie (0-{{max}})",
+      "keepLinked": "Gekoppeld houden (automatisch bijwerken wanneer invoer of bedieningselementen veranderen)",
+      "bindParameter": "{{name}} aan bedieningselement koppelen",
+      "bindNone": "Vaste waarde",
+      "linkedSourceChanged": "Bronlaag gewijzigd tijdens het uitvoeren van ‘{{tool}}’; voer opnieuw uit om een actuele gekoppelde laag te maken.",
+      "aoiClearedPassthrough": "AOI-parameter is gewist; ‘{{layer}}’ wordt ongewijzigd door ‘{{tool}}’ doorgegeven."
     },
     "toolMeta": {
       "vector": {
@@ -10764,7 +10889,8 @@
       "verticalScale": "Verticale overdrijving",
       "verticalScaleTooltip": "Vermenigvuldigt de Z-waarde van elke coördinaat. 1 toont de werkelijke hoogte; hogere waarden benadrukken het reliëf.",
       "offset": "Hoogteverschuiving (m)",
-      "offsetTooltip": "Constante hoogte in meters die aan elk object wordt toegevoegd, bijvoorbeeld om een track boven 3D-gebouwen of terrein te tillen."
+      "offsetTooltip": "Constante hoogte in meters die aan elk object wordt toegevoegd, bijvoorbeeld om een track boven 3D-gebouwen of terrein te tillen.",
+      "footer": "In 3D weergegeven op Z-coördinaatwaarden via deck.gl. Wijzigingen worden direct toegepast. Identificeren en objectmarkering werken met de MapLibre-renderer."
     },
     "diagrams": {
       "heading": "Diagrammen",
@@ -11588,6 +11714,8 @@
     "removeLayerConfirmTitle": "Laag verwijderen?",
     "removeLayerConfirmBody": "Hiermee wordt {{name}} verwijderd uit het project en de kaart.",
     "thisLayerFallback": "deze laag",
+    "removeLayerDependents_one": "{{names}} wordt hieruit berekend en wordt niet meer bijgewerkt.",
+    "removeLayerDependents_other": "{{names}} worden hieruit berekend en worden niet meer bijgewerkt.",
     "refreshingAuto": "Automatisch vernieuwen...",
     "refreshing": "Bezig met vernieuwen...",
     "refreshVectorControlError": "Kon deze laag niet vernieuwen. Probeer het paneel Vectorlaag toevoegen opnieuw te openen.",
@@ -13509,6 +13637,138 @@
       "invalidPadding": "Voer een margepercentage tussen 0 en {{max}} in.",
       "invalidMaxFeatures": "Voer een positief geheel getal in voor het maximumaantal objecten, of laat het leeg.",
       "exportFailed": "Kon objectafbeeldingen niet exporteren."
+    }
+  },
+  "appControls": {
+    "title": "App-bediening",
+    "updating": "Gekoppelde lagen bijwerken…",
+    "liveBadge_one": "{{count}} live",
+    "liveBadge_other": "{{count}} live",
+    "liveLayersHint_one": "{{count}} reactieve laag wordt automatisch bijgewerkt wanneer invoer of bedieningselementen veranderen.",
+    "liveLayersHint_other": "{{count}} reactieve lagen worden automatisch bijgewerkt wanneer invoer of bedieningselementen veranderen.",
+    "resetDefaults": "Bedieningselementen terugzetten naar standaard",
+    "addParameter": "Parameterbediening toevoegen",
+    "removeParameter": "Parameter verwijderen",
+    "enabled": "Ingeschakeld",
+    "disabled": "Uitgeschakeld",
+    "captureAoiView": "Huidige kaartweergave gebruiken",
+    "updateAoiView": "Bijwerken vanuit kaartweergave",
+    "clearAoi": "Wissen",
+    "labelPlaceholder": "bijv. Bufferstraal",
+    "idPlaceholder": "bijv. buffer_km",
+    "typeLabel": "Type bediening",
+    "optionsPlaceholder": "bijv. km, mijl",
+    "fields": {
+      "label": "Label",
+      "id": "ID (optioneel)",
+      "options": "Opties (kommagescheiden)",
+      "min": "Min",
+      "max": "Max",
+      "step": "Stap",
+      "unit": "Eenheid",
+      "default": "Standaard"
+    },
+    "startDateLabel": "Begindatum",
+    "endDateLabel": "Einddatum",
+    "dateStartLabel": "{{label}} begin",
+    "dateEndLabel": "{{label}} einde",
+    "create": "Maken",
+    "emptyHint": "Voeg schuifregelaars, keuzelijsten, schakelaars, datumbereiken of interessegebied-bedieningen toe om een reactieve kaartapp te bouwen.",
+    "types": {
+      "number": "Getalschuifregelaar",
+      "select": "Keuzelijst",
+      "boolean": "Schakelaar",
+      "dateRange": "Datumbereik",
+      "aoi": "Interessegebied"
+    },
+    "errorLabelRequired": "Voer een label in voor de parameter.",
+    "errorInvalidId": "Een ID moet beginnen met een letter of underscore en mag letters, cijfers, underscores of koppeltekens bevatten.",
+    "errorDuplicateId": "Parameter ‘{{id}}’ bestaat al.",
+    "errorInvalidRange": "Max moet groter dan of gelijk aan Min zijn.",
+    "errorOptionsRequired": "Voer ten minste één optie in.",
+    "errorDatesRequired": "Voer zowel een begin- als een einddatum in.",
+    "errorDateOrder": "De einddatum moet op of na de begindatum liggen.",
+    "errors": {
+      "noDerivation": "Laag ‘{{layer}}’ heeft geen reactieve afleiding.",
+      "unknownTool": "Onbekend vectorhulpmiddel ‘{{tool}}’.",
+      "sqlNoGeometry": "De SQL-afleiding voor ‘{{layer}}’ heeft geen geometriekolom opgeleverd.",
+      "sqlRemoteDisallowed": "De reactieve SQL-afleiding voor ‘{{layer}}’ kan niet automatisch externe bestanden of externe URL's openen.",
+      "sqlInputsChanged": "Parameters of bronlagen zijn gewijzigd tijdens het vernieuwen van de query. Klik opnieuw op Toevoegen als querylaag.",
+      "modelNotFound": "Model ‘{{model}}’ niet gevonden voor reactieve laag ‘{{layer}}’.",
+      "modelUnsupportedProvider": "Reactieve modeluitvoering ondersteunt alleen vectorhulpmiddelen (ontvangen: {{provider}}).",
+      "modelMissingOutput": "Model ‘{{model}}’ heeft uitvoer ‘{{output}}’ niet geleverd.",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "Niet-ondersteund type laagafleiding.",
+      "upstreamFailed": "Overgeslagen omdat de bovenliggende laag ‘{{upstream}}’ is mislukt.",
+      "missingInputLayer": "Een invoerlaag van ‘{{layer}}’ staat niet meer in het project.",
+      "circularDependency": "Reactieve kringafhankelijkheid gedetecteerd.",
+      "blockedByCycle": "Geblokkeerd door een kringafhankelijkheid hogerop in de reactieve keten."
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "Werkruimtemodus wisselen",
+    "switcherTitle": "Werkruimtemodus wisselen",
+    "switcherDefault": "Werkruimte",
+    "menuHeading": "Werkruimtemodi",
+    "commandGroup": "Werkruimte",
+    "switchCommand": "Werkruimte wisselen: {{mode}}",
+    "explorer": {
+      "label": "Verkenner",
+      "description": "Overzichtelijk kaartvenster met essentiële bediening voor bestanden en weblagen."
+    },
+    "analyst": {
+      "label": "Analist",
+      "description": "SQL, ruimtelijke verwerking, cloudtabellen en attribuutworkflows."
+    },
+    "cartographer": {
+      "label": "Cartograaf",
+      "description": "Symbologie, labels, afdruklay-outs en story maps."
+    },
+    "threeDRemoteSensing": {
+      "label": "3D en remote sensing",
+      "description": "COG's, Zarr, STAC, LiDAR, 3D Tiles en terreinanalyse."
+    },
+    "field": {
+      "label": "Veldwerk",
+      "description": "GPS-tracks, foto's met geotags, offline tegels en compacte panelen."
+    },
+    "developer": {
+      "label": "Ontwikkelaar",
+      "description": "Volledige gereedschapsset met diagnostiek, plug-ins en alle gegevensbronnen."
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "Samenvatting van automatische cartografie en snelle stijlinstellingen",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_one": "{{count}} object",
+    "featureCount_other": "{{count}} objecten",
+    "fieldCount_one": "{{count}} veld",
+    "fieldCount_other": "{{count}} velden",
+    "dismiss": "Samenvatting sluiten",
+    "opacity": "Dekking",
+    "pointSize": "Puntgrootte",
+    "strokeWidth": "Lijndikte",
+    "colorRamp": "Kleurverloop",
+    "labels": "Labels",
+    "reset": "Herstellen",
+    "modes": {
+      "single": "Enkel",
+      "categorized": "Gecategoriseerd",
+      "graduated": "Gegradeerd",
+      "heatmap": "Heatmap"
+    },
+    "geometry": {
+      "point": "punten",
+      "line": "lijnen",
+      "polygon": "polygonen",
+      "mixed": "gemengde geometrieën"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "Blauwtinten",
+      "rdbu": "RdBu",
+      "spectral": "Spectraal"
     }
   }
 }

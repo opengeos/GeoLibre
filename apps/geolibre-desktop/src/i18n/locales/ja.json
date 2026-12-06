@@ -680,6 +680,10 @@
     "description": "OpenFreeMap または Protomaps の背景、空白の背景、MapLibre スタイル URL のいずれかを選択します。",
     "descriptionNoProtomaps": "OpenFreeMap の背景、空白の背景、MapLibre スタイル URL のいずれかを選択します。",
     "applyCustom": "適用",
+    "labelLanguage": "ラベルの言語",
+    "labelLanguageAuto": "インターフェースの言語",
+    "labelLanguageStyle": "ベースマップスタイルのまま",
+    "labelLanguageHint": "ベクターベースマップ上の地名です。この言語の名前がない場所は、ベースマップ本来のラベルのままになります。",
     "invalidUrl": "有効なHTTPまたはHTTPSのスタイルURLを入力してください。",
     "sectionMoon": "月",
     "sectionMars": "火星",
@@ -786,6 +790,10 @@
       "landxml": {
         "label": "LandXMLレイヤーを追加",
         "description": "LandXMLのTINサーフェス、平面線形、縦断メタデータ、測量点を、元のCRSから再投影してインポートします。"
+      },
+      "cityjson": {
+        "label": "CityJSONレイヤーを追加",
+        "description": "CityJSON 1.1または2.0の都市モデルを、3Dサーフェスとして、または高さまで押し出したオブジェクトのフットプリントとしてインポートします。"
       },
       "indoorgml": {
         "label": "IndoorGMLレイヤーを追加",
@@ -1203,6 +1211,71 @@
       "crsHelp": "座標がすでにWGS84の経度・緯度である場合のみ空欄にしてください。LandXMLの座標は北距、東距、標高の順に読み取られます。",
       "detectedCoordinateSystem": "LandXMLの座標系: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "CityJSONのURL",
+      "file": "CityJSONファイル",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_other": "{{count}} 件の都市オブジェクト。",
+      "reading": "モデルを読み込み中…",
+      "progress": "モデルを構築中: {{total}} 件中 {{done}} 件のオブジェクト。",
+      "stop": "停止",
+      "display": "表示方法",
+      "displaySurfaces": "3Dサーフェス",
+      "displayFootprints": "押し出したフットプリント",
+      "lod": "詳細度",
+      "lodHighest": "各オブジェクトの最高レベル",
+      "lodValue": "LoD {{lod}}",
+      "materials": "ファイルのマテリアルの色を使用",
+      "lodHelp": "このレベルを持たないオブジェクトは、これより下で最も近いレベル、またはその最低レベルで描画されます。",
+      "crs": "元のCRS",
+      "crsHelp": "空欄のままにすると、ファイルで指定された座標系を使用します。指定がない場合や誤っている場合はEPSGコードを入力してください。",
+      "layer": {
+        "lines": "{{name}}（ライン）",
+        "points": "{{name}}（ポイント）",
+        "terrain": "{{name}} 地形",
+        "water": "{{name}} 水域",
+        "vegetation": "{{name}} 植生",
+        "transport": "{{name}} 交通",
+        "bridge": "{{name}} 橋梁",
+        "tunnel": "{{name}} トンネル",
+        "furniture": "{{name}} 都市設備",
+        "installation": "{{name}} 建物付属物",
+        "opening": "{{name}} ドアと窓",
+        "ground": "{{name}} 地面",
+        "wall": "{{name}} 壁面",
+        "roof": "{{name}} 屋根",
+        "other": "{{name}} その他のサーフェス",
+        "volumes": "{{name}} ボリューム",
+        "flat": "{{name}} サーフェス"
+      },
+      "warning": {
+        "title": "{{name}} に関する注意事項",
+        "titleMany_other": "{{count}} 件の都市モデルに関する注意事項",
+        "instances_other": "{{count}} 件のジオメトリインスタンスを配置できませんでした。",
+        "invalidGeometries_other": "{{count}} 件のジオメトリを読み込めませんでした。",
+        "hulls_other": "{{count}} 件のフットプリントは、点の外形線のみです。",
+        "textures": "ファイルのテクスチャはまだ表示されません。",
+        "invalidObjects_other": "{{count}} 件の都市オブジェクトを読み込めませんでした。",
+        "terrain_other": "{{count}} 件の地形オブジェクトは3Dサーフェスとしてのみ描画されます。",
+        "partials_other": "{{count}} 件のフットプリントが不完全です。",
+        "assumedCrs": "ファイルに座標系の指定がないため、経度・緯度とみなしました。"
+      },
+      "error": {
+        "invalidJson": "このファイルは有効なJSONではありません。",
+        "notCityJson": "このファイルはCityJSONドキュメントではありません。",
+        "version": "CityJSON 1.1と2.0のみサポートしています。",
+        "transform": "このCityJSONファイルには有効なtransformがありません。",
+        "fileMissing": "CityJSONファイルのデータがありません。",
+        "read": "このCityJSONファイルを読み込めませんでした。",
+        "chooseFile": "CityJSONファイルを選択してください。",
+        "url": "CityJSONのURLを入力してください。",
+        "tooLarge": "このCityJSONファイルは200 MBを超えています。",
+        "missingCrs": "このCityJSONファイルには座標系の指定がなく、座標も経度・緯度ではありません。CRSを入力してください。",
+        "unknownCrs": "サポートされていない座標系: {{crs}}",
+        "nothingToDraw": "このCityJSONファイルには描画できるサーフェスやソリッドがありません。"
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "IndoorGML URL",
@@ -1271,6 +1344,7 @@
       "crsPresetLabel": "一般的な座標系...",
       "crsHelp": "図面がすでに経度・緯度(WGS84)の場合は空欄のままにしてください。それ以外の場合は、図面の座標系のEPSGコードを入力して再投影します。",
       "elevation3d": "Z値を3Dで描画",
+      "elevation3dHelp": "等高線、3Dポリライン、測量点を地図上に平面で描かず、座標のZ値の高さに描画します。図面に標高が含まれない場合は無視されます。MapLibreレンダラーでは識別とフィーチャのハイライトが3Dで機能します。スタイルパネルからいつでも2Dに戻せます。",
       "readError": "このCADファイルを読み込めませんでした。",
       "errorNoLayers": "このCADファイルにはレイヤーが見つかりませんでした。",
       "errorChooseFile": "先にCAD(DXF/DWG)ファイルを選択してください。",
@@ -2148,14 +2222,35 @@
     "nmeaLoadingDevices": "ペアリング済みのデバイスを読み込み中…",
     "nmeaNoPairedDevices": "ペアリング済みのデバイスはありません",
     "nmeaDeviceBleOnly": "{{name}}（Bluetooth LE、非対応）",
+    "nmeaDeviceBle": "{{name}}（Bluetooth LE）",
     "nmeaRefreshDevices": "ペアリング済みのデバイスを更新",
     "nmeaConnectReceiver": "レシーバーに接続",
     "nmeaAndroidBluetoothHint": "まず Android の Bluetooth 設定で GPS レシーバーをペアリングし、ここで選択してください。GeoLibre はクラシック Bluetooth（Serial Port Profile）経由で NMEA ストリームを読み取ります。レシーバーが報告する RTK 測位ステータスも含まれます。",
+    "nmeaBleTitle": "Bluetooth LEレシーバー",
+    "nmeaBleScan": "BLEレシーバーをスキャン",
+    "nmeaBleScanning": "BLEレシーバーをスキャン中…",
+    "nmeaBleNoDevices": "近くにBLE NMEAレシーバーが見つかりません。レシーバーの電源が入っていて、アドバタイズしていることを確認してください。",
+    "nmeaBleConnect": "接続",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "Nordic UART、u-blox SPS、HM-10のシリアルサービスを公開している近くのBluetooth Low Energyレシーバーをスキャンします。",
     "nmeaBluetoothOff": "Bluetooth がオフになっています。Android の設定でオンにして、もう一度お試しください。",
     "nmeaBluetoothPermissionDenied": "Bluetooth レシーバーに接続するには、GeoLibre に「付近のデバイス」の権限が必要です。Android のアプリ設定で許可して、もう一度お試しください。",
     "nmeaBluetoothConnectFailed": "レシーバーに接続できませんでした。電源が入っていること、通信範囲内にあること、他のアプリに接続されていないことを確認してください。",
     "nmeaBluetoothBusy": "前回の接続処理がまだ実行中です。数秒待ってからもう一度お試しください。",
     "nmeaBluetoothNotPaired": "そのレシーバーはペアリングが解除されています。Android の Bluetooth 設定でもう一度ペアリングしてから、一覧を更新してください。",
+    "nmeaBluetoothNotFound": "そのBluetooth LEレシーバーは利用できなくなりました。もう一度スキャンして一覧から選択してください。",
+    "nmeaTcpTitle": "TCP（ネットワーク）",
+    "nmeaTcpHost": "ホスト",
+    "nmeaTcpPort": "ポート",
+    "nmeaTcpGpsd": "gpsdプロトコル（?WATCH）",
+    "nmeaTcpConnect": "TCPで接続",
+    "nmeaTcpHint": "ローカルのレシーバー中継アプリ（127.0.0.1）、gpsd（ポート2947）、RTKLIB str2str/RTKNAVI、またはネットワークGNSSレシーバーに接続します。",
+    "nmeaTcpUnsupported": "ブラウザーは生のTCPソケットを開けないため、TCP（ネットワーク）レシーバーはGeoLibreのデスクトップ版およびモバイル版アプリでのみ利用できます。",
+    "nmeaTcpTimeout": "TCPサーバーへの接続または読み取りがタイムアウトしました。ホストとポートに到達でき、NMEAを送信していることを確認してください。",
+    "tcpNeedsHost": "TCPホストまたはIPアドレスを入力してください。",
+    "tcpBadPort": "1～65535のポートを入力してください。",
+    "tcpBadHost": "ホストを確認してください。IPv6アドレスは [::1] のように角かっこで囲み、ポートは数値で指定します。",
+    "tcpBadCharacters": "TCPホストに空白や制御文字を含めることはできません。",
     "ntripTitle": "RTK 補正データ（NTRIP）",
     "ntripHost": "キャスターのホスト",
     "ntripPort": "ポート",
@@ -4003,6 +4098,13 @@
         "usage": "使用状況と接続済みアプリ",
         "revokeUnconfirmed": "ここではサインアウトしましたが、OpenAI はセッションの終了を確認しませんでした。確実にするには、ChatGPT の設定で GeoLibre の接続を解除してください。",
         "desktopOnly": "ChatGPT でのサインインは GeoLibre デスクトップアプリで利用できます。"
+      },
+      "anthropic": {
+        "planTitle": "Claude ProまたはMaxプランをご利用ですか？",
+        "planDesktop": "Anthropicはサードパーティ製アプリでのClaudeプランによるサインインを許可していないため、アプリ内アシスタントにはAnthropic APIキーが必要です。代わりにClaudeプランで開いている地図を操作するには、設定 → 起動で「AI エージェントによる地図の操作を許可」をオンにし、Claude DesktopまたはClaude CodeからGeoLibre MCPサーバーに接続してください。",
+        "planWeb": "Anthropicはサードパーティ製アプリでのClaudeプランによるサインインを許可していないため、アプリ内アシスタントにはAnthropic APIキーが必要です。GeoLibreデスクトップアプリでは、GeoLibre MCPサーバーを使ってClaude DesktopまたはClaude CodeからClaudeプランで開いている地図を操作できます。",
+        "openStartupSettings": "起動設定を開く",
+        "mcpDocs": "MCPセットアップガイド"
       }
     },
     "geoEditor": {
@@ -4420,6 +4522,7 @@
       "gpx": "GPXレイヤー",
       "geopdf": "GeoPDF レイヤー",
       "landxml": "LandXMLレイヤー",
+      "cityjson": "CityJSONレイヤー",
       "indoorgml": "IndoorGMLレイヤー",
       "polyline": "エンコードポリライン",
       "mbtiles": "MBTilesレイヤー",
@@ -4711,6 +4814,7 @@
       "shareHostUnavailable": "利用できません: このデプロイの共有サーバーのアドレスが無効です。",
       "capabilityDenied": "現在のロールでは利用できません。",
       "exportHtmlEllipsis": "HTML としてエクスポート...",
+      "exportLightweightHtmlEllipsis": "軽量HTMLとしてエクスポート…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "共同編集...",
       "printEllipsis": "印刷...",
@@ -5021,6 +5125,9 @@
       "exportHtmlAsDesc": "ファイル名を入力してください。「保存」をクリックすると、HTML ページがブラウザのダウンロードフォルダにダウンロードされます。",
       "exportHtmlFileName": "ファイル名",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "軽量HTMLとしてエクスポート",
+      "lightweightHtmlSkipped": "軽量ページでは描画できないレイヤーが省略されます: {{names}}。残すには「HTML としてエクスポート」を使用してください。",
+      "lightweightHtmlUnclustered": "軽量ページではクラスター化されたレイヤーを個別のポイントとして描画します: {{names}}。クラスターを残すには「HTML としてエクスポート」を使用してください。",
       "exportLayerStylesEllipsis": "レイヤースタイルをエクスポート…",
       "exportLayerStylesAsTitle": "レイヤースタイルをエクスポート",
       "exportLayerStylesAsDesc": "ファイル名を入力してください。「保存」をクリックすると、スタイルファイルがブラウザのダウンロードフォルダにダウンロードされます。",
@@ -5170,6 +5277,7 @@
       "importing": "データをインポートしています…",
       "parsing": "{{name}} を解析しています…",
       "largeOsmPbfConfirm": "{{name}} は約 {{sizeMb}} MB です。解析に多くのメモリを使用する場合があります。続行しますか？",
+      "addedCityJsonLayers_other": "{{count}} 件のCityJSONレイヤーを追加しました。",
       "addedOsmPbfLayers_other": "{{name}} から {{count}} 件のレイヤーを追加しました。",
       "osmPbfNoFeatures": "{{name}} にフィーチャーが見つかりませんでした。",
       "couldNotParse": "{{name}} を解析できませんでした: {{message}}",
@@ -5313,6 +5421,7 @@
       "addedAsLayer_other": "{{count}} 件のフィーチャを「{{name}}」としてマップに追加しました。",
       "addAsQueryLayer": "クエリレイヤーとして追加",
       "addAsQueryLayerHint": "結果をライブレイヤーとして追加します。更新するとこのSQLが再実行されます",
+      "autoUpdateQueryLayer": "自動更新",
       "addedAsQueryLayer_other": "{{count}}件のフィーチャをクエリレイヤー「{{name}}」として地図に追加しました。レイヤーパネルから更新するとSQLが再実行されます。",
       "savedAs": "{{label}} を {{name}} として保存しました。",
       "noRows": "ステートメントを実行しました。行は返されませんでした。",
@@ -6007,6 +6116,7 @@
     "adding": "{{asset}} を追加しています…",
     "added": "{{asset}} を地図に追加しました。",
     "addUnsupported": "地図に追加できるのは GeoTIFF/COG、GeoJSON、GeoParquet、PMTiles のアセットのみです",
+    "addIcebergUnsupported": "このGeoLibreホストではIcebergテーブルを追加できません",
     "addFailed": "アセットを追加できませんでした",
     "addNoSourceLayers": "このアーカイブには描画できるレイヤーがありません",
     "addNoTarget": "このアセットには描画できるものがありません",
@@ -6022,6 +6132,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "ポイントクラウド",
     "formatUnknown": "不明な形式",
@@ -7135,7 +7246,12 @@
       "cancel": "キャンセル",
       "cancelled": "キャンセルしました。地図には何も追加されませんでした。",
       "outputPlaceholder": "ここに出力が表示されます。",
-      "resolutionRange": "解像度（0-{{max}}）"
+      "resolutionRange": "解像度（0-{{max}}）",
+      "keepLinked": "リンクを維持（入力やコントロールが変わると自動更新）",
+      "bindParameter": "{{name}} をコントロールにバインド",
+      "bindNone": "固定値",
+      "linkedSourceChanged": "「{{tool}}」の実行中にソースレイヤーが変更されました。最新のリンクレイヤーを作成するには再実行してください。",
+      "aoiClearedPassthrough": "対象範囲パラメーターがクリアされています。「{{layer}}」を「{{tool}}」でそのまま通過させます。"
     },
     "toolMeta": {
       "vector": {
@@ -10594,7 +10710,8 @@
       "verticalScale": "垂直誇張",
       "verticalScaleTooltip": "各座標のZ値に乗算します。1で実際の標高を表示し、大きい値ほど起伏が強調されます。",
       "offset": "標高オフセット (m)",
-      "offsetTooltip": "すべてのフィーチャに加算される一定の高さ(メートル)です。例えば3D建物や地形の上にトラックを持ち上げる場合に使用します。"
+      "offsetTooltip": "すべてのフィーチャに加算される一定の高さ(メートル)です。例えば3D建物や地形の上にトラックを持ち上げる場合に使用します。",
+      "footer": "deck.glにより座標のZ値で3D描画されます。変更はすぐに反映されます。識別とフィーチャのハイライトはMapLibreレンダラーで機能します。"
     },
     "diagrams": {
       "heading": "ダイアグラム",
@@ -11413,6 +11530,7 @@
     "removeLayerConfirmTitle": "レイヤーを削除しますか?",
     "removeLayerConfirmBody": "{{name}}をプロジェクトと地図から削除します。",
     "thisLayerFallback": "このレイヤー",
+    "removeLayerDependents_other": "{{names}} はこのレイヤーから計算されているため、更新されなくなります。",
     "refreshingAuto": "自動更新中...",
     "refreshing": "更新中...",
     "refreshVectorControlError": "このレイヤーを更新できませんでした。ベクターレイヤーの追加パネルを開き直してください。",
@@ -13315,6 +13433,134 @@
       "invalidPadding": "余白は 0 〜 {{max}} のパーセンテージで入力してください。",
       "invalidMaxFeatures": "最大フィーチャ数には正の整数を入力するか、空欄のままにしてください。",
       "exportFailed": "フィーチャ画像をエクスポートできませんでした。"
+    }
+  },
+  "appControls": {
+    "title": "アプリコントロール",
+    "updating": "リンクされたレイヤーを更新中…",
+    "liveBadge_other": "{{count}} 件ライブ",
+    "liveLayersHint_other": "{{count}} 件のリアクティブレイヤーは、入力やコントロールが変わると自動で更新されます。",
+    "resetDefaults": "コントロールを既定値にリセット",
+    "addParameter": "パラメーターコントロールを追加",
+    "removeParameter": "パラメーターを削除",
+    "enabled": "有効",
+    "disabled": "無効",
+    "captureAoiView": "現在の地図ビューを使用",
+    "updateAoiView": "地図ビューから更新",
+    "clearAoi": "クリア",
+    "labelPlaceholder": "例: バッファー半径",
+    "idPlaceholder": "例: buffer_km",
+    "typeLabel": "コントロールの種類",
+    "optionsPlaceholder": "例: km, miles",
+    "fields": {
+      "label": "ラベル",
+      "id": "ID（任意）",
+      "options": "オプション（カンマ区切り）",
+      "min": "最小",
+      "max": "最大",
+      "step": "ステップ",
+      "unit": "単位",
+      "default": "既定値"
+    },
+    "startDateLabel": "開始日",
+    "endDateLabel": "終了日",
+    "dateStartLabel": "{{label}}（開始）",
+    "dateEndLabel": "{{label}}（終了）",
+    "create": "作成",
+    "emptyHint": "スライダー、ドロップダウン、トグル、日付範囲、対象範囲のコントロールを追加して、リアクティブな地図アプリを作成します。",
+    "types": {
+      "number": "数値スライダー",
+      "select": "ドロップダウン",
+      "boolean": "トグル",
+      "dateRange": "日付範囲",
+      "aoi": "対象範囲"
+    },
+    "errorLabelRequired": "パラメーターのラベルを入力してください。",
+    "errorInvalidId": "IDは英字またはアンダースコアで始め、英字、数字、アンダースコア、ハイフンのみを使用してください。",
+    "errorDuplicateId": "パラメーター「{{id}}」は既に存在します。",
+    "errorInvalidRange": "最大値は最小値以上にしてください。",
+    "errorOptionsRequired": "オプションを1つ以上入力してください。",
+    "errorDatesRequired": "開始日と終了日の両方を入力してください。",
+    "errorDateOrder": "終了日は開始日以降にしてください。",
+    "errors": {
+      "noDerivation": "レイヤー「{{layer}}」にはリアクティブな派生定義がありません。",
+      "unknownTool": "不明なベクターツール「{{tool}}」です。",
+      "sqlNoGeometry": "「{{layer}}」のSQL派生はジオメトリ列を返しませんでした。",
+      "sqlRemoteDisallowed": "「{{layer}}」のリアクティブSQL派生は、外部ファイルやリモートURLに自動でアクセスできません。",
+      "sqlInputsChanged": "クエリの更新中にパラメーターまたはソースレイヤーが変更されました。もう一度「クエリレイヤーとして追加」をクリックしてください。",
+      "modelNotFound": "リアクティブレイヤー「{{layer}}」のモデル「{{model}}」が見つかりません。",
+      "modelUnsupportedProvider": "リアクティブなモデル実行はベクターツールのみサポートしています（指定: {{provider}}）。",
+      "modelMissingOutput": "モデル「{{model}}」は出力「{{output}}」を生成しませんでした。",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "サポートされていないレイヤー派生の種類です。",
+      "upstreamFailed": "上流レイヤー「{{upstream}}」が失敗したためスキップしました。",
+      "missingInputLayer": "「{{layer}}」の入力レイヤーがプロジェクトにありません。",
+      "circularDependency": "リアクティブな依存関係の循環が検出されました。",
+      "blockedByCycle": "上流のリアクティブな依存関係が循環しているためブロックされました。"
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "ワークスペースモードを切り替え",
+    "switcherTitle": "ワークスペースモードを切り替え",
+    "switcherDefault": "ワークスペース",
+    "menuHeading": "ワークスペースモード",
+    "commandGroup": "ワークスペース",
+    "switchCommand": "ワークスペースを切り替え: {{mode}}",
+    "explorer": {
+      "label": "エクスプローラー",
+      "description": "必要なファイルとWebレイヤーのコントロールだけを備えたシンプルな地図キャンバス。"
+    },
+    "analyst": {
+      "label": "アナリスト",
+      "description": "SQL、空間処理、クラウドテーブル、属性ワークフロー。"
+    },
+    "cartographer": {
+      "label": "地図製作者",
+      "description": "シンボロジー、ラベル、印刷レイアウト、ストーリーマップ。"
+    },
+    "threeDRemoteSensing": {
+      "label": "3Dとリモートセンシング",
+      "description": "COG、Zarr、STAC、LiDAR、3Dタイル、地形解析。"
+    },
+    "field": {
+      "label": "フィールド調査",
+      "description": "GPSトラック、ジオタグ付き写真、オフラインタイル、コンパクトなパネル。"
+    },
+    "developer": {
+      "label": "開発者",
+      "description": "診断、プラグイン、すべてのデータソースを含むフルツールセット。"
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "自動地図作成の概要とクイックスタイルコントロール",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_other": "{{count}} 件のフィーチャ",
+    "fieldCount_other": "{{count}} 個のフィールド",
+    "dismiss": "概要を閉じる",
+    "opacity": "不透明度",
+    "pointSize": "ポイントサイズ",
+    "strokeWidth": "線の幅",
+    "colorRamp": "カラーランプ",
+    "labels": "ラベル",
+    "reset": "リセット",
+    "modes": {
+      "single": "単一",
+      "categorized": "分類",
+      "graduated": "段階分け",
+      "heatmap": "ヒートマップ"
+    },
+    "geometry": {
+      "point": "ポイント",
+      "line": "ライン",
+      "polygon": "ポリゴン",
+      "mixed": "混在ジオメトリ"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "ブルー系",
+      "rdbu": "RdBu",
+      "spectral": "スペクトル"
     }
   }
 }

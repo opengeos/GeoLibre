@@ -680,6 +680,10 @@
     "description": "เลือกพื้นหลัง OpenFreeMap หรือ Protomaps พื้นหลังว่าง หรือ URL สไตล์ MapLibre",
     "descriptionNoProtomaps": "เลือกพื้นหลัง OpenFreeMap พื้นหลังว่าง หรือ URL สไตล์ MapLibre",
     "applyCustom": "ใช้งาน",
+    "labelLanguage": "ภาษาของป้ายกำกับ",
+    "labelLanguageAuto": "ภาษาของอินเทอร์เฟซ",
+    "labelLanguageStyle": "ตามสไตล์แผนที่ฐาน",
+    "labelLanguageHint": "ชื่อสถานที่บนแผนที่ฐานแบบเวกเตอร์ สถานที่ที่ไม่มีชื่อในภาษานี้จะใช้ป้ายกำกับเดิมของแผนที่ฐาน",
     "invalidUrl": "ป้อน URL สไตล์แบบ HTTP หรือ HTTPS ที่ถูกต้อง",
     "sectionMoon": "ดวงจันทร์",
     "sectionMars": "ดาวอังคาร",
@@ -786,6 +790,10 @@
       "landxml": {
         "label": "เพิ่มเลเยอร์ LandXML",
         "description": "นำเข้าพื้นผิว TIN แนวเส้นทางราบ เมทาดาทาของรูปตัดตามยาว และจุดสำรวจจาก LandXML พร้อมฉายพิกัดใหม่จากระบบพิกัดต้นทาง"
+      },
+      "cityjson": {
+        "label": "เพิ่มเลเยอร์ CityJSON",
+        "description": "นำเข้าแบบจำลองเมือง CityJSON 1.1 หรือ 2.0 เป็นพื้นผิว 3 มิติ หรือเป็นรูปรอยของวัตถุที่ยกนูนตามความสูง"
       },
       "indoorgml": {
         "label": "เพิ่มเลเยอร์ IndoorGML",
@@ -1203,6 +1211,71 @@
       "crsHelp": "เว้นว่างไว้เฉพาะเมื่อพิกัดเป็นลองจิจูดและละติจูด WGS84 อยู่แล้ว พิกัด LandXML จะอ่านในลำดับ northing, easting และระดับความสูง",
       "detectedCoordinateSystem": "ระบบพิกัดของ LandXML: {{value}}"
     },
+    "cityjson": {
+      "defaultName": "CityJSON",
+      "url": "URL ของ CityJSON",
+      "file": "ไฟล์ CityJSON",
+      "urlPlaceholder": "https://example.com/model.city.json",
+      "summary_other": "วัตถุเมือง {{count}} รายการ",
+      "reading": "กำลังอ่านแบบจำลอง…",
+      "progress": "กำลังสร้างแบบจำลอง: {{done}} จาก {{total}} วัตถุ",
+      "stop": "หยุด",
+      "display": "แสดงเป็น",
+      "displaySurfaces": "พื้นผิว 3 มิติ",
+      "displayFootprints": "รูปรอยแบบยกนูน",
+      "lod": "ระดับรายละเอียด",
+      "lodHighest": "ระดับสูงสุดของแต่ละวัตถุ",
+      "lodValue": "LoD {{lod}}",
+      "materials": "ใช้สีวัสดุจากไฟล์",
+      "lodHelp": "วัตถุที่ไม่มีระดับนี้จะถูกวาดด้วยระดับที่ใกล้ที่สุดที่ต่ำกว่า หรือระดับต่ำสุดของวัตถุนั้น",
+      "crs": "ระบบพิกัดต้นทาง",
+      "crsHelp": "เว้นว่างไว้เพื่อใช้ระบบพิกัดที่ระบุในไฟล์ ป้อนรหัส EPSG หากไฟล์ไม่ได้ระบุหรือระบุไม่ถูกต้อง",
+      "layer": {
+        "lines": "{{name}} (เส้น)",
+        "points": "{{name}} (จุด)",
+        "terrain": "{{name}} ภูมิประเทศ",
+        "water": "{{name}} แหล่งน้ำ",
+        "vegetation": "{{name}} พืชพรรณ",
+        "transport": "{{name}} การคมนาคม",
+        "bridge": "{{name}} สะพาน",
+        "tunnel": "{{name}} อุโมงค์",
+        "furniture": "{{name}} สิ่งอำนวยความสะดวกในเมือง",
+        "installation": "{{name}} ส่วนประกอบอาคาร",
+        "opening": "{{name}} ประตูและหน้าต่าง",
+        "ground": "{{name}} พื้นดิน",
+        "wall": "{{name}} ผนัง",
+        "roof": "{{name}} หลังคา",
+        "other": "{{name}} พื้นผิวอื่น ๆ",
+        "volumes": "{{name}} ปริมาตร",
+        "flat": "{{name}} พื้นผิว"
+      },
+      "warning": {
+        "title": "หมายเหตุเกี่ยวกับ {{name}}",
+        "titleMany_other": "หมายเหตุเกี่ยวกับแบบจำลองเมือง {{count}} รายการ",
+        "instances_other": "ไม่สามารถวางอินสแตนซ์เรขาคณิต {{count}} รายการได้",
+        "invalidGeometries_other": "ไม่สามารถอ่านเรขาคณิต {{count}} รายการได้",
+        "hulls_other": "รูปรอย {{count}} รายการเป็นเพียงเส้นรอบนอกของจุด",
+        "textures": "ยังไม่แสดงพื้นผิวลวดลาย (texture) ของไฟล์",
+        "invalidObjects_other": "ไม่สามารถอ่านวัตถุเมือง {{count}} รายการได้",
+        "terrain_other": "วัตถุภูมิประเทศ {{count}} รายการถูกวาดเป็นพื้นผิว 3 มิติเท่านั้น",
+        "partials_other": "รูปรอย {{count}} รายการไม่สมบูรณ์",
+        "assumedCrs": "ไฟล์ไม่ได้ระบุระบบพิกัด จึงถือว่าเป็นลองจิจูดและละติจูด"
+      },
+      "error": {
+        "invalidJson": "ไฟล์นี้ไม่ใช่ JSON ที่ถูกต้อง",
+        "notCityJson": "ไฟล์นี้ไม่ใช่เอกสาร CityJSON",
+        "version": "รองรับเฉพาะ CityJSON 1.1 และ 2.0 เท่านั้น",
+        "transform": "ไฟล์ CityJSON นี้ไม่มี transform ที่ถูกต้อง",
+        "fileMissing": "ไม่มีข้อมูลไฟล์ CityJSON",
+        "read": "ไม่สามารถอ่านไฟล์ CityJSON นี้ได้",
+        "chooseFile": "เลือกไฟล์ CityJSON",
+        "url": "ป้อน URL ของ CityJSON",
+        "tooLarge": "ไฟล์ CityJSON นี้มีขนาดใหญ่กว่า 200 MB",
+        "missingCrs": "ไฟล์ CityJSON นี้ไม่ได้ระบุระบบพิกัด และพิกัดไม่ใช่ลองจิจูด/ละติจูด โปรดป้อนระบบพิกัดของไฟล์",
+        "unknownCrs": "ไม่รองรับระบบพิกัด: {{crs}}",
+        "nothingToDraw": "ไฟล์ CityJSON นี้ไม่มีพื้นผิวหรือทรงตันที่จะวาด"
+      }
+    },
     "indoorgml": {
       "defaultName": "IndoorGML",
       "url": "URL ของ IndoorGML",
@@ -1271,6 +1344,7 @@
       "crsPresetLabel": "ระบบพิกัดที่ใช้บ่อย...",
       "crsHelp": "เว้นว่างไว้หากแบบเขียนอยู่ในระบบลองจิจูด/ละติจูด (WGS84) อยู่แล้ว มิฉะนั้นให้ป้อนรหัส EPSG ของระบบพิกัดที่ใช้ในแบบเขียนเพื่อฉายพิกัดใหม่",
       "elevation3d": "แสดงค่า Z แบบ 3 มิติ",
+      "elevation3dHelp": "วาดเส้นชั้นความสูง เส้นโพลีไลน์ 3 มิติ และจุดสำรวจตามค่า Z ของพิกัดแทนการวาดแบนราบบนแผนที่ จะถูกละเว้นหากแบบเขียนไม่มีค่าความสูง การระบุข้อมูลและการไฮไลต์ฟีเจอร์ใช้งานได้ใน 3 มิติด้วยตัวเรนเดอร์ MapLibre และสามารถสลับกลับเป็น 2 มิติได้ทุกเมื่อจากแผงสไตล์",
       "readError": "ไม่สามารถอ่านไฟล์ CAD นี้ได้",
       "errorNoLayers": "ไม่พบเลเยอร์ในไฟล์ CAD นี้",
       "errorChooseFile": "เลือกไฟล์ CAD (DXF/DWG) ก่อน",
@@ -2148,14 +2222,35 @@
     "nmeaLoadingDevices": "กำลังโหลดอุปกรณ์ที่จับคู่ไว้…",
     "nmeaNoPairedDevices": "ไม่มีอุปกรณ์ที่จับคู่ไว้",
     "nmeaDeviceBleOnly": "{{name}} (Bluetooth LE ไม่รองรับ)",
+    "nmeaDeviceBle": "{{name}} (Bluetooth LE)",
     "nmeaRefreshDevices": "รีเฟรชอุปกรณ์ที่จับคู่ไว้",
     "nmeaConnectReceiver": "เชื่อมต่อเครื่องรับ",
     "nmeaAndroidBluetoothHint": "จับคู่เครื่องรับ GPS ในการตั้งค่าบลูทูธของ Android ก่อน แล้วเลือกเครื่องรับที่นี่ GeoLibre จะอ่านสตรีม NMEA ผ่านบลูทูธแบบคลาสสิก (Serial Port Profile) รวมถึงสถานะการจับสัญญาณ RTK ที่เครื่องรับรายงาน",
+    "nmeaBleTitle": "เครื่องรับ Bluetooth LE",
+    "nmeaBleScan": "สแกนหาเครื่องรับ BLE",
+    "nmeaBleScanning": "กำลังสแกนหาเครื่องรับ BLE…",
+    "nmeaBleNoDevices": "ไม่พบเครื่องรับ NMEA แบบ BLE ในบริเวณใกล้เคียง ตรวจสอบว่าเครื่องรับเปิดอยู่และกำลังโฆษณาสัญญาณ",
+    "nmeaBleConnect": "เชื่อมต่อ",
+    "nmeaBleRssi": "{{rssi}} dBm",
+    "nmeaBleHint": "สแกนหาเครื่องรับ Bluetooth Low Energy ใกล้เคียงที่มีบริการอนุกรม Nordic UART, u-blox SPS หรือ HM-10",
     "nmeaBluetoothOff": "บลูทูธปิดอยู่ กรุณาเปิดในการตั้งค่าของ Android แล้วลองใหม่",
     "nmeaBluetoothPermissionDenied": "GeoLibre ต้องได้รับสิทธิ์ “อุปกรณ์ที่อยู่ใกล้เคียง” เพื่อเชื่อมต่อกับเครื่องรับบลูทูธ กรุณาอนุญาตในการตั้งค่าแอปของ Android แล้วลองใหม่",
     "nmeaBluetoothConnectFailed": "ไม่สามารถเชื่อมต่อกับเครื่องรับได้ ตรวจสอบว่าเครื่องรับเปิดอยู่ อยู่ในระยะสัญญาณ และไม่ได้เชื่อมต่อกับแอปอื่น",
     "nmeaBluetoothBusy": "การเชื่อมต่อครั้งก่อนยังดำเนินการอยู่ กรุณารอสักครู่แล้วลองใหม่",
     "nmeaBluetoothNotPaired": "เครื่องรับนั้นไม่ได้จับคู่ไว้แล้ว กรุณาจับคู่ใหม่ในการตั้งค่าบลูทูธของ Android แล้วรีเฟรชรายการ",
+    "nmeaBluetoothNotFound": "เครื่องรับ Bluetooth LE นั้นไม่พร้อมใช้งานแล้ว โปรดสแกนอีกครั้งและเลือกจากรายการ",
+    "nmeaTcpTitle": "TCP (เครือข่าย)",
+    "nmeaTcpHost": "โฮสต์",
+    "nmeaTcpPort": "พอร์ต",
+    "nmeaTcpGpsd": "โปรโตคอล gpsd (?WATCH)",
+    "nmeaTcpConnect": "เชื่อมต่อ TCP",
+    "nmeaTcpHint": "เชื่อมต่อกับแอปถ่ายทอดสัญญาณเครื่องรับในเครื่อง (127.0.0.1), gpsd (พอร์ต 2947), RTKLIB str2str/RTKNAVI หรือเครื่องรับ GNSS ผ่านเครือข่าย",
+    "nmeaTcpUnsupported": "เครื่องรับ TCP (เครือข่าย) ใช้ได้เฉพาะในแอป GeoLibre บนเดสก์ท็อปและมือถือ เนื่องจากเบราว์เซอร์ไม่สามารถเปิดซ็อกเก็ต TCP แบบดิบได้",
+    "nmeaTcpTimeout": "หมดเวลาขณะเชื่อมต่อหรืออ่านข้อมูลจากเซิร์ฟเวอร์ TCP ตรวจสอบว่าเข้าถึงโฮสต์และพอร์ตได้และกำลังส่งข้อมูล NMEA",
+    "tcpNeedsHost": "ป้อนโฮสต์ TCP หรือที่อยู่ IP",
+    "tcpBadPort": "ป้อนพอร์ตระหว่าง 1 ถึง 65535",
+    "tcpBadHost": "ตรวจสอบโฮสต์: เขียนที่อยู่ IPv6 ในวงเล็บเหลี่ยม เช่น [::1] และระบุพอร์ตเป็นตัวเลข",
+    "tcpBadCharacters": "โฮสต์ TCP ต้องไม่มีช่องว่างหรืออักขระควบคุม",
     "ntripTitle": "ค่าปรับแก้ RTK (NTRIP)",
     "ntripHost": "โฮสต์ของแคสเตอร์",
     "ntripPort": "พอร์ต",
@@ -4003,6 +4098,13 @@
         "usage": "การใช้งานและแอปที่เชื่อมต่อ",
         "revokeUnconfirmed": "ออกจากระบบที่นี่แล้ว แต่ OpenAI ไม่ได้ยืนยันการสิ้นสุดเซสชัน ยกเลิกการเชื่อมต่อ GeoLibre ในการตั้งค่า ChatGPT เพื่อความแน่ใจ",
         "desktopOnly": "การลงชื่อเข้าใช้ด้วย ChatGPT ใช้ได้ในแอป GeoLibre บนเดสก์ท็อป"
+      },
+      "anthropic": {
+        "planTitle": "ใช้แพ็กเกจ Claude Pro หรือ Max อยู่ใช่ไหม?",
+        "planDesktop": "Anthropic ไม่อนุญาตให้แอปของบุคคลที่สามลงชื่อเข้าใช้ด้วยแพ็กเกจ Claude ผู้ช่วยในแอปจึงต้องใช้คีย์ API ของ Anthropic หากต้องการควบคุมแผนที่ที่เปิดอยู่ด้วยแพ็กเกจ Claude ของคุณแทน ให้เปิด \"อนุญาตให้เอเจนต์ AI ควบคุมแผนที่\" ในการตั้งค่า → การเริ่มโปรแกรม แล้วเชื่อมต่อเซิร์ฟเวอร์ MCP ของ GeoLibre จาก Claude Desktop หรือ Claude Code",
+        "planWeb": "Anthropic ไม่อนุญาตให้แอปของบุคคลที่สามลงชื่อเข้าใช้ด้วยแพ็กเกจ Claude ผู้ช่วยในแอปจึงต้องใช้คีย์ API ของ Anthropic ในแอป GeoLibre บนเดสก์ท็อป คุณสามารถควบคุมแผนที่ที่เปิดอยู่ด้วยแพ็กเกจ Claude จาก Claude Desktop หรือ Claude Code โดยใช้เซิร์ฟเวอร์ MCP ของ GeoLibre",
+        "openStartupSettings": "เปิดการตั้งค่าการเริ่มโปรแกรม",
+        "mcpDocs": "คู่มือการตั้งค่า MCP"
       }
     },
     "geoEditor": {
@@ -4420,6 +4522,7 @@
       "gpx": "เลเยอร์ GPX",
       "geopdf": "เลเยอร์ GeoPDF",
       "landxml": "เลเยอร์ LandXML",
+      "cityjson": "เลเยอร์ CityJSON",
       "indoorgml": "เลเยอร์ IndoorGML",
       "polyline": "โพลีไลน์ที่เข้ารหัส",
       "mbtiles": "เลเยอร์ MBTiles",
@@ -4711,6 +4814,7 @@
       "shareHostUnavailable": "ใช้งานไม่ได้: ที่อยู่เซิร์ฟเวอร์สำหรับแชร์ของการติดตั้งใช้งานนี้ไม่ถูกต้อง",
       "capabilityDenied": "ไม่พร้อมใช้งานสำหรับบทบาทปัจจุบันของคุณ",
       "exportHtmlEllipsis": "ส่งออกเป็น HTML...",
+      "exportLightweightHtmlEllipsis": "ส่งออกเป็น HTML แบบเบา…",
       "htmlFile": "HTML",
       "collaborateEllipsis": "ทำงานร่วมกัน...",
       "printEllipsis": "พิมพ์...",
@@ -5021,6 +5125,9 @@
       "exportHtmlAsDesc": "ป้อนชื่อไฟล์ หน้า HTML จะถูกดาวน์โหลดไปยังโฟลเดอร์ดาวน์โหลดของเบราว์เซอร์เมื่อคุณคลิกบันทึก",
       "exportHtmlFileName": "ชื่อไฟล์",
       "exportHtmlFileNamePlaceholder": "my-map.html",
+      "exportLightweightHtmlAsTitle": "ส่งออกเป็น HTML แบบเบา",
+      "lightweightHtmlSkipped": "หน้าแบบเบาจะละเลเยอร์ที่วาดไม่ได้: {{names}} ใช้ ส่งออกเป็น HTML เพื่อเก็บเลเยอร์เหล่านั้นไว้",
+      "lightweightHtmlUnclustered": "หน้าแบบเบาจะวาดเลเยอร์แบบกลุ่มเป็นจุดเดี่ยว: {{names}} ใช้ ส่งออกเป็น HTML เพื่อเก็บการจัดกลุ่มไว้",
       "exportLayerStylesEllipsis": "ส่งออกสไตล์เลเยอร์…",
       "exportLayerStylesAsTitle": "ส่งออกสไตล์เลเยอร์",
       "exportLayerStylesAsDesc": "ป้อนชื่อไฟล์ ไฟล์สไตล์จะถูกดาวน์โหลดไปยังโฟลเดอร์ดาวน์โหลดของเบราว์เซอร์เมื่อคุณคลิกบันทึก",
@@ -5170,6 +5277,7 @@
       "importing": "กำลังนำเข้าข้อมูล…",
       "parsing": "กำลังตีความ {{name}}…",
       "largeOsmPbfConfirm": "{{name}} มีขนาดประมาณ {{sizeMb}} MB การตีความอาจใช้หน่วยความจำมาก ดำเนินการต่อหรือไม่",
+      "addedCityJsonLayers_other": "เพิ่มเลเยอร์ CityJSON {{count}} เลเยอร์แล้ว",
       "addedOsmPbfLayers_other": "เพิ่มเลเยอร์จาก {{name}} แล้ว {{count}} เลเยอร์",
       "osmPbfNoFeatures": "ไม่พบฟีเจอร์ใน {{name}}",
       "couldNotParse": "ไม่สามารถตีความ {{name}} ได้: {{message}}",
@@ -5313,6 +5421,7 @@
       "addedAsLayer_other": "เพิ่มฟีเจอร์ {{count}} รายการลงในแผนที่ในชื่อ \"{{name}}\" แล้ว",
       "addAsQueryLayer": "เพิ่มเป็นเลเยอร์คำสั่งค้นหา",
       "addAsQueryLayerHint": "เพิ่มผลลัพธ์เป็นเลเยอร์แบบสดที่จะเรียกใช้ SQL นี้ใหม่เมื่อรีเฟรช",
+      "autoUpdateQueryLayer": "อัปเดตอัตโนมัติ",
       "addedAsQueryLayer_other": "เพิ่มฟีเจอร์ {{count}} รายการลงในแผนที่เป็นเลเยอร์คำสั่งค้นหาชื่อ \"{{name}}\" แล้ว รีเฟรชจากแผงเลเยอร์เพื่อเรียกใช้ SQL อีกครั้ง",
       "savedAs": "บันทึก {{label}} เป็น {{name}} แล้ว",
       "noRows": "เรียกใช้คำสั่งแล้ว ไม่มีแถวที่ส่งคืน",
@@ -6007,6 +6116,7 @@
     "adding": "กำลังเพิ่ม {{asset}}…",
     "added": "เพิ่ม {{asset}} ลงในแผนที่แล้ว",
     "addUnsupported": "เพิ่มลงแผนที่ได้เฉพาะแอสเซตแบบ GeoTIFF/COG, GeoJSON, GeoParquet และ PMTiles เท่านั้น",
+    "addIcebergUnsupported": "โฮสต์ GeoLibre นี้ไม่สามารถเพิ่มตาราง Iceberg ได้",
     "addFailed": "ไม่สามารถเพิ่มแอสเซตได้",
     "addNoSourceLayers": "ไฟล์เก็บถาวรนี้ไม่มีเลเยอร์ให้วาด",
     "addNoTarget": "แอสเซตนี้ไม่มีรายการใดให้วาด",
@@ -6022,6 +6132,7 @@
     "formatGeoJson": "GeoJSON",
     "formatPmtiles": "PMTiles",
     "formatParquet": "Parquet",
+    "formatIceberg": "Iceberg",
     "formatZarr": "Zarr",
     "formatPointCloud": "พอยต์คลาวด์",
     "formatUnknown": "รูปแบบที่ไม่รู้จัก",
@@ -7135,7 +7246,12 @@
       "cancel": "ยกเลิก",
       "cancelled": "ยกเลิกแล้ว ไม่มีการเพิ่มสิ่งใดลงในแผนที่",
       "outputPlaceholder": "ผลลัพธ์จะแสดงที่นี่",
-      "resolutionRange": "ความละเอียด (0-{{max}})"
+      "resolutionRange": "ความละเอียด (0-{{max}})",
+      "keepLinked": "คงการลิงก์ไว้ (อัปเดตอัตโนมัติเมื่ออินพุตหรือตัวควบคุมเปลี่ยน)",
+      "bindParameter": "ผูก {{name}} กับตัวควบคุม",
+      "bindNone": "ค่าคงที่",
+      "linkedSourceChanged": "เลเยอร์ต้นทางเปลี่ยนไประหว่างรัน \"{{tool}}\" โปรดรันอีกครั้งเพื่อสร้างเลเยอร์ที่ลิงก์ซึ่งเป็นปัจจุบัน",
+      "aoiClearedPassthrough": "พารามิเตอร์พื้นที่ที่สนใจถูกล้างแล้ว จะส่ง \"{{layer}}\" ผ่าน \"{{tool}}\" โดยไม่เปลี่ยนแปลง"
     },
     "toolMeta": {
       "vector": {
@@ -10594,7 +10710,8 @@
       "verticalScale": "อัตราขยายแนวดิ่ง",
       "verticalScaleTooltip": "คูณค่า Z ของแต่ละพิกัด ค่า 1 จะแสดงความสูงจริง ค่าที่มากขึ้นจะเน้นความต่างระดับให้ชัดขึ้น",
       "offset": "ค่าชดเชยความสูง (m)",
-      "offsetTooltip": "ความสูงคงที่หน่วยเมตรที่บวกเพิ่มให้ทุกฟีเจอร์ เช่น เพื่อยกแทร็กให้อยู่เหนืออาคาร 3 มิติหรือภูมิประเทศ"
+      "offsetTooltip": "ความสูงคงที่หน่วยเมตรที่บวกเพิ่มให้ทุกฟีเจอร์ เช่น เพื่อยกแทร็กให้อยู่เหนืออาคาร 3 มิติหรือภูมิประเทศ",
+      "footer": "เรนเดอร์แบบ 3 มิติตามค่า Z ของพิกัดผ่าน deck.gl การเปลี่ยนแปลงมีผลทันที การระบุข้อมูลและการไฮไลต์ฟีเจอร์ใช้งานได้กับตัวเรนเดอร์ MapLibre"
     },
     "diagrams": {
       "heading": "ไดอะแกรม",
@@ -11413,6 +11530,7 @@
     "removeLayerConfirmTitle": "นำเลเยอร์ออกหรือไม่?",
     "removeLayerConfirmBody": "การกระทำนี้จะนำ {{name}} ออกจากโปรเจกต์และแผนที่",
     "thisLayerFallback": "เลเยอร์นี้",
+    "removeLayerDependents_other": "{{names}} คำนวณจากเลเยอร์นี้และจะหยุดอัปเดต",
     "refreshingAuto": "กำลังรีเฟรชอัตโนมัติ...",
     "refreshing": "กำลังรีเฟรช...",
     "refreshVectorControlError": "ไม่สามารถรีเฟรชเลเยอร์นี้ได้ กรุณาลองเปิดแผงเพิ่มเลเยอร์เวกเตอร์ใหม่",
@@ -13315,6 +13433,134 @@
       "invalidPadding": "ป้อนเปอร์เซ็นต์ระยะเผื่อระหว่าง 0 ถึง {{max}}",
       "invalidMaxFeatures": "ป้อนจำนวนเต็มบวกสำหรับจำนวนฟีเจอร์สูงสุด หรือเว้นว่างไว้",
       "exportFailed": "ไม่สามารถส่งออกภาพฟีเจอร์ได้"
+    }
+  },
+  "appControls": {
+    "title": "ตัวควบคุมแอป",
+    "updating": "กำลังอัปเดตเลเยอร์ที่ลิงก์…",
+    "liveBadge_other": "สด {{count}}",
+    "liveLayersHint_other": "เลเยอร์แบบตอบสนอง {{count}} เลเยอร์จะอัปเดตอัตโนมัติเมื่ออินพุตหรือตัวควบคุมเปลี่ยน",
+    "resetDefaults": "รีเซ็ตตัวควบคุมเป็นค่าเริ่มต้น",
+    "addParameter": "เพิ่มตัวควบคุมพารามิเตอร์",
+    "removeParameter": "นำพารามิเตอร์ออก",
+    "enabled": "เปิดใช้งาน",
+    "disabled": "ปิดใช้งาน",
+    "captureAoiView": "ใช้มุมมองแผนที่ปัจจุบัน",
+    "updateAoiView": "อัปเดตจากมุมมองแผนที่",
+    "clearAoi": "ล้าง",
+    "labelPlaceholder": "เช่น รัศมีบัฟเฟอร์",
+    "idPlaceholder": "เช่น buffer_km",
+    "typeLabel": "ประเภทตัวควบคุม",
+    "optionsPlaceholder": "เช่น km, miles",
+    "fields": {
+      "label": "ป้ายกำกับ",
+      "id": "ID (ไม่บังคับ)",
+      "options": "ตัวเลือก (คั่นด้วยจุลภาค)",
+      "min": "ต่ำสุด",
+      "max": "สูงสุด",
+      "step": "ขั้นการเพิ่ม",
+      "unit": "หน่วย",
+      "default": "ค่าเริ่มต้น"
+    },
+    "startDateLabel": "วันที่เริ่มต้น",
+    "endDateLabel": "วันที่สิ้นสุด",
+    "dateStartLabel": "{{label}} เริ่มต้น",
+    "dateEndLabel": "{{label}} สิ้นสุด",
+    "create": "สร้าง",
+    "emptyHint": "เพิ่มแถบเลื่อน รายการดรอปดาวน์ สวิตช์ ช่วงวันที่ หรือตัวควบคุมพื้นที่ที่สนใจ เพื่อสร้างแอปแผนที่แบบตอบสนอง",
+    "types": {
+      "number": "แถบเลื่อนตัวเลข",
+      "select": "ดรอปดาวน์",
+      "boolean": "สวิตช์",
+      "dateRange": "ช่วงวันที่",
+      "aoi": "พื้นที่ที่สนใจ"
+    },
+    "errorLabelRequired": "ป้อนป้ายกำกับสำหรับพารามิเตอร์",
+    "errorInvalidId": "ID ต้องขึ้นต้นด้วยตัวอักษรหรือขีดล่าง และใช้ได้เฉพาะตัวอักษร ตัวเลข ขีดล่าง หรือยัติภังค์",
+    "errorDuplicateId": "มีพารามิเตอร์ \"{{id}}\" อยู่แล้ว",
+    "errorInvalidRange": "ค่าสูงสุดต้องมากกว่าหรือเท่ากับค่าต่ำสุด",
+    "errorOptionsRequired": "ป้อนตัวเลือกอย่างน้อยหนึ่งรายการ",
+    "errorDatesRequired": "ป้อนทั้งวันที่เริ่มต้นและวันที่สิ้นสุด",
+    "errorDateOrder": "วันที่สิ้นสุดต้องตรงกับหรือหลังวันที่เริ่มต้น",
+    "errors": {
+      "noDerivation": "เลเยอร์ \"{{layer}}\" ไม่มีการกำหนดที่มาแบบตอบสนอง",
+      "unknownTool": "ไม่รู้จักเครื่องมือเวกเตอร์ \"{{tool}}\"",
+      "sqlNoGeometry": "การกำหนดที่มาด้วย SQL ของ \"{{layer}}\" ไม่ได้ส่งคืนคอลัมน์เรขาคณิต",
+      "sqlRemoteDisallowed": "การกำหนดที่มาด้วย SQL แบบตอบสนองของ \"{{layer}}\" ไม่สามารถเข้าถึงไฟล์ภายนอกหรือ URL ระยะไกลโดยอัตโนมัติ",
+      "sqlInputsChanged": "พารามิเตอร์หรือเลเยอร์ต้นทางเปลี่ยนไประหว่างรีเฟรชคำสั่งค้นหา โปรดคลิก เพิ่มเป็นเลเยอร์คำสั่งค้นหา อีกครั้ง",
+      "modelNotFound": "ไม่พบโมเดล \"{{model}}\" สำหรับเลเยอร์แบบตอบสนอง \"{{layer}}\"",
+      "modelUnsupportedProvider": "การรันโมเดลแบบตอบสนองรองรับเฉพาะเครื่องมือเวกเตอร์ (ได้รับ {{provider}})",
+      "modelMissingOutput": "โมเดล \"{{model}}\" ไม่ได้สร้างเอาต์พุต \"{{output}}\"",
+      "modelFailed": "{{message}}",
+      "unsupportedDerivation": "ไม่รองรับประเภทการกำหนดที่มาของเลเยอร์นี้",
+      "upstreamFailed": "ข้ามไปเนื่องจากเลเยอร์ต้นทาง \"{{upstream}}\" ล้มเหลว",
+      "missingInputLayer": "เลเยอร์อินพุตของ \"{{layer}}\" ไม่อยู่ในโปรเจกต์แล้ว",
+      "circularDependency": "ตรวจพบการพึ่งพาแบบตอบสนองที่วนซ้ำ",
+      "blockedByCycle": "ถูกบล็อกเนื่องจากมีการพึ่งพาแบบตอบสนองที่วนซ้ำในต้นทาง"
+    }
+  },
+  "workspaceModes": {
+    "switcherAriaLabel": "สลับโหมดพื้นที่ทำงาน",
+    "switcherTitle": "สลับโหมดพื้นที่ทำงาน",
+    "switcherDefault": "พื้นที่ทำงาน",
+    "menuHeading": "โหมดพื้นที่ทำงาน",
+    "commandGroup": "พื้นที่ทำงาน",
+    "switchCommand": "สลับพื้นที่ทำงาน: {{mode}}",
+    "explorer": {
+      "label": "นักสำรวจ",
+      "description": "พื้นที่แผนที่ที่เรียบง่ายพร้อมตัวควบคุมไฟล์และเลเยอร์เว็บที่จำเป็น"
+    },
+    "analyst": {
+      "label": "นักวิเคราะห์",
+      "description": "SQL การประมวลผลเชิงพื้นที่ ตารางบนคลาวด์ และเวิร์กโฟลว์แอตทริบิวต์"
+    },
+    "cartographer": {
+      "label": "นักทำแผนที่",
+      "description": "การกำหนดสัญลักษณ์ ป้ายกำกับ เลย์เอาต์สำหรับพิมพ์ และแผนที่เล่าเรื่อง"
+    },
+    "threeDRemoteSensing": {
+      "label": "3 มิติและการสำรวจระยะไกล",
+      "description": "COG, Zarr, STAC, LiDAR, ไทล์ 3 มิติ และการวิเคราะห์ภูมิประเทศ"
+    },
+    "field": {
+      "label": "งานภาคสนาม",
+      "description": "แทร็ก GPS ภาพถ่ายที่ติดแท็กพิกัด ไทล์ออฟไลน์ และแผงขนาดกะทัดรัด"
+    },
+    "developer": {
+      "label": "นักพัฒนา",
+      "description": "ชุดเครื่องมือครบถ้วนพร้อมการวินิจฉัยระบบ ปลั๊กอิน และแหล่งข้อมูลทั้งหมด"
+    }
+  },
+  "smartDropCard": {
+    "ariaLabel": "สรุปการทำแผนที่อัตโนมัติและตัวควบคุมสไตล์ด่วน",
+    "summaryLine": "{{features}} · {{fields}} · {{geometry}}",
+    "featureCount_other": "{{count}} ฟีเจอร์",
+    "fieldCount_other": "{{count}} ฟิลด์",
+    "dismiss": "ปิดสรุป",
+    "opacity": "ความทึบ",
+    "pointSize": "ขนาดจุด",
+    "strokeWidth": "ความกว้างเส้นขอบ",
+    "colorRamp": "ไล่เฉดสี",
+    "labels": "ป้ายกำกับ",
+    "reset": "รีเซ็ต",
+    "modes": {
+      "single": "แบบเดียว",
+      "categorized": "แบบหมวดหมู่",
+      "graduated": "แบบไล่ระดับ",
+      "heatmap": "แผนที่ความร้อน"
+    },
+    "geometry": {
+      "point": "จุด",
+      "line": "เส้น",
+      "polygon": "รูปหลายเหลี่ยม",
+      "mixed": "เรขาคณิตแบบผสม"
+    },
+    "ramps": {
+      "viridis": "Viridis",
+      "plasma": "Plasma",
+      "blues": "โทนน้ำเงิน",
+      "rdbu": "RdBu",
+      "spectral": "สเปกตรัม"
     }
   }
 }
