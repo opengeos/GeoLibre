@@ -207,7 +207,10 @@ export type CityJsonErrorCode =
   | "transform"
   | "xml"
   | "notCityGml"
-  | "gmlVersion";
+  | "gmlVersion"
+  | "zip"
+  | "zipNoModel"
+  | "tooLarge";
 
 export class CityJsonError extends Error {
   constructor(

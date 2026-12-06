@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { strToU8, zipSync } from "fflate";
 import { createElement } from "react";
 import { renderAddDataSource } from "./helpers/add-data-shell";
 
@@ -54,6 +55,20 @@ describe("CityJsonSource", () => {
       await waitFor(() => assert.ok(document.body.textContent?.includes("1 city object")));
       assert.equal(add.hasAttribute("disabled"), false);
       assert.equal(added.length, 0);
+    } finally {
+      picker.restore();
+    }
+  });
+
+  it("reads a city model from a chosen ZIP", async () => {
+    const archive = zipSync({ "town.city.json": strToU8(DOCUMENT) });
+    const picker = holdPicker(new File([archive], "town.zip"));
+    try {
+      renderAddDataSource(createElement(CityJsonSource));
+      fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
+      picker.release();
+      await waitFor(() => assert.ok(document.body.textContent?.includes("1 city object")));
+      assert.ok(document.body.textContent?.includes("town.zip"));
     } finally {
       picker.restore();
     }

@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { strToU8, zipSync } from "fflate";
+import type { TFunction } from "i18next";
+import { readCityArchive } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
+import {
+  isCityModelArchive,
+  isZipData,
+  readArchiveModel,
+} from "../apps/geolibre-desktop/src/lib/city-model-zip";
+import { CityJsonError, CITYJSON_MAX_BYTES } from "../apps/geolibre-desktop/src/lib/cityjson";
+
+const t = ((key: string) => key) as unknown as TFunction;
+
+const model = JSON.stringify({
+  type: "CityJSON",
+  version: "2.0",
+  transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+  vertices: [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+  ],
+  CityObjects: {
+    b: {
+      type: "Building",
+      geometry: [{ type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]]] }],
+    },
+  },
+});
+
+const zip = (files: Record<string, string>) =>
+  zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, strToU8(text)])));
+
+/** A reader of byte ranges over an archive, as a dropped file offers it. */
+const ranges = (bytes: Uint8Array) => async (offset: number, length: number) =>
+  bytes.slice(offset, offset + length);
+
+const isArchive = (name: string, bytes: Uint8Array, size = bytes.byteLength) =>
+  isCityModelArchive(name, () => size, ranges(bytes), CITYJSON_MAX_BYTES);
+
+describe("isZipData", () => {
+  it("recognizes the start of an archive", () => {
+    assert.equal(isZipData(zip({ "a.txt": "x" })), true);
+    assert.equal(isZipData(strToU8("{}")), false);
+    assert.equal(isZipData(new Uint8Array()), false);
+  });
+});
+
+describe("readArchiveModel", () => {
+  const read = (files: Record<string, string>) => readArchiveModel(zip(files), CITYJSON_MAX_BYTES);
+
+  it("takes a model by its name before one it has to look into", () => {
+    const found = read({ "a/other.json": model, "b/town.city.json": model, "c/notes.txt": "x" });
+    assert.equal(found.entry, "b/town.city.json");
+    assert.equal(found.text, model);
+  });
+
+  it("takes the file nearest the root, then the first by name", () => {
+    assert.equal(read({ "deep/er/z.city.json": model, "y.city.json": model }).entry, "y.city.json");
+    assert.equal(read({ "b.city.json": model, "a.city.json": model }).entry, "a.city.json");
+  });
+
+  it("looks into a plain .json for the type it declares", () => {
+    assert.equal(read({ "plain.json": '{"a":1}', "town.json": model }).entry, "town.json");
+    const gml = `<?xml version="1.0"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"/>`;
+    assert.equal(read({ "scene.xml": gml }).entry, "scene.xml");
+  });
+
+  it("leaves out the metadata macOS adds", () => {
+    assert.equal(read({ "__MACOSX/a.city.json": "x", "b.city.json": model }).entry, "b.city.json");
+  });
+
+  it("refuses an archive without a model, or one that isn't an archive", () => {
+    const code = (run: () => unknown) => {
+      try {
+        run();
+      } catch (error) {
+        return error instanceof CityJsonError ? error.code : String(error);
+      }
+      return "none";
+    };
+    assert.equal(
+      code(() => read({ "readme.txt": "x", "data.json": '{"a":1}' })),
+      "zipNoModel",
+    );
+    assert.equal(
+      code(() => readArchiveModel(strToU8("not a zip"), CITYJSON_MAX_BYTES)),
+      "zip",
+    );
+  });
+
+  it("refuses a named model that unpacks past the limit", () => {
+    assert.throws(
+      () => readArchiveModel(zip({ "a.city.json": model }), model.length - 1),
+      (error) => error instanceof CityJsonError && error.code === "tooLarge",
+    );
+  });
+});
+
+describe("isCityModelArchive", () => {
+  it("accepts an archive holding a model", async () => {
+    assert.equal(await isArchive("a.zip", zip({ "a.city.json": model })), true);
+    assert.equal(await isArchive("a.zip", zip({ "data.json": model })), true);
+  });
+
+  it("leaves other archives to their own loaders", async () => {
+    assert.equal(await isArchive("a.zip", zip({ "a.city.json": model, "a.shp": "x" })), false);
+    assert.equal(await isArchive("a.zip", zip({ "data.json": '{"a":1}' })), false);
+    assert.equal(await isArchive("a.zip", zip({ "readme.txt": "x" })), false);
+    assert.equal(await isArchive("a.geojson", zip({ "a.city.json": model })), false);
+  });
+
+  it("is false when the size is unknown or the file can't be read", async () => {
+    const bytes = zip({ "a.city.json": model });
+    assert.equal(
+      await isCityModelArchive("a.zip", () => undefined, ranges(bytes), CITYJSON_MAX_BYTES),
+      false,
+    );
+    assert.equal(await isArchive("a.zip", strToU8("not a zip")), false);
+  });
+});
+
+describe("readCityArchive", () => {
+  it("reads the model in an archive", async () => {
+    const read = await readCityArchive(zip({ "town.city.json": model }), t);
+    assert.equal(read.objects.length, 1);
+  });
+
+  it("translates what is wrong with the archive or the model", async () => {
+    await assert.rejects(readCityArchive(zip({ "readme.txt": "x" }), t), {
+      message: "addData.cityjson.error.zipNoModel",
+    });
+    await assert.rejects(readCityArchive(zip({ "bad.city.json": "{" }), t), {
+      message: "addData.cityjson.error.invalidJson",
+    });
+  });
+});
