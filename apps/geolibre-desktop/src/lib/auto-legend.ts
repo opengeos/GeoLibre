@@ -565,6 +565,12 @@ function sampleColors(anchors: readonly string[], count: number): string[] {
   return out;
 }
 
+/** Whether the layer carries a `metadata.rasterState` record (raster-control layers). */
+function hasRasterRenderState(layer: GeoLibreLayer): boolean {
+  const raw = layer.metadata.rasterState;
+  return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
+}
+
 /** Reads `metadata.rasterState` fields the legend needs, defensively. */
 function readRasterRenderState(layer: GeoLibreLayer): {
   mode: "single" | "rgb" | "index";
@@ -600,8 +606,13 @@ function rasterParts(
   locale: string | undefined,
   resolve: (name: string) => readonly string[] | null,
 ): { rows: RawRow[]; gradient: AutoLegendGradient | null; fieldLabel?: string } {
-  const state = readRasterRenderState(layer);
   const symbology = savedRasterSymbology(layer);
+  // Only layers the raster control draws carry `rasterState` (or saved
+  // symbology). WMS, WMTS, XYZ tiles, imagery basemaps and other services are
+  // drawn by their server, so a value ramp would be meaningless for them:
+  // they get a plain heading row.
+  if (!hasRasterRenderState(layer) && !symbology) return { rows: [], gradient: null };
+  const state = readRasterRenderState(layer);
 
   if (symbology?.classified) {
     // Class labels: prefer the Raster Attribute Table's names (land-cover

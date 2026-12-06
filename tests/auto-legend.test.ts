@@ -1044,6 +1044,25 @@ describe("buildAutoLegend — raster layers", () => {
     );
   });
 
+  it("gives WMS, XYZ and imagery basemap layers a heading-only entry, not a ramp", () => {
+    // Server-drawn imagery has no values on a scale (#3865): no Low/High bar.
+    const entries = buildAutoLegend(
+      [
+        layer({ id: "basemap", type: "xyz", source: { type: "raster" } }),
+        layer({ id: "wms", type: "wms", source: { type: "raster" } }),
+        layer({ id: "wmts", type: "wmts", source: { type: "raster" } }),
+      ],
+      config(),
+      { ...EN, resolveColormapColors: () => ["#000000", "#ffffff"] },
+    );
+    assert.equal(entries.length, 3);
+    for (const entry of entries) {
+      assert.equal(entry.gradient, null, entry.id);
+      assert.equal(entry.rows.length, 0, entry.id);
+      assert.equal(entry.shape, "raster", entry.id);
+    }
+  });
+
   it("gives a palette raster (no classification) a heading-only entry", () => {
     const entries = buildAutoLegend(
       [
