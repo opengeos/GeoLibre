@@ -194,6 +194,24 @@ describe("parseCityGml", () => {
     assert.deepEqual(await first("EPSG:4326"), [52, 4.9]);
   });
 
+  it("reads a group's member written inside a Role as an object of its own", () => {
+    const member =
+      `<bldg:Building gml:id="m"><bldg:lod1MultiSurface><gml:MultiSurface><gml:surfaceMember>` +
+      `${polygon("pm", "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember></gml:MultiSurface>` +
+      `</bldg:lod1MultiSurface></bldg:Building>`;
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="g"><bldg:groupMember><bldg:Role>` +
+          `${member}</bldg:Role></bldg:groupMember></bldg:Building></core:cityObjectMember>`,
+        "3.0",
+      ),
+    );
+    const byId = new Map(read.objects.map((object) => [object.id, object]));
+    assert.deepEqual(byId.get("m")?.parents, ["g"]);
+    assert.equal(byId.get("m")?.geometries[0].faces.length, 1);
+    assert.equal(byId.get("g")?.geometries.length ?? 0, 0);
+  });
+
   it("leaves out a polygon that only has holes", () => {
     const hole =
       `<core:cityObjectMember><bldg:Building gml:id="h"><bldg:lod1MultiSurface><gml:MultiSurface>` +

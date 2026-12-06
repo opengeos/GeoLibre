@@ -1010,6 +1010,20 @@ describe("isCityJsonPath", () => {
     assert.equal(reads.whole, 0);
   });
 
+  it("still reads a known-size XML file whole when a range is denied", async () => {
+    const gml = new TextEncoder().encode(
+      '<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"/>',
+    );
+    const reads = { whole: 0 };
+    const bytes = async () => {
+      reads.whole += 1;
+      return gml;
+    };
+    const access = { size: async () => gml.length, range: denied, bytes };
+    assert.ok(await isCityModelPath("a.gml", access, 1000));
+    assert.equal(reads.whole, 1);
+  });
+
   it("reads the whole file once when the size or a range is denied", async () => {
     for (const access of [
       { size: async () => undefined, range: denied },

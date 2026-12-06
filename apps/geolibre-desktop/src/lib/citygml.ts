@@ -447,8 +447,8 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
     const members = childrenOf(element);
     for (const child of members) {
       // 3.0 puts a group's member inside a `Role`.
-      if (nameOf(child) === "Role") walk(reading, child, draft, next);
-      else readObject(reading, child, draft, next);
+      const targets = nameOf(child) === "Role" ? childrenOf(child) : [child];
+      for (const target of targets) readObject(reading, target, draft, next);
     }
     // A member written as a link is read where its object is defined.
     const link = attributeOf(element, "href");
@@ -542,7 +542,16 @@ function readPrototype(reading: Reading, element: Element, lod: string): CityGeo
     object: { id: "", type: "", parents: [], attributes: {}, geometries: [] },
     seen: new Map(),
   };
-  const own: Reading = { ...reading, links: [] };
+  // A prototype only gives geometry: whatever else it holds stays out of the model.
+  const own: Reading = {
+    ...reading,
+    links: [],
+    drafts: [],
+    instances: [],
+    partLinks: [],
+    read: new Map(),
+    ids: new Set(reading.ids),
+  };
   walk(own, element, draft, { lod, semantic: null, dimension: 3 });
   for (const link of own.links) followLink(own, link);
   return draft.object.geometries[0] ?? null;
@@ -550,7 +559,7 @@ function readPrototype(reading: Reading, element: Element, lod: string): CityGeo
 
 /** Add each implicit geometry to its object: its prototype, transformed and moved. */
 function placeInstances(reading: Reading): void {
-  const prototypes = new Map<Element, CityGeometry | null>();
+  const prototypes = new Map<Element, { geometry: CityGeometry | null; points: number }>();
   let budget = MAX_INSTANCE_POINTS;
   for (const { draft, lod, element } of reading.instances) {
     const written = findElement(element, "ImplicitGeometry");
@@ -568,9 +577,22 @@ function placeInstances(reading: Reading): void {
         ? childrenOf(relative)[0]
         : resolved(reading, relative));
     let template: CityGeometry | null = null;
+    let count = 0;
     if (shape) {
-      if (!prototypes.has(shape)) prototypes.set(shape, readPrototype(reading, shape, lod));
-      template = prototypes.get(shape)!;
+      let known = prototypes.get(shape);
+      if (!known) {
+        const geometry = readPrototype(reading, shape, lod);
+        // Counted once per prototype, not for every instance of it.
+        const points = geometry
+          ? [...geometry.faces.flatMap((face) => face.rings), ...geometry.lines].reduce(
+              (sum, line) => sum + line.length,
+              geometry.points.length,
+            )
+          : 0;
+        prototypes.set(shape, (known = { geometry, points }));
+      }
+      template = known.geometry;
+      count = known.points;
     }
     const affine =
       matrix?.length === 16 && matrix.slice(12).every((value, index) => value === +(index === 3));
@@ -578,10 +600,6 @@ function placeInstances(reading: Reading): void {
       reading.skipped.instances += 1;
       continue;
     }
-    const count = [...template.faces.flatMap((face) => face.rings), ...template.lines].reduce(
-      (sum, line) => sum + line.length,
-      template.points.length,
-    );
     if (count > budget) {
       reading.skipped.instances += 1;
       continue;

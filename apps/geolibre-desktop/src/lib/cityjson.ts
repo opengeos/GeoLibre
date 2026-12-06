@@ -116,11 +116,13 @@ export function isCityModelPath(
 ): Promise<boolean> {
   let known: number | undefined;
   let whole: Promise<Uint8Array> | undefined;
-  // Any XML file dropped comes here, and most are not city models: they are
-  // not worth reading whole when the file system won't say how large they are.
-  const readWhole = /\.(gml|xml)$/i.test(name)
-    ? () => Promise.reject(new Error("not read whole"))
-    : () => (whole ??= access.bytes());
+  const xml = /\.(gml|xml)$/i.test(name);
+  // Any XML file dropped comes here, and most are not city models: one whose
+  // size is not known is not worth reading whole to find out.
+  const readWhole = () =>
+    xml && known === undefined
+      ? Promise.reject(new Error("size unknown"))
+      : (whole ??= access.bytes());
   return isCityModelFile(
     name,
     async () => (known = (await access.size()) ?? (await readWhole()).byteLength),
