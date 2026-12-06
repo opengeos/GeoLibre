@@ -202,13 +202,14 @@ jobs:
           # Newest first by publication date (gh lists by creation date).
           candidates=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName,publishedAt --jq 'sort_by(.publishedAt) | reverse | .[].tagName')
           tag=""
-          for candidate in $candidates; do
+          while IFS= read -r candidate; do
+            [ -n "$candidate" ] || continue
             assets=$(gh release view "$candidate" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
             if grep -qx 'geolibre-android-arm64.apk' <<<"$assets" && grep -qx 'geolibre-android-arm.apk' <<<"$assets"; then
               tag="$candidate"
               break
             fi
-          done
+          done <<<"$candidates"
           if [ -z "$tag" ]; then
             # Fail rather than skip: the Pages artifact replaces the whole
             # site, so a skip would take /fdroid/repo offline. A failure keeps
@@ -250,9 +251,9 @@ jobs:
 
   deploy:
     name: Deploy to GitHub Pages
-    # Needs an explicit success check: build is skipped for non-release
-    # Android runs, and a bare event test would still run deploy then.
-    if: github.event_name != 'pull_request' && needs.build.result == 'success'
+    # Only main deploys: a manual run on another branch skips the F-Droid
+    # steps, and deploying its site would take /fdroid/repo offline.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     # Deploys run one at a time and in order; never cancel one in flight.
     concurrency:
