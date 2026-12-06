@@ -336,7 +336,8 @@ describe("Self-hosted F-Droid repository", () => {
     assert.ok(downloads.includes(`${url}?fingerprint=`), "docs link the repository");
     // The website workflow writes the repository to the matching site path.
     const pages = readFileSync(".github/workflows/pages.yml", "utf8");
-    assert.ok(pages.includes("scripts/build-fdroid-repo.sh"));
-    assert.ok(pages.includes("site/fdroid/repo"));
+    // Match the actual invocation (not a comment) and its output path.
+    const outDir = pages.match(/^\s*run: scripts\/build-fdroid-repo\.sh "\$APK_DIR" (\S+)$/m)?.[1];
+    assert.equal(outDir, `site${new URL(url ?? "").pathname}`);
   });
 });

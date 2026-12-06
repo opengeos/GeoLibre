@@ -19,7 +19,10 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages-${{ github.ref }}
+  # Keyed on the event too, so a release-triggered rebuild (workflow_run) and
+  # a push deploy on main do not cancel each other; the github-pages
+  # environment still serializes the deploy jobs.
+  group: pages-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

@@ -343,6 +343,14 @@ fingerprint when they add the repository, so keep a backup: a new key means
 every user has to remove and re-add the repository. Without the secrets (forks,
 pull requests) the step is skipped and the rest of the site still deploys.
 
+With the secrets set, the step fails instead of skipping when the GitHub API
+errors or none of the last 10 releases carries both the `arm64` and `arm` APKs.
+That keeps the previous deploy, and its `/fdroid/repo`, live rather than
+publishing a site without the repository, but it also blocks every website
+deploy until a release has both APKs again. Releases get APKs only when the
+Android workflow has the release keystore, so a lapse in the APK signing
+secrets shows up here as failing website builds.
+
 ## Known limitations / follow-ups
 
 - Data-file pickers import Android documents into durable app storage, retaining
