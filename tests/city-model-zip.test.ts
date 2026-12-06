@@ -32,6 +32,41 @@ const model = JSON.stringify({
 const zip = (files: Record<string, string>) =>
   zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, strToU8(text)])));
 
+/** Two archives as one, keeping every entry, so a name can be there twice. */
+function mergeZips(first: Uint8Array, second: Uint8Array): Uint8Array {
+  const parts = (bytes: Uint8Array) => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const end = bytes.length - 22;
+    const offset = view.getUint32(end + 16, true);
+    return {
+      local: bytes.slice(0, offset),
+      directory: bytes.slice(offset, offset + view.getUint32(end + 12, true)),
+      count: view.getUint16(end + 10, true),
+    };
+  };
+  const [a, b] = [parts(first), parts(second)];
+  const directory = new Uint8Array(a.directory.length + b.directory.length);
+  directory.set(a.directory);
+  directory.set(b.directory, a.directory.length);
+  // The second archive's entries now start after the first one's.
+  const view = new DataView(directory.buffer);
+  for (let at = a.directory.length; at < directory.length;) {
+    view.setUint32(at + 42, view.getUint32(at + 42, true) + a.local.length, true);
+    at +=
+      46 +
+      view.getUint16(at + 28, true) +
+      view.getUint16(at + 30, true) +
+      view.getUint16(at + 32, true);
+  }
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, a.count + b.count, true);
+  end.setUint16(10, a.count + b.count, true);
+  end.setUint32(12, directory.length, true);
+  end.setUint32(16, a.local.length + b.local.length, true);
+  return Uint8Array.from([...a.local, ...b.local, ...directory, ...new Uint8Array(end.buffer)]);
+}
+
 /** A reader of byte ranges over an archive, as a dropped file offers it. */
 const ranges = (bytes: Uint8Array) => async (offset: number, length: number) =>
   bytes.slice(offset, offset + length);
@@ -131,9 +166,10 @@ describe("readArchiveModel", () => {
 
   it("does not let unrelated files use up what a model needs", () => {
     const notes = `<notes>${"x".repeat(1000)}</notes>`;
-    // A file as large as the model's limit leaves no room for another to be looked into.
+    // The notes use the whole limit, which leaves no room for another file to be looked into.
     assert.equal(
-      readArchiveModel(zip({ "notes.gml": notes, "nested/town.city.json": model }), 1500).entry,
+      readArchiveModel(zip({ "notes.gml": notes, "nested/town.city.json": model }), notes.length)
+        .entry,
       "nested/town.city.json",
     );
   });
@@ -158,6 +194,16 @@ describe("readArchiveModel", () => {
       readArchiveModel(zip({ "a.gml": gml, "z.city.json": model }), limit).entry,
       "z.city.json",
     );
+  });
+
+  it("uses the first of two entries with one name, within the limit", () => {
+    const twice = mergeZips(
+      zip({ "a.city.json": model }),
+      zip({ "a.city.json": "x".repeat(model.length * 3) }),
+    );
+    assert.equal(readArchiveModel(twice, model.length + 10).text, model);
+    const others = mergeZips(zip({ "b.json": model }), zip({ "b.json": "x".repeat(10_000) }));
+    assert.equal(readArchiveModel(others, model.length + 10).entry, "b.json");
   });
 
   it("never unpacks more than an archive declares, whatever it holds", () => {

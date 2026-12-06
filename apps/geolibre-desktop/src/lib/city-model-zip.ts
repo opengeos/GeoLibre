@@ -103,8 +103,13 @@ export function readArchiveModel(
   maxBytes: number,
 ): { entry: string; text: string } {
   const listed: { name: string; size: number }[] = [];
+  const seen = new Set<string>();
   unzip(bytes, (name, size) => {
-    if (isCandidate(name)) listed.push({ name, size });
+    // Of a name the archive repeats only the first entry counts, and is the one unpacked.
+    if (isCandidate(name) && !seen.has(name)) {
+      seen.add(name);
+      listed.push({ name, size });
+    }
     return false;
   });
   const entries = inOrder(listed);
