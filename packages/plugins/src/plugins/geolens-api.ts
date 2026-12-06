@@ -1117,6 +1117,15 @@ async function writeError(res: GeoLensHttpResponse, fallback: string): Promise<E
         .slice(0, 3)
         .join("; ");
     }
+    // GeoLens answers some refusals with `{ code, message }` (an API key whose
+    // scope cannot write, edits refused on a view whose feature ids repeat).
+    else if (
+      candidate &&
+      typeof candidate === "object" &&
+      typeof (candidate as { message?: unknown }).message === "string"
+    ) {
+      detail = (candidate as { message: string }).message;
+    }
   } catch {
     // A non-JSON error body (a proxy's HTML 502) leaves just the status.
   }
