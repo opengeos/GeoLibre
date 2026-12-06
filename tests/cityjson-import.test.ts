@@ -54,6 +54,100 @@ describe("buildCityJsonImport", () => {
     assert.ok(built.layers.every((layer) => layer.metadata.shadeFaces === true));
   });
 
+  it("adds line and point layers, in 3D only beside the surfaces", async () => {
+    const wired = parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+        vertices: [
+          [0, 0, 0],
+          [1, 1, 1],
+        ],
+        CityObjects: {
+          a: {
+            type: "GenericCityObject",
+            geometry: [
+              { type: "MultiLineString", boundaries: [[0, 1]] },
+              { type: "MultiPoint", boundaries: [1] },
+            ],
+          },
+        },
+      }),
+    );
+    for (const display of ["surfaces", "footprints"] as const) {
+      const built = await buildCityJsonImport(wired, { display });
+      assert.deepEqual(
+        built.layers.map((layer) => [layer.kind, layer.style.elevation3dEnabled]),
+        [
+          ["lines", display === "surfaces"],
+          ["points", display === "surfaces"],
+        ],
+      );
+    }
+  });
+
+  it("draws the chosen level of detail and records it", async () => {
+    const triangle = (lod: string) => ({
+      type: "MultiSurface",
+      lod,
+      boundaries: [[[0, 1, 2]]],
+    });
+    const leveled = parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [0.001, 0.001, 0.001], translate: [0, 0, 0] },
+        vertices: [
+          [0, 0, 0],
+          [1000, 0, 0],
+          [0, 1000, 1000],
+        ],
+        CityObjects: { a: { type: "Building", geometry: [triangle("1"), triangle("2")] } },
+      }),
+    );
+    const built = await buildCityJsonImport(leveled, { display: "surfaces", lod: "1" });
+    assert.ok(built.layers.length > 0);
+    for (const layer of built.layers) {
+      assert.equal(layer.metadata.cityJsonLod, "1");
+      assert.ok(layer.geojson.features.every((feature) => feature.properties?.lod === "1"));
+    }
+  });
+
+  it("converts the heights of lines and points to metres too", async () => {
+    const wired = parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        metadata: { referenceSystem: "EPSG:2263" },
+        transform: { scale: [1, 1, 1], translate: [1000000, 200000, 0] },
+        vertices: [
+          [0, 0, 0],
+          [1, 1, 3937],
+        ],
+        CityObjects: {
+          a: {
+            type: "GenericCityObject",
+            geometry: [
+              { type: "MultiLineString", boundaries: [[0, 1]] },
+              { type: "MultiPoint", boundaries: [1] },
+            ],
+          },
+        },
+      }),
+    );
+    const { layers } = await buildCityJsonImport(wired, { display: "surfaces" });
+    assert.deepEqual(
+      layers.map((layer) => layer.kind),
+      ["lines", "points"],
+    );
+    // 3937 US survey feet are 1200 m.
+    for (const layer of layers) {
+      const height = layer.geojson.features[0].properties?.height;
+      assert.ok(Math.abs(height - 1200) < 1e-6, `${layer.kind}: ${height}`);
+    }
+  });
+
   it("builds extruded footprints", async () => {
     const built = await buildCityJsonImport(model(), { display: "footprints" });
     const [layer] = built.layers;
@@ -111,11 +205,11 @@ describe("cityJsonNotices", () => {
     assert.deepEqual(cityJsonNotices(model().skipped, built), [{ kind: "assumedCrs", count: 1 }]);
     assert.deepEqual(
       cityJsonNotices(
-        { ...model().skipped, pointsAndLines: 2, appearance: true },
+        { ...model().skipped, instances: 2, appearance: true },
         { ...nothing, terrainLeftOut: 3 },
       ),
       [
-        { kind: "pointsAndLines", count: 2 },
+        { kind: "instances", count: 2 },
         { kind: "terrain", count: 3 },
         { kind: "appearance", count: 1 },
       ],

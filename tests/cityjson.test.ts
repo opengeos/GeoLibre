@@ -24,8 +24,10 @@ import {
 } from "../apps/geolibre-desktop/src/lib/cityjson-layers";
 import { extrusionBaseValue, extrusionHeightValue, type LayerStyle } from "../packages/core/src";
 import {
+  cityJsonLods,
   cityJsonSurfaces,
   cityJsonSurfacesInSlices,
+  cityJsonWires,
 } from "../apps/geolibre-desktop/src/lib/cityjson-surfaces";
 import { faceShade, shadeFaces } from "../packages/plugins/src/plugins/deckgl-viz/face-shading";
 
@@ -99,7 +101,6 @@ describe("parseCityJson", () => {
           type: "Building",
           geometry: [
             { type: "GeometryInstance", template: 0, boundaries: [0] },
-            { type: "MultiPoint", boundaries: [0] },
             { type: "MultiSurface", boundaries: [[[0, 1, 99]]] },
           ],
         },
@@ -107,7 +108,6 @@ describe("parseCityJson", () => {
     );
     assert.deepEqual(model.skipped, {
       instances: 1,
-      pointsAndLines: 1,
       invalidObjects: 0,
       invalidGeometries: 1,
       appearance: false,
@@ -682,6 +682,53 @@ describe("face shading", () => {
   });
 });
 
+describe("CityJSON levels of detail", () => {
+  const surface = (lod: string, index: number) => ({
+    type: "MultiSurface",
+    lod,
+    boundaries: [[[0, 1, index]]],
+  });
+  const model = parseCityJson(
+    JSON.stringify({
+      type: "CityJSON",
+      version: "2.0",
+      transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+      vertices: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 1],
+        [0, 1, 2],
+      ],
+      CityObjects: {
+        a: { type: "Building", geometry: [surface("2.2", 2), surface("1", 3)] },
+        b: { type: "Building", geometry: [surface("3", 2)] },
+      },
+    }),
+  );
+  const drawn = (lod?: string) =>
+    Object.fromEntries(
+      cityJsonSurfaces(model, lod).other.features.map((feature) => [
+        feature.properties!.id,
+        feature.properties!.lod,
+      ]),
+    );
+
+  it("lists the levels lowest first", () => {
+    assert.deepEqual(cityJsonLods(model), ["1", "2.2", "3"]);
+  });
+
+  it("builds the chosen level in slices too", async () => {
+    const sliced = await cityJsonSurfacesInSlices(model, { lod: "1", sliceMs: 0 });
+    assert.deepEqual(sliced, cityJsonSurfaces(model, "1"));
+  });
+
+  it("draws the chosen level, or the closest an object has", () => {
+    assert.deepEqual(drawn(), { a: "2.2", b: "3" });
+    assert.deepEqual(drawn("1"), { a: "1", b: "3" });
+    assert.deepEqual(drawn("3"), { a: "2.2", b: "3" });
+  });
+});
+
 describe("CityJSON drops and notices", () => {
   it("knows a CityJSON file by its name", () => {
     assert.ok(isCityJsonFileName("a/Rotterdam.City.JSON"));
@@ -986,5 +1033,89 @@ describe("CityJSON sniffing of plain .json", () => {
     const quoted = '"properties":{"type":"CityJSON"}';
     assert.equal(await check(`{"type":"FeatureCollection","features":[{${quoted}}]}`), false);
     assert.equal(await check('{"type":"CityJSON","note":{"type":"FeatureCollection"}}'), true);
+  });
+});
+
+describe("CityJSON points and lines", () => {
+  const wires = {
+    type: "GenericCityObject",
+    geometry: [
+      { type: "MultiLineString", lod: "1", boundaries: [[0, 1], [0]] },
+      { type: "MultiPoint", lod: "1", boundaries: [1] },
+    ],
+  };
+  const extra = {
+    transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+    vertices: [
+      [0, 0, 5],
+      [1, 0, 7],
+    ],
+  };
+
+  it("draws them above the model's lowest point", () => {
+    const model = parseCityJson(doc({ a: wires }, extra));
+    const { lines, points } = cityJsonWires(model);
+    assert.deepEqual(lines.features[0].geometry.coordinates, [
+      [
+        [0, 0, 0],
+        [1, 0, 2],
+      ],
+    ]);
+    assert.deepEqual(points.features[0].geometry.coordinates, [[1, 0, 2]]);
+    assert.equal(points.features[0].properties!.id, "a");
+    assert.equal(points.features[0].properties!.roof_height, 2);
+    // The line of a single point.
+    assert.equal(model.skipped.invalidGeometries, 1);
+  });
+
+  it("offers the levels of lines and points only where they give a choice", () => {
+    const surface = { type: "MultiSurface", lod: "2", boundaries: [[[0, 1, 2]]] };
+    const dot = (lod: string) => ({ type: "MultiPoint", lod, boundaries: [0] });
+    const triangle = { ...extra, vertices: [...extra.vertices, [0, 1, 5]] };
+    const levels = (geometry: unknown[]) =>
+      cityJsonLods(parseCityJson(doc({ a: { type: "GenericCityObject", geometry } }, triangle)));
+    assert.deepEqual(levels([surface, dot("1")]), ["2"]);
+    assert.deepEqual(levels([surface, dot("1"), dot("3")]), ["1", "2", "3"]);
+  });
+
+  it("counts the ones that draw nothing", () => {
+    const empty = {
+      type: "GenericCityObject",
+      geometry: [
+        { type: "MultiPoint", boundaries: [] },
+        { type: "MultiPoint", boundaries: [999] },
+        { type: "MultiLineString", boundaries: [[0]] },
+      ],
+    };
+    const model = parseCityJson(doc({ a: empty }, extra));
+    assert.equal(model.skipped.invalidGeometries, 3);
+    assert.deepEqual(model.objects[0].geometries, []);
+  });
+
+  it("places the points and lines of a template", () => {
+    const tree = {
+      type: "SolitaryVegetationObject",
+      geometry: [
+        {
+          type: "GeometryInstance",
+          template: 0,
+          boundaries: [0],
+          transformationMatrix: [1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+        },
+      ],
+    };
+    const model = parseCityJson(
+      doc(
+        { t: tree },
+        {
+          ...extra,
+          "geometry-templates": {
+            templates: [{ type: "MultiPoint", boundaries: [0] }],
+            "vertices-templates": [[1, 2, 3]],
+          },
+        },
+      ),
+    );
+    assert.deepEqual(model.objects[0].geometries[0].points, [[11, 2, 8]]);
   });
 });

@@ -21,12 +21,13 @@ import {
 import {
   CITY_SURFACE_KINDS,
   cityJsonSurfacesInSlices,
+  cityJsonWires,
   type CitySurfaceKind,
 } from "./cityjson-surfaces";
 
 export type CityJsonDisplay = "surfaces" | "footprints";
 
-export type CityJsonLayerKind = CitySurfaceKind | "flat" | "volumes";
+export type CityJsonLayerKind = CitySurfaceKind | "flat" | "volumes" | "lines" | "points";
 
 export class CityJsonImportError extends Error {
   constructor(
@@ -63,6 +64,8 @@ export interface CityJsonImport {
 
 export interface CityJsonImportOptions extends SliceOptions {
   display: CityJsonDisplay;
+  /** The level of detail of the 3D surfaces, as written; each object's highest when omitted. */
+  lod?: string;
   /** A coordinate system given by the user, over the one the file names. */
   crs?: string;
 }
@@ -120,7 +123,7 @@ function modelCode(model: CityJsonModel, given: string): { code: number; assumed
  */
 export async function buildCityJsonImport(
   model: CityJsonModel,
-  { display, crs = "", ...slices }: CityJsonImportOptions,
+  { display, lod, crs = "", ...slices }: CityJsonImportOptions,
 ): Promise<CityJsonImport> {
   const { code, assumed } = modelCode(model, crs);
   const convert = await cityJsonConverter(code);
@@ -145,9 +148,12 @@ export async function buildCityJsonImport(
   let partials = 0;
   let terrainLeftOut = 0;
   if (display === "surfaces") {
-    const surfaces = await cityJsonSurfacesInSlices(inMetres, slices);
+    const surfaces = await cityJsonSurfacesInSlices(inMetres, { ...slices, lod });
     for (const kind of CITY_SURFACE_KINDS) {
-      add(kind, surfaces[kind], surfaceStyle(kind), { shadeFaces: true });
+      add(kind, surfaces[kind], surfaceStyle(kind), {
+        shadeFaces: true,
+        ...(lod ? { cityJsonLod: lod } : {}),
+      });
     }
   } else {
     const built = await cityJsonFeaturesInSlices(inMetres, slices);
@@ -157,6 +163,19 @@ export async function buildCityJsonImport(
     add("flat", built.flat, {});
     add("volumes", built.volumes, CITYJSON_VOLUME_STYLE);
   }
+  // The lines and points are built in one pass: let a cancel in before it.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  slices.signal?.throwIfAborted();
+  // At their height beside the surfaces; flat beside the footprints.
+  const in3d = display === "surfaces";
+  const wires = cityJsonWires(inMetres, in3d ? lod : undefined);
+  add("lines", wires.lines, { elevation3dEnabled: in3d, strokeColor: "#374151", strokeWidth: 2 });
+  add("points", wires.points, {
+    elevation3dEnabled: in3d,
+    fillColor: "#d97706",
+    fillOpacity: 1,
+    circleRadius: 4,
+  });
   // Converting blocks: a cancel made meanwhile is only seen after another pause.
   await new Promise((resolve) => setTimeout(resolve, 0));
   slices.signal?.throwIfAborted();
@@ -166,7 +185,6 @@ export async function buildCityJsonImport(
 
 export type CityJsonNoticeKind =
   | "instances"
-  | "pointsAndLines"
   | "invalidObjects"
   | "invalidGeometries"
   | "hulls"
@@ -190,7 +208,6 @@ export function cityJsonNotices(
   const counts: [CityJsonNoticeKind, number][] = [
     ["assumedCrs", built.assumedLongitudeLatitude ? 1 : 0],
     ["instances", skipped.instances],
-    ["pointsAndLines", skipped.pointsAndLines],
     ["invalidObjects", skipped.invalidObjects],
     ["invalidGeometries", skipped.invalidGeometries],
     ["terrain", built.terrainLeftOut],

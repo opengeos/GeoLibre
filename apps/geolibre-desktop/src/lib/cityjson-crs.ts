@@ -107,6 +107,7 @@ export async function cityJsonHeightUnit(code: number): Promise<number> {
  */
 export function cityJsonInMetres(model: CityJsonModel, unit: number): CityJsonModel {
   if (unit === 1) return model;
+  const scale = ([x, y, z]: CityPoint): CityPoint => [x, y, z * unit];
   return {
     ...model,
     objects: model.objects.map((object) => ({
@@ -115,8 +116,10 @@ export function cityJsonInMetres(model: CityJsonModel, unit: number): CityJsonMo
         ...geometry,
         faces: geometry.faces.map((face) => ({
           ...face,
-          rings: face.rings.map((ring) => ring.map(([x, y, z]): CityPoint => [x, y, z * unit])),
+          rings: face.rings.map((ring) => ring.map(scale)),
         })),
+        lines: geometry.lines.map((line) => line.map(scale)),
+        points: geometry.points.map(scale),
       })),
     })),
   };

@@ -429,10 +429,9 @@ export function cityJsonHeights(
   for (const object of model.objects) {
     let own: Range | undefined;
     for (const geometry of object.geometries) {
-      for (const face of geometry.faces) {
-        for (const ring of face.rings) {
-          for (const point of ring) own = widen(own, [point[2], point[2]]);
-        }
+      const rings = geometry.faces.flatMap((face) => face.rings);
+      for (const line of [...rings, ...geometry.lines, geometry.points]) {
+        for (const point of line) own = widen(own, [point[2], point[2]]);
       }
     }
     if (!own) continue;
