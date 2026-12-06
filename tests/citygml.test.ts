@@ -156,6 +156,19 @@ describe("parseCityGml", () => {
     const ids = read.objects.map((object) => object.id);
     assert.equal(ids.filter((id) => id.startsWith("c")).length, 1);
     assert.deepEqual(read.objects.find((object) => object.id === "c")!.parents.sort(), ["b", "x"]);
+
+    // Written inside a property that is read, then linked from another object.
+    const inline = parseCityGml(
+      model(
+        building("w", `<bldg:consistsOfBuildingPart>${part("d")}</bldg:consistsOfBuildingPart>`) +
+          building("v", link("d")),
+      ),
+    );
+    assert.equal(inline.objects.filter((object) => object.id.startsWith("d")).length, 1);
+    assert.deepEqual(inline.objects.find((object) => object.id === "d")!.parents.sort(), [
+      "v",
+      "w",
+    ]);
   });
 
   it("finds a coordinate system among very many members", () => {

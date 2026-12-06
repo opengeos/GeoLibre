@@ -483,7 +483,7 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
         lod: next.lod,
         semantic: next.semantic,
         dimension: next.dimension,
-        color: colorOf(reading, element) ?? next.color,
+        color: colorOf(reading, element),
         target: href.startsWith("#") ? href.slice(1) : "",
       });
     }
