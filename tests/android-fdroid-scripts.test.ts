@@ -266,4 +266,31 @@ describe("F-Droid repository metadata invariants", () => {
     // Directory-local commands in prebuild/build must stay isolated in subshells.
     assert.doesNotMatch(recipe, /^\s*-\s+cd\s+/m);
   });
+
+  it("commits the Android versionCode that F-Droid checkupdates reads from each tag", () => {
+    // Tauri derives the versionCode at build time, which F-Droid's update bot
+    // cannot see, so it is committed in tauri.android.conf.json. It must match
+    // Tauri's own formula, or a release bump that forgot it ships a stale code.
+    const recipe = readFileSync("packaging/fdroid/org.geolibre.app.yml", "utf8");
+    const updateCheckData = recipe.match(/^UpdateCheckData: (.+)$/m)?.[1];
+    assert.ok(updateCheckData, "recipe has UpdateCheckData");
+    const [codeFile, codeRegex, nameFile, nameRegex] = updateCheckData.split("|");
+    // checkupdates uses Python `re`; these patterns are JS-compatible too.
+    const code = readFileSync(codeFile, "utf8").match(new RegExp(codeRegex))?.[1];
+    const name = readFileSync(nameFile, "utf8").match(new RegExp(nameRegex))?.[1];
+    assert.ok(code && name, "UpdateCheckData regexes match the Tauri configs");
+
+    const tauriConf = JSON.parse(
+      readFileSync("apps/geolibre-desktop/src-tauri/tauri.conf.json", "utf8"),
+    );
+    const androidConf = JSON.parse(
+      readFileSync("apps/geolibre-desktop/src-tauri/tauri.android.conf.json", "utf8"),
+    );
+    assert.equal(name, tauriConf.version);
+    const [major, minor, patch] = String(tauriConf.version).split(".").map(Number);
+    const expected = major * 1_000_000 + minor * 1_000 + patch;
+    assert.equal(androidConf.bundle.android.versionCode, expected);
+    assert.equal(Number(code), expected);
+    assert.match(recipe, /^AutoUpdateMode: Version$/m);
+  });
 });

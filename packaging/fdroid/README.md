@@ -81,10 +81,9 @@ GMS-free geolocation plugin and `dependenciesInfo` changes has been published
    can serve F-Droid client users immediately while the `fdroiddata` source
    build review is in progress.
 
-4. **Choose the signing strategy before the first F-Droid publication.**
-   Decide up front whether F-Droid should sign the app with F-Droid's own key
-   or publish reproducible builds using the GitHub Release signing key via the
-   `Binaries:` field:
+4. **Signing strategy: F-Droid's own key (decided).** F-Droid builds and signs
+   GeoLibre with its own key; the recipe has no `Binaries:` field. The options
+   that were weighed:
    - **F-Droid signing key (default):** simpler initial setup, but F-Droid
      installs are not upgrade-compatible with GitHub Release APKs. Adding
      `Binaries:` later will **not** give existing F-Droid installations seamless
@@ -99,10 +98,18 @@ GMS-free geolocation plugin and `dependenciesInfo` changes has been published
 
 ## Maintenance notes per release
 
-- **Version code formula:** Tauri derives `tauri.android.versionCode` from the
-  semantic version in `apps/geolibre-desktop/src-tauri/tauri.conf.json` as
-  `major * 1_000_000 + minor * 1_000 + patch` (for example, `3.12.0` becomes
-  `3012000`).
+- **Version code formula:** Tauri's default Android version code is
+  `major * 1_000_000 + minor * 1_000 + patch` of the version in
+  `apps/geolibre-desktop/src-tauri/tauri.conf.json` (for example, `3.12.0`
+  becomes `3012000`). The same value is committed as `bundle.android.versionCode`
+  in `tauri.android.conf.json`, because Tauri computes it only at build time
+  and F-Droid's update bot reads it from the tagged source instead. Bump both
+  together; `tests/android-fdroid-scripts.test.ts` fails if they disagree.
+- **Automatic updates:** once the app is in `fdroiddata`, the recipe's
+  `AutoUpdateMode: Version` with `UpdateCheckMode: Tags` and `UpdateCheckData`
+  lets F-Droid's `checkupdates` bot add a build for every new `vX.Y.Z` tag on
+  its own; no merge request per release is needed. F-Droid's build and
+  publication cycle usually takes a few days after the tag.
 - **Changelogs:** Add `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`
   (plain text, 500 characters or fewer) for each release so F-Droid clients
   display "What's new". `changelogs/3013000.txt` matches the target release in

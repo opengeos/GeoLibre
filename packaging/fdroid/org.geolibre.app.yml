@@ -62,7 +62,11 @@ Builds:
       - (cd apps/geolibre-desktop && npx tauri android build --apk --split-per-abi --target aarch64)
     ndk: 27.3.13750724
 
-AutoUpdateMode: None
+# Tauri computes the Android versionCode at build time, so it is also committed
+# in tauri.android.conf.json (kept equal to the formula by a test) where
+# checkupdates can read it from each new tag.
+AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
+UpdateCheckData: apps/geolibre-desktop/src-tauri/tauri.android.conf.json|"versionCode":\s*(\d+)|apps/geolibre-desktop/src-tauri/tauri.conf.json|"version":\s*"(\d+\.\d+\.\d+)"
 CurrentVersion: 3.13.0
 CurrentVersionCode: 3013000
