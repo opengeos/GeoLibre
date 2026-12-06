@@ -117,16 +117,46 @@ describe("readArchiveModel", () => {
     );
   });
 
-  it("refuses an oversized .city.json even when a .gml is tried before it", () => {
+  it("takes a .city.json before a .gml, wherever they lie", () => {
     const gml = `<?xml version="1.0"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"/>`;
-    assert.throws(
-      () =>
-        readArchiveModel(zip({ "a.gml": "<notes/>", "deep/b.city.json": model }), model.length - 1),
-      (error) => error instanceof CityJsonError && error.code === "tooLarge",
+    assert.equal(read({ "a.gml": gml, "deep/b.city.json": model }).entry, "deep/b.city.json");
+  });
+
+  it("reads a large .gml, looking only at its start", () => {
+    const head = `<?xml version="1.0"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0">`;
+    const large = `${head}<!--${"x".repeat(40 * 1024 * 1024)}--></core:CityModel>`;
+    const bytes = zip({ "scene.gml": large });
+    assert.equal(readArchiveModel(bytes, CITYJSON_MAX_BYTES).entry, "scene.gml");
+  });
+
+  it("does not let unrelated files use up what a model needs", () => {
+    const notes = `<notes>${"x".repeat(1000)}</notes>`;
+    // A file as large as the model's limit leaves no room for another to be looked into.
+    assert.equal(
+      readArchiveModel(zip({ "notes.gml": notes, "nested/town.city.json": model }), 1500).entry,
+      "nested/town.city.json",
+    );
+  });
+
+  it("says a .gml past the limit is too large, unless a .city.json is there", () => {
+    const code = (run: () => unknown) => {
+      try {
+        run();
+      } catch (error) {
+        return error instanceof CityJsonError ? error.code : String(error);
+      }
+      return "none";
+    };
+    const head = `<?xml version="1.0"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0">`;
+    const gml = `${head}<!--${"x".repeat(model.length * 2)}--></core:CityModel>`;
+    const limit = model.length + 10;
+    assert.equal(
+      code(() => readArchiveModel(zip({ "a.gml": gml }), limit)),
+      "tooLarge",
     );
     assert.equal(
-      readArchiveModel(zip({ "a.gml": gml, "deep/b.city.json": model }), gml.length + 1).entry,
-      "a.gml",
+      readArchiveModel(zip({ "a.gml": gml, "z.city.json": model }), limit).entry,
+      "z.city.json",
     );
   });
 
@@ -160,6 +190,20 @@ describe("isCityModelArchive", () => {
     assert.equal(await isArchive("a.zip", zip({ "data.json": '{"a":1}' })), false);
     assert.equal(await isArchive("a.zip", zip({ "readme.txt": "x" })), false);
     assert.equal(await isArchive("a.geojson", zip({ "a.city.json": model })), false);
+  });
+
+  it("finds a model in a large .gml, as reading it does", async () => {
+    const head = `<?xml version="1.0"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0">`;
+    const large = `${head}<!--${"x".repeat(40 * 1024 * 1024)}--></core:CityModel>`;
+    assert.equal(await isArchive("a.zip", zip({ "scene.gml": large })), true);
+  });
+
+  it("agrees with reading about a model past the first sixteen candidates", async () => {
+    const others = Object.fromEntries(
+      Array.from({ length: 16 }, (_, index) => [`a${String(index).padStart(2, "0")}.json`, "{}"]),
+    );
+    assert.equal(await isArchive("a.zip", zip({ ...others, "z.json": model })), false);
+    assert.equal(await isArchive("a.zip", zip({ ...others, "z.city.json": model })), true);
   });
 
   it("takes a .gml that declares CityGML and leaves GeoJSON alone", async () => {

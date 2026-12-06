@@ -49,16 +49,10 @@ function declaresCityModel(name: string, bytes: Uint8Array): boolean {
   );
 }
 
-/** Candidates in the order they are tried: models by name, then nearest the root, then by name. */
+/** Candidates in the order they are tried: nearest the root first, then by name. */
 function inOrder<T extends { name: string }>(entries: readonly T[]): T[] {
-  const named = (name: string) => isCityJsonFileName(name) || /\.gml$/i.test(name);
   const depth = (name: string) => name.split("/").length;
-  return [...entries].sort(
-    (a, b) =>
-      Number(named(b.name)) - Number(named(a.name)) ||
-      depth(a.name) - depth(b.name) ||
-      a.name.localeCompare(b.name),
-  );
+  return [...entries].sort((a, b) => depth(a.name) - depth(b.name) || a.name.localeCompare(b.name));
 }
 
 /**
@@ -81,9 +75,23 @@ function withinBudget(
 }
 
 /**
+ * Unpack the files named in `names`, one entry for each name, none larger than
+ * `maxBytes`: an archive that repeats a name is not unpacked once per repeat.
+ */
+function unpackNamed(bytes: Uint8Array, names: ReadonlySet<string>, maxBytes: number) {
+  const taken = new Set<string>();
+  return unzip(bytes, (file, size) => {
+    if (!names.has(file) || taken.has(file) || size > maxBytes) return false;
+    taken.add(file);
+    return true;
+  });
+}
+
+/**
  * The city model in an archive: the first `.city.json` or `.cityjson` file,
  * else the first `.gml`, `.json` or `.xml` that declares a city model. Files
- * nearer the root come first, and only the first sixteen are looked into.
+ * nearer the root come first, and of those that have to be looked into only
+ * the first sixteen that fit together in `maxBytes` are.
  *
  * @param bytes - The archive.
  * @param maxBytes - Most bytes the model may unpack to.
@@ -101,23 +109,21 @@ export function readArchiveModel(
   });
   const entries = inOrder(listed);
   const text = (data: Uint8Array) => new TextDecoder().decode(data);
-  // Every file of the archive that matches a name is unpacked, so each is held to the limit.
-  const [first] = entries;
-  if (first && isCityJsonFileName(first.name)) {
-    if (first.size > maxBytes) throw new CityJsonError("tooLarge", "The city model is too large.");
-    const data = unzip(bytes, (file, size) => file === first.name && size <= maxBytes)[first.name];
-    if (data) return { entry: first.name, text: text(data) };
+  const [named] = entries.filter(({ name }) => isCityJsonFileName(name));
+  if (named) {
+    if (named.size > maxBytes) throw new CityJsonError("tooLarge", "The city model is too large.");
+    const data = unpackNamed(bytes, new Set([named.name]), maxBytes)[named.name];
+    if (data) return { entry: named.name, text: text(data) };
   }
-  const chosen = withinBudget(entries, maxBytes);
-  const files = unzip(bytes, (file, size) => chosen.has(file) && size <= maxBytes);
-  for (const { name, size } of entries) {
-    if (size > maxBytes && isCityJsonFileName(name)) {
-      throw new CityJsonError("tooLarge", "The city model is too large.");
-    }
+  const others = entries.filter(({ name }) => !isCityJsonFileName(name));
+  const files = unpackNamed(bytes, withinBudget(others, maxBytes), maxBytes);
+  for (const { name } of others) {
     const data = files[name];
-    if (data && (isCityJsonFileName(name) || declaresCityModel(name, data))) {
-      return { entry: name, text: text(data) };
-    }
+    if (data && declaresCityModel(name, data)) return { entry: name, text: text(data) };
+  }
+  // A CityGML file too large to look into is a model that is too large.
+  if (others.some(({ name, size }) => size > maxBytes && /\.gml$/i.test(name))) {
+    throw new CityJsonError("tooLarge", "The city model is too large.");
   }
   throw new CityJsonError("zipNoModel", "The ZIP archive holds no city model.");
 }
@@ -126,7 +132,7 @@ export function readArchiveModel(
  * Whether a dropped `.zip` holds a city model, so other loaders (a zipped
  * Shapefile's) keep every other archive. An archive with a `.shp` never does.
  * One with a `.city.json` or `.cityjson` does by its name; otherwise an archive
- * of up to 32 MB is read to see what its first sixteen candidate files declare.
+ * of up to 32 MB is read as {@link readArchiveModel} reads it, so the two agree.
  *
  * @param name - The archive's file name or path.
  * @param size - Its size in bytes, when known.
@@ -148,24 +154,9 @@ export async function isCityModelArchive(
     if (!entries || entries.some((entry) => /\.shp$/i.test(entry))) return false;
     const candidates = entries.filter(isCandidate);
     if (candidates.some(isCityJsonFileName)) return true;
-    if (candidates.length === 0 || length > Math.min(maxBytes, PROBE_MAX_ARCHIVE_BYTES)) {
-      return false;
-    }
-    const bytes = await read(0, length);
-    const order = new Map(
-      inOrder(candidates.map((entry) => ({ name: entry }))).map((e, i) => [e.name, i]),
-    );
-    const sizes: { name: string; size: number }[] = [];
-    unzip(bytes, (file, fileSize) => {
-      if (order.has(file)) sizes.push({ name: file, size: fileSize });
-      return false;
-    });
-    const chosen = withinBudget(
-      sizes.sort((a, b) => order.get(a.name)! - order.get(b.name)!),
-      PROBE_MAX_ARCHIVE_BYTES,
-    );
-    const files = unzip(bytes, (file, fileSize) => chosen.has(file) && fileSize <= maxBytes);
-    return Object.entries(files).some(([entry, data]) => declaresCityModel(entry, data));
+    if (candidates.length === 0 || length > PROBE_MAX_ARCHIVE_BYTES) return false;
+    readArchiveModel(await read(0, length), maxBytes);
+    return true;
   } catch {
     return false;
   }
