@@ -16,7 +16,7 @@ import { cityJsonEpsgCode } from "./cityjson-crs";
  */
 export async function orientCityGml(model: CityJsonModel): Promise<CityJsonModel> {
   const name = model.referenceSystem;
-  if (!name || !/^(urn:|https?:)/i.test(name) || /CRS:?84$/i.test(name)) return model;
+  if (!name || !/^(urn:|https?:)/i.test(name) || /CRS:?84h?$/i.test(name)) return model;
   const code = cityJsonEpsgCode(name);
   if (code === null) return model;
   if (code !== 4326 && !(await resolveEpsgProjection(code))?.geographic) return model;

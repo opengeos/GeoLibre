@@ -77,7 +77,13 @@ export function isCityJsonFileName(name: string): boolean {
 
 /** Whether the start of a document says it is a CityGML model. */
 export function declaresCityGml(sample: string): boolean {
-  return /<(?:[\w.-]+:)?CityModel[\s>]/.test(sample) && sample.includes("opengis.net/citygml");
+  // The root is the first element: not one named in a comment or further down.
+  const start = sample.replace(
+    /^(?:[\s\uFEFF]|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i,
+    "",
+  );
+  const tag = /^<(?:[\w.-]+:)?CityModel(?=[\s>/])[^>]*>/.exec(start)?.[0];
+  return tag !== undefined && tag.includes("opengis.net/citygml");
 }
 
 /** How much of each end of a `.json`, `.gml` or `.xml` file is searched for the model's type. */

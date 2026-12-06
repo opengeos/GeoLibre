@@ -58,6 +58,48 @@ describe("parseCityGml", () => {
     assert.equal(read.skipped.invalidGeometries, 1);
   });
 
+  it("gives every object an id of its own", () => {
+    const named = (id: string) =>
+      `<core:cityObjectMember><bldg:Building gml:id="${id}"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+      `<gml:surfaceMember>${polygon(`p-${id}`, "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember>` +
+      `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>`;
+    const unnamed = named("x").replace(' gml:id="x"', "");
+    const ids = parseCityGml(
+      model(unnamed + named("object-1") + named("object-1") + unnamed),
+    ).objects.map((object) => object.id);
+    assert.equal(new Set(ids).size, 4);
+    assert.deepEqual(ids, ["object-1", "object-1#2", "object-1#3", "object-2"]);
+  });
+
+  it("leaves out a polygon that only has holes", () => {
+    const hole =
+      `<core:cityObjectMember><bldg:Building gml:id="h"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+      `<gml:surfaceMember><gml:Polygon><gml:interior><gml:LinearRing>` +
+      `<gml:posList srsDimension="3">0 0 0 1 0 0 1 1 0 0 0 0</gml:posList>` +
+      `</gml:LinearRing></gml:interior></gml:Polygon></gml:surfaceMember>` +
+      `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>`;
+    const read = parseCityGml(model(hole));
+    assert.equal(read.objects[0].geometries.length, 0);
+    assert.equal(read.skipped.invalidGeometries, 1);
+  });
+
+  it("reads a document that starts with whitespace", () => {
+    // Browsers refuse anything before the XML declaration; linkedom doesn't.
+    const lenient = (globalThis as { DOMParser?: unknown }).DOMParser;
+    (globalThis as { DOMParser?: unknown }).DOMParser = class {
+      parseFromString(text: string, type: string) {
+        if (!text.startsWith("<")) throw new Error("text before the XML declaration");
+        return new (lenient as typeof DOMParser)().parseFromString(text, type as "text/xml");
+      }
+    };
+    try {
+      assert.equal(parseCityGml(`\n  ${model(BUILDING)}`).objects.length, 2);
+      assert.equal(parseCityGml(`\uFEFF\n${model(BUILDING)}`).objects.length, 2);
+    } finally {
+      (globalThis as { DOMParser?: unknown }).DOMParser = lenient;
+    }
+  });
+
   it("rejects other documents and versions", () => {
     const code = (text: string) => {
       try {
@@ -78,6 +120,80 @@ describe("parseCityGml", () => {
     assert.deepEqual(read.objects[0].geometries[0].faces[0].rings[0][0], [200, 100, 5]);
   });
 
+  it("keeps the order of longitude/latitude systems that carry a height", async () => {
+    for (const name of [
+      "urn:ogc:def:crs:OGC:1.3:CRS84h",
+      "http://www.opengis.net/def/crs/OGC/0/CRS84h",
+    ]) {
+      const read = await orientCityGml(parseCityGml(model(BUILDING, "2.0", name)));
+      assert.deepEqual(read.objects[0].geometries[0].faces[0].rings[0][0], [100, 200, 5], name);
+    }
+  });
+
+  it("reads a ring in the dimension it declares", () => {
+    const square = (id: string) =>
+      `<gml:Polygon gml:id="${id}"><gml:exterior><gml:LinearRing srsDimension="2">` +
+      `<gml:posList>0 0 1 0 1 1 0 0</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon>`;
+    const member =
+      `<core:cityObjectMember><bldg:Building gml:id="a"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+      `<gml:surfaceMember>${square("s")}</gml:surfaceMember></gml:MultiSurface></bldg:lod1MultiSurface>` +
+      `</bldg:Building></core:cityObjectMember>`;
+    const faces = parseCityGml(model(member)).objects[0].geometries[0].faces;
+    assert.deepEqual(faces[0].rings[0], [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+    ]);
+  });
+
+  it("counts a face that lost a hole, and keeps the face", () => {
+    const ring = (kind: string, positions: string) =>
+      `<gml:${kind}><gml:LinearRing><gml:posList srsDimension="3">${positions}</gml:posList>` +
+      `</gml:LinearRing></gml:${kind}>`;
+    const member =
+      `<core:cityObjectMember><bldg:Building gml:id="a"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+      `<gml:surfaceMember><gml:Polygon>${ring("exterior", "0 0 0 4 0 0 4 4 0 0 0 0")}` +
+      `${ring("interior", "1 1 0 1 1 0")}</gml:Polygon></gml:surfaceMember>` +
+      `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>`;
+    const read = parseCityGml(model(member));
+    assert.equal(read.objects[0].geometries[0].faces[0].rings.length, 1);
+    assert.equal(read.skipped.invalidGeometries, 1);
+  });
+
+  it("follows links to lines and points, and to geometry in 2D", () => {
+    const members =
+      `<core:cityObjectMember><bldg:Building gml:id="a"><bldg:lod1MultiSurface>` +
+      `<gml:MultiSurface srsDimension="2" gml:id="flat"><gml:surfaceMember><gml:Polygon>` +
+      `<gml:exterior><gml:LinearRing><gml:posList>0 0 1 0 1 1 0 1 0 0</gml:posList></gml:LinearRing>` +
+      `</gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod1MultiSurface>` +
+      `<gen:lod1Geometry><gml:LineString gml:id="line"><gml:posList srsDimension="3">0 0 0 1 1 1</gml:posList></gml:LineString></gen:lod1Geometry>` +
+      `<gen:lod1Geometry><gml:Point gml:id="dot"><gml:pos>2 2 2</gml:pos></gml:Point></gen:lod1Geometry>` +
+      `</bldg:Building></core:cityObjectMember>` +
+      `<core:cityObjectMember><bldg:Building gml:id="b">` +
+      `<bldg:lod1MultiSurface xlink:href="#flat"/>` +
+      `<gen:lod1Geometry xlink:href="#line"/><gen:lod1Geometry xlink:href="#dot"/>` +
+      `<gen:lod1Geometry xlink:href="#line"/>` +
+      `</bldg:Building></core:cityObjectMember>`;
+    const read = parseCityGml(model(members));
+    const copy = read.objects.find((object) => object.id === "b")!.geometries[0];
+    assert.equal(copy.faces.length, 1);
+    assert.equal(copy.faces[0].rings[0].length, 4);
+    assert.equal(copy.lines.length, 1);
+    assert.equal(copy.points.length, 1);
+    assert.equal(read.skipped.invalidGeometries, 0);
+  });
+
+  it("takes the version from the root's namespace", () => {
+    const unused = `xmlns:other="http://www.opengis.net/citygml/3.0"`;
+    const two = model("").replace("<core:CityModel ", `<core:CityModel ${unused} `);
+    assert.equal(parseCityGml(two).version, "2.0");
+    const three = model("", "3.0").replace(
+      "<core:CityModel ",
+      `<core:CityModel xmlns:old="http://www.opengis.net/citygml/2.0" `,
+    );
+    assert.throws(() => parseCityGml(three), { code: "gmlVersion" });
+  });
+
   it("is recognised by its root in a .gml or .xml file", async () => {
     const check = (name: string, text: string) => {
       const bytes = new TextEncoder().encode(text);
@@ -90,5 +206,14 @@ describe("parseCityGml", () => {
     assert.ok(await check("a.gml", model("")));
     assert.ok(await check("a.xml", model("")));
     assert.equal(await check("a.gml", "<wfs:FeatureCollection/>"), false);
+    // A name in a comment or further down is not the root.
+    assert.equal(
+      await check(
+        "a.xml",
+        `<?xml version="1.0"?><!-- <CityModel xmlns="http://www.opengis.net/citygml/2.0"> -->` +
+          `<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2"><CityModel/></LandXML>`,
+      ),
+      false,
+    );
   });
 });
