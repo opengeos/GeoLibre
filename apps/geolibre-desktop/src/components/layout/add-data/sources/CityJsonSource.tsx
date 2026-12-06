@@ -134,8 +134,7 @@ export function CityJsonSource() {
         display,
         // A level left from another file must not apply to this one.
         lod: lods.includes(lod) ? lod : undefined,
-        // The choice is offered, and so only applies, to a chosen file.
-        materials: mode === "file" ? materials : true,
+        materials,
         crs: sourceCrs,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
@@ -263,7 +262,8 @@ export function CityJsonSource() {
           </div>
         ) : null}
 
-        {display === "surfaces" && hasMaterials ? (
+        {/* A URL's model is only read when it is added: offer the choice up front. */}
+        {display === "surfaces" && (mode === "url" || hasMaterials) ? (
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
