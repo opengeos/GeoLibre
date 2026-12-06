@@ -198,6 +198,39 @@ describe("parseCityGml", () => {
     assert.deepEqual(await first("", "EPSG:4326"), [52, 4.9]);
   });
 
+  it("reads a group's members written inside a Role, inline or as a link", () => {
+    const member = (id: string) =>
+      `<bldg:Building gml:id="${id}"><bldg:lod1MultiSurface><gml:MultiSurface><gml:surfaceMember>` +
+      `${polygon(`p-${id}`, "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember></gml:MultiSurface>` +
+      `</bldg:lod1MultiSurface></bldg:Building>`;
+    const read = parseCityGml(
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="g">` +
+          // The wrapper holds the member inline, after the role's name.
+          `<bldg:groupMember><bldg:Role><bldg:role>block</bldg:role>` +
+          `<bldg:groupMember>${member("inline")}</bldg:groupMember></bldg:Role></bldg:groupMember>` +
+          // Or links to it.
+          `<bldg:groupMember><bldg:Role><bldg:groupMember xlink:href="#linked"/></bldg:Role></bldg:groupMember>` +
+          // A member directly in the Role is read too.
+          `<bldg:groupMember><bldg:Role>${member("direct")}</bldg:Role></bldg:groupMember>` +
+          `</bldg:Building></core:cityObjectMember>` +
+          `<core:cityObjectMember>${member("linked")}</core:cityObjectMember>`,
+        "3.0",
+      ),
+    );
+    const byId = new Map(read.objects.map((object) => [object.id, object]));
+    for (const id of ["inline", "linked", "direct"]) {
+      assert.ok(byId.get(id)?.parents.includes("g"), id);
+      assert.equal(byId.get(id)?.geometries[0].faces.length, 1, id);
+    }
+    // No wrapper becomes an object of its own.
+    assert.deepEqual(
+      read.objects.map((object) => object.type).filter((type) => type !== "Building"),
+      [],
+    );
+    assert.equal(byId.get("g")?.geometries.length ?? 0, 0);
+  });
+
   it("leaves out a polygon that only has holes", () => {
     const hole =
       `<core:cityObjectMember><bldg:Building gml:id="h"><bldg:lod1MultiSurface><gml:MultiSurface>` +

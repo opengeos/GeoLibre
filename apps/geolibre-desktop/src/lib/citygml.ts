@@ -450,9 +450,18 @@ function walk(reading: Reading, element: Element, draft: Draft, context: Context
   if (CHILD_PROPERTIES.has(name)) {
     const members = childrenOf(element);
     for (const child of members) {
-      // 3.0 puts a group's member inside a `Role`.
-      const targets = nameOf(child) === "Role" ? childrenOf(child) : [child];
-      for (const target of targets) readObject(reading, target, draft, next);
+      if (nameOf(child) !== "Role") {
+        readObject(reading, child, draft, next);
+        continue;
+      }
+      // 3.0 puts a group's member inside a `Role`, next to the role's name:
+      // in a `groupMember` of its own, inline or as a link.
+      for (const part of childrenOf(child)) {
+        const partName = nameOf(part);
+        if (partName === "role") continue;
+        if (CHILD_PROPERTIES.has(partName)) walk(reading, part, draft, next);
+        else readObject(reading, part, draft, next);
+      }
     }
     // A member written as a link is read where its object is defined.
     const link = attributeOf(element, "href");
