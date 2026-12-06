@@ -42,6 +42,7 @@ const isArchive = (name: string, bytes: Uint8Array, size = bytes.byteLength) =>
 describe("isZipData", () => {
   it("recognizes the start of an archive", () => {
     assert.equal(isZipData(zip({ "a.txt": "x" })), true);
+    assert.equal(isZipData(zipSync({})), true);
     assert.equal(isZipData(strToU8("{}")), false);
     assert.equal(isZipData(new Uint8Array()), false);
   });
@@ -65,6 +66,32 @@ describe("readArchiveModel", () => {
     assert.equal(read({ "plain.json": '{"a":1}', "town.json": model }).entry, "town.json");
     const gml = `<?xml version="1.0"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"/>`;
     assert.equal(read({ "scene.xml": gml }).entry, "scene.xml");
+  });
+
+  it("takes a .gml only when it declares CityGML", () => {
+    const gml = `<?xml version="1.0"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"/>`;
+    assert.equal(read({ "notes.gml": "<notes/>", "town.json": model }).entry, "town.json");
+    assert.equal(read({ "notes.gml": "<notes/>", "scene.gml": gml }).entry, "scene.gml");
+  });
+
+  it("leaves GeoJSON alone even when it quotes a CityJSON type", () => {
+    const geojson = '{"type":"FeatureCollection","features":[],"note":{"type":"CityJSON"}}';
+    assert.equal(read({ "a.json": geojson, "town.json": model }).entry, "town.json");
+  });
+
+  it("looks into the first sixteen candidates only", () => {
+    const others = (count: number) =>
+      Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [
+          `a${String(index).padStart(2, "0")}.json`,
+          "{}",
+        ]),
+      );
+    assert.equal(read({ ...others(15), "z.json": model }).entry, "z.json");
+    assert.throws(
+      () => read({ ...others(16), "z.json": model }),
+      (error) => error instanceof CityJsonError && error.code === "zipNoModel",
+    );
   });
 
   it("leaves out the metadata macOS adds", () => {
@@ -111,6 +138,14 @@ describe("isCityModelArchive", () => {
     assert.equal(await isArchive("a.geojson", zip({ "a.city.json": model })), false);
   });
 
+  it("takes a .gml that declares CityGML and leaves GeoJSON alone", async () => {
+    const gml = `<?xml version="1.0"?><core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0"/>`;
+    const geojson = '{"type":"FeatureCollection","features":[],"note":{"type":"CityJSON"}}';
+    assert.equal(await isArchive("a.zip", zip({ "scene.gml": gml })), true);
+    assert.equal(await isArchive("a.zip", zip({ "notes.gml": "<notes/>" })), false);
+    assert.equal(await isArchive("a.zip", zip({ "a.json": geojson })), false);
+  });
+
   it("is false when the size is unknown or the file can't be read", async () => {
     const bytes = zip({ "a.city.json": model });
     assert.equal(
@@ -125,6 +160,12 @@ describe("readCityArchive", () => {
   it("reads the model in an archive", async () => {
     const read = await readCityArchive(zip({ "town.city.json": model }), t);
     assert.equal(read.objects.length, 1);
+  });
+
+  it("says an empty archive holds no model", async () => {
+    await assert.rejects(readCityArchive(zipSync({}), t), {
+      message: "addData.cityjson.error.zipNoModel",
+    });
   });
 
   it("translates what is wrong with the archive or the model", async () => {
