@@ -565,9 +565,20 @@ function sampleColors(anchors: readonly string[], count: number): string[] {
   return out;
 }
 
-/** Whether the layer carries a `metadata.rasterState` record (raster-control layers). */
-function hasRasterRenderState(layer: GeoLibreLayer): boolean {
-  const raw = layer.metadata.rasterState;
+/**
+ * Layer types whose pixels come pre-rendered from a tile or map server, so
+ * they have no value scale for the legend to show.
+ */
+const SERVER_RENDERED_RASTER_TYPES = new Set<GeoLibreLayer["type"]>([
+  "wms",
+  "wmts",
+  "xyz",
+  "arcgis",
+  "mbtiles",
+]);
+
+/** Whether a `metadata.rasterState` value is a usable record. */
+function isRasterStateRecord(raw: unknown): raw is Record<string, unknown> {
   return Boolean(raw) && typeof raw === "object" && !Array.isArray(raw);
 }
 
@@ -578,12 +589,7 @@ function readRasterRenderState(layer: GeoLibreLayer): {
   reversed: boolean;
   rescale: [number, number] | null;
 } {
-  const raw =
-    layer.metadata.rasterState &&
-    typeof layer.metadata.rasterState === "object" &&
-    !Array.isArray(layer.metadata.rasterState)
-      ? (layer.metadata.rasterState as Record<string, unknown>)
-      : {};
+  const raw = isRasterStateRecord(layer.metadata.rasterState) ? layer.metadata.rasterState : {};
   const first = Array.isArray(raw.rescale) ? raw.rescale[0] : null;
   const rescale =
     Array.isArray(first) &&
@@ -607,11 +613,16 @@ function rasterParts(
   resolve: (name: string) => readonly string[] | null,
 ): { rows: RawRow[]; gradient: AutoLegendGradient | null; fieldLabel?: string } {
   const symbology = savedRasterSymbology(layer);
-  // Only layers the raster control draws carry `rasterState` (or saved
-  // symbology). WMS, WMTS, XYZ tiles, imagery basemaps and other services are
-  // drawn by their server, so a value ramp would be meaningless for them:
-  // they get a plain heading row.
-  if (!hasRasterRenderState(layer) && !symbology) return { rows: [], gradient: null };
+  // Tile and map-service imagery (WMS, WMTS, XYZ tiles, imagery basemaps) is
+  // drawn by its server, so a value ramp would be meaningless for it: a plain
+  // heading row, unless the raster control's state or symbology was saved on it.
+  if (
+    SERVER_RENDERED_RASTER_TYPES.has(layer.type) &&
+    !isRasterStateRecord(layer.metadata.rasterState) &&
+    !symbology
+  ) {
+    return { rows: [], gradient: null };
+  }
   const state = readRasterRenderState(layer);
 
   if (symbology?.classified) {
