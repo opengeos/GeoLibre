@@ -27,6 +27,7 @@ import {
   type CityJsonImport,
   type CityJsonImportOptions,
 } from "../../../lib/cityjson-import";
+import { cityJsonEpsgCode } from "../../../lib/cityjson-crs";
 import { notify } from "../../../lib/notify";
 import { createBaseLayer, layerNameFromPath } from "./helpers";
 
@@ -70,10 +71,13 @@ export async function buildCityJsonLayers(
 ): Promise<CityJsonLayers> {
   let built: CityJsonImport;
   try {
-    // The file's own coordinate system, and so its axis order, applies unless
-    // another one was entered, whose coordinates are read as written.
-    const oriented =
-      model.format === "citygml" && !options.crs?.trim() ? await orientCityGml(model) : model;
+    // The file's own axis order applies when no coordinate system was entered
+    // and when the one entered is the file's own. Another one, or one for a
+    // file that names none, is read as written: X east.
+    const typed = cityJsonEpsgCode(options.crs?.trim() ?? "");
+    const own = model.referenceSystem ? cityJsonEpsgCode(model.referenceSystem) : null;
+    const keepsOrder = !options.crs?.trim() || (typed !== null && typed === own);
+    const oriented = model.format === "citygml" && keepsOrder ? await orientCityGml(model) : model;
     built = await buildCityJsonImport(oriented, options);
   } catch (error) {
     if (error instanceof CityJsonImportError) {

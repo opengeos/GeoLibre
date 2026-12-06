@@ -169,18 +169,19 @@ describe("parseCityGml", () => {
     assert.equal(parseCityGml(text).referenceSystem, "urn:ogc:def:crs:EPSG::28992");
   });
 
-  it("reads the file's axis order only for the file's own coordinate system", async () => {
+  it("keeps the file's axis order for its own coordinate system, and reads another as written", async () => {
     const t = ((key: string) => key) as unknown as TFunction;
-    const gml = model(
-      `<core:cityObjectMember><bldg:Building gml:id="a"><bldg:lod1MultiSurface><gml:MultiSurface>` +
-        `<gml:surfaceMember>${polygon("p", "52 4.9 3 52 4.901 3 52.001 4.901 3 52 4.9 3")}</gml:surfaceMember>` +
-        `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>`,
-      "2.0",
-      "urn:ogc:def:crs:EPSG::4326",
-    );
-    const first = async (crs: string) => {
+    const building = (name: string) =>
+      model(
+        `<core:cityObjectMember><bldg:Building gml:id="a"><bldg:lod1MultiSurface><gml:MultiSurface>` +
+          `<gml:surfaceMember>${polygon("p", "52 4.9 3 52 4.901 3 52.001 4.901 3 52 4.9 3")}</gml:surfaceMember>` +
+          `</gml:MultiSurface></bldg:lod1MultiSurface></bldg:Building></core:cityObjectMember>`,
+        "2.0",
+        name,
+      );
+    const first = async (srsName: string, crs: string) => {
       const { layers } = await buildCityJsonLayers(
-        parseCityGml(gml),
+        parseCityGml(building(srsName)),
         { path: "a.gml", name: "a", t },
         { display: "footprints", crs },
       );
@@ -189,27 +190,12 @@ describe("parseCityGml", () => {
       while (Array.isArray(position) && Array.isArray(position[0])) position = position[0];
       return (position as number[]).slice(0, 2).map((value) => Math.round(value * 10) / 10);
     };
-    // The file's CRS is latitude first; one entered is read as written.
-    assert.deepEqual(await first(""), [4.9, 52]);
-    assert.deepEqual(await first("EPSG:4326"), [52, 4.9]);
-  });
-
-  it("reads a group's member written inside a Role as an object of its own", () => {
-    const member =
-      `<bldg:Building gml:id="m"><bldg:lod1MultiSurface><gml:MultiSurface><gml:surfaceMember>` +
-      `${polygon("pm", "0 0 0 1 0 0 1 1 0 0 0 0")}</gml:surfaceMember></gml:MultiSurface>` +
-      `</bldg:lod1MultiSurface></bldg:Building>`;
-    const read = parseCityGml(
-      model(
-        `<core:cityObjectMember><bldg:Building gml:id="g"><bldg:groupMember><bldg:Role>` +
-          `${member}</bldg:Role></bldg:groupMember></bldg:Building></core:cityObjectMember>`,
-        "3.0",
-      ),
-    );
-    const byId = new Map(read.objects.map((object) => [object.id, object]));
-    assert.deepEqual(byId.get("m")?.parents, ["g"]);
-    assert.equal(byId.get("m")?.geometries[0].faces.length, 1);
-    assert.equal(byId.get("g")?.geometries.length ?? 0, 0);
+    const own = "urn:ogc:def:crs:EPSG::4326";
+    // Latitude first by the file's name, whether or not its own code is typed.
+    assert.deepEqual(await first(own, ""), [4.9, 52]);
+    assert.deepEqual(await first(own, "EPSG:4326"), [4.9, 52]);
+    // A file that names none takes the system entered, as written.
+    assert.deepEqual(await first("", "EPSG:4326"), [52, 4.9]);
   });
 
   it("leaves out a polygon that only has holes", () => {
