@@ -745,10 +745,15 @@ def render_project(
         resolved_bbox = _compute_layers_bbox(layers)
     else:
         west, south, east, north = bbox
+        if west >= east or south >= north:
+            raise ValueError("Invalid --bbox: require west < east and south < north.")
         south = _clamp_web_mercator_lat(south)
         north = _clamp_web_mercator_lat(north)
         if south >= north:
-            raise ValueError("Invalid --bbox: require west < east and south < north.")
+            raise ValueError(
+                "Invalid --bbox: no latitude span left after clamping south and north "
+                f"to ±{_WEB_MERCATOR_MAX_LAT:.10f}° (the Web Mercator limit)."
+            )
         resolved_bbox = (west, south, east, north)
 
     if resolved_fmt == "atlas":

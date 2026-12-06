@@ -462,7 +462,10 @@ class TestCliRenderAndDiff:
             )
             == 2
         )
-        assert "Invalid --bbox: require west < east and south < north." in capsys.readouterr().err
+        assert (
+            "Invalid --bbox: no latitude span left after clamping south and north to "
+            "±85.0511287798° (the Web Mercator limit)." in capsys.readouterr().err
+        )
 
         global_out = tmp_path / "global.png"
         assert (
