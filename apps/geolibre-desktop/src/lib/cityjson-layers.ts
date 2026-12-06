@@ -453,7 +453,9 @@ export function cityJsonHeights(
       if (wires) ofWires.set(target.id, widen(ofWires.get(target.id), wires));
     }
   }
-  const ranges = new Map<string, Range>([...ofWires, ...ofFaces]);
+  // Faces win: lines and points only give a range to objects without faces.
+  const ranges = new Map<string, Range>(ofWires);
+  for (const [id, range] of ofFaces) ranges.set(id, range);
 
   const grounds = new Map<string, number>();
   for (const object of model.objects) {
