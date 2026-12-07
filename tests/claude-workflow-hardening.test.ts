@@ -46,7 +46,7 @@ describe("Claude workflow hardening", () => {
     assert.ok(issuesBlock, "expected issues trigger block in claude.yml");
     assert.ok(
       !issuesBlock[1].includes("assigned"),
-      "claude.yml should not trigger on issues: assigned using only github.actor",
+      "claude.yml must not trigger on issues: assigned",
     );
   });
 });

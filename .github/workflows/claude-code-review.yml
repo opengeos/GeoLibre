@@ -237,8 +237,9 @@ jobs:
           allow-unsafe-pr-checkout: true
 
       # Match claude-autofix.yml's checkout boundary checks: refuse symlinks
-      # escaping the checkout or entering .git, move PR-supplied instruction
-      # files aside, and load CLAUDE.md from the trusted base branch instead.
+      # escaping the checkout or entering .git, delete PR-supplied instruction
+      # files (CLAUDE.md, AGENTS.md, .claude/, .mcp.json), and load the root
+      # CLAUDE.md from the trusted base branch instead.
       - name: Harden PR checkout context
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -250,14 +251,16 @@ jobs:
           while IFS= read -r -d '' l; do
             t="$(realpath -m -- "$l")" || { echo "::error::$(printf %q "$l") cannot be resolved; aborting review."; exit 1; }
             case "$t" in
-              "$root" | "$root/.git" | "$root/.git/"*) ;;
+              "$root" | "$root/.git" | "$root/.git/"*)
+                echo "::error::$(printf %q "$l") links outside the checkout or into .git ($(printf %q "$t")); aborting review."
+                exit 1
+                ;;
               "$root"/*) continue ;;
             esac
             echo "::error::$(printf %q "$l") links outside the checkout or into .git ($(printf %q "$t")); aborting review."
             exit 1
           done < "$RUNNER_TEMP/links.z"
-          find . \( -path ./.git -o -name node_modules -o -name target \) -prune \
-            -o -name .claude -prune -print0 \
+          find . -path ./.git -prune -o -name .claude -prune -print0 \
             -o \( -iname AGENTS.md -o -iname CLAUDE.md -o -name CLAUDE.local.md -o -path ./.mcp.json \) -print0 \
             | xargs -0 -r rm -rf
           if ! gh api -X GET "repos/$GITHUB_REPOSITORY/contents/CLAUDE.md" -f ref="$BASE" \
@@ -439,7 +442,7 @@ jobs:
           # inline-comment MCP server and the final message. See the header.
           claude_args: |
             --model claude-haiku-5-5
-            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(~/.npmrc),Read(~/.docker/**),Read(~/.git-credentials),Read(~/.config/gh/**),Read(.git/config),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(~/.npmrc),Grep(~/.docker/**),Grep(~/.git-credentials),Grep(~/.config/gh/**),Grep(.git/config),Glob(//proc/**),Glob(//sys/**),Glob(/${{ runner.temp }}/**),Glob(~/.claude/**),Glob(~/.config/gh/**),Glob(.git/**)"
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(~/.npmrc),Read(~/.docker/**),Read(~/.git-credentials),Read(~/.netrc),Read(~/.pypirc),Read(~/.ssh/**),Read(~/.config/gh/**),Read(.git/**),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(~/.npmrc),Grep(~/.docker/**),Grep(~/.git-credentials),Grep(~/.netrc),Grep(~/.pypirc),Grep(~/.ssh/**),Grep(~/.config/gh/**),Grep(.git/**),Glob(//proc/**),Glob(//sys/**),Glob(/${{ runner.temp }}/**),Glob(~/.claude/**),Glob(~/.ssh/**),Glob(~/.config/gh/**),Glob(.git/**)"
             --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
