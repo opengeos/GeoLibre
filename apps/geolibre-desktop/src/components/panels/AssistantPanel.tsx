@@ -436,7 +436,11 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
   useEffect(() => {
     if (turns.length === 0 || !followOutputRef.current) return;
     const el = outputRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    // This scroll's event fires a frame later. Measure the reader's next scroll
+    // from where it left the transcript, so a scroll up in between still counts.
+    lastScrollTopRef.current = el.scrollTop;
   }, [turns]);
 
   // Making the panel taller can bring the bottom into view without a scroll

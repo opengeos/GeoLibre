@@ -28,7 +28,7 @@ describe("isAtLiveEdge", () => {
     assert.equal(isAtLiveEdge({ scrollTop: 0, scrollHeight: 150, clientHeight: 200 }), true);
   });
 
-  it("takes another threshold", () => {
+  it("uses a custom threshold when given one", () => {
     assert.equal(isAtLiveEdge(transcript(790), 0), false);
     assert.equal(isAtLiveEdge(transcript(790), 10), true);
   });
@@ -41,6 +41,19 @@ describe("followsAfterScroll", () => {
 
   it("stops following when the reader scrolls up", () => {
     assert.equal(followsAfterScroll(true, transcript(400), 800), false);
+  });
+
+  it("stops following on a scroll up that is still within the threshold", () => {
+    // A slow trackpad scroll moves a few pixels per event. Within 32 px of the
+    // bottom the next chunk would otherwise pull the reader back down.
+    assert.equal(followsAfterScroll(true, transcript(790), 800), false);
+  });
+
+  it("keeps following when shrinking content makes the browser clamp the offset to the bottom", () => {
+    // 100 px of content went away, so the offset dropped from 800 to the new
+    // bottom at 700 without the reader scrolling.
+    const shrunk = { scrollTop: 700, scrollHeight: 900, clientHeight: 200 };
+    assert.equal(followsAfterScroll(true, shrunk, 800), true);
   });
 
   it("keeps following when a chunk grew the transcript before the panel's own scroll event fired", () => {
