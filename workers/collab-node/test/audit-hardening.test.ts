@@ -76,6 +76,10 @@ describe("collab-node relay hardening", () => {
     host.send(JSON.stringify({ type: "chat", text: "private team note" }));
     await new Promise((r) => setTimeout(r, 100));
 
+    assert.ok(
+      hostMessages.some((m) => m.type === "chat"),
+      "control: joined peers still receive chat broadcasts",
+    );
     assert.deepEqual(
       eavesdropperMessages,
       [],

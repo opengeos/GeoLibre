@@ -397,6 +397,7 @@ export function createRelay(options: RelayOptions = {}): {
     peer: Peer,
     raw: WebSocket.RawData,
   ): Promise<void> {
+    if (!session.peers.has(peer)) return;
     const text = raw.toString();
     let message: ClientMessage;
     try {

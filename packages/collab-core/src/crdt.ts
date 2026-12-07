@@ -182,7 +182,7 @@ const MAX_SAFE_JSON_DEPTH = 64;
  * checked value is not walked again.
  */
 function safeJson(value: unknown): unknown {
-  if (typeof value !== "object" || value === null) return value;
+  if (typeof value !== "object" || value === null || checked.has(value)) return value;
   return isCleanJson(value, new WeakSet(), 0) ? value : rebuildJson(value, new WeakSet(), 0);
 }
 

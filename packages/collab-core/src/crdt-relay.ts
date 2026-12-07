@@ -272,13 +272,18 @@ export class RelayDoc {
         : { status: "error", code: "resync", message: "Update could not be read; resyncing." };
     }
     const update = assembled.update;
-    // Only compact when the incoming frame could plausibly fit within maxDocBytes
-    // and there are uncompacted log bytes to reclaim; compact() resets logBytes to 0
-    // so repeated rejected frames cannot trigger repeated rewrites.
+    // Only compact on the size-limit path when the base + incoming update could
+    // plausibly fit AND the uncompacted log is substantial relative to the base
+    // (mirroring maybeCompact), so interleaved small edits + oversized frames
+    // cannot force repeated full re-encodes.
+    const compactThreshold = Math.min(
+      DOC_COMPACT_LOG_BYTES,
+      Math.max(1, Math.floor(this.maxDocBytes / 8)),
+    );
     if (
       update.length <= this.maxDocBytes &&
       this.byteSize + update.length > this.maxDocBytes &&
-      this.logBytes > 0
+      this.logBytes >= compactThreshold
     ) {
       this.compact();
     }
