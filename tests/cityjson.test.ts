@@ -1248,6 +1248,42 @@ describe("CityJSON materials", () => {
     assert.equal(model.skipped.textures, false);
   });
 
+  it("honors a default material theme named with an empty string", () => {
+    const read = (theme: string | null) =>
+      parseCityJson(
+        JSON.stringify({
+          type: "CityJSON",
+          version: "2.0",
+          transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+          vertices: [
+            [0, 0, 0],
+            [1, 0, 0],
+            [0, 1, 1],
+          ],
+          appearance: {
+            ...(theme === null ? {} : { "default-theme-material": theme }),
+            materials: [{ diffuseColor: [1, 0, 0] }, { diffuseColor: [0, 0, 1] }],
+          },
+          CityObjects: {
+            a: {
+              type: "Building",
+              geometry: [
+                {
+                  type: "MultiSurface",
+                  lod: "2",
+                  boundaries: [[[0, 1, 2]]],
+                  material: { other: { values: [0] }, "": { values: [1] } },
+                },
+              ],
+            },
+          },
+        }),
+      ).objects[0].geometries[0].faces[0].color;
+    // The theme named "" is the one chosen; without a default, the first one is.
+    assert.deepEqual(read(""), [0, 0, 255, 255]);
+    assert.deepEqual(read(null), [255, 0, 0, 255]);
+  });
+
   it("carries the colors beside the faces, only when wanted", () => {
     assert.deepEqual(faceColors(), [[255, 0, 0, 128], null]);
     assert.equal(faceColors(false), undefined);
@@ -1313,5 +1349,128 @@ describe("CityJSON materials", () => {
     assert.deepEqual([r, g, b], [255 * red.shade, 0, 0]);
     assert.ok(Math.abs(a - 64) < 1);
     assert.deepEqual(getFillColor(plain).slice(0, 3), [0, 0, 0]);
+  });
+});
+
+describe("CityJSON textures", () => {
+  const square = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+    [0, 1, 0],
+  ];
+  const read = (values: unknown) =>
+    parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+        vertices: square,
+        appearance: {
+          textures: [{ type: "JPG", image: "appearance/wall.jpg", wrapMode: "wrap" }],
+          "vertices-texture": [
+            [0, 0],
+            [2, 0],
+            [2, 2],
+            [0, 2],
+          ],
+        },
+        CityObjects: {
+          a: {
+            type: "Building",
+            geometry: [
+              {
+                type: "MultiSurface",
+                lod: "2",
+                boundaries: [[[0, 1, 2, 3]]],
+                texture: { visual: { values } },
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+  it("keeps each point's texture coordinates", () => {
+    const model = read([[[0, 0, 1, 2, 3]]]);
+    assert.deepEqual(model.textures, [{ image: "appearance/wall.jpg", wrap: "wrap" }]);
+    assert.deepEqual(model.objects[0].geometries[0].faces[0].texture, {
+      index: 0,
+      uv: [
+        [
+          [0, 0],
+          [2, 0],
+          [2, 2],
+          [0, 2],
+        ],
+      ],
+    });
+  });
+
+  it("leaves a face untextured when its coordinates are incomplete", () => {
+    for (const values of [[[[null]]], [[[0, 0, 1, 2]]], [[[0, 0, 1, 2, 9]]], [[[5, 0, 1, 2, 3]]]]) {
+      const face = read(values).objects[0].geometries[0].faces[0];
+      assert.equal(face.texture, undefined);
+    }
+  });
+
+  it("keeps an entry without an image as null so indices still line up", () => {
+    const document = JSON.parse(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+        vertices: square,
+        appearance: { textures: [{ type: "JPG" }, { type: "JPG", image: "a.jpg" }] },
+        CityObjects: {},
+      }),
+    );
+    assert.deepEqual(parseCityJson(JSON.stringify(document)).textures, [
+      null,
+      { image: "a.jpg", wrap: null },
+    ]);
+    document.appearance.textures = [{ type: "JPG" }];
+    assert.equal(parseCityJson(JSON.stringify(document)).textures, undefined);
+  });
+
+  it("honors a default texture theme named with an empty string", () => {
+    const model = parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+        vertices: square,
+        appearance: {
+          textures: [
+            { type: "JPG", image: "other.jpg" },
+            { type: "JPG", image: "chosen.jpg" },
+          ],
+          "default-theme-texture": "",
+          "vertices-texture": [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+          ],
+        },
+        CityObjects: {
+          a: {
+            type: "Building",
+            geometry: [
+              {
+                type: "MultiSurface",
+                lod: "2",
+                boundaries: [[[0, 1, 2, 3]]],
+                texture: {
+                  other: { values: [[[0, 0, 1, 2, 3]]] },
+                  "": { values: [[[1, 0, 1, 2, 3]]] },
+                },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    assert.equal(model.objects[0].geometries[0].faces[0].texture?.index, 1);
   });
 });

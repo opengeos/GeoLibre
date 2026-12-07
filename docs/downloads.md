@@ -289,6 +289,26 @@ The Play build is signed and updates automatically:
 
 [Get GeoLibre on Google Play](https://play.google.com/store/apps/details?id=org.geolibre.app){ .md-button .md-button--primary }
 
+### F-Droid repository (no Google account needed)
+
+GeoLibre runs its own [F-Droid](https://f-droid.org/) repository. It serves
+the signed ARM APKs of the newest published release that has them (usually the
+latest release, once its Android build finishes), the same files attached to
+that GitHub release, and F-Droid (or a compatible client such as Neo Store or
+Droid-ify) installs updates as they are released.
+To add it, open this link on the phone, or in the client go to
+**Settings → Repositories → +** and enter the address:
+
+```text
+https://geolibre.app/fdroid/repo?fingerprint=9ADE2C1F404A7FD046D9E11DFD5A9642C69703CC61B802990C6040737BAA4BFA
+```
+
+[Add the GeoLibre repository](https://geolibre.app/fdroid/repo?fingerprint=9ADE2C1F404A7FD046D9E11DFD5A9642C69703CC61B802990C6040737BAA4BFA){ .md-button }
+
+The fingerprint lets the client confirm the repository is GeoLibre's. The
+repository offers 64-bit (`arm64-v8a`) and 32-bit (`armeabi-v7a`) ARM builds;
+for x86 devices, sideload an APK instead.
+
 ### Sideload an APK
 
 Each [release](https://github.com/opengeos/GeoLibre/releases) also attaches
@@ -304,9 +324,11 @@ Sideloaded builds do not update themselves, so download a newer APK to upgrade.
 
 !!! note
 
-    The Play build and the sideloaded APKs are signed with different keys, so
-    Android will not upgrade one into the other. Uninstall the existing copy
-    (`adb uninstall org.geolibre.app`) before switching between them.
+    The Play build is signed with a different key from the sideloaded APKs and
+    the F-Droid repository, so Android will not upgrade one into the other.
+    Uninstall the existing copy (`adb uninstall org.geolibre.app`) before
+    switching to or from the Play build. The F-Droid repository and the
+    sideloaded APKs share a key, so either upgrades the other.
 
 Tools that need a local desktop process — the Raster, Conversion, and AI
 Segmentation toolboxes, and the SQL Server data source — are hidden on Android.

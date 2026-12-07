@@ -8,8 +8,12 @@ import struct
 import xml.sax.saxutils as saxutils
 import zlib
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+_WEB_MERCATOR_MAX_LAT = 85.0511287798
+_GEOPDF_GPTS_PRECISION = 10
 
 
 @dataclass
@@ -62,6 +66,49 @@ def _collect_feature_coords(geom: dict[str, Any], pts: list[tuple[float, float]]
         walk(geom.get("coordinates"))
 
 
+def _clamp_web_mercator_lat(lat: float) -> float:
+    return max(-_WEB_MERCATOR_MAX_LAT, min(_WEB_MERCATOR_MAX_LAT, lat))
+
+
+def _format_geopdf_gpts_coordinate(value: float) -> str:
+    value = 0.0 if round(value, _GEOPDF_GPTS_PRECISION) == 0 else value
+    return f"{value:.{_GEOPDF_GPTS_PRECISION}f}"
+
+
+def _serialized_geopdf_bounds(
+    bbox: tuple[float, float, float, float],
+) -> tuple[str, str, str, str]:
+    west, south, east, north = bbox
+    return (
+        _format_geopdf_gpts_coordinate(west),
+        _format_geopdf_gpts_coordinate(_clamp_web_mercator_lat(south)),
+        _format_geopdf_gpts_coordinate(east),
+        _format_geopdf_gpts_coordinate(_clamp_web_mercator_lat(north)),
+    )
+
+
+def _bounded_web_mercator_lat_span(
+    south: float, north: float, min_span: float
+) -> tuple[float, float]:
+    """Clamp a generated extent and keep a non-zero span inside the Mercator domain."""
+    south = _clamp_web_mercator_lat(south)
+    north = _clamp_web_mercator_lat(north)
+    min_span = min(max(min_span, 1e-9), 2 * _WEB_MERCATOR_MAX_LAT)
+    if north - south >= min_span:
+        return south, north
+
+    half_span = min_span / 2.0
+    center = (south + north) / 2.0
+    center = max(
+        -_WEB_MERCATOR_MAX_LAT + half_span,
+        min(_WEB_MERCATOR_MAX_LAT - half_span, center),
+    )
+    return (
+        _clamp_web_mercator_lat(center - half_span),
+        _clamp_web_mercator_lat(center + half_span),
+    )
+
+
 def _compute_layers_bbox(layers: list[dict[str, Any]]) -> tuple[float, float, float, float]:
     pts: list[tuple[float, float]] = []
     for layer in layers:
@@ -83,12 +130,40 @@ def _compute_layers_bbox(layers: list[dict[str, Any]]) -> tuple[float, float, fl
     dy = max(maxy - miny, 0.01)
     pad_x = dx * 0.08
     pad_y = dy * 0.08
+    south, north = _bounded_web_mercator_lat_span(miny - pad_y, maxy + pad_y, 2 * pad_y)
     return (
         max(-180.0, minx - pad_x),
-        max(-90.0, miny - pad_y),
+        south,
         min(180.0, maxx + pad_x),
-        min(90.0, maxy + pad_y),
+        north,
     )
+
+
+def _web_mercator(lon: float, lat: float) -> tuple[float, float]:
+    """Project WGS84 degrees to spherical Web Mercator (scale factor omitted)."""
+    clamped_lat = _clamp_web_mercator_lat(lat)
+    lat_rad = math.radians(clamped_lat)
+    return (math.radians(lon), math.log(math.tan(math.pi / 4.0 + lat_rad / 2.0)))
+
+
+@lru_cache(maxsize=128)
+def _projection_frame(
+    bbox: tuple[float, float, float, float],
+    width: int,
+    height: int,
+    margin: int,
+) -> tuple[float, float, float, float, float]:
+    west, south, east, north = bbox
+    west_x, south_y = _web_mercator(west, south)
+    east_x, north_y = _web_mercator(east, north)
+    span_x = max(east_x - west_x, 1e-9)
+    span_y = max(north_y - south_y, 1e-9)
+    inner_w = max(1, width - 2 * margin)
+    inner_h = max(1, height - 2 * margin)
+    scale = min(inner_w / span_x, inner_h / span_y)
+    offset_x = margin + (inner_w - span_x * scale) / 2.0
+    offset_y = margin + (inner_h - span_y * scale) / 2.0
+    return west_x, north_y, scale, offset_x, offset_y
 
 
 def _project(
@@ -99,16 +174,10 @@ def _project(
     height: int,
     margin: int = 32,
 ) -> tuple[float, float]:
-    west, south, east, north = bbox
-    span_x = max(east - west, 1e-9)
-    span_y = max(north - south, 1e-9)
-    inner_w = max(1, width - 2 * margin)
-    inner_h = max(1, height - 2 * margin)
-    scale = min(inner_w / span_x, inner_h / span_y)
-    offset_x = margin + (inner_w - span_x * scale) / 2.0
-    offset_y = margin + (inner_h - span_y * scale) / 2.0
-    px = offset_x + (lon - west) * scale
-    py = offset_y + (north - lat) * scale
+    west_x, north_y, scale, offset_x, offset_y = _projection_frame(bbox, width, height, margin)
+    point_x, point_y = _web_mercator(lon, lat)
+    px = offset_x + (point_x - west_x) * scale
+    py = offset_y + (north_y - point_y) * scale
     return (px, py)
 
 
@@ -582,9 +651,21 @@ def _render_geopdf_bytes(
     vp_x1, vp_y_bot = _project(east, south, bbox, width, height, margin)
     pdf_vp_y0 = height - vp_y_bot
     pdf_vp_y1 = height - vp_y_top
-    wgs84_wkt = (
-        'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],'
-        'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]'
+    gpts_west, gpts_south, gpts_east, gpts_north = _serialized_geopdf_bounds(bbox)
+    web_mercator_wkt = (
+        'PROJCS["WGS 84 / Pseudo-Mercator",'
+        'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,'
+        'AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],'
+        'PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],'
+        'UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],'
+        'AUTHORITY["EPSG","4326"]],'
+        'PROJECTION["Mercator_1SP"],PARAMETER["central_meridian",0],'
+        'PARAMETER["scale_factor",1],PARAMETER["false_easting",0],'
+        'PARAMETER["false_northing",0],UNIT["metre",1,AUTHORITY["EPSG","9001"]],'
+        'AXIS["X",EAST],AXIS["Y",NORTH],'
+        'EXTENSION["PROJ4","+proj=merc +a=6378137 +b=6378137 +lat_ts=0.0 +lon_0=0.0 '
+        '+x_0=0.0 +y_0=0 +k=1.0 +units=m +nadgrids=@null +wktext +no_defs"],'
+        'AUTHORITY["EPSG","3857"]]'
     )
     ext_gstate_entries = " ".join(
         f"/{name} << /Type /ExtGState /ca {fill_a:.3f} /CA {stroke_a:.3f} >>"
@@ -613,11 +694,11 @@ def _render_geopdf_bytes(
         (
             f"<< /Type /Measure /Subtype /GEO /Bounds [0 0 0 1 1 1 1 0] "
             f"/LPTS [0 0 0 1 1 1 1 0] "
-            f"/GPTS [{south:.6f} {west:.6f} {north:.6f} {west:.6f} "
-            f"{north:.6f} {east:.6f} {south:.6f} {east:.6f}] "
+            f"/GPTS [{gpts_south} {gpts_west} {gpts_north} {gpts_west} "
+            f"{gpts_north} {gpts_east} {gpts_south} {gpts_east}] "
             f"/GCS 7 0 R >>"
         ).encode("ascii"),
-        f"<< /Type /GEOGCS /WKT ({wgs84_wkt}) /EPSG 4326 >>".encode("ascii"),
+        f"<< /Type /PROJCS /WKT ({web_mercator_wkt}) /EPSG 3857 >>".encode("ascii"),
     ]
 
     pdf = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
@@ -680,7 +761,36 @@ def render_project(
     if width < 32 or height < 32:
         raise ValueError("Render width and height must be at least 32 pixels.")
 
-    resolved_bbox = bbox if bbox is not None else _compute_layers_bbox(layers)
+    if bbox is None:
+        resolved_bbox = _compute_layers_bbox(layers)
+    else:
+        west, south, east, north = bbox
+        if not all(math.isfinite(value) for value in bbox):
+            raise ValueError("Invalid --bbox: values must be finite numbers.")
+        if west >= east or south >= north:
+            raise ValueError("Invalid --bbox: require west < east and south < north.")
+        south = _clamp_web_mercator_lat(south)
+        north = _clamp_web_mercator_lat(north)
+        gpts_west, gpts_south, gpts_east, gpts_north = _serialized_geopdf_bounds(
+            (west, south, east, north)
+        )
+        if south >= north:
+            raise ValueError(
+                "Invalid --bbox: no latitude span left after clamping south and north "
+                f"to ±{_format_geopdf_gpts_coordinate(_WEB_MERCATOR_MAX_LAT)}° "
+                "(the Web Mercator limit)."
+            )
+        if float(gpts_south) == float(gpts_north):
+            raise ValueError(
+                "Invalid --bbox: no latitude span left after serializing south and north "
+                f"to {_GEOPDF_GPTS_PRECISION} decimal places."
+            )
+        if float(gpts_west) == float(gpts_east):
+            raise ValueError(
+                "Invalid --bbox: no longitude span left after serializing west and east "
+                f"to {_GEOPDF_GPTS_PRECISION} decimal places."
+            )
+        resolved_bbox = (west, south, east, north)
 
     if resolved_fmt == "atlas":
         output_path.mkdir(parents=True, exist_ok=True)
@@ -709,11 +819,14 @@ def render_project(
                 ys = [p[1] for p in pts]
                 dx = max(max(xs) - min(xs), 0.05)
                 dy = max(max(ys) - min(ys), 0.05)
+                south, north = _bounded_web_mercator_lat_span(
+                    min(ys) - dy * 0.25, max(ys) + dy * 0.25, dy * 0.5
+                )
                 page_bbox = (
                     max(-180.0, min(xs) - dx * 0.25),
-                    max(-90.0, min(ys) - dy * 0.25),
+                    south,
                     min(180.0, max(xs) + dx * 0.25),
-                    min(90.0, max(ys) + dy * 0.25),
+                    north,
                 )
             else:
                 page_bbox = resolved_bbox
