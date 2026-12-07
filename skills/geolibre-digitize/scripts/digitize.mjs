@@ -140,13 +140,24 @@ function loadState(session) {
   }
 }
 
+// The record of a session, or null when there is none.
+function priorState(session) {
+  try {
+    return JSON.parse(fs.readFileSync(statePath(session), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 function saveState(state) {
-  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
   fs.writeFileSync(statePath(state.session), JSON.stringify(state, null, 2), { mode: 0o600 });
 }
 
 // A headed browser needs the desktop's display variables, which an agent's
-// shell often lacks; borrow them from a running desktop process.
+// shell often lacks; borrow them from a running desktop process. Only the
+// four display variables are read from that process's environment, which
+// holds the user's other secrets too: keep it to those.
 function displayEnv() {
   if (process.platform !== "linux" || process.env.DISPLAY || process.env.WAYLAND_DISPLAY) return {};
   const names = [
@@ -207,11 +218,25 @@ function pw(state, args, extra = {}) {
 // {ok, value} or {ok: false, error}. `body` is serialized, so it must be
 // self-contained: it sees only `page`, `P`, the tools `T` from makeTools, and
 // what it defines.
+// Whether the session's browser is open; null when the CLI cannot say.
+function browserOpen(state) {
+  try {
+    const { browsers } = JSON.parse(pw(state, ["list", "--json"]).stdout);
+    return browsers.some((item) => item.name === state.session && item.status === "open");
+  } catch {
+    return null;
+  }
+}
+
 function tryRun(state, body, params = {}, extra = {}) {
-  // Its own file per call: two sessions may share a folder.
+  // The body runs in the browser CLI from its source text, so it can name
+  // only `page`, `P` and `T`: nothing else in this module exists there.
+  // Its params can hold a keyed imagery URL, so the file is private, and its
+  // own per call, since sessions run side by side.
+  fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
   const file = path.join(
-    state.dir,
-    `.digitize-run-${process.pid}-${Math.random().toString(36).slice(2, 8)}.js`,
+    STATE_DIR,
+    `.run-${process.pid}-${Math.random().toString(36).slice(2, 8)}.js`,
   );
   fs.writeFileSync(
     file,
@@ -230,6 +255,7 @@ function tryRun(state, body, params = {}, extra = {}) {
   }
 }
 `,
+    { mode: 0o600 },
   );
   const { stdout, stderr } = pw(state, ["--raw", "run-code", `--filename=${file}`], extra);
   fs.rmSync(file, { force: true });
@@ -625,7 +651,16 @@ async function bodyOpen(page, P, T) {
     };
     D.loadProject(project);
   }, P);
-  await page.waitForTimeout(1200);
+  // The imagery goes in once the load has landed, or the load would wipe it.
+  for (let i = 0; i < 40; i++) {
+    await page.waitForTimeout(150);
+    const loaded = await page.evaluate(
+      async (name) => (await window.__digitize.project()).name === name,
+      P.name,
+    );
+    if (loaded) break;
+  }
+  await page.waitForTimeout(400);
   const imagery = await page.evaluate(async (P) => {
     const D = window.__digitize;
     const layers = await D.cmd("listLayers");
@@ -839,6 +874,8 @@ async function bodyDraw(page, P, T) {
       made = await trace(F.type, F.px, F.tags);
     } catch (error) {
       failure = String((error && error.message) || error);
+      // Cancel whatever part of the shape is on the map.
+      await page.keyboard.press("Escape").catch(() => {});
     }
     if (!made) {
       // The outline being replaced is already deleted: trace it again as it was.
@@ -846,13 +883,14 @@ async function bodyDraw(page, P, T) {
       if (old) {
         const again = JSON.parse(T.redrawable(old));
         const back = await trace(again.type, again.px, again.tags).catch(() => null);
-        const lost = back
-          ? [...new Set([...(back.formError ? Object.keys(again.tags) : []), ...back.untagged])]
-          : [];
+        const lost = {};
+        for (const key of back ? (back.formError ? Object.keys(again.tags) : back.untagged) : []) {
+          lost[key] = again.tags[key];
+        }
         note = !back
           ? `; ${old.id} was deleted and could not be redrawn from ${T.redrawable(old)}`
-          : lost.length
-            ? `; ${old.id}, which it was replacing, was redrawn as ${back.id} but without its tags: set them with tag ${back.id} ${lost.map((key) => `${key}=${JSON.stringify(String(again.tags[key]))}`).join(" ")}`
+          : Object.keys(lost).length
+            ? `; ${old.id}, which it was replacing, was redrawn as ${back.id} but without these tags, which tag can set again: ${JSON.stringify(lost)}`
             : `; ${old.id}, which it was replacing, was redrawn as ${back.id}`;
       }
       throw new Error(`${failure}${note}`);
@@ -968,6 +1006,14 @@ async function bodyFields(page, P, T) {
     throw new Error("the sketches did not survive adding a field to the tag form");
   }
   return { fields: P.fields.map((field) => field.name) };
+}
+
+// The view as it is, moving nothing.
+async function bodyView(page) {
+  return page.evaluate(async () => {
+    const D = window.__digitize;
+    return { view: await D.view(), map: D.mapRect(), safe: D.safeRect() };
+  });
 }
 
 async function bodyCollect(page) {
@@ -1122,6 +1168,12 @@ const commands = {
         ),
     );
     fs.mkdirSync(path.join(dir, "frames"), { recursive: true });
+    // A folder that already holds an export keeps it: this session's default
+    // export gets the next free name.
+    let exportName = "digitized";
+    for (let n = 2; fs.existsSync(path.join(dir, `${exportName}.geojson`)); n++) {
+      exportName = `digitized-${n}`;
+    }
     const app = String(
       opts.app || process.env.GEOLIBRE_APP_URL || "https://web.geolibre.app",
     ).replace(/\/+$/, "");
@@ -1152,6 +1204,7 @@ const commands = {
       dir,
       app,
       imagery: imagery.name,
+      exportName,
       size: `${width}x${height}`,
       fields: fields.map(({ name, geometry }) => ({ name, geometry })),
       frame: 0,
@@ -1164,17 +1217,25 @@ const commands = {
     if (headed && env === null)
       fail("no desktop display found for a headed browser; pass --headless or set DISPLAY");
     // Opening again closes the session's browser, and its sketches with it.
-    if (fs.existsSync(statePath(session)) && !opts.force) {
-      const live = tryRun(state, bodyCollect);
+    // Without --force that happens only when the session is known to be empty
+    // or its browser is known to be gone.
+    const prior = priorState(session);
+    if (prior && !opts.force) {
+      const live = tryRun(prior, bodyCollect);
       const count = live.ok ? live.value.features.length : 0;
+      const way = "export first, then pass --force, or use --session <another name>";
       if (count) {
         fail(
-          `session "${session}" is open with ${count} sketch${count === 1 ? "" : "es"}, which opening again would discard; ` +
-            "export first, then pass --force, or use --session <another name>",
+          `session "${session}" is open with ${count} sketch${count === 1 ? "" : "es"}, which opening again would discard; ${way}`,
+        );
+      }
+      if (!live.ok && browserOpen(prior) !== false) {
+        fail(
+          `session "${session}" is open but did not answer, so its sketches cannot be counted and opening again may discard them; ${way}`,
         );
       }
     }
-    pw(state, ["close"]);
+    pw(prior || state, ["close"]);
     const opened = pw(state, ["open", ...(headed ? ["--headed"] : []), url], { env: env || {} });
     if (opened.status !== 0 && !/opened/.test(opened.stdout)) {
       fail(`could not open the browser: ${(opened.stdout + opened.stderr).trim().slice(0, 500)}`);
@@ -1223,7 +1284,7 @@ const commands = {
     const image = path.join(
       state.dir,
       "frames",
-      `${String(opts.name || `frame-${String(state.frame).padStart(3, "0")}`)}.png`,
+      `${path.basename(String(opts.name || `frame-${String(state.frame).padStart(3, "0")}`))}.png`,
     );
     const info = run(state, bodyLook, {
       image,
@@ -1275,7 +1336,7 @@ const commands = {
     if (west >= east || south >= north || Math.abs(south) > 85 || Math.abs(north) > 85) {
       fail(`--bbox needs west < east and south < north within ±85° latitude, got "${opts.bbox}"`);
     }
-    const here = run(state, bodyGoto, { duration: 0 });
+    const here = run(state, bodyView);
     const zoom = number(opts, "zoom", here.view.zoom, { min: 0, max: 24 });
     const overlap = number(opts, "overlap", 0.2, { min: 0, max: 0.9 });
     const { map, safe } = here;
@@ -1467,7 +1528,9 @@ const commands = {
     const { features } = run(state, bodyCollect);
     const cleaned = features.map(cleanFeature);
     const out = path.resolve(
-      opts.out && opts.out !== true ? String(opts.out) : path.join(state.dir, "digitized.geojson"),
+      opts.out
+        ? String(opts.out)
+        : path.join(state.dir, `${state.exportName || "digitized"}.geojson`),
     );
     const beside = (extension) => out.replace(/\.[^./\\]+$/, "") + extension;
     const project = !opts.project
@@ -1489,7 +1552,18 @@ const commands = {
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(
       out,
-      JSON.stringify({ type: "FeatureCollection", features: cleaned }, null, 1) + "\n",
+      // Each feature keeps its sketch id, so a report can point at it.
+      JSON.stringify(
+        {
+          type: "FeatureCollection",
+          features: cleaned.map((feature, index) => ({
+            id: sketchId(features[index]),
+            ...feature,
+          })),
+        },
+        null,
+        1,
+      ) + "\n",
     );
     const result = { geojson: out, features: cleaned.length };
     const byType = {};
@@ -1543,8 +1617,7 @@ const commands = {
 
   status(opts) {
     const state = loadState(opts.session);
-    const info = run(state, bodyGoto, { duration: 0 });
-    done({ ...state, ...info });
+    done({ ...state, ...run(state, bodyView) });
   },
 
   close(opts) {
@@ -1562,6 +1635,9 @@ const commands = {
 
 const [command, ...rest] = process.argv.slice(2);
 const opts = parseArgs(rest);
+for (const [name, value] of Object.entries(opts)) {
+  if (value === true && !SWITCHES.has(name)) fail(`--${name} needs a value`);
+}
 opts.session = String(opts.session || process.env.DIGITIZE_SESSION || "digitize");
 // The name becomes a file name and a browser session name.
 if (!/^[A-Za-z0-9_-]{1,64}$/.test(opts.session)) {
