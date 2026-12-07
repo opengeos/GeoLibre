@@ -180,15 +180,20 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          if [ "${{ github.event_name }}" = "issue_comment" ]; then
-            number="${{ github.event.issue.number }}"
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            number="$ISSUE_NUMBER"
             sha="$(gh pr view "$number" --repo "${{ github.repository }}" --json headRefOid --jq .headRefOid)"
             base="$(gh pr view "$number" --repo "${{ github.repository }}" --json baseRefName --jq .baseRefName)"
           else
-            number="${{ github.event.pull_request.number }}"
-            sha="${{ github.event.pull_request.head.sha }}"
-            base="${{ github.event.pull_request.base.ref }}"
+            number="$PR_NUMBER"
+            sha="$HEAD_SHA"
+            base="$BASE_REF"
           fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -255,8 +260,10 @@ jobs:
             -o -name .claude -prune -print0 \
             -o \( -iname AGENTS.md -o -iname CLAUDE.md -o -name CLAUDE.local.md -o -path ./.mcp.json \) -print0 \
             | xargs -0 -r rm -rf
-          gh api -X GET "repos/$GITHUB_REPOSITORY/contents/CLAUDE.md" -f ref="$BASE" \
-            -H "Accept: application/vnd.github.raw" > CLAUDE.md
+          if ! gh api -X GET "repos/$GITHUB_REPOSITORY/contents/CLAUDE.md" -f ref="$BASE" \
+            -H "Accept: application/vnd.github.raw" > CLAUDE.md 2>/dev/null; then
+            rm -f CLAUDE.md
+          fi
 
       # Claude cannot fetch the diff itself (no token in its subprocesses — see
       # the header). Stage it on disk instead. This runs AFTER the checkout and
@@ -432,7 +439,7 @@ jobs:
           # inline-comment MCP server and the final message. See the header.
           claude_args: |
             --model claude-haiku-5-5
-            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(.git/config),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(.git/config)"
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(~/.npmrc),Read(~/.docker/**),Read(~/.git-credentials),Read(~/.config/gh/**),Read(.git/config),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(~/.npmrc),Grep(~/.docker/**),Grep(~/.git-credentials),Grep(~/.config/gh/**),Grep(.git/config),Glob(//proc/**),Glob(//sys/**),Glob(/${{ runner.temp }}/**),Glob(~/.claude/**),Glob(~/.config/gh/**),Glob(.git/**)"
             --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
@@ -484,8 +491,13 @@ jobs:
             mv "$trimmed_file" "$summary_file"
           fi
 
-          if [ -z "$CLAUDE_TOKEN" ] || [ -z "$GH_TOKEN" ] || grep -qaF -- "$CLAUDE_TOKEN" "$summary_file" || grep -qaF -- "$GH_TOKEN" "$summary_file"; then
-            echo "::error::Review summary failed output token check; skipping comment."
+          # Best-effort output check: refuse to post if a raw token appears verbatim.
+          if [ -z "$CLAUDE_TOKEN" ] || [ -z "$GH_TOKEN" ]; then
+            echo "::error::Required workflow token missing; skipping comment."
+            exit 1
+          fi
+          if grep -qaF -- "$CLAUDE_TOKEN" "$summary_file" || grep -qaF -- "$GH_TOKEN" "$summary_file"; then
+            echo "::error::Review summary matched a workflow token; skipping comment."
             exit 1
           fi
 
