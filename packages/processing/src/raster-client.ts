@@ -489,6 +489,7 @@ export interface HillshadeParams {
 
 /** Shaded relief (0–255) via the ESRI/GDAL hillshade formula (Horn's method). */
 export function hillshade(input: RasterData, params: HillshadeParams): RasterData {
+  input = toNorthUp(input);
   const band = input.bands[0];
   const { width, height, nodata } = input;
   const { resX, resY } = gradientResolutions(input);
@@ -541,6 +542,7 @@ export interface SlopeParams {
 
 /** Slope (steepness) in degrees or percent (Horn's method). */
 export function slope(input: RasterData, params: SlopeParams): RasterData {
+  input = toNorthUp(input);
   const band = input.bands[0];
   const { width, height, nodata } = input;
   const { resX, resY } = gradientResolutions(input);
@@ -572,6 +574,7 @@ export function slope(input: RasterData, params: SlopeParams): RasterData {
  * below zero.
  */
 export function aspect(input: RasterData): RasterData {
+  input = toNorthUp(input);
   const band = input.bands[0];
   const { width, height, nodata } = input;
   const { resX, resY } = gradientResolutions(input);
@@ -610,6 +613,7 @@ export interface ClipExtentParams {
 
 /** Crop a raster to a bounding box (in the raster's CRS). Preserves all bands. */
 export function clipByExtent(input: RasterData, params: ClipExtentParams): RasterData {
+  input = toNorthUp(input);
   const { width, height, originX, originY, resX, resY } = input;
   const col0 = Math.max(0, Math.floor((params.minx - originX) / resX));
   const col1 = Math.min(width, Math.ceil((params.maxx - originX) / resX));
@@ -685,6 +689,7 @@ export function parseReclassTable(table: string): ReclassRule[] {
 
 /** Remap value ranges to new class values using a half-open [min, max) table. */
 export function reclassify(input: RasterData, params: ReclassifyParams): RasterData {
+  input = toNorthUp(input);
   const band = input.bands[(params.band ?? 1) - 1];
   if (!band) throw new Error(`Band ${params.band ?? 1} is out of range.`);
   const rules = parseReclassTable(params.table);
@@ -768,13 +773,14 @@ function gridsMatch(a: RasterData, b: RasterData): string | null {
  * Band 1 of each input is `A`, `B`, `C`, ... and specific bands are `A1`, `A2`,
  * `B1`, `B2`, .... Uses a recursive-descent parser with zero `eval`/`new Function`.
  */
-export function rasterCalc(input: RasterData, params: RasterCalcParams): RasterData {
+export function rasterCalc(rawInput: RasterData, params: RasterCalcParams): RasterData {
   const expr = params.expression.trim();
   if (!expr) throw new Error("Enter an expression.");
 
+  const input = toNorthUp(rawInput);
   const rasters: Record<string, RasterData> = { A: input };
   if (params.additionalInputs) {
-    for (const [rawKey, extra] of Object.entries(params.additionalInputs)) {
+    for (const [rawKey, rawExtra] of Object.entries(params.additionalInputs)) {
       const key = rawKey.trim().toUpperCase();
       if (!/^[B-Z]$/.test(key)) {
         throw new Error(`Invalid secondary raster key "${rawKey}". Expected a single letter B–Z.`);
@@ -782,13 +788,13 @@ export function rasterCalc(input: RasterData, params: RasterCalcParams): RasterD
       if (key in rasters) {
         throw new Error(`Duplicate secondary raster key "${key}".`);
       }
-      const mismatch = gridsMatch(input, extra);
+      const mismatch = gridsMatch(rawInput, rawExtra);
       if (mismatch) {
         throw new Error(
           `Raster ${key} ${mismatch}; align or reproject inputs before running the calculator.`,
         );
       }
-      rasters[key] = extra;
+      rasters[key] = toNorthUp(rawExtra);
     }
   }
 
@@ -822,7 +828,8 @@ export function rasterCalc(input: RasterData, params: RasterCalcParams): RasterD
       continue;
     }
     const value = compiled.evaluate(p);
-    out[p] = Number.isFinite(value) ? value : outNoData;
+    const f32 = Math.fround(value);
+    out[p] = Number.isFinite(f32) ? f32 : outNoData;
   }
   return singleBandResult(input, out, outNoData);
 }
@@ -837,6 +844,7 @@ export interface FocalParams {
 
 /** Apply a moving-window (neighbourhood) statistic to a raster band. */
 export function focalStatistics(input: RasterData, params: FocalParams): RasterData {
+  input = toNorthUp(input);
   const band = input.bands[(params.band ?? 1) - 1];
   if (!band) throw new Error(`Band ${params.band ?? 1} is out of range.`);
   const { width, height, nodata } = input;
@@ -874,7 +882,12 @@ export function focalStatistics(input: RasterData, params: FocalParams): RasterD
           if (!isNoData(v, nodata)) buf.push(v);
         }
       }
-      out[i] = buf.length ? aggregate(buf, stat) : outNoData;
+      if (buf.length) {
+        const f32 = Math.fround(aggregate(buf, stat));
+        out[i] = Number.isFinite(f32) ? f32 : outNoData;
+      } else {
+        out[i] = outNoData;
+      }
     }
   }
   return singleBandResult(input, out, outNoData);

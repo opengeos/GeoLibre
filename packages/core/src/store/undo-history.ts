@@ -43,6 +43,7 @@ import {
   type VectorFeaturePatch,
 } from "../vector-diff";
 import { scrubAttributeTableDrafts, scrubSecondaryPaneLayerVisibility } from "./layer-removal";
+import { identifyStateWithoutLayers } from "./session-slice";
 import type { AppState } from "./types";
 
 /** The fields undo/redo snapshots, restores and compares. */
@@ -93,7 +94,13 @@ function layerGroupsEqualForHistory(a: LayerGroup[], b: LayerGroup[]): boolean {
     const x = a[i];
     const y = b[i];
     if (x === y) continue;
-    if (x.id !== y.id || x.name !== y.name || x.visible !== y.visible || x.opacity !== y.opacity) {
+    if (
+      x.id !== y.id ||
+      x.name !== y.name ||
+      x.visible !== y.visible ||
+      x.opacity !== y.opacity ||
+      x.parentId !== y.parentId
+    ) {
       return false;
     }
   }
@@ -649,12 +656,53 @@ function finishHistoryStep(previousBasemapStyleUrl: string): void {
   // clears it, as removing the layer would, so redo cannot revive it.
   const comparePinPatch =
     s.comparePin && !layerIds.has(s.comparePin.layerId) ? { comparePin: null } : {};
+  const danglingIdentifyIds = new Set<string>();
+  if (s.identifyLayerId && !layerIds.has(s.identifyLayerId)) {
+    danglingIdentifyIds.add(s.identifyLayerId);
+  }
+  for (const id of s.identifyLayerIds ?? []) {
+    if (!layerIds.has(id)) danglingIdentifyIds.add(id);
+  }
+  const identifyPatch =
+    danglingIdentifyIds.size > 0 ? identifyStateWithoutLayers(s, danglingIdentifyIds) : {};
+  const selectByExpressionLayerId =
+    s.ui.selectByExpressionLayerId && !layerIds.has(s.ui.selectByExpressionLayerId)
+      ? null
+      : s.ui.selectByExpressionLayerId;
+  const selectByLocationLayerId =
+    s.ui.selectByLocationLayerId && !layerIds.has(s.ui.selectByLocationLayerId)
+      ? null
+      : s.ui.selectByLocationLayerId;
+  const loadEditorFeaturesLayerId =
+    s.ui.loadEditorFeaturesLayerId && !layerIds.has(s.ui.loadEditorFeaturesLayerId)
+      ? null
+      : s.ui.loadEditorFeaturesLayerId;
+  const perFeatureExportLayerId =
+    s.ui.perFeatureExportLayerId && !layerIds.has(s.ui.perFeatureExportLayerId)
+      ? null
+      : s.ui.perFeatureExportLayerId;
+  const uiChanged =
+    attributeTableDrafts !== s.ui.attributeTableDrafts ||
+    selectByExpressionLayerId !== s.ui.selectByExpressionLayerId ||
+    selectByLocationLayerId !== s.ui.selectByLocationLayerId ||
+    loadEditorFeaturesLayerId !== s.ui.loadEditorFeaturesLayerId ||
+    perFeatureExportLayerId !== s.ui.perFeatureExportLayerId;
   const referencePatch = {
     ...comparePinPatch,
+    ...identifyPatch,
     ...(secondaryMapViews !== s.secondaryMapViews ? { secondaryMapViews } : {}),
     ...(printLayout !== s.printLayout ? { printLayout } : {}),
-    ...(attributeTableDrafts !== s.ui.attributeTableDrafts
-      ? { ui: { ...s.ui, attributeTableDrafts } }
+    ...(uiChanged
+      ? {
+          ui: {
+            ...s.ui,
+            attributeTableDrafts,
+            selectByExpressionLayerId,
+            selectByLocationLayerId,
+            loadEditorFeaturesLayerId,
+            perFeatureExportLayerId,
+          },
+        }
       : {}),
   };
   const selectedLayer =
