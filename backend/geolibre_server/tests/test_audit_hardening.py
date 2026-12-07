@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import subprocess
 import sys
 from pathlib import Path
@@ -163,6 +162,7 @@ def test_obia_job_file_and_pruning_enforce_tenant_isolation(
         "SELECT * FROM E'/etc/passwd'",
         "SELECT * FROM e'/tmp/secret.parquet'",
         "SELECT * FROM $$'/etc/passwd'$$",
+        "SELECT 1 AS a$b$, * FROM read_parquet('/tmp/private.parquet')",
         "SELECT * FROM \"read_parquet\"(E'/etc/passwd')",
         "SELECT * FROM \"read_parquet\"(path => '/etc/passwd')",
         "SELECT * FROM parquet_metadata('/etc/passwd')",
@@ -290,4 +290,3 @@ def test_raster_workers_reject_nan_and_huge_grids(tmp_path: Path) -> None:
     )
     assert res_int.returncode != 0
     assert "power" in res_int.stderr.lower()
-    assert math.isfinite(1.0)

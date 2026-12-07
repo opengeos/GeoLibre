@@ -178,7 +178,7 @@ def _strip_sql_comments_and_strings(sql: str) -> tuple[str, bool]:
             out.append("''")
             continue
         # Dollar-quoted string literal ($$...$$ or $tag$...$tag$)
-        if ch == "$":
+        if ch == "$" and (i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] in "_$")):
             tag_match = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
             if tag_match:
                 if saw_semicolon:

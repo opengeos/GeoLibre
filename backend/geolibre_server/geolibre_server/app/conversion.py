@@ -403,7 +403,7 @@ def _is_within_roots(path: Path) -> bool:
 
     try:
         resolved = path.resolve()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return False
     tenant_root = tenant_workspace_root()
     if is_tenant_workspaces_configured():

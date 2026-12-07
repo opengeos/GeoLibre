@@ -786,6 +786,7 @@ def _pinned_working_directory(absolute_paths: list[str]) -> str:
                 status_code=403,
                 detail="Path is outside the allowed processing directories",
             )
+        tenant_root.mkdir(parents=True, exist_ok=True)
         return str(tenant_root)
     for path in absolute_paths:
         resolved = Path(path).expanduser().resolve()
