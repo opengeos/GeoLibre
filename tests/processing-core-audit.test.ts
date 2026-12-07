@@ -145,12 +145,17 @@ describe("Processing, CRS, and Store correctness regressions", () => {
     assert.equal(geoKeysForEpsg(900913, false).ProjectedCSTypeGeoKey, 3857);
     assert.throws(
       () => geoKeysForEpsg(102001, false),
-      /cannot be stored in a 16-bit GeoTIFF GeoKey/i,
+      /cannot be stored as a standard GeoTIFF GeoKey/i,
       "GeoTIFF GeoKeys must reject codes above 65535 instead of truncating",
     );
     assert.throws(
+      () => geoKeysForEpsg(54009, false),
+      /cannot be stored as a standard GeoTIFF GeoKey/i,
+      "GeoTIFF GeoKeys must align with COG conversion and reject private-use range 32767..65535",
+    );
+    assert.throws(
       () => geoKeysForEpsg(32767, false),
-      /cannot be stored in a 16-bit GeoTIFF GeoKey/i,
+      /cannot be stored as a standard GeoTIFF GeoKey/i,
     );
   });
 
