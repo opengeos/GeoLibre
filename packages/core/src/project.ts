@@ -1915,7 +1915,8 @@ function normalizeProjectPlugins(plugins: unknown): ProjectPluginState | null {
     for (const [pluginId, position] of Object.entries(candidate.mapControlPositions)) {
       const trimmedId = typeof pluginId === "string" ? pluginId.trim() : "";
       if (
-        isSafeRecordKey(trimmedId) &&
+        trimmedId.length > 0 &&
+        trimmedId !== "__proto__" &&
         PROJECT_PLUGIN_CONTROL_POSITIONS.has(position as ProjectPluginControlPosition)
       ) {
         mapControlPositions[trimmedId] = position as ProjectPluginControlPosition;
@@ -1926,7 +1927,7 @@ function normalizeProjectPlugins(plugins: unknown): ProjectPluginState | null {
   if (candidate.settings && typeof candidate.settings === "object") {
     for (const [pluginId, value] of Object.entries(candidate.settings)) {
       const trimmedId = typeof pluginId === "string" ? pluginId.trim() : "";
-      if (isSafeRecordKey(trimmedId) && isJsonCompatible(value)) {
+      if (trimmedId.length > 0 && trimmedId !== "__proto__" && isJsonCompatible(value)) {
         settings[trimmedId] = value;
       }
     }

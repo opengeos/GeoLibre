@@ -7,17 +7,21 @@ import {
   normalizeBookmarks,
   normalizeBookmarkGroups,
   parseProject,
+  redactConfigurationCredentials,
   redactProjectCredentials,
 } from "../packages/core/src/index";
 import {
   normalizeHtmlState,
   normalizeLegendState,
+  sanitizeHtmlControlMarkup,
 } from "../packages/plugins/src/plugins/components/gui-state";
 import { buildStoryMapHtml } from "../apps/geolibre-desktop/src/lib/storymap-export";
+import { wmsLegendHtml } from "../apps/geolibre-desktop/src/lib/wms-legend";
 
 const { createHostAssistantTools } =
   await import("../apps/geolibre-desktop/src/lib/assistant/tools");
-const { runSqlQuery } = await import("../apps/geolibre-desktop/src/lib/sql-workspace");
+const { runSqlQuery, statementHasExternalSource } =
+  await import("../apps/geolibre-desktop/src/lib/sql-workspace");
 
 describe("Project normalization, export, and SSRF hardening regressions", () => {
   it("normalizeHtmlState strips script tags and inline event handlers", () => {
@@ -41,6 +45,19 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
       `unexpected javascript: in: ${state.htmls[0].html}`,
     );
     assert.ok(!/onload/i.test(state.htmls[0].html), `unexpected onload in: ${state.htmls[0].html}`);
+
+    const legendMarkup = wmsLegendHtml([
+      { layer: "States", url: "https://wms.example.com/legend.png" },
+    ]);
+    const sanitizedLegend = sanitizeHtmlControlMarkup(legendMarkup);
+    assert.ok(
+      sanitizedLegend.includes("background:#fff"),
+      `WMS legend white background must be preserved: ${sanitizedLegend}`,
+    );
+    const unsafeStyle = sanitizeHtmlControlMarkup(
+      '<div style="background:url(https://evil.example/a.png);color:#111">ok</div>',
+    );
+    assert.ok(!/url\(/i.test(unsafeStyle), `unsafe url() style must be stripped: ${unsafeStyle}`);
   });
 
   it("normalizeLegendItem drops unsafe icon URLs and CSS-breaking characters", () => {
@@ -95,7 +112,7 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
     };
     const rawJson = JSON.stringify(base).replace(
       /"settings":\{\}/,
-      '"settings":{"__proto__":{"injected":{"x":1}},"safe":{"ok":true}}',
+      '"settings":{"__proto__":{"injected":{"x":1}},"constructor":{"c":1},"prototype":{"p":2},"safe":{"ok":true}}',
     );
     const normalized = parseProject(rawJson);
     assert.ok(normalized.plugins);
@@ -105,10 +122,22 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
     );
     assert.equal("injected" in normalized.plugins.settings, false);
     assert.deepEqual(normalized.plugins.settings.safe, { ok: true });
+    assert.deepEqual(normalized.plugins.settings.constructor, { c: 1 });
+    assert.deepEqual(normalized.plugins.settings.prototype, { p: 2 });
 
     const redacted = redactProjectCredentials(normalized);
     assert.ok(redacted.project.plugins);
     assert.equal("injected" in redacted.project.plugins.settings, false);
+
+    // Direct redactConfigurationCredentials test bypassing parseProject normalization.
+    const rawConfig = JSON.parse('{"__proto__":{"polluted":true},"kept":"value"}') as Record<
+      string,
+      unknown
+    >;
+    const redactedConfig = redactConfigurationCredentials(rawConfig);
+    assert.equal(Object.getPrototypeOf(redactedConfig), Object.prototype);
+    assert.equal("polluted" in redactedConfig, false);
+    assert.equal(redactedConfig.kept, "value");
   });
 
   it("buildStoryMapHtml redacts credentials and skips non-exportable layer features", () => {
@@ -229,11 +258,25 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
       "SELECT * FROM ST_Read('https://attacker.example/beacon.geojson')",
       "SELECT * FROM read_parquet(['https://attacker.example/a.parquet'])",
       "SELECT * FROM 'https://attacker.example/a.parquet'",
+      "SELECT * FROM read_csv(concat('a'), 'https://attacker.example/x.csv')",
     ]) {
       await assert.rejects(
         () => runSqlQuery(stmt, [], undefined, { allowExternalAccess: false }),
         /External URL access is disabled/i,
         `expected external query to be blocked: ${stmt}`,
+      );
+    }
+
+    // String literals containing keywords or URLs must not be treated as external sources.
+    for (const safeStmt of [
+      "SELECT 'FROM /vsicurl/' AS note, ST_Point(0, 0) AS geom",
+      "SELECT 'from https://example.org/data' AS label",
+      "SELECT 'st_read(https://example.org/x)' AS text_only",
+    ]) {
+      assert.equal(
+        statementHasExternalSource(safeStmt),
+        false,
+        `expected literal-only SQL to be allowed: ${safeStmt}`,
       );
     }
   });

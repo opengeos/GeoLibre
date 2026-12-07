@@ -83,13 +83,133 @@ const REMOTE_READER_ARG_PATTERN =
   /\b(read_parquet|parquet_scan|read_csv_auto|read_csv|read_json_auto|read_json|read_ndjson_auto|read_ndjson)\s*\(\s*'(https?:\/\/[^']+)'/gi;
 
 // Broader guard for automatic/reactive queries (`allowExternalAccess: false`):
-// matches remote URLs in ST_Read, array-argument readers, or FROM/JOIN clauses,
-// including cloud URI schemes and GDAL /vsicurl/ paths.
-const EXTERNAL_READER_OR_FROM_PATTERN =
-  /(?:\b(?:st_read|read_[a-z0-9_]+|parquet_scan)\s*\([^)]*(?:https?:\/\/|s3:\/\/|gs:\/\/|az:\/\/|abfss?:\/\/|hf:\/\/|\/vsicurl\/))|(?:\b(?:from|join)\s+['"]?(?:https?:\/\/|s3:\/\/|gs:\/\/|az:\/\/|abfss?:\/\/|hf:\/\/|\/vsicurl\/))/i;
+// tokenizes SQL outside comments and string literals so plain string constants
+// like `SELECT 'from https://example.org'` are not false positives, while
+// remote URIs passed to reader functions (`ST_Read`, `read_*`, `parquet_scan`,
+// including array/nested arguments) or directly after `FROM`/`JOIN` are caught.
+const REMOTE_URI_SCHEME_RE = /(?:https?|s3|gs|az|abfss?|hf):\/\/|\/vsicurl\//i;
+const EXTERNAL_READER_FN_RE = /^(?:st_read|read_[a-z0-9_]+|parquet_scan)$/i;
 
-function statementHasExternalSource(sql: string): boolean {
-  return statementHasRemoteReader(sql) || EXTERNAL_READER_OR_FROM_PATTERN.test(sql);
+type SqlScanToken =
+  | { kind: "word"; value: string }
+  | { kind: "string"; value: string }
+  | { kind: "lparen" }
+  | { kind: "rparen" }
+  | { kind: "other"; value: string };
+
+function tokenizeSqlForExternalCheck(sql: string): SqlScanToken[] {
+  const tokens: SqlScanToken[] = [];
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      i += 2;
+      while (i < n && sql[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < n && !(sql[i] === "*" && sql[i + 1] === "/")) i += 1;
+      i = i + 1 < n ? i + 2 : n;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      let text = "";
+      while (i < n) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          text += "'";
+          i += 2;
+        } else if (sql[i] === "'") {
+          i += 1;
+          break;
+        } else {
+          text += sql[i];
+          i += 1;
+        }
+      }
+      tokens.push({ kind: "string", value: text });
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      let text = "";
+      while (i < n) {
+        if (sql[i] === '"' && sql[i + 1] === '"') {
+          text += '"';
+          i += 2;
+        } else if (sql[i] === '"') {
+          i += 1;
+          break;
+        } else {
+          text += sql[i];
+          i += 1;
+        }
+      }
+      tokens.push({ kind: "word", value: text });
+      continue;
+    }
+    if (ch === "(") {
+      tokens.push({ kind: "lparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      tokens.push({ kind: "rparen" });
+      i += 1;
+      continue;
+    }
+    if (/[A-Za-z0-9_/:.?&=%+-]/.test(ch)) {
+      let end = i + 1;
+      while (end < n && /[A-Za-z0-9_/:.?&=%+-]/.test(sql[end])) end += 1;
+      tokens.push({ kind: "word", value: sql.slice(i, end) });
+      i = end;
+      continue;
+    }
+    tokens.push({ kind: "other", value: ch });
+    i += 1;
+  }
+  return tokens;
+}
+
+/** @internal Exported for tests. */
+export function statementHasExternalSource(sql: string): boolean {
+  const tokens = tokenizeSqlForExternalCheck(sql);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok.kind !== "word") continue;
+    const lower = tok.value.toLowerCase();
+    if (lower === "from" || lower === "join") {
+      const next = tokens[i + 1];
+      if (
+        next &&
+        (next.kind === "string" || next.kind === "word") &&
+        REMOTE_URI_SCHEME_RE.test(next.value)
+      ) {
+        return true;
+      }
+    }
+    if (EXTERNAL_READER_FN_RE.test(tok.value) && tokens[i + 1]?.kind === "lparen") {
+      let depth = 1;
+      for (let j = i + 2; j < tokens.length && depth > 0; j += 1) {
+        const inner = tokens[j];
+        if (inner.kind === "lparen") depth += 1;
+        else if (inner.kind === "rparen") depth -= 1;
+        else if (
+          (inner.kind === "string" || inner.kind === "word") &&
+          REMOTE_URI_SCHEME_RE.test(inner.value)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 // Public sample dataset used both by the dialog's example queries and as the

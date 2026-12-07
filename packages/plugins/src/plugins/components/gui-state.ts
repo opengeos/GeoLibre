@@ -329,6 +329,36 @@ function isSafeLegendIconUrl(value: unknown): value is string {
   );
 }
 
+const HTML_CONTROL_SAFE_STYLE_PROPS = new Set([
+  "background",
+  "background-color",
+  "border-radius",
+  "color",
+  "display",
+  "font-size",
+  "font-weight",
+  "margin",
+  "max-width",
+  "padding",
+  "text-align",
+]);
+
+const SAFE_CSS_VALUE_RE = /^[a-z0-9#%.+\-\s]+$/i;
+
+function sanitizeSafeInlineStyle(raw: string): string | null {
+  const kept: string[] = [];
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf(":");
+    if (idx <= 0) continue;
+    const prop = part.slice(0, idx).trim().toLowerCase();
+    const val = part.slice(idx + 1).trim();
+    if (!HTML_CONTROL_SAFE_STYLE_PROPS.has(prop) || !val) continue;
+    if (!SAFE_CSS_VALUE_RE.test(val)) continue;
+    kept.push(`${prop}:${val}`);
+  }
+  return kept.length > 0 ? `${kept.join(";")};` : null;
+}
+
 /**
  * Sanitize user- or project-supplied HTML control markup via an allowlist DOM
  * walk, stripping scripts, embedded objects, event handlers, and unsafe URL
@@ -373,6 +403,11 @@ export function sanitizeHtmlControlMarkup(html: string): string {
     }
     const title = el.getAttribute("title");
     if (title !== null) clean.setAttribute("title", title);
+    const rawStyle = el.getAttribute("style");
+    if (rawStyle) {
+      const safeStyle = sanitizeSafeInlineStyle(rawStyle);
+      if (safeStyle) clean.setAttribute("style", safeStyle);
+    }
     for (const child of Array.from(el.childNodes)) copy(child, clean);
     parent.appendChild(clean);
   };
