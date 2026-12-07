@@ -297,13 +297,13 @@ pub(crate) fn hide_console_window(command: &mut Command) {
 pub(crate) fn hide_console_window(_command: &mut Command) {}
 
 #[cfg(not(feature = "mas"))]
-pub(crate) fn terminate_sidecar_child(child: &mut Child) {
+pub(crate) fn terminate_sidecar_child(child: &mut Child, leader_already_reaped: bool) {
     // Signal the process group first so surviving grandchildren (such as
     // Jupyter kernels or uvicorn workers) are terminated even if the group
-    // leader already exited. Skip `child.kill()` / `child.wait()` once
-    // `try_wait()` confirms the leader was already reaped.
-    terminate_sidecar_process_group(child);
-    if matches!(child.try_wait(), Ok(Some(_))) {
+    // leader already exited. Skip `child.kill()` / `child.wait()` once the
+    // leader has been reaped.
+    let leader_reaped = terminate_sidecar_process_group(child, leader_already_reaped);
+    if leader_reaped || matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
     let _ = child.kill();
@@ -311,7 +311,7 @@ pub(crate) fn terminate_sidecar_child(child: &mut Child) {
 }
 
 #[cfg(all(unix, not(feature = "mas")))]
-fn terminate_sidecar_process_group(child: &mut Child) {
+fn terminate_sidecar_process_group(child: &mut Child, leader_already_reaped: bool) -> bool {
     // Guard the negation: a PID that wrapped to a non-positive i32 would make
     // `kill` target process group 0 (the caller's own group, including the
     // Tauri parent) or overflow on i32::MIN.
@@ -320,20 +320,36 @@ fn terminate_sidecar_process_group(child: &mut Child) {
         .filter(|pid| *pid > 0)
         .and_then(|pid| pid.checked_neg())
     else {
-        return;
+        return leader_already_reaped;
     };
+    let mut leader_reaped = leader_already_reaped;
+    // If the leader was already reaped and no process remains in the group,
+    // skip signaling completely so we neither stall nor signal a dead group.
+    if leader_reaped && unsafe { kill(process_group, 0) } != 0 {
+        return true;
+    }
     let _ = unsafe { kill(process_group, SIGTERM) };
     for _ in 0..25 {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            return;
+        if !leader_reaped && matches!(child.try_wait(), Ok(Some(_))) {
+            leader_reaped = true;
+        }
+        // Only exit the grace loop early once the leader is reaped AND the
+        // entire process group is empty (`kill(-pgid, 0)` returns ESRCH). If
+        // descendants (kernels, workers) remain, keep waiting and escalate to
+        // SIGKILL below.
+        if leader_reaped && unsafe { kill(process_group, 0) } != 0 {
+            return true;
         }
         thread::sleep(Duration::from_millis(10));
     }
     let _ = unsafe { kill(process_group, SIGKILL) };
+    leader_reaped
 }
 
 #[cfg(all(not(unix), not(feature = "mas")))]
-fn terminate_sidecar_process_group(_child: &mut Child) {}
+fn terminate_sidecar_process_group(_child: &mut Child, leader_already_reaped: bool) -> bool {
+    leader_already_reaped
+}
 
 #[cfg(all(unix, not(feature = "mas")))]
 pub(crate) fn terminate_pid(pid: i32, signal: i32) {
@@ -674,7 +690,37 @@ mod tests {
             .expect("spawn true");
         let status = child.wait().expect("wait for true");
         assert!(status.success());
-        super::terminate_sidecar_child(&mut child);
+        super::terminate_sidecar_child(&mut child, true);
         assert!(matches!(child.try_wait(), Ok(Some(s)) if s.success()));
+    }
+
+    #[cfg(all(unix, not(feature = "mas")))]
+    #[test]
+    fn terminate_sidecar_child_cleans_up_surviving_descendant_in_process_group() {
+        let mut cmd = std::process::Command::new("sh");
+        // Spawn a background child that ignores SIGTERM while the leader exits immediately.
+        cmd.arg("-c").arg("(trap '' TERM; sleep 30) &");
+        super::configure_sidecar_process(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn process group leader");
+        let pgid = -(child.id() as i32);
+        let status = child.wait().expect("wait for leader");
+        assert!(status.success());
+        // The descendant is still alive in the process group.
+        assert_eq!(unsafe { super::kill(pgid, 0) }, 0);
+        // Teardown must escalate to SIGKILL for surviving group members.
+        super::terminate_sidecar_child(&mut child, true);
+        // Brief settle for kernel to reap killed descendant.
+        let mut gone = false;
+        for _ in 0..20 {
+            if unsafe { super::kill(pgid, 0) } != 0 {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            gone,
+            "surviving descendant in process group must be terminated"
+        );
     }
 }

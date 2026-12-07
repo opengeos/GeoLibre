@@ -56,19 +56,21 @@ pub(crate) struct JupyterServerState {
 #[cfg(not(feature = "mas"))]
 pub(crate) struct JupyterProcess {
     child: Child,
-    reaped: bool,
+    leader_reaped: bool,
+    terminated: bool,
 }
 
 #[cfg(not(feature = "mas"))]
 impl JupyterProcess {
     fn terminate(&mut self) {
-        if self.reaped {
+        if self.terminated {
             return;
         }
         // Same process-group teardown as the sidecar (the child is spawned with
         // its own group, so this reaps `uv`/`jupyter`/kernel descendants).
-        terminate_sidecar_child(&mut self.child);
-        self.reaped = true;
+        terminate_sidecar_child(&mut self.child, self.leader_reaped);
+        self.leader_reaped = true;
+        self.terminated = true;
     }
 }
 
@@ -159,7 +161,10 @@ fn start_jupyter_server_blocking(
                     token,
                 });
             }
-            server.reaped = true;
+            // The leader was just reaped; mark it so Drop still cleans up any
+            // surviving Jupyter kernels in its process group without re-killing
+            // the reaped leader PID.
+            server.leader_reaped = true;
             *process = None;
         }
     }
@@ -283,7 +288,7 @@ fn start_jupyter_server_blocking(
 
     let base_url = jupyter_base_url();
     if let Err(error) = wait_for_jupyter_health(&base_url, &token, &mut child, &output) {
-        terminate_sidecar_child(&mut child);
+        terminate_sidecar_child(&mut child, false);
         return Err(error);
     }
 
@@ -296,12 +301,13 @@ fn start_jupyter_server_blocking(
             .map_err(|_| "Could not lock Jupyter process state.".to_string())?;
         if state.generation.load(std::sync::atomic::Ordering::SeqCst) != start_gen {
             drop(process);
-            terminate_sidecar_child(&mut child);
+            terminate_sidecar_child(&mut child, false);
             return Err("Jupyter server startup was cancelled.".to_string());
         }
         *process = Some(JupyterProcess {
             child,
-            reaped: false,
+            leader_reaped: false,
+            terminated: false,
         });
         *state
             .token

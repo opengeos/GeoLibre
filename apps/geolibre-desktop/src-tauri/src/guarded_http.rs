@@ -611,12 +611,59 @@ fn resolve_url_redirect_blocking(url: String) -> Result<String, String> {
         return Ok(response.url().to_string());
     }
 
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let content_length = response.content_length();
     let body_bytes =
-        crate::http_body::read_limited_body(response, content_length, MAX_URL_RESOLVE_BODY_BYTES)?;
-    let body = String::from_utf8_lossy(&body_bytes);
+        crate::http_body::read_limited_body(response, content_length, MAX_URL_RESOLVE_BODY_BYTES)
+            .map_err(|error| {
+            if error.contains("exceeds the") {
+                "Redirect response body exceeded the 1 MiB limit".to_string()
+            } else {
+                error
+            }
+        })?;
+    let body = decode_redirect_body(&body_bytes, content_type.as_deref());
 
     resolved_url_from_body(&body).ok_or_else(|| "Could not resolve URL".to_string())
+}
+
+fn decode_redirect_body(bytes: &[u8], content_type: Option<&str>) -> String {
+    let charset = content_type.and_then(|header| {
+        header.split(';').skip(1).find_map(|part| {
+            let (k, v) = part.split_once('=')?;
+            k.trim()
+                .eq_ignore_ascii_case("charset")
+                .then(|| v.trim().trim_matches('"').to_ascii_lowercase())
+        })
+    });
+    if bytes.starts_with(&[0xFF, 0xFE]) || charset.as_deref() == Some("utf-16le") {
+        let payload = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
+        let units: Vec<u16> = payload
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) || charset.as_deref() == Some("utf-16be") {
+        let payload = bytes.strip_prefix(&[0xFE, 0xFF]).unwrap_or(bytes);
+        let units: Vec<u16> = payload
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if matches!(
+        charset.as_deref(),
+        Some("iso-8859-1" | "latin1" | "windows-1252")
+    ) {
+        return bytes.iter().map(|&b| char::from(b)).collect();
+    }
+    let payload = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(payload).into_owned()
 }
 
 fn has_xyz_placeholders(url: &str) -> bool {
@@ -909,6 +956,20 @@ mod tests {
         assert_eq!(
             super::resolve_max_fetch_bytes(Some(u64::MAX)),
             super::DEFAULT_MAX_FETCH_BYTES
+        );
+    }
+
+    #[test]
+    fn decode_redirect_body_handles_utf16_bom() {
+        let url = "https://tiles.example.com/{z}/{x}/{y}.png";
+        let mut utf16le = vec![0xFF, 0xFE];
+        for unit in url.encode_utf16() {
+            utf16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let decoded = super::decode_redirect_body(&utf16le, None);
+        assert_eq!(
+            super::resolved_url_from_body(&decoded).as_deref(),
+            Some(url)
         );
     }
 }

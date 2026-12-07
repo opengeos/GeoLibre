@@ -1494,8 +1494,15 @@ struct GpkgLayerInfo {
     srs_id: i64,
 }
 
+const MAX_GPKG_VALUE_BYTES: i32 = 256 * 1024 * 1024;
+
 fn open_gpkg_readonly(path: &Path) -> Result<Connection, String> {
-    open_hardened_readonly_sqlite(path, &format!("GeoPackage \"{}\"", path.display()), 2000)
+    open_hardened_readonly_sqlite(
+        path,
+        &format!("GeoPackage \"{}\"", path.display()),
+        2000,
+        MAX_GPKG_VALUE_BYTES,
+    )
 }
 
 fn resolve_gpkg_layer(conn: &Connection, requested: Option<&str>) -> Result<GpkgLayerInfo, String> {

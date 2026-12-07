@@ -441,10 +441,10 @@ fn load_external_plugin_bundles_blocking(
     fs::create_dir_all(&plugins_dir)
         .map_err(|error| format!("Could not create plugins directory: {error}"))?;
 
-    let plugin_dirs = plugin_roots(additional_plugin_directories, plugins_dir);
+    let mut errors = Vec::new();
+    let plugin_dirs = plugin_roots(additional_plugin_directories, plugins_dir, &mut errors);
 
     let mut bundles = Vec::new();
-    let mut errors = Vec::new();
     for plugin_dir in &plugin_dirs {
         scan_external_plugin_directory(plugin_dir, &mut bundles, &mut errors);
     }
@@ -470,12 +470,24 @@ fn load_external_plugin_bundles_blocking(
 /// user-configured additional directories first, then the app-data plugins
 /// directory.
 #[cfg(not(feature = "mas"))]
-fn plugin_roots(additional_plugin_directories: Vec<String>, plugins_dir: PathBuf) -> Vec<PathBuf> {
+fn plugin_roots(
+    additional_plugin_directories: Vec<String>,
+    plugins_dir: PathBuf,
+    errors: &mut Vec<ExternalPluginBundleError>,
+) -> Vec<PathBuf> {
     let mut plugin_dirs = Vec::new();
     let mut seen_dirs = HashSet::new();
     for directory in additional_plugin_directories {
         let directory = directory.trim();
-        if directory.is_empty() || !crate::local_files::is_safe_absolute_path(directory) {
+        if directory.is_empty() {
+            continue;
+        }
+        if !crate::local_files::is_safe_absolute_path(directory) {
+            errors.push(ExternalPluginBundleError {
+                archive_name: directory.to_string(),
+                message: "Plugin directory must be an absolute local path without '..' or network share prefixes."
+                    .to_string(),
+            });
             continue;
         }
         let path = PathBuf::from(directory);
@@ -1225,6 +1237,7 @@ mod tests {
     #[test]
     fn plugin_roots_filters_unc_and_traversal_directories() {
         let app_dir = std::path::PathBuf::from("/tmp/geolibre-app-plugins");
+        let mut errors = Vec::new();
         let roots = super::plugin_roots(
             vec![
                 r"\\attacker\share\plugins".to_string(),
@@ -1232,7 +1245,9 @@ mod tests {
                 "relative/path".to_string(),
             ],
             app_dir.clone(),
+            &mut errors,
         );
         assert_eq!(roots, vec![app_dir]);
+        assert_eq!(errors.len(), 3);
     }
 }
