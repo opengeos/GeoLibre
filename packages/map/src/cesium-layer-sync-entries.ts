@@ -480,6 +480,7 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
         } catch {
           // Ignore primitive removal errors if already detached.
         }
+        if (entry.handle === entry.streamer.collection) entry.handle = null;
         entry.streamer = undefined;
       }
       if (entry.cancelled) return;

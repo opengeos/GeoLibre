@@ -10,9 +10,11 @@ import {
   type RasterData,
 } from "../packages/processing/src/raster-client";
 import { projectedAreaScale } from "../packages/processing/src/raster-volume";
+import { geoKeysForEpsg } from "../packages/processing/src/raster-geo";
 import { resolveEpsgProjection } from "../packages/map/src/epsg-proj4";
 import {
   IDENTIFY_ALL_LAYERS_ID,
+  clearHistory,
   useAppStore,
   undo,
   redo,
@@ -139,6 +141,15 @@ describe("Processing, CRS, and Store correctness regressions", () => {
     assert.equal(privateUse, null, "unmapped private-use code 40000 must return null");
     const sentinel = await resolveEpsgProjection(32767);
     assert.equal(sentinel, null, "sentinel 32767 must not resolve to WGS84");
+    assert.throws(
+      () => geoKeysForEpsg(102001, false),
+      /cannot be stored in a 16-bit GeoTIFF GeoKey/i,
+      "GeoTIFF GeoKeys must reject codes above 65535 instead of truncating",
+    );
+    assert.throws(
+      () => geoKeysForEpsg(32767, false),
+      /cannot be stored in a 16-bit GeoTIFF GeoKey/i,
+    );
   });
 
   it("store tracks layer group parentId in undo history and resets attributeFilter on loadProject", () => {
@@ -146,11 +157,14 @@ describe("Processing, CRS, and Store correctness regressions", () => {
     store.newProject();
     const g1 = store.addLayerGroup("Parent");
     const g2 = store.addLayerGroup("Child");
+    clearHistory();
     store.moveLayerGroupToGroup(g2, g1);
     assert.equal(useAppStore.getState().layerGroups.find((g) => g.id === g2)?.parentId, g1);
     undo();
+    const childAfterUndo = useAppStore.getState().layerGroups.find((g) => g.id === g2);
+    assert.ok(childAfterUndo, "undo must keep child layer group g2");
     assert.equal(
-      useAppStore.getState().layerGroups.find((g) => g.id === g2)?.parentId ?? null,
+      childAfterUndo.parentId ?? null,
       null,
       "undo must revert moveLayerGroupToGroup parentId change",
     );

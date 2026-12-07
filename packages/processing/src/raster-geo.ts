@@ -170,6 +170,9 @@ export function crsMember(epsg: number | null): Record<string, unknown> | undefi
 
 /** GeoTIFF GeoKeys for an EPSG code, geographic or projected. */
 export function geoKeysForEpsg(code: number, geographic: boolean): Record<string, unknown> {
+  if (!Number.isInteger(code) || code < 1 || code > 65535 || code === 32767) {
+    throw new Error(`EPSG:${code} cannot be stored in a 16-bit GeoTIFF GeoKey.`);
+  }
   return geographic
     ? {
         GTModelTypeGeoKey: 2,
