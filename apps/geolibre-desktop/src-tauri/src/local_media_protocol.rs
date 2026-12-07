@@ -6,6 +6,7 @@
 //! LRU connection/file pools and binary HTTP responses eliminates connection
 //! churn and base64/JSON serialization overhead on local tile and raster reads.
 
+use rusqlite::limits::Limit;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -29,6 +30,46 @@ const DEFAULT_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
 const MAX_UNRANGED_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum byte length served by a single HTTP `Range` request (32 MiB).
 const MAX_RANGE_CHUNK_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Open a local read-only SQLite archive with untrusted-schema, size, and VDBE
+/// limits enabled so hostile views or expressions cannot trigger unbounded
+/// allocations or CPU exhaustion.
+pub(crate) fn open_hardened_readonly_sqlite(
+    path: &Path,
+    label: &str,
+    max_columns: i32,
+    max_length: i32,
+) -> Result<Connection, String> {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("Could not open {label}: {error}"))?;
+    // Scale SQL length with max_columns so app-generated SELECT lists for wide
+    // GeoPackage tables fit within the limit while keeping untrusted view SQL bounded.
+    let max_sql_length = max_columns.saturating_mul(256).clamp(64 * 1024, 1_048_576);
+    for (limit, value) in [
+        (Limit::SQLITE_LIMIT_LENGTH, max_length),
+        (Limit::SQLITE_LIMIT_SQL_LENGTH, max_sql_length),
+        (Limit::SQLITE_LIMIT_COLUMN, max_columns),
+        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 64),
+        (Limit::SQLITE_LIMIT_COMPOUND_SELECT, 16),
+        (Limit::SQLITE_LIMIT_VDBE_OP, 250_000),
+        (Limit::SQLITE_LIMIT_ATTACHED, 0),
+        (Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 0),
+        (Limit::SQLITE_LIMIT_WORKER_THREADS, 0),
+    ] {
+        connection
+            .set_limit(limit, value)
+            .map_err(|error| format!("Could not configure SQLite limits for {label}: {error}"))?;
+    }
+    connection
+        .execute_batch(
+            "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;",
+        )
+        .map_err(|error| format!("Could not harden SQLite connection for {label}: {error}"))?;
+    Ok(connection)
+}
 
 /// Platform file identity captured from an opened file or stat call so
 /// replacing a file at the same path with identical length and mtime still
@@ -253,8 +294,12 @@ impl MbtilesConnectionPool {
         // `rusqlite` opens by path rather than an existing file descriptor, and
         // `canonical` is already confined to user-authorized scope.
         let (_verified_file, verified_identity) = open_verified_regular_file(canonical)?;
-        let connection = Connection::open_with_flags(canonical, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| format!("Could not open MBTiles file: {error}"))?;
+        let connection = open_hardened_readonly_sqlite(
+            canonical,
+            "MBTiles file",
+            64,
+            MAX_UNRANGED_MEDIA_BYTES as i32,
+        )?;
         let handle = Arc::new(PooledMbtiles {
             connection: Mutex::new(connection),
         });
@@ -1550,6 +1595,40 @@ mod tests {
             "idle reaper should evict expired entry without additional requests"
         );
         drop(pool);
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn hardened_sqlite_connection_rejects_oversized_blob_view() {
+        let p = std::env::temp_dir().join(format!(
+            "geolibre-hardened-sqlite-{}.mbtiles",
+            std::process::id()
+        ));
+        {
+            let setup = Connection::open(&p).unwrap();
+            setup
+                .execute_batch(
+                    "CREATE VIEW tiles AS SELECT 0 AS zoom_level, 0 AS tile_column, 0 AS tile_row, zeroblob(1000000000) AS tile_data;",
+                )
+                .unwrap();
+        }
+        let conn =
+            open_hardened_readonly_sqlite(&p, "test", 64, MAX_UNRANGED_MEDIA_BYTES as i32).unwrap();
+        let err = conn
+            .query_row("SELECT tile_data FROM tiles LIMIT 1", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .expect_err("oversized zeroblob view must be rejected by SQLITE_LIMIT_LENGTH");
+        assert!(
+            err.to_string().to_ascii_lowercase().contains("big")
+                || err.to_string().to_ascii_lowercase().contains("too large")
+                || err
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .contains("string or blob"),
+            "unexpected error: {err}"
+        );
+        drop(conn);
         let _ = fs::remove_file(&p);
     }
 }

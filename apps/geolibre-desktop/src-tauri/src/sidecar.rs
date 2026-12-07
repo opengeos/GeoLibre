@@ -74,12 +74,19 @@ pub(crate) struct SidecarServerState {
 #[cfg(not(feature = "mas"))]
 pub(crate) struct SidecarProcess {
     child: Child,
+    leader_reaped: bool,
+    terminated: bool,
 }
 
 #[cfg(not(feature = "mas"))]
 impl SidecarProcess {
     fn terminate(&mut self) {
-        terminate_sidecar_child(&mut self.child);
+        if self.terminated {
+            return;
+        }
+        terminate_sidecar_child(&mut self.child, self.leader_reaped);
+        self.leader_reaped = true;
+        self.terminated = true;
     }
 }
 
@@ -194,6 +201,10 @@ fn start_geolibre_sidecar_blocking(
                     token: sidecar_token().to_string(),
                 });
             }
+            // The leader was just reaped; mark it so Drop still cleans up any
+            // surviving descendants in its process group without re-killing the
+            // reaped leader PID.
+            sidecar.leader_reaped = true;
             *process = None;
         }
     }
@@ -280,7 +291,7 @@ fn start_geolibre_sidecar_blocking(
     let output = CapturedOutput::attach(&mut child);
 
     if let Err(error) = wait_for_sidecar_health(&base_url, &mut child, &output) {
-        terminate_sidecar_child(&mut child);
+        terminate_sidecar_child(&mut child, false);
         return Err(error);
     }
 
@@ -291,14 +302,26 @@ fn start_geolibre_sidecar_blocking(
     if state.generation.load(std::sync::atomic::Ordering::SeqCst) != start_gen {
         drop(process);
         // Drop triggers `SidecarProcess::drop` -> `terminate()` exactly once.
-        drop(SidecarProcess { child });
+        drop(SidecarProcess {
+            child,
+            leader_reaped: false,
+            terminated: false,
+        });
         return Err("GeoLibre sidecar startup was cancelled.".to_string());
     }
     if process.is_some() {
         drop(process);
-        drop(SidecarProcess { child });
+        drop(SidecarProcess {
+            child,
+            leader_reaped: false,
+            terminated: false,
+        });
     } else {
-        *process = Some(SidecarProcess { child });
+        *process = Some(SidecarProcess {
+            child,
+            leader_reaped: false,
+            terminated: false,
+        });
     }
 
     Ok(SidecarServerInfo {

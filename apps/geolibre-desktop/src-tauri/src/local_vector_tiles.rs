@@ -15,9 +15,9 @@
 
 use crate::local_media_protocol::{
     apply_cors_headers, canonicalize_scoped_media_path, cors_preflight_response, error_response,
-    query_param_path, validated_request_origin,
+    open_hardened_readonly_sqlite, query_param_path, validated_request_origin,
 };
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -1494,12 +1494,15 @@ struct GpkgLayerInfo {
     srs_id: i64,
 }
 
+const MAX_GPKG_VALUE_BYTES: i32 = 256 * 1024 * 1024;
+
 fn open_gpkg_readonly(path: &Path) -> Result<Connection, String> {
-    Connection::open_with_flags(
+    open_hardened_readonly_sqlite(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        &format!("GeoPackage \"{}\"", path.display()),
+        2000,
+        MAX_GPKG_VALUE_BYTES,
     )
-    .map_err(|error| format!("Could not open GeoPackage \"{}\": {error}", path.display()))
 }
 
 fn resolve_gpkg_layer(conn: &Connection, requested: Option<&str>) -> Result<GpkgLayerInfo, String> {
