@@ -37,7 +37,7 @@ import { isOllamaNetworkFailure, withOllamaOriginHint } from "../../lib/assistan
 import { configForProfile, selectActiveAssistantProfile } from "../../lib/assistant/profiles";
 import { openReplyLink } from "../../lib/assistant/reply-links";
 import { isSendKey } from "../../lib/assistant/send-key";
-import { isAtLiveEdge } from "../../lib/assistant/transcript-follow";
+import { followsAfterScroll, isAtLiveEdge } from "../../lib/assistant/transcript-follow";
 import { openExternalLink } from "../../lib/open-external";
 import { openSettingsSection } from "../layout/SettingsDialog";
 import { bedrockAuthFromConfig, hasModelPicker } from "../../lib/assistant/model-discovery";
@@ -188,6 +188,9 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
   // the bottom; scrolling up to reread stops it, and scrolling back down,
   // sending a prompt or clearing the chat starts it again.
   const followOutputRef = useRef(true);
+  // The transcript's scroll offset at its last scroll event, to tell a scroll
+  // up (which stops following) from the panel's own scroll to the bottom.
+  const lastScrollTopRef = useRef(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Session-local prompt history. `null` means the user is editing a fresh
   // draft; otherwise it is the recalled entry's index.
@@ -435,6 +438,20 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     const el = outputRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [turns]);
+
+  // Making the panel taller can bring the bottom into view without a scroll
+  // event (when nothing needed clamping), so a resize that reaches the bottom
+  // starts following again. A resize never stops it: one that shrinks the
+  // panel while following is caught up by the next streamed chunk.
+  useEffect(() => {
+    const el = outputRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (isAtLiveEdge(el)) followOutputRef.current = true;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // Links in a reply open outside the app instead of navigating its webview
   // (system browser on the desktop, new tab on the web); see openReplyLink.
@@ -969,7 +986,13 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
       <div
         ref={outputRef}
         onScroll={(event) => {
-          followOutputRef.current = isAtLiveEdge(event.currentTarget);
+          const el = event.currentTarget;
+          followOutputRef.current = followsAfterScroll(
+            followOutputRef.current,
+            el,
+            lastScrollTopRef.current,
+          );
+          lastScrollTopRef.current = el.scrollTop;
         }}
         className="flex-1 space-y-2 overflow-auto px-3 py-2 text-sm leading-relaxed"
       >

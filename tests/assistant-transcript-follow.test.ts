@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  followsAfterScroll,
   isAtLiveEdge,
   LIVE_EDGE_THRESHOLD_PX,
 } from "../apps/geolibre-desktop/src/lib/assistant/transcript-follow";
@@ -30,5 +31,26 @@ describe("isAtLiveEdge", () => {
   it("takes another threshold", () => {
     assert.equal(isAtLiveEdge(transcript(790), 0), false);
     assert.equal(isAtLiveEdge(transcript(790), 10), true);
+  });
+});
+
+describe("followsAfterScroll", () => {
+  it("starts following when the reader reaches the bottom", () => {
+    assert.equal(followsAfterScroll(false, transcript(800), 400), true);
+  });
+
+  it("stops following when the reader scrolls up", () => {
+    assert.equal(followsAfterScroll(true, transcript(400), 800), false);
+  });
+
+  it("keeps following when a chunk grew the transcript before the panel's own scroll event fired", () => {
+    // The panel scrolled from 600 to the bottom at 800, then a 300 px chunk
+    // arrived before the event: the reader is 300 px short, but never scrolled.
+    const grown = { scrollTop: 800, scrollHeight: 1300, clientHeight: 200 };
+    assert.equal(followsAfterScroll(true, grown, 600), true);
+  });
+
+  it("does not start following on a scroll down that stops short of the bottom", () => {
+    assert.equal(followsAfterScroll(false, transcript(600), 400), false);
   });
 });

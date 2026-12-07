@@ -29,3 +29,27 @@ export interface ScrollMetrics {
 export function isAtLiveEdge(el: ScrollMetrics, threshold = LIVE_EDGE_THRESHOLD_PX): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
 }
+
+/**
+ * Whether the transcript follows new output after a scroll event.
+ *
+ * Reaching the bottom starts following; only scrolling up stops it. A scroll
+ * the panel makes itself always moves down, but its event fires a frame later,
+ * by when a streamed chunk may have grown the transcript past the threshold.
+ * Reading the distance alone would then stop following though the reader never
+ * scrolled.
+ *
+ * @param following - Whether the transcript followed before this event.
+ * @param el - The scroll container, as it is when the event fires.
+ * @param previousScrollTop - Its scroll offset at the previous scroll event.
+ * @returns Whether it follows from now on.
+ */
+export function followsAfterScroll(
+  following: boolean,
+  el: ScrollMetrics,
+  previousScrollTop: number,
+): boolean {
+  if (isAtLiveEdge(el)) return true;
+  if (el.scrollTop < previousScrollTop) return false;
+  return following;
+}
