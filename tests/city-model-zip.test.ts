@@ -391,6 +391,17 @@ describe("archiveImagePath", () => {
     assert.equal(archiveImagePath("a/b.gml", "tex\\x.jpg"), "a/tex/x.jpg");
   });
 
+  it("reads the escapes of the address before resolving it", () => {
+    assert.equal(archiveImagePath("a/b.gml", "tex/roof%20tile.png"), "a/tex/roof tile.png");
+    assert.equal(archiveImagePath("a/b.gml", "%2e%2e/tex/x.jpg"), "tex/x.jpg");
+    // An escape that climbs out, names an absolute path or a URL is refused like its plain form.
+    assert.equal(archiveImagePath("b.gml", "%2e%2e/x.jpg"), null);
+    assert.equal(archiveImagePath("a/b.gml", "%2Fetc%2Fx.jpg"), null);
+    assert.equal(archiveImagePath("a/b.gml", "https%3A%2F%2Fexample.com%2Fx.jpg"), null);
+    // A `%` that is no escape stays in the name.
+    assert.equal(archiveImagePath("a/b.gml", "100%.png"), "a/100%.png");
+  });
+
   it("never names a file outside the archive", () => {
     for (const image of [
       "https://example.com/x.jpg",
@@ -476,6 +487,29 @@ describe("readArchiveImages", () => {
     );
     assert.deepEqual(found.urls, {});
     assert.equal(found.missing, 2);
+  });
+
+  it("finds an image whose address is escaped", () => {
+    const found = read({ "city/appearance/roof tile.png": bytes(1) }, "appearance/roof%20tile.png");
+    assert.deepEqual(Object.keys(found.urls), ["0"]);
+    assert.equal(found.missing, 0);
+  });
+
+  it("does not give a texture the image of another spelling when its own entry fails", () => {
+    for (const spoil of [damaged, asBzip2]) {
+      const archive = spoil(
+        zipSync({
+          "city/model.city.json": [strToU8(texturedModel("roof.png", "ROOF.PNG")), { level: 0 }],
+          "city/roof.png": new Uint8Array(500).fill(3),
+          "city/ROOF.PNG": new Uint8Array(500).fill(4),
+        }),
+        "city/roof.png",
+      );
+      const { entry, text } = readArchiveModel(archive, CITYJSON_MAX_BYTES);
+      const found = readArchiveImages(archive, entry, parseCityJson(text));
+      assert.deepEqual(Object.keys(found.urls), ["1"]);
+      assert.equal(found.missing, 1);
+    }
   });
 
   it("loses only the image of an entry that is damaged", () => {

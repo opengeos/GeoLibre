@@ -207,7 +207,14 @@ export async function isCityModelArchive(
  * @param image - The address the model gives.
  */
 export function archiveImagePath(entry: string, image: string): string | null {
-  const address = image.trim().replace(/\\/g, "/");
+  // The address is a URI: its escapes are read before the checks, so `%2e%2e` climbs like `..`.
+  let decoded = image.trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // A `%` that is not an escape: the address is a plain name.
+  }
+  const address = decoded.replace(/\\/g, "/");
   if (!address || address.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(address)) return null;
   const path = entry.split("/").slice(0, -1);
   for (const part of address.split("/")) {
@@ -286,19 +293,29 @@ export function readArchiveImages(
     total += size;
     return false;
   });
-  // Each one on its own: a damaged entry loses its image, and no other.
-  const files: Record<string, Uint8Array> = {};
-  for (const name of taken) {
-    let first = true;
-    try {
-      const data = unzip(bytes, (candidate) => {
-        const wantedNow = first && candidate === name;
-        if (wantedNow) first = false;
-        return wantedNow;
-      })[name];
-      if (data) files[name] = data;
-    } catch {
-      // Left out: its texture counts as missing.
+  // All at once; if one is damaged, each on its own, so that it loses its image and no other.
+  let files: Record<string, Uint8Array> = {};
+  const unpacked = new Set<string>();
+  try {
+    files = unzip(bytes, (candidate) => {
+      const wantedNow = taken.has(candidate) && !unpacked.has(candidate);
+      if (wantedNow) unpacked.add(candidate);
+      return wantedNow;
+    });
+  } catch {
+    files = {};
+    for (const name of taken) {
+      let first = true;
+      try {
+        const data = unzip(bytes, (candidate) => {
+          const wantedNow = first && candidate === name;
+          if (wantedNow) first = false;
+          return wantedNow;
+        })[name];
+        if (data) files[name] = data;
+      } catch {
+        // Left out: its texture counts as missing.
+      }
     }
   }
   const byKey = new Map(Object.entries(files).map(([name, data]) => [name.toLowerCase(), data]));
@@ -310,8 +327,8 @@ export function readArchiveImages(
     const path = paths[position];
     const key = path?.toLowerCase() ?? "";
     const type = path ? typeOf(path) : undefined;
-    // The exact name first, for archives whose names differ only in case.
-    const data = (path && files[path]) || byKey.get(key);
+    // The exact name; another spelling of it only when the archive has no entry of that name.
+    const data = (path && files[path]) || (path && !seen.has(path) ? byKey.get(key) : undefined);
     if (!type || !data) {
       result[refused.has(key) ? "omitted" : "missing"] += 1;
       return;
