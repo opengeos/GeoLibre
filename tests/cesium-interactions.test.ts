@@ -72,24 +72,26 @@ function setup(options: { imagePopup?: boolean } = {}) {
     coordinates: [-83.9, 35.9],
     elevation: -12,
   };
-  const layers = [false, true, true].map((click, index): GeoLibreLayer => ({
-    id: String(index),
-    name: `Layer ${index}`,
-    type: "geojson",
-    source: {},
-    metadata: {},
-    visible: true,
-    opacity: 1,
-    style: { ...DEFAULT_LAYER_STYLE },
-    popup: {
-      click,
-      hover: true,
-      titleField: "name",
-      ...(options.imagePopup
-        ? { fields: [{ field: "image", label: "Camera", kind: "image" as const }] }
-        : {}),
-    },
-  }));
+  const layers = [false, true, true].map(
+    (click, index): GeoLibreLayer => ({
+      id: String(index),
+      name: `Layer ${index}`,
+      type: "geojson",
+      source: {},
+      metadata: {},
+      visible: true,
+      opacity: 1,
+      style: { ...DEFAULT_LAYER_STYLE },
+      popup: {
+        click,
+        hover: true,
+        titleField: "name",
+        ...(options.imagePopup
+          ? { fields: [{ field: "image", label: "Camera", kind: "image" as const }] }
+          : {}),
+      },
+    }),
+  );
   useAppStore.setState({
     layers,
     selectedLayerId: null,
