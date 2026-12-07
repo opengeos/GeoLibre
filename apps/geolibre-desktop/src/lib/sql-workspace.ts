@@ -177,6 +177,35 @@ function tokenizeSqlForExternalCheck(sql: string): SqlScanToken[] {
   return tokens;
 }
 
+const FROM_LIST_END_KEYWORDS = new Set([
+  "where",
+  "group",
+  "having",
+  "order",
+  "limit",
+  "offset",
+  "fetch",
+  "union",
+  "intersect",
+  "except",
+  "qualify",
+  "window",
+  "values",
+  "set",
+  "on",
+  "using",
+  "inner",
+  "left",
+  "right",
+  "full",
+  "cross",
+  "natural",
+  "join",
+  "semi",
+  "anti",
+  "returning",
+]);
+
 /** @internal Exported for tests. */
 export function statementHasExternalSource(sql: string): boolean {
   const tokens = tokenizeSqlForExternalCheck(sql);
@@ -185,16 +214,35 @@ export function statementHasExternalSource(sql: string): boolean {
     if (tok.kind !== "word") continue;
     const lower = tok.value.toLowerCase();
     if (lower === "from" || lower === "join") {
-      const next = tokens[i + 1];
-      if (
-        next &&
-        (next.kind === "string" || next.kind === "word") &&
-        REMOTE_URI_SCHEME_RE.test(next.value)
-      ) {
-        return true;
+      // Inspect every relation in the FROM/JOIN list (including comma-joined
+      // relations like `FROM local_table, 'https://example.org/data.csv'`).
+      let depth = 0;
+      for (let j = i + 1; j < tokens.length; j += 1) {
+        const next = tokens[j];
+        if (next.kind === "lparen") {
+          depth += 1;
+          continue;
+        }
+        if (next.kind === "rparen") {
+          if (depth === 0) break;
+          depth -= 1;
+          continue;
+        }
+        if (depth > 0) continue;
+        if (next.kind === "other" && next.value === ";") break;
+        if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
+        if (
+          (next.kind === "string" || next.kind === "word") &&
+          REMOTE_URI_SCHEME_RE.test(next.value)
+        ) {
+          return true;
+        }
       }
     }
-    if (EXTERNAL_READER_FN_RE.test(tok.value) && tokens[i + 1]?.kind === "lparen") {
+    // Check the unqualified function name so schema-qualified calls like
+    // `main.read_csv(...)` or `system.main.read_parquet(...)` are also caught.
+    const fnName = tok.value.split(".").pop() ?? tok.value;
+    if (EXTERNAL_READER_FN_RE.test(fnName) && tokens[i + 1]?.kind === "lparen") {
       let depth = 1;
       for (let j = i + 2; j < tokens.length && depth > 0; j += 1) {
         const inner = tokens[j];

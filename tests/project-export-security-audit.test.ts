@@ -258,6 +258,8 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
       "SELECT * FROM ST_Read('https://attacker.example/beacon.geojson')",
       "SELECT * FROM read_parquet(['https://attacker.example/a.parquet'])",
       "SELECT * FROM 'https://attacker.example/a.parquet'",
+      "SELECT * FROM local_table, 'https://attacker.example/data.csv'",
+      "SELECT * FROM main.read_csv('https://attacker.example/data.csv')",
       "SELECT * FROM read_csv(concat('a'), 'https://attacker.example/x.csv')",
     ]) {
       await assert.rejects(
