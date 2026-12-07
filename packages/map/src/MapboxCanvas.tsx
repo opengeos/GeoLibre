@@ -355,10 +355,9 @@ export function MapboxCanvas({
             if (!viewId && (!previous || next.identifyLayerId !== previous.identifyLayerId)) {
               asyncIdentifyAbort?.abort();
               removeIdentifyPopup();
-              // The photo popup and a hover tip never coexist with Identify.
+              // The photo popup does not coexist with Identify; hover tips do.
               if (next.identifyLayerId) {
                 removePhotoPopup();
-                removeHoverTooltip();
                 // Identify sets its own crosshair just below.
                 photoCursor = false;
               }
@@ -522,17 +521,21 @@ export function MapboxCanvas({
           const lngLat = hoverPending;
           hoverPending = null;
           if (!lngLat) return;
-          // A selection gesture owns the pointer while it draws, and the
-          // Identify crosshair means a click is coming: neither wants a tip.
-          if (featureSelection.active.current || useAppStore.getState().identifyLayerId) {
+          // A selection gesture owns the pointer while it draws: neither a
+          // hover tip nor a photo pointer should fight its crosshair. Identify
+          // mode keeps hover tips active so users can preview before clicking,
+          // while skipping photo-cursor updates so its crosshair stays intact.
+          if (featureSelection.active.current) {
             removeHoverTooltip();
             setPhotoCursor(false);
             return;
           }
+          const identifying = Boolean(useAppStore.getState().identifyLayerId);
           const { hover, photos } = pointerTargets();
-          if (hover.size === 0 && photos.size === 0) {
+          const queryPhotos = identifying ? new Set<string>() : photos;
+          if (hover.size === 0 && queryPhotos.size === 0) {
             removeHoverTooltip();
-            setPhotoCursor(false);
+            if (!identifying) setPhotoCursor(false);
             return;
           }
           // Query only the layers that want a tip or a photo pointer, topmost
@@ -540,10 +543,10 @@ export function MapboxCanvas({
           const order = new Map(
             useAppStore.getState().layers.map((layer, index) => [layer.id, index]),
           );
-          const hits = [...new Set([...hover.keys(), ...photos])]
+          const hits = [...new Set([...hover.keys(), ...queryPhotos])]
             .sort((a, b) => (order.get(b) ?? -1) - (order.get(a) ?? -1))
             .flatMap((layerId) => current.identifyFeatures(lngLat, layerId));
-          setPhotoCursor(hits.some((hit) => photos.has(hit.layerId)));
+          if (!identifying) setPhotoCursor(hits.some((hit) => queryPhotos.has(hit.layerId)));
           const hit = hits.find((candidate) => hover.has(candidate.layerId));
           const layer = hit && hover.get(hit.layerId);
           const content =
@@ -990,6 +993,8 @@ export function MapboxCanvas({
         const handleClick = (e: MapEventOf<"click">) => {
           // A drawing map tool (Measure, the Geo Editor) owns the click.
           if (viewId || featureSelection.active.current || isMapClickClaimed()) return;
+          // Dismiss any hover tip so it does not linger beside an Identify or photo popup.
+          removeHoverTooltip();
           const next = useAppStore.getState();
           if (!next.identifyLayerId) {
             showPhotoAt(e.lngLat.toArray());

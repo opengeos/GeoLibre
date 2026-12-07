@@ -39,12 +39,12 @@ describe("the compare pin", () => {
     assert.equal(useAppStore.temporal.getState().pastStates.length, 0);
   });
 
-  it("turns Identify off, which would hide the comparison", () => {
+  it("keeps Identify armed because hover tips work alongside Identify", () => {
     store().selectLayer(layerId);
     store().selectFeatures(["a"]);
     store().setIdentifyLayer(layerId);
     assert.equal(pinSelectedFeature(), true);
-    assert.equal(store().identifyLayerId, null);
+    assert.equal(store().identifyLayerId, layerId);
   });
 
   it("pins nothing unless exactly one feature is selected", () => {

@@ -72,32 +72,31 @@ function setup(options: { imagePopup?: boolean } = {}) {
     coordinates: [-83.9, 35.9],
     elevation: -12,
   };
-  const layers = [false, true, true].map(
-    (click, index): GeoLibreLayer => ({
-      id: String(index),
-      name: `Layer ${index}`,
-      type: "geojson",
-      source: {},
-      metadata: {},
-      visible: true,
-      opacity: 1,
-      style: { ...DEFAULT_LAYER_STYLE },
-      popup: {
-        click,
-        hover: true,
-        titleField: "name",
-        ...(options.imagePopup
-          ? { fields: [{ field: "image", label: "Camera", kind: "image" as const }] }
-          : {}),
-      },
-    }),
-  );
+  const layers = [false, true, true].map((click, index): GeoLibreLayer => ({
+    id: String(index),
+    name: `Layer ${index}`,
+    type: "geojson",
+    source: {},
+    metadata: {},
+    visible: true,
+    opacity: 1,
+    style: { ...DEFAULT_LAYER_STYLE },
+    popup: {
+      click,
+      hover: true,
+      titleField: "name",
+      ...(options.imagePopup
+        ? { fields: [{ field: "image", label: "Camera", kind: "image" as const }] }
+        : {}),
+    },
+  }));
   useAppStore.setState({
     layers,
     selectedLayerId: null,
     selectedFeatureId: null,
     selectedFeatureIds: [],
     identifyLayerId: IDENTIFY_ALL_LAYERS_ID,
+    hoverTooltipsEnabled: true,
   });
   const camera = { moveStart: new CesiumEvent(), moveEnd: new CesiumEvent() };
   cleanup = installCesiumInteractions(
@@ -291,6 +290,7 @@ it("publishes cursor coordinates even with Identify active and honours elevation
   const f = setup();
   const preferences = useAppStore.getState().preferences;
   useAppStore.setState({
+    hoverTooltipsEnabled: false,
     preferences: { ...preferences, map: { ...preferences.map, showPointerElevation: true } },
   });
   f.hover();
@@ -306,6 +306,25 @@ it("publishes cursor coordinates even with Identify active and honours elevation
   f.hover();
   f.flush();
   assert.equal(useAppStore.getState().pointerCoords, null);
+});
+
+it("shows hover tooltips while Identify is active and dismisses them on click", () => {
+  const f = setup();
+  useAppStore.setState({ hoverTooltipsEnabled: true });
+  // Hovering while Identify is armed renders the tooltip without clearing the crosshair.
+  f.hover();
+  f.flush();
+  assert.ok(f.document.querySelector(".geolibre-hover-tooltip"));
+  assert.equal(f.document.querySelector("canvas")!.style.cursor, "crosshair");
+  // Clicking dismisses the tooltip and opens the Identify popup.
+  f.click();
+  assert.equal(f.document.querySelector(".geolibre-hover-tooltip"), null);
+  assert.ok(f.document.querySelector(".geolibre-identify-popup"));
+  // Hovering again while the Identify popup is open still previews features.
+  f.hover();
+  f.flush();
+  assert.ok(f.document.querySelector(".geolibre-hover-tooltip"));
+  assert.ok(f.document.querySelector(".geolibre-identify-popup"));
 });
 
 it("clears cursor state and queued movement on pointer exit and renderer teardown", () => {

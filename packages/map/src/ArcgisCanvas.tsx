@@ -643,6 +643,9 @@ export function ArcgisCanvas({
         let hoverFrame = 0;
         let hoverPending: [number, number] | null = null;
         const removeHoverTip = () => {
+          hoverPending = null;
+          if (hoverFrame) cancelAnimationFrame(hoverFrame);
+          hoverFrame = 0;
           hoverDispose?.();
           hoverDispose = null;
         };
@@ -712,21 +715,25 @@ export function ArcgisCanvas({
           const lngLat = hoverPending;
           hoverPending = null;
           if (!lngLat || cancelled) return;
-          // A selection gesture owns the pointer while it draws, and the
-          // Identify crosshair means a click is coming: neither wants a tip.
-          if (featureSelection.active.current || useAppStore.getState().identifyLayerId) {
+          // A selection gesture owns the pointer while it draws: neither a
+          // hover tip nor a photo pointer should fight its crosshair. Identify
+          // mode keeps hover tips active so users can preview before clicking,
+          // while skipping photo-cursor updates so its crosshair stays intact.
+          if (featureSelection.active.current) {
             removeHoverTip();
             setPhotoCursor(false);
             return;
           }
+          const identifying = Boolean(useAppStore.getState().identifyLayerId);
           const { hover, photos } = pointerTargets();
-          if (hover.size === 0 && photos.size === 0) {
+          const queryPhotos = identifying ? new Set<string>() : photos;
+          if (hover.size === 0 && queryPhotos.size === 0) {
             removeHoverTip();
-            setPhotoCursor(false);
+            if (!identifying) setPhotoCursor(false);
             return;
           }
-          const hits = pickTopmost([...hover.keys(), ...photos], lngLat);
-          setPhotoCursor(hits.some((hit) => photos.has(hit.layerId)));
+          const hits = pickTopmost([...hover.keys(), ...queryPhotos], lngLat);
+          if (!identifying) setPhotoCursor(hits.some((hit) => queryPhotos.has(hit.layerId)));
           const hit = hits.find((candidate) => hover.has(candidate.layerId));
           const layer = hit && hover.get(hit.layerId);
           const content =
@@ -756,7 +763,7 @@ export function ArcgisCanvas({
           hoverPending = lngLat;
           if (!lngLat) {
             removeHoverTip();
-            setPhotoCursor(false);
+            if (!useAppStore.getState().identifyLayerId) setPhotoCursor(false);
             return;
           }
           if (!hoverFrame) hoverFrame = requestAnimationFrame(drawHover);
@@ -798,7 +805,8 @@ export function ArcgisCanvas({
         };
         if (!viewId) {
           window.addEventListener(FEATURE_SELECTION_BEGIN_EVENT, handleSelectionBegin);
-          // Turning Identify on closes the photo popup and the tip, as on Mapbox.
+          // Turning Identify on closes the photo popup, as on Mapbox, while
+          // leaving hover tips active so users can preview before clicking.
           // A subscription of its own: `update()` above reacts to Identify for
           // its popup but is defined before these closures exist.
           const stopIdentifyWatch = useAppStore.subscribe((state, previous) => {
@@ -806,15 +814,9 @@ export function ArcgisCanvas({
             // A comparison drawn against the old pin (or none) must not outlive
             // the change under a motionless cursor, nor a frame already queued
             // redraw it; the next pointer move draws the right tip.
-            if (state.comparePin !== previous.comparePin) {
-              if (hoverFrame) cancelAnimationFrame(hoverFrame);
-              hoverFrame = 0;
-              hoverPending = null;
-              removeHoverTip();
-            }
+            if (state.comparePin !== previous.comparePin) removeHoverTip();
             if (state.identifyLayerId && !previous.identifyLayerId) {
               removePhotoPopup();
-              removeHoverTip();
               // Identify sets its own crosshair (setIdentifyCursor); only forget
               // the photo pointer, so it returns once Identify is off.
               photoCursor = false;
@@ -833,6 +835,15 @@ export function ArcgisCanvas({
         handles.push(
           mapView.on("pointer-move", (event) => {
             if (viewId) return;
+            const nativeTarget = (event.native as { target?: EventTarget | null } | undefined)
+              ?.target;
+            if (
+              nativeTarget instanceof Element &&
+              nativeTarget.closest(".geolibre-identify-popup")
+            ) {
+              removeHoverTip();
+              return;
+            }
             const point = mapView.toMap({ x: event.x, y: event.y });
             const coords = current.lngLatOf(point);
             groundZ = typeof point?.z === "number" && Number.isFinite(point.z) ? point.z : null;
@@ -852,6 +863,8 @@ export function ArcgisCanvas({
         handles.push(
           mapView.on("click", (event) => {
             if (viewId || featureSelection.active.current) return;
+            // Dismiss any hover tip so it does not linger beside an Identify or photo popup.
+            removeHoverTip();
             if (!useAppStore.getState().identifyLayerId) {
               // A click elsewhere closes the photo popup, as MapLibre's does.
               removePhotoPopup();
