@@ -91,12 +91,10 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     );
   });
 
-  it("embed connect rejects non-http(s) origins and send rejects non-cloneable payloads asynchronously", async () => {
+  it("embed connect rejects non-http(s) origins", async () => {
     const fakeIframe = {
       contentWindow: {
-        postMessage() {
-          throw new DOMException("cannot clone", "DataCloneError");
-        },
+        postMessage() {},
       },
     } as unknown as HTMLIFrameElement;
 
@@ -104,5 +102,47 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
       () => connect(fakeIframe, { origin: "ftp://example.com" }),
       /http\(s\) origin/,
     );
+  });
+
+  it("embed client send rejects non-cloneable payloads asynchronously instead of throwing", async () => {
+    const listeners: Array<(event: MessageEvent) => void> = [];
+    const fakeWindow = {
+      addEventListener(_type: string, fn: (event: MessageEvent) => void) {
+        listeners.push(fn);
+      },
+      removeEventListener(_type: string, fn: (event: MessageEvent) => void) {
+        const idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+      setTimeout,
+      clearTimeout,
+    };
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = fakeWindow;
+    try {
+      let throwOnSend = false;
+      const contentWindow = {
+        postMessage() {
+          if (throwOnSend) throw new DOMException("cannot clone", "DataCloneError");
+        },
+      };
+      const fakeIframe = { contentWindow } as unknown as HTMLIFrameElement;
+      const connecting = connect(fakeIframe, { origin: "https://geolibre.app" });
+      for (const fn of [...listeners]) {
+        fn({
+          source: contentWindow,
+          origin: "https://geolibre.app",
+          data: { source: "geolibre", v: 2, type: "ready" },
+        } as unknown as MessageEvent);
+      }
+      const client = await connecting;
+      throwOnSend = true;
+      const promise = client.setView({ zoom: 4 });
+      await assert.rejects(() => promise, /cannot clone/i);
+      client.disconnect();
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWindow;
+    }
   });
 });

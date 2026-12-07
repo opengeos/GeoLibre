@@ -456,7 +456,6 @@ export function createRelay(options: RelayOptions = {}): {
           code: joined.code,
           message: joined.message,
         });
-        peer.socket.close(4003, joined.code);
         return;
       }
 

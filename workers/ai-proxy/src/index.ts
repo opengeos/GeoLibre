@@ -283,10 +283,13 @@ export function parseMessagesSearchResponse(data: unknown, limit = 20): Messages
 
   const searched = new Map<string, { title: string; published_date?: string }>();
   const textParts: string[] = [];
+  let rawSearchHits = 0;
   for (const block of content) {
     if (block?.type === "web_search_tool_result" && Array.isArray(block.content)) {
       for (const hit of block.content as Record<string, unknown>[]) {
         const url = typeof hit?.url === "string" ? hit.url.trim() : "";
+        if (!url) continue;
+        rawSearchHits += 1;
         if (!/^https?:\/\//i.test(url)) continue;
         // page_age is absent for many pages and arrives as the string "None".
         const age =
@@ -318,7 +321,7 @@ export function parseMessagesSearchResponse(data: unknown, limit = 20): Messages
   // the flag rides along on the payload and the route logs it -- an operator
   // pointing SEARCH_MESSAGES_URL at such a backend can see it in the logs
   // rather than infer it.
-  const grounded = searched.size > 0;
+  const grounded = rawSearchHits > 0;
 
   const results = claimed
     .map((entry) => {

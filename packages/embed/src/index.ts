@@ -181,7 +181,17 @@ export function connect(
     try {
       target.postMessage({ v: EMBED_API_VERSION, type, payload, requestId }, origin);
     } catch (error) {
-      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      let reason: Error;
+      if (error instanceof Error) {
+        reason = error;
+      } else {
+        try {
+          reason = new Error(String(error));
+        } catch {
+          reason = new Error("postMessage failed");
+        }
+      }
+      return Promise.reject(reason);
     }
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {

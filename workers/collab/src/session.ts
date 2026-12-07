@@ -722,11 +722,6 @@ export class CollabSession extends DurableObject<Env> {
           code: joined.code,
           message: joined.message,
         });
-        try {
-          ws.close(4003, joined.code);
-        } catch {
-          // Already closing; ignore.
-        }
         return;
       }
 
