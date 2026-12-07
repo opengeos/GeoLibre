@@ -137,11 +137,13 @@ export async function buildCityJsonLayers(
   );
   // The images of a ZIP that could not be read, which the notice above doesn't tell.
   if (options.images && options.display === "surfaces") {
+    const counts = {
+      missing: options.images.missing,
+      omitted: options.images.omitted + built.texturesOmitted,
+    };
     for (const kind of ["missing", "omitted"] as const) {
-      if (options.images[kind]) {
-        warnings.push(
-          t(`addData.cityjson.warning.${kind}Textures`, { count: options.images[kind] }),
-        );
+      if (counts[kind]) {
+        warnings.push(t(`addData.cityjson.warning.${kind}Textures`, { count: counts[kind] }));
       }
     }
   }

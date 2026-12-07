@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { TFunction } from "i18next";
 import { parseCityJson } from "../apps/geolibre-desktop/src/lib/cityjson";
+import { CITY_TEXTURE_MAX_BYTES } from "../apps/geolibre-desktop/src/lib/city-model-zip";
 import { buildCityJsonLayers } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
 import {
   buildCityJsonImport,
@@ -199,7 +200,8 @@ describe("buildCityJsonImport", () => {
 });
 
 describe("textured surfaces", () => {
-  const textured = () =>
+  /** A wall and a roof, each with the texture its place in `uses` names. */
+  const textured = (uses = [0, 1]) =>
     parseCityJson(
       JSON.stringify({
         type: "CityJSON",
@@ -235,7 +237,7 @@ describe("textured surfaces", () => {
                   surfaces: [{ type: "WallSurface" }, { type: "RoofSurface" }],
                   values: [0, 1],
                 },
-                texture: { visual: { values: [[[0, 0, 1, 2, 3]], [[1, 0, 1, 2, 3]]] } },
+                texture: { visual: { values: uses.map((use) => [[use, 0, 1, 2, 3]]) } },
               },
             ],
           },
@@ -256,6 +258,30 @@ describe("textured surfaces", () => {
     // Only the wall's image is at hand: the roof's has none, so it records nothing.
     assert.deepEqual(byKind.wall.cityTextures, { 0: { url: urls[0], wrap: "wrap" } });
     assert.equal(byKind.roof.cityTextures, undefined);
+  });
+
+  it("bounds the image data the layers hold together, not one by one", async () => {
+    // A wall and a roof use one image, and each layer keeps its own copy of it.
+    const url = "x".repeat(Math.floor(CITY_TEXTURE_MAX_BYTES * 0.6));
+    const images = { urls: { 0: url }, missing: 0, omitted: 0 };
+    const options = { display: "surfaces" as const, crs: "EPSG:3857", images };
+    const built = await buildCityJsonImport(textured([0, 0]), options);
+    const holding = built.layers.filter((layer) => layer.metadata.cityTextures);
+    // Two copies would be 120% of the limit: the second layer goes without.
+    assert.equal(holding.length, 1);
+    assert.equal(built.texturesOmitted, 1);
+    assert.ok(JSON.stringify(built.layers).length <= CITY_TEXTURE_MAX_BYTES + 100_000);
+    // Its faces keep nothing of an image the layer doesn't carry.
+    const bare = built.layers.find((layer) => !layer.metadata.cityTextures)!;
+    for (const feature of bare.geojson.features) {
+      assert.equal((feature.geometry as { faceTextures?: unknown }).faceTextures, undefined);
+    }
+    const layers = await buildCityJsonLayers(
+      textured([0, 0]),
+      { path: "a.zip", name: "a", t },
+      options,
+    );
+    assert.ok(layers.warnings.includes("addData.cityjson.warning.omittedTextures:1"));
   });
 
   it("records no textures without images, or for footprints", async () => {
