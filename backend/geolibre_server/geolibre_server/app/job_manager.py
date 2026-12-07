@@ -73,6 +73,22 @@ class JobManager:
                 return None
             return self._store().get(job_id)
 
+    def list_for_tenant(self, *, tenant_id: str | None = None) -> list[JobState]:
+        """Return jobs visible to the calling tenant."""
+        active_tenant = tenant_id if tenant_id is not None else get_current_tenant()
+        with self.lock:
+            return [
+                job
+                for job_id, job in self._store().items()
+                if self._visible_to_tenant_locked(job_id, active_tenant)
+            ]
+
+    def is_in_flight(self, job_id: str) -> bool:
+        """Return True if *job_id* is pending or running for any tenant."""
+        with self.lock:
+            job = self._store().get(job_id)
+            return job is not None and job.status in {"pending", "running"}
+
     def snapshot_messages(self, job_id: str) -> list[str]:
         """Return a shallow copy of a job's current messages, or an empty list."""
         with self.lock:

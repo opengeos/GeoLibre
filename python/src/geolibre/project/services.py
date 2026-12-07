@@ -638,7 +638,7 @@ def arcgis_layer(
         raise ValueError("url must be an http(s) ArcGIS REST service URL")
     service_url = url.strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
     _assert_no_url_userinfo(service_url)
-    if "token=" in url.lower():
+    if "token=" in unquote(url).lower():
         raise ValueError("url must not carry a token: it would be saved into the project")
     layer_type, source_kind = ARCGIS_SERVICES[service]
     if sublayers is not None and service != "map":

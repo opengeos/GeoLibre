@@ -3,6 +3,7 @@
 
 def main() -> None:
     import json
+    import math
     import sys
 
     import numpy as np
@@ -14,12 +15,16 @@ def main() -> None:
     output_path = params["output_path"]
     band = int(params.get("band", 1))
     interval = float(params.get("interval", 0) or 0)
-    if interval <= 0:
+    if not math.isfinite(interval) or interval <= 0:
         raise SystemExit("Contour interval must be > 0")
     base = float(params.get("base", 0) or 0)
+    if not math.isfinite(base):
+        raise SystemExit("Contour base must be a finite number")
     attribute = str(params.get("attribute", "elev"))
 
     with rasterio.open(input_path) as src:
+        if band < 1 or band > src.count:
+            raise SystemExit(f"Band {band} is out of range (raster has {src.count} band(s))")
         arr = src.read(band, masked=True).astype("float64")
         transform = src.transform
         crs = src.crs
@@ -36,7 +41,14 @@ def main() -> None:
     start = base + np.ceil((zmin - base) / interval) * interval
     # Index-based generation avoids float drift from repeated ``+= interval`` that
     # could skip the final level or append a spurious one.
-    n_levels = int(np.floor((zmax - start) / interval + 1e-9)) + 1
+    max_levels = 10_000
+    raw_levels = np.floor((zmax - start) / interval + 1e-9) + 1
+    if not math.isfinite(float(raw_levels)) or raw_levels > max_levels:
+        raise SystemExit(
+            f"Contour interval {interval} produces too many levels (limit {max_levels}); "
+            "increase the interval."
+        )
+    n_levels = int(raw_levels)
     levels = [round(start + i * interval, 6) for i in range(max(0, n_levels))]
     if not levels:
         raise SystemExit(

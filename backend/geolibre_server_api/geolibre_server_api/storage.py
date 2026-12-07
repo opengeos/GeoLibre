@@ -48,6 +48,12 @@ class FileStorage:
         except FileNotFoundError as exc:
             raise KeyError(key) from exc
 
+    def size(self, key: str) -> int:
+        try:
+            return (self.root / key).stat().st_size
+        except FileNotFoundError as exc:
+            raise KeyError(key) from exc
+
     def delete(self, key: str) -> None:
         (self.root / key).unlink(missing_ok=True)
 
@@ -72,6 +78,19 @@ class S3Storage:
             return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
         except self.client.exceptions.NoSuchKey as exc:
             raise KeyError(key) from exc
+
+    def size(self, key: str) -> int:
+        try:
+            return int(self.client.head_object(Bucket=self.bucket, Key=key)["ContentLength"])
+        except Exception as exc:
+            status = (
+                (getattr(exc, "response", None) or {})
+                .get("ResponseMetadata", {})
+                .get("HTTPStatusCode")
+            )
+            if status == 404 or isinstance(exc, getattr(self.client.exceptions, "NoSuchKey", ())):
+                raise KeyError(key) from exc
+            raise
 
     def delete(self, key: str) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=key)

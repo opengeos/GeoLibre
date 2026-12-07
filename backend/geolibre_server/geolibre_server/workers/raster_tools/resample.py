@@ -17,17 +17,23 @@ def main() -> None:
     input_path = params["input_path"]
     output_path = params["output_path"]
     resolution = float(params.get("resolution", 0) or 0)
-    if resolution <= 0:
+    if not math.isfinite(resolution) or resolution <= 0:
         raise SystemExit("Target pixel size (resolution) must be > 0")
     resampling_name = str(params.get("resampling", "bilinear"))
     if not hasattr(Resampling, resampling_name):
         raise SystemExit(f"Unsupported resampling method: {resampling_name}")
     method = getattr(Resampling, resampling_name)
 
+    max_pixels = 250_000_000
     with rasterio.open(input_path) as src:
         bounds = src.bounds
         width = max(1, int(math.ceil((bounds.right - bounds.left) / resolution - 1e-9)))
         height = max(1, int(math.ceil((bounds.top - bounds.bottom) / resolution - 1e-9)))
+        if width * height > max_pixels:
+            raise SystemExit(
+                f"Target resolution {resolution} produces {width}x{height} pixels "
+                f"(limit {max_pixels}); increase the resolution."
+            )
         transform = from_origin(bounds.left, bounds.top, resolution, resolution)
         profile = src.profile.copy()
         profile.update(transform=transform, width=width, height=height, compress="deflate")

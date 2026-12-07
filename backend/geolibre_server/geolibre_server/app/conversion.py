@@ -401,7 +401,10 @@ def _is_within_roots(path: Path) -> bool:
     """
     from .tenant import is_tenant_workspaces_configured, tenant_workspace_root
 
-    resolved = path.resolve()
+    try:
+        resolved = path.resolve()
+    except (OSError, ValueError):
+        return False
     tenant_root = tenant_workspace_root()
     if is_tenant_workspaces_configured():
         # Fail closed: when per-tenant workspace confinement is configured,

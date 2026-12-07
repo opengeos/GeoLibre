@@ -138,8 +138,10 @@ def json_safe(value: Any) -> Any:
     Integers outside JavaScript's safe range become strings so clients do not
     round primary keys and then submit a key that cannot match the source row.
     """
-    if value is None or isinstance(value, (bool, float, str)):
+    if value is None or isinstance(value, (bool, str)):
         return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
     if isinstance(value, int):
         return value if -(2**53) < value < 2**53 else str(value)
     if isinstance(value, dict):
