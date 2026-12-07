@@ -161,14 +161,15 @@ def _strip_sql_comments_and_strings(sql: str) -> tuple[str, bool]:
             and sql[i + 1] == "'"
             and (i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] in "_$"))
         ):
+            if ch in {"E", "e"}:
+                raise ValueError(
+                    "Escape-prefixed string literals are not supported in Sedona SQL queries."
+                )
             if saw_semicolon:
                 has_trailing_after_semicolon = True
-            is_escape = ch in {"E", "e"}
             i += 2
             while i < n:
-                if is_escape and sql[i] == "\\" and i + 1 < n:
-                    i += 2
-                elif sql[i] == "'" and i + 1 < n and sql[i + 1] == "'":
+                if sql[i] == "'" and i + 1 < n and sql[i + 1] == "'":
                     i += 2
                 elif sql[i] == "'":
                     i += 1
@@ -185,7 +186,9 @@ def _strip_sql_comments_and_strings(sql: str) -> tuple[str, bool]:
                     has_trailing_after_semicolon = True
                 tag = tag_match.group(0)
                 end_pos = sql.find(tag, i + len(tag))
-                i = end_pos + len(tag) if end_pos != -1 else n
+                if end_pos == -1:
+                    raise ValueError("Unterminated dollar-quoted string literal in Sedona SQL.")
+                i = end_pos + len(tag)
                 out.append("''")
                 continue
         # Single-quoted string literal

@@ -161,7 +161,9 @@ def test_obia_job_file_and_pruning_enforce_tenant_isolation(
     [
         "SELECT * FROM E'/etc/passwd'",
         "SELECT * FROM e'/tmp/secret.parquet'",
+        "SELECT E'\\', * FROM st_read('/etc/passwd')",
         "SELECT * FROM $$'/etc/passwd'$$",
+        "SELECT * FROM $$ , st_read('/etc/passwd')",
         "SELECT 1 AS a$b$, * FROM read_parquet('/tmp/private.parquet')",
         "SELECT * FROM \"read_parquet\"(E'/etc/passwd')",
         "SELECT * FROM \"read_parquet\"(path => '/etc/passwd')",
