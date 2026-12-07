@@ -182,7 +182,7 @@ def redact_url(url: str) -> str:
 #: taken from a caught error, which a future refresh path could easily build
 #: from the request URL. Sweeping it costs nothing and keeps the no-secret
 #: guarantee from depending on how an error message is worded.
-_LAYER_CREDENTIAL_FIELDS = ("source", "metadata", "sourcePath", "connection")
+_LAYER_CREDENTIAL_FIELDS = ("source", "metadata", "sourcePath", "connection", "streaming")
 
 
 def _sweep_layer_credentials(layer: dict[str, Any]) -> None:

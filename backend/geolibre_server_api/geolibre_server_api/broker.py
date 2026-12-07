@@ -498,9 +498,11 @@ def build_upstream_target_url(
 
 
 def extract_caller_origin(request: Request) -> str | None:
-    """Extract normalized caller origin from Origin header, falling back to Referer."""
+    """Extract caller origin from Origin, falling back to Referer only when Origin is absent."""
     origin_header = (request.headers.get("origin") or "").strip()
-    if origin_header and origin_header.lower() != "null":
+    if origin_header:
+        if origin_header.lower() == "null":
+            return None
         try:
             return validate_origin(origin_header)
         except HTTPException:

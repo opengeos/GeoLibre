@@ -630,16 +630,11 @@ def run_workflow(
                 while output_layer_id in existing_ids:
                     output_layer_id = f"cli-run-output-{suffix}"
                     suffix += 1
-                out_project["layers"].append(
-                    {
-                        "id": output_layer_id,
-                        "name": "CLI Output",
-                        "type": "geojson",
-                        "visible": True,
-                        "opacity": 1.0,
-                        "geojson": result_fc,
-                    }
-                )
+                from ..project.layers import geojson_layer
+
+                output_layer = geojson_layer("CLI Output", result_fc)
+                output_layer["id"] = output_layer_id
+                out_project["layers"].append(output_layer)
             output_path.write_text(json.dumps(out_project, indent=2), encoding="utf-8")
         else:
             output_path.write_text(json.dumps(result_fc, indent=2), encoding="utf-8")

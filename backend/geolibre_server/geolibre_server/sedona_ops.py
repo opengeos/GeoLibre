@@ -154,6 +154,43 @@ def _strip_sql_comments_and_strings(sql: str) -> tuple[str, bool]:
                     i += 1
             out.append(" ")
             continue
+        # Prefixed single-quoted string literal (e.g. E'...', X'...', B'...', R'...')
+        if (
+            ch in {"E", "e", "X", "x", "B", "b", "R", "r"}
+            and i + 1 < n
+            and sql[i + 1] == "'"
+            and (i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] in "_$"))
+        ):
+            if ch in {"E", "e"}:
+                raise ValueError(
+                    "Escape-prefixed string literals are not supported in Sedona SQL queries."
+                )
+            if saw_semicolon:
+                has_trailing_after_semicolon = True
+            i += 2
+            while i < n:
+                if sql[i] == "'" and i + 1 < n and sql[i + 1] == "'":
+                    i += 2
+                elif sql[i] == "'":
+                    i += 1
+                    break
+                else:
+                    i += 1
+            out.append("''")
+            continue
+        # Dollar-quoted string literal ($$...$$ or $tag$...$tag$)
+        if ch == "$" and (i == 0 or not (sql[i - 1].isalnum() or sql[i - 1] in "_$")):
+            tag_match = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", sql[i:])
+            if tag_match:
+                if saw_semicolon:
+                    has_trailing_after_semicolon = True
+                tag = tag_match.group(0)
+                end_pos = sql.find(tag, i + len(tag))
+                if end_pos == -1:
+                    raise ValueError("Unterminated dollar-quoted string literal in Sedona SQL.")
+                i = end_pos + len(tag)
+                out.append("''")
+                continue
         # Single-quoted string literal
         if ch == "'":
             if saw_semicolon:
@@ -233,18 +270,23 @@ _CLAUSE_END_KEYWORDS = frozenset(
 )
 
 
+_SAFE_TABLE_FUNCTIONS = frozenset({"UNNEST", "GENERATE_SERIES", "RANGE"})
+
+
 def _has_string_table_reference(stripped_sql: str) -> bool:
-    """Return True if a quoted file-path literal/identifier appears as a table ref in FROM/JOIN."""
+    """Return True if a file-path literal or disallowed table function appears in FROM/JOIN."""
     # Tokenize words (including `$` allowed by DataFusion identifiers), blanked
-    # single-quoted strings (''), path-like quoted identifiers ("/"), commas,
-    # dots (for qualified names like parquet.`/path`), and parentheses.
-    tokens = re.findall(r"''|\"/\"|[A-Za-z_][A-Za-z0-9_$]*|[(),.]", stripped_sql)
+    # single-quoted strings (''), path-like quoted identifiers ("/"), plain
+    # quoted identifiers (""), commas, dots, and parentheses.
+    tokens = re.findall(r"''|\"/\"|\"\"|[A-Za-z_][A-Za-z0-9_$]*|[(),.]", stripped_sql)
     depth = 0
     # Maps paren depth -> state of the FROM/JOIN clause active at that depth:
     # - "expect": expecting a table reference next
-    # - "after_table": just read a table identifier (a following `.` continues it)
+    # - "after_table": just read a table identifier (a following `.` continues it,
+    #   and a following `(` means a table-valued function call)
     # - "rest": inside alias or ON/USING clause until `,` or clause end
     from_depths: dict[int, str] = {}
+    last_table_tok: dict[int, str] = {}
     # Depths that contain a query (top-level depth 0 or a parenthesized SELECT),
     # so function-argument FROM syntax such as TRIM(' ' FROM ' abc ') or
     # EXTRACT(YEAR FROM '2020-01-01'::date) is not mistaken for a FROM clause.
@@ -252,6 +294,10 @@ def _has_string_table_reference(stripped_sql: str) -> bool:
     for tok in tokens:
         upper = tok.upper()
         if tok == "(":
+            if from_depths.get(depth) == "after_table":
+                fn_name = last_table_tok.get(depth, "").upper()
+                if fn_name not in _SAFE_TABLE_FUNCTIONS:
+                    return True
             was_expecting = from_depths.get(depth) == "expect"
             if depth in from_depths:
                 from_depths[depth] = "rest"
@@ -265,6 +311,7 @@ def _has_string_table_reference(stripped_sql: str) -> bool:
             continue
         if tok == ")":
             from_depths.pop(depth, None)
+            last_table_tok.pop(depth, None)
             query_depths.discard(depth)
             depth = max(0, depth - 1)
             continue
@@ -284,12 +331,17 @@ def _has_string_table_reference(stripped_sql: str) -> bool:
             continue
         if upper in _CLAUSE_END_KEYWORDS:
             from_depths.pop(depth, None)
+            last_table_tok.pop(depth, None)
             continue
         if tok in {"''", '"/"'} and from_depths[depth] == "expect":
             return True
         if upper in {"ONLY", "LATERAL"} and from_depths[depth] == "expect":
             continue
-        from_depths[depth] = "after_table" if from_depths[depth] == "expect" else "rest"
+        if from_depths[depth] == "expect":
+            from_depths[depth] = "after_table"
+            last_table_tok[depth] = tok
+        else:
+            from_depths[depth] = "rest"
     return False
 
 

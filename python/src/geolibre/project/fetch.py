@@ -127,7 +127,7 @@ def load_featurecollection(data: Any) -> dict[str, Any]:
             except (URLError, TimeoutError) as exc:
                 # Normalize transport failures to the documented ValueError
                 # contract (decode/JSON errors are already ValueError-derived).
-                raise ValueError(f"Could not load GeoJSON from URL: {text}") from exc
+                raise ValueError(f"Could not load GeoJSON from URL: {_redact_url(text)}") from exc
             if len(raw) > _MAX_GEOJSON_BYTES:
                 raise ValueError("GeoJSON response exceeds the 50 MB size limit")
             data = json.loads(raw.decode("utf-8"))

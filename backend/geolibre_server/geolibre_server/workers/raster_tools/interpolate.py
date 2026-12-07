@@ -3,6 +3,7 @@
 
 def main() -> None:
     import json
+    import math
     import re
     import sys
 
@@ -19,14 +20,14 @@ def main() -> None:
         raise SystemExit("Value field is required")
     method = str(params.get("method", "idw")).lower()
     resolution = float(params.get("resolution", 0) or 0)
-    if resolution <= 0:
+    if not math.isfinite(resolution) or resolution <= 0:
         raise SystemExit("Output pixel size (resolution) must be > 0")
     # Default to 2 only when absent/None; an explicit 0 must error rather than be
     # silently coerced to the default (0 ** 0 has no useful IDW meaning). The check
     # is gated on the method so a kriging request isn't rejected for an unused knob.
     _power = params.get("power", 2)
     power = float(2 if _power is None else _power)
-    if method == "idw" and power <= 0:
+    if method == "idw" and (not math.isfinite(power) or power <= 0):
         raise SystemExit("IDW power must be > 0")
     variogram_model = str(params.get("variogram_model", "spherical")).lower()
     nodata = -9999.0

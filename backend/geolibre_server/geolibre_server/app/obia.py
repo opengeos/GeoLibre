@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 from geolibre_server.workers import load_worker_source
 
 from .conversion import (
+    _JOB_MANAGER,
     _RUNTIME_SETUP_LOCK,
     _cancel_job,
     _job_state,
@@ -238,8 +239,7 @@ def _new_job_dir(protect: str | None = None) -> str:
     busy = {Path(protect)} if protect else set()
     busy |= {Path(folder) for folder in reserved}
     for job_id, folder in jobs:
-        state = _job_state(job_id)
-        if state is not None and state.status in {"pending", "running"}:
+        if _JOB_MANAGER.is_in_flight(job_id):
             busy.add(Path(folder))
             if job_id in uses:
                 busy.add(Path(uses[job_id]))
@@ -446,9 +446,10 @@ def obia_measure(request: MeasureRequest):
         "options": request.options.model_dump(),
     }
     folder = None
-    if request.segment_job_id:
+    if request.segment_job_id and _job_state(request.segment_job_id) is not None:
         with _JOB_DIRS_LOCK:
-            # Reuse the labels only of a job that ran this very segmentation.
+            # Reuse the labels only of a job owned by the calling tenant that ran
+            # this very segmentation.
             if _JOB_SPECS.get(request.segment_job_id) == params["segmentation"]:
                 folder = _JOB_DIRS.get(request.segment_job_id)
         if folder:
@@ -461,6 +462,8 @@ def obia_job_file(job_id: str, name: str):
     """Download one result file of an OBIA job."""
     if name not in _JOB_FILES:
         raise HTTPException(status_code=404, detail="No such result file")
+    if _job_state(job_id) is None:
+        raise HTTPException(status_code=404, detail="Result not found")
     with _JOB_DIRS_LOCK:
         folder = _JOB_DIRS.get(job_id)
     path = Path(folder) / name if folder else None

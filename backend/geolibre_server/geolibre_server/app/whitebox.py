@@ -602,7 +602,7 @@ def _default_output_path(tool_id: str, parameter_name: str, kind: str) -> str:
 
 def _coerce_value(value: Any, kind: str) -> Any:
     """Coerce a frontend parameter value using its Whitebox kind."""
-    if value in {None, ""}:
+    if value is None or value == "":
         return None
     if kind == "bool":
         if isinstance(value, bool):
@@ -753,22 +753,41 @@ def _looks_like_fs_path(value: str) -> bool:
     return ".." in text.replace("\\", "/").split("/")
 
 
+def _iter_string_values(value: Any):
+    """Yield every string contained directly or nested inside lists/tuples/dicts."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_string_values(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_string_values(item)
+
+
+def _split_multi_paths(value: str) -> list[str]:
+    """Split comma- or semicolon-delimited multi-file Whitebox parameter values."""
+    return [item.strip() for item in re.split(r"[,;]", value)]
+
+
 def _pinned_working_directory(absolute_paths: list[str]) -> str:
     """Choose the root to pin the non-batch subprocess cwd to.
 
-    Prefer the allowlisted root that already contains one of the run's
-    (validated) absolute path arguments, so a relative path argument resolves
-    alongside them; fall back to the first configured root. Without this, a
-    multi-root ``GEOLIBRE_CONVERSION_ROOTS`` deployment would resolve every
-    relative path against root #0 regardless of which root the run's files live
-    under.
-
-    Args:
-        absolute_paths: Validated absolute path arguments seen in this run.
-
-    Returns:
-        An allowlisted root directory to use as the subprocess cwd.
+    Prefer the active tenant workspace when tenant confinement is configured,
+    otherwise the allowlisted root that already contains one of the run's
+    (validated) absolute path arguments, falling back to the first root.
     """
+    from .tenant import is_tenant_workspaces_configured, tenant_workspace_root
+
+    if is_tenant_workspaces_configured():
+        tenant_root = tenant_workspace_root()
+        if tenant_root is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Path is outside the allowed processing directories",
+            )
+        tenant_root.mkdir(parents=True, exist_ok=True)
+        return str(tenant_root)
     for path in absolute_paths:
         resolved = Path(path).expanduser().resolve()
         for root in conversion._CONVERSION_ROOTS:
@@ -817,30 +836,17 @@ def _prepare_arguments(
                 )
             else:
                 value = _write_layer_input(name, embedded, temp_paths)
-        elif isinstance(value, str) and "," in value:
-            # The tool metadata is untrusted. Validate each escape-shaped
-            # comma-delimited member independently rather than trusting `kind`
-            # or treating the list as one opaque path. Plain relative members
-            # are deferred to the defense-in-depth pass below, which resolves
-            # them against the pinned working directory (checking them here
-            # would resolve against the sidecar's own cwd and wrongly reject).
-            for path_value in (item.strip() for item in value.split(",")):
-                if not _looks_like_fs_path(path_value):
-                    continue
-                _ensure_within_roots(path_value)
-                if Path(path_value).expanduser().is_absolute():
-                    absolute_paths.append(path_value)
-        elif isinstance(value, str) and _looks_like_fs_path(value):
-            # A path-shaped value must stay inside the allowlisted roots,
-            # regardless of the client-declared `kind`. `request.tool` is
-            # untrusted free-form input, so keying off `kind.endswith("_in"/"_out")`
-            # could be bypassed by mislabelling a path parameter; validate by the
-            # value's shape instead.
-            _ensure_within_roots(value)
-            # Remember absolute path args so the cwd pin can target the root they
-            # live under in a multi-root deployment.
-            if Path(value).expanduser().is_absolute():
-                absolute_paths.append(value)
+        else:
+            for str_val in _iter_string_values(value):
+                members = (
+                    _split_multi_paths(str_val) if ("," in str_val or ";" in str_val) else [str_val]
+                )
+                for path_value in members:
+                    if not _looks_like_fs_path(path_value):
+                        continue
+                    _ensure_within_roots(path_value)
+                    if Path(path_value).expanduser().is_absolute():
+                        absolute_paths.append(path_value)
         batch_directory = _batch_working_directory(value, spec)
         if batch_directory:
             _ensure_within_roots(batch_directory)
@@ -867,29 +873,19 @@ def _prepare_arguments(
     # generated so their `not working_directory` condition still holds. The root
     # is chosen from the run's absolute paths (so multi-root deployments resolve
     # relative paths under the right root), falling back to the first root.
-    if working_directory is None and conversion._CONVERSION_ROOTS:
+    from .tenant import is_tenant_workspaces_configured
+
+    roots_confined = bool(conversion._CONVERSION_ROOTS) or is_tenant_workspaces_configured()
+    if working_directory is None and roots_confined:
         working_directory = _pinned_working_directory(absolute_paths)
 
-    # Defense in depth: the cwd pin above confines a plain relative arg, but if an
-    # allowlisted root contains a symlink pointing outside it, a relative value
-    # could still traverse out. Resolve every relative, separator-bearing arg
-    # against the pinned working directory (Path.resolve follows symlinks) and
-    # reject anything that lands outside the roots. Absolute / `..` values were
-    # already validated in the loop above via _ensure_within_roots.
-    if working_directory is not None and conversion._CONVERSION_ROOTS:
+    if working_directory is not None and roots_confined:
         base = Path(working_directory)
         for value in args.values():
-            if not isinstance(value, str):
-                continue
-            # Every non-absolute string arg — including a bare filename like
-            # "pwned.tif", which could itself be a symlink planted at the root —
-            # is resolved against the pinned cwd and checked. Absolute / `..`
-            # values were already validated in the loop above. Whitebox splits a
-            # multi-dataset arg on commas, so check each member rather than the
-            # joined string (`safe.tif,escape/evil.tif` is not one path).
-            for member in (item.strip() for item in value.split(",")):
-                if member and not Path(member).is_absolute():
-                    _ensure_within_roots(str(base / member))
+            for str_val in _iter_string_values(value):
+                for member in _split_multi_paths(str_val):
+                    if member and not Path(member).is_absolute():
+                        _ensure_within_roots(str(base / member))
     return args, working_directory
 
 
@@ -1252,11 +1248,9 @@ def _normalize_output_path(path: str) -> str:
 
 
 def _known_output_paths() -> set[str]:
-    """Return the set of output paths produced by recorded jobs."""
+    """Return the set of output paths produced by jobs visible to the calling tenant."""
     paths: set[str] = set()
-    with _JOBS_LOCK:
-        jobs = list(_JOBS.values())
-    for job in jobs:
+    for job in _JOB_MANAGER.list_for_tenant():
         for value in job.outputs.values():
             candidate = value.get("path") if isinstance(value, dict) else value
             if isinstance(candidate, str) and candidate.strip():
