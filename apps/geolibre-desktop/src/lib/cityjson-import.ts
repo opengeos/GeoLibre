@@ -5,6 +5,7 @@
  */
 import type { LayerStyle } from "@geolibre/core";
 import type { FeatureCollection, Geometry } from "geojson";
+import { CITY_TEXTURE_MAX_BYTES, type CityTextureImages } from "./city-model-zip";
 import type { CityJsonModel, CityJsonSkipped } from "./cityjson";
 import {
   cityJsonConverter,
@@ -22,6 +23,7 @@ import {
   CITY_SURFACE_KINDS,
   cityJsonSurfacesInSlices,
   cityJsonWires,
+  type CityMultiPolygon,
   type CitySurfaceKind,
 } from "./cityjson-surfaces";
 
@@ -60,6 +62,8 @@ export interface CityJsonImport {
   hulls: number;
   partials: number;
   terrainLeftOut: number;
+  /** Images left out of some layer because the layers together would hold too much. */
+  texturesOmitted: number;
 }
 
 export interface CityJsonImportOptions extends SliceOptions {
@@ -68,6 +72,8 @@ export interface CityJsonImportOptions extends SliceOptions {
   lod?: string;
   /** Whether the 3D surfaces take the file's material colors; true when omitted. */
   materials?: boolean;
+  /** The images of the model's textures, from a ZIP. */
+  images?: CityTextureImages;
   /** A coordinate system given by the user, over the one the file names. */
   crs?: string;
 }
@@ -100,6 +106,48 @@ function surfaceStyle(kind: CitySurfaceKind): Partial<LayerStyle> {
 }
 
 /**
+ * The `cityTextures` metadata of a surface layer: the images its faces use, by
+ * the place of the texture in the model's `textures`. Each layer keeps its own
+ * copy of an image, so what the layers hold together is bounded by `budget`
+ * (bytes of data URLs left): an image that no longer fits is left out of the
+ * layer, with the texture data of its faces, and recorded in `dropped`.
+ */
+function layerTextures(
+  collection: FeatureCollection<CityMultiPolygon>,
+  model: CityJsonModel,
+  urls: Record<number, string>,
+  budget: { left: number },
+  dropped: Set<number>,
+): Record<string, unknown> {
+  const used = new Set<number>();
+  for (const feature of collection.features) {
+    for (const texture of feature.geometry.faceTextures ?? []) {
+      if (texture) used.add(texture.image);
+    }
+  }
+  const kept: Record<number, { url: string; wrap: string | null }> = {};
+  for (const index of used) {
+    const url = urls[index];
+    if (url.length > budget.left) {
+      dropped.add(index);
+      continue;
+    }
+    budget.left -= url.length;
+    kept[index] = { url, wrap: model.textures?.[index]?.wrap ?? null };
+  }
+  if (Object.keys(kept).length < used.size) {
+    for (const { geometry } of collection.features) {
+      const faces = geometry.faceTextures?.map((texture) =>
+        texture && kept[texture.image] ? texture : null,
+      );
+      if (faces?.some(Boolean)) geometry.faceTextures = faces;
+      else delete geometry.faceTextures;
+    }
+  }
+  return Object.keys(kept).length > 0 ? { cityTextures: kept } : {};
+}
+
+/**
  * The EPSG code to read a model in: the user's choice, else the file's, else
  * longitude/latitude when the coordinates fit it.
  */
@@ -125,7 +173,7 @@ function modelCode(model: CityJsonModel, given: string): { code: number; assumed
  */
 export async function buildCityJsonImport(
   model: CityJsonModel,
-  { display, lod, materials = true, crs = "", ...slices }: CityJsonImportOptions,
+  { display, lod, materials = true, images, crs = "", ...slices }: CityJsonImportOptions,
 ): Promise<CityJsonImport> {
   const { code, assumed } = modelCode(model, crs);
   const convert = await cityJsonConverter(code);
@@ -149,12 +197,21 @@ export async function buildCityJsonImport(
   let hulls = 0;
   let partials = 0;
   let terrainLeftOut = 0;
+  const droppedImages = new Set<number>();
   if (display === "surfaces") {
-    const surfaces = await cityJsonSurfacesInSlices(inMetres, { ...slices, lod, materials });
+    const urls = images?.urls ?? {};
+    const budget = { left: CITY_TEXTURE_MAX_BYTES };
+    const surfaces = await cityJsonSurfacesInSlices(inMetres, {
+      ...slices,
+      lod,
+      materials,
+      images: new Set(Object.keys(urls).map(Number)),
+    });
     for (const kind of CITY_SURFACE_KINDS) {
       add(kind, surfaces[kind], surfaceStyle(kind), {
         shadeFaces: true,
         ...(lod ? { cityJsonLod: lod } : {}),
+        ...layerTextures(surfaces[kind], model, urls, budget, droppedImages),
       });
     }
   } else {
@@ -182,7 +239,15 @@ export async function buildCityJsonImport(
   await new Promise((resolve) => setTimeout(resolve, 0));
   slices.signal?.throwIfAborted();
   if (layers.length === 0) throw new CityJsonImportError("nothingToDraw");
-  return { code, assumedLongitudeLatitude: assumed, layers, hulls, partials, terrainLeftOut };
+  return {
+    code,
+    assumedLongitudeLatitude: assumed,
+    layers,
+    hulls,
+    partials,
+    terrainLeftOut,
+    texturesOmitted: droppedImages.size,
+  };
 }
 
 export type CityJsonNoticeKind =

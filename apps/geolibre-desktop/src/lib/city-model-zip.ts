@@ -10,12 +10,38 @@ import {
   declaresCityGml,
   declaresCityJson,
   isCityJsonFileName,
+  type CityJsonModel,
 } from "./cityjson";
 
 /** The largest archive read whole to look into its files for a model. */
 const PROBE_MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 /** Most files of an archive looked into, nearest the root first. */
 const PROBE_MAX_ENTRIES = 16;
+/** Most bytes of image data URLs kept for one model, however many textures name an image. */
+export const CITY_TEXTURE_MAX_BYTES = 100 * 1024 * 1024;
+/** Most bytes of images unpacked from one archive: what fits in the data URLs kept. */
+const ARCHIVE_IMAGE_MAX_BYTES = Math.floor((CITY_TEXTURE_MAX_BYTES * 3) / 4);
+/** Most images read for one model. */
+export const CITY_TEXTURE_MAX_IMAGES = 256;
+
+const IMAGE_TYPES: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+  bmp: "image/bmp",
+};
+
+/** The images found for a model's textures. */
+export interface CityTextureImages {
+  /** A data URL by the texture's place in the model's `textures`. */
+  urls: Record<number, string>;
+  /** Textures in use whose image isn't in the archive or can't be shown. */
+  missing: number;
+  /** Textures in use left out by the limits on images. */
+  omitted: number;
+}
 
 /** Whether bytes start like a ZIP archive: a file's header, or the end of an empty one. */
 export function isZipData(bytes: Uint8Array): boolean {
@@ -23,9 +49,14 @@ export function isZipData(bytes: Uint8Array): boolean {
   return a === 0x50 && b === 0x4b && ((c === 0x03 && d === 0x04) || (c === 0x05 && d === 0x06));
 }
 
-function unzip(bytes: Uint8Array, wanted: (name: string, size: number) => boolean) {
+function unzip(
+  bytes: Uint8Array,
+  wanted: (name: string, size: number, compression: number) => boolean,
+) {
   try {
-    return unzipSync(bytes, { filter: (file) => wanted(file.name, file.originalSize) });
+    return unzipSync(bytes, {
+      filter: (file) => wanted(file.name, file.originalSize, file.compression),
+    });
   } catch (error) {
     if (error instanceof CityJsonError) throw error;
     throw new CityJsonError("zip", "The ZIP archive can't be read.");
@@ -165,4 +196,154 @@ export async function isCityModelArchive(
   } catch {
     return false;
   }
+}
+
+/**
+ * The path in the archive an image address names, relative to the model's
+ * folder; null for an address elsewhere (a URL, an absolute path, or one that
+ * climbs out of the archive), which is never read.
+ *
+ * @param entry - The model's path in the archive.
+ * @param image - The address the model gives.
+ */
+export function archiveImagePath(entry: string, image: string): string | null {
+  // The address is a URI: its escapes are read before the checks, so `%2e%2e` climbs like `..`.
+  let decoded = image.trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // A `%` that is not an escape: the address is a plain name.
+  }
+  const address = decoded.replace(/\\/g, "/");
+  if (!address || address.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(address)) return null;
+  const path = entry.split("/").slice(0, -1);
+  for (const part of address.split("/")) {
+    if (part === "..") {
+      if (path.pop() === undefined) return null;
+    } else if (part && part !== ".") path.push(part);
+  }
+  return path.join("/");
+}
+
+function dataUrl(type: string, bytes: Uint8Array): string {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x2000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x2000));
+  }
+  return `data:${type};base64,${btoa(binary)}`;
+}
+
+/** The textures some face of a model uses, by index. */
+function usedTextures(model: CityJsonModel): number[] {
+  const used = new Set<number>();
+  for (const object of model.objects) {
+    for (const geometry of object.geometries) {
+      for (const face of geometry.faces) if (face.texture) used.add(face.texture.index);
+    }
+  }
+  return [...used].sort((a, b) => a - b);
+}
+
+/**
+ * Read from an archive the images a model's faces use. Of a name the archive
+ * repeats only its first entry is read, and no more than
+ * {@link CITY_TEXTURE_MAX_IMAGES} images or, as data URLs,
+ * {@link CITY_TEXTURE_MAX_BYTES} bytes are kept. An image that can't be
+ * unpacked, or is of a kind that can't be shown, counts as missing: it never
+ * stops the model from opening.
+ *
+ * @param bytes - The archive.
+ * @param entry - The model's path in it.
+ * @param model - The parsed model.
+ * @returns The images, and how many textures go without one.
+ */
+export function readArchiveImages(
+  bytes: Uint8Array,
+  entry: string,
+  model: CityJsonModel,
+): CityTextureImages {
+  const used = usedTextures(model);
+  const paths = used.map((index) => archiveImagePath(entry, model.textures?.[index]?.image ?? ""));
+  const typeOf = (path: string) => {
+    const extension = path.toLowerCase().split(".").pop() ?? "";
+    // Own keys only: `constructor` and the like are not kinds of image.
+    return Object.hasOwn(IMAGE_TYPES, extension) ? IMAGE_TYPES[extension] : undefined;
+  };
+  // Only the kinds that can be shown are looked for, so no other takes a place.
+  const wanted = new Set(
+    paths.flatMap((path) => (path && typeOf(path) ? [path.toLowerCase()] : [])),
+  );
+  // The names seen, so that only the first entry of a repeated one counts, whatever becomes of it.
+  const seen = new Set<string>();
+  const taken = new Set<string>();
+  const refused = new Set<string>();
+  let total = 0;
+  // Which entries to unpack is settled first, without unpacking any.
+  unzip(bytes, (name, size, compression) => {
+    const key = name.toLowerCase();
+    if (!wanted.has(key) || seen.has(name)) return false;
+    seen.add(name);
+    // Only stored and deflated entries can be unpacked.
+    if (compression !== 0 && compression !== 8) return false;
+    if (taken.size >= CITY_TEXTURE_MAX_IMAGES || total + size > ARCHIVE_IMAGE_MAX_BYTES) {
+      refused.add(key);
+      return false;
+    }
+    taken.add(name);
+    total += size;
+    return false;
+  });
+  // All at once; if one is damaged, each on its own, so that it loses its image and no other.
+  let files: Record<string, Uint8Array> = {};
+  const unpacked = new Set<string>();
+  try {
+    files = unzip(bytes, (candidate) => {
+      const wantedNow = taken.has(candidate) && !unpacked.has(candidate);
+      if (wantedNow) unpacked.add(candidate);
+      return wantedNow;
+    });
+  } catch {
+    files = {};
+    for (const name of taken) {
+      let first = true;
+      try {
+        const data = unzip(bytes, (candidate) => {
+          const wantedNow = first && candidate === name;
+          if (wantedNow) first = false;
+          return wantedNow;
+        })[name];
+        if (data) files[name] = data;
+      } catch {
+        // Left out: its texture counts as missing.
+      }
+    }
+  }
+  const byKey = new Map(Object.entries(files).map(([name, data]) => [name.toLowerCase(), data]));
+  // One URL per entry, however many textures name it.
+  const encoded = new Map<Uint8Array, string>();
+  let kept = 0;
+  const result: CityTextureImages = { urls: {}, missing: 0, omitted: 0 };
+  used.forEach((index, position) => {
+    const path = paths[position];
+    const key = path?.toLowerCase() ?? "";
+    const type = path ? typeOf(path) : undefined;
+    // The exact name; another spelling of it only when the archive has no entry of that name.
+    const data = (path && files[path]) || (path && !seen.has(path) ? byKey.get(key) : undefined);
+    if (!type || !data) {
+      result[refused.has(key) ? "omitted" : "missing"] += 1;
+      return;
+    }
+    let url = encoded.get(data);
+    if (url === undefined) {
+      url = dataUrl(type, data);
+      encoded.set(data, url);
+    }
+    if (kept + url.length > CITY_TEXTURE_MAX_BYTES) {
+      result.omitted += 1;
+      return;
+    }
+    kept += url.length;
+    result.urls[index] = url;
+  });
+  return result;
 }

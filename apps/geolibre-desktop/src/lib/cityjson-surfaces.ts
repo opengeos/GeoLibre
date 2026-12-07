@@ -5,6 +5,7 @@
  * every height difference in it. The absolute heights stay in `z_min` and
  * `z_max`.
  */
+import earcut from "earcut";
 import type {
   Feature,
   FeatureCollection,
@@ -13,7 +14,14 @@ import type {
   MultiPolygon,
   Position,
 } from "geojson";
-import type { CityColor, CityGeometry, CityJsonModel, CityObject } from "./cityjson";
+import type {
+  CityColor,
+  CityFace,
+  CityGeometry,
+  CityJsonModel,
+  CityObject,
+  CityUv,
+} from "./cityjson";
 import {
   cityJsonHeights,
   cityProperties,
@@ -41,7 +49,7 @@ export const CITY_SURFACE_KINDS = [
 
 export type CitySurfaceKind = (typeof CITY_SURFACE_KINDS)[number];
 
-export type CitySurfaces = Record<CitySurfaceKind, FeatureCollection<MultiPolygon>>;
+export type CitySurfaces = Record<CitySurfaceKind, FeatureCollection<CityMultiPolygon>>;
 
 const KIND_BY_SEMANTIC: Record<string, CitySurfaceKind> = {
   GroundSurface: "ground",
@@ -97,11 +105,57 @@ function surfaceKind(type: string, semantic: string | null): CitySurfaceKind {
     : "other";
 }
 
+/** The texture of a face, ready to be drawn. */
+export interface CityDrawnTexture {
+  /** The image's place in the model's `textures`. */
+  image: number;
+  /** One coordinate per point of the rings, left open, ring after ring. */
+  uv: CityUv[];
+  /** Places in `uv`, three per triangle. */
+  triangles: number[];
+}
+
 /**
- * A surface group's faces. `faceColors`, one per polygon, holds the file's own
- * colors; it is not a property, so it stays out of tables and popups.
+ * A surface group's faces. `faceColors` and `faceTextures`, one per polygon,
+ * hold the file's own looks; they are not properties, so they stay out of
+ * tables and popups.
  */
-export type CityMultiPolygon = MultiPolygon & { faceColors?: (CityColor | null)[] };
+export type CityMultiPolygon = MultiPolygon & {
+  faceColors?: (CityColor | null)[];
+  faceTextures?: (CityDrawnTexture | null)[];
+};
+
+/**
+ * A face's triangles, as places in its points taken ring after ring, found on
+ * the axis plane the face lies most along. The points are the model's own, so
+ * a small model keeps the precision a projected one would lose.
+ */
+function triangulate(rings: CityFace["rings"]): number[] {
+  const normal = [0, 0, 0];
+  const outer = rings[0];
+  outer.forEach((a, index) => {
+    const b = outer[(index + 1) % outer.length];
+    normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+    normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+    normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+  });
+  const size = normal.map(Math.abs);
+  const drop = size.indexOf(Math.max(...size));
+  const [u, v] = [0, 1, 2].filter((axis) => axis !== drop);
+  // Measured from a point of the face, so large coordinates keep their detail.
+  const flat = rings.flat().flatMap((point) => [point[u] - outer[0][u], point[v] - outer[0][v]]);
+  const holes: number[] = [];
+  let at = 0;
+  for (const ring of rings.slice(0, -1)) holes.push((at += ring.length));
+  return earcut(flat, holes.length ? holes : undefined, 2);
+}
+
+/** A face's texture with its triangles; null without a texture, or when it has no area. */
+function drawnTexture({ rings, texture }: CityFace): CityDrawnTexture | null {
+  if (!texture) return null;
+  const triangles = triangulate(rings);
+  return triangles.length ? { image: texture.index, uv: texture.uv.flat(), triangles } : null;
+}
 
 /** Whether any face of a model has a material color. */
 export function cityJsonHasMaterials(model: CityJsonModel): boolean {
@@ -259,9 +313,14 @@ export function cityJsonWires(model: CityJsonModel, lod?: string): CityWires {
  */
 export async function cityJsonSurfacesInSlices(
   model: CityJsonModel,
-  { lod, materials, ...options }: SliceOptions & { lod?: string; materials?: boolean } = {},
+  {
+    lod,
+    materials,
+    images,
+    ...options
+  }: SliceOptions & { lod?: string; materials?: boolean; images?: ReadonlySet<number> } = {},
 ): Promise<CitySurfaces> {
-  const builder = surfaceBuilder(model, lod, materials);
+  const builder = surfaceBuilder(model, lod, materials, images);
   await inSlices(model.objects, builder.add, options);
   return builder.result();
 }
@@ -274,20 +333,27 @@ export async function cityJsonSurfacesInSlices(
  * @param lod - The level of detail to draw, as written; each object's highest
  *   when omitted.
  * @param materials - Whether to keep the faces' material colors.
+ * @param images - The textures whose images are at hand; their faces keep them.
  * @returns The features of each surface group.
  */
 export function cityJsonSurfaces(
   model: CityJsonModel,
   lod?: string,
   materials?: boolean,
+  images?: ReadonlySet<number>,
 ): CitySurfaces {
-  const builder = surfaceBuilder(model, lod, materials);
+  const builder = surfaceBuilder(model, lod, materials, images);
   for (const object of model.objects) builder.add(object);
   return builder.result();
 }
 
 /** Collects the surface features of a model, one object at a time. */
-function surfaceBuilder(model: CityJsonModel, lod?: string, materials = true) {
+function surfaceBuilder(
+  model: CityJsonModel,
+  lod?: string,
+  materials = true,
+  images: ReadonlySet<number> = new Set(),
+) {
   const target = lod ? lodRank(lod) : Infinity;
   const { ranges, lowest: datum, grounds, standsInParts } = cityJsonHeights(model);
   const features = Object.fromEntries(
@@ -304,6 +370,7 @@ function surfaceBuilder(model: CityJsonModel, lod?: string, materials = true) {
     const ground = grounds.get(object.id)!;
     const polygons: Partial<Record<CitySurfaceKind, Position[][][]>> = {};
     const colors: Partial<Record<CitySurfaceKind, (CityColor | null)[]>> = {};
+    const textures: Partial<Record<CitySurfaceKind, (CityDrawnTexture | null)[]>> = {};
     for (const face of detail.faces) {
       const rings: Position[][] = face.rings.map((ring) =>
         [...ring, ring[0]].map(([x, y, z]) => [x, y, z - datum]),
@@ -311,6 +378,9 @@ function surfaceBuilder(model: CityJsonModel, lod?: string, materials = true) {
       const kind = surfaceKind(object.type, face.semantic);
       (polygons[kind] ??= []).push(rings);
       (colors[kind] ??= []).push(materials ? face.color : null);
+      (textures[kind] ??= []).push(
+        face.texture && images.has(face.texture.index) ? drawnTexture(face) : null,
+      );
     }
     for (const kind of CITY_SURFACE_KINDS) {
       const coordinates = polygons[kind];
@@ -321,6 +391,7 @@ function surfaceBuilder(model: CityJsonModel, lod?: string, materials = true) {
           type: "MultiPolygon",
           coordinates,
           ...(colors[kind]!.some(Boolean) ? { faceColors: colors[kind] } : {}),
+          ...(textures[kind]!.some(Boolean) ? { faceTextures: textures[kind] } : {}),
         } as CityMultiPolygon,
         properties: drawnProperties(object, detail.lod, kind, range, ground),
       });
