@@ -323,7 +323,12 @@ fn terminate_sidecar_process_group(child: &mut Child) {
         return;
     };
     let _ = unsafe { kill(process_group, SIGTERM) };
-    thread::sleep(Duration::from_millis(250));
+    for _ in 0..25 {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     let _ = unsafe { kill(process_group, SIGKILL) };
 }
 

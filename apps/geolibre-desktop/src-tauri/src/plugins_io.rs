@@ -475,7 +475,7 @@ fn plugin_roots(additional_plugin_directories: Vec<String>, plugins_dir: PathBuf
     let mut seen_dirs = HashSet::new();
     for directory in additional_plugin_directories {
         let directory = directory.trim();
-        if directory.is_empty() {
+        if directory.is_empty() || !crate::local_files::is_safe_absolute_path(directory) {
             continue;
         }
         let path = PathBuf::from(directory);
@@ -1219,5 +1219,20 @@ mod tests {
             .expect_err("symlink escaping plugin dir must fail");
         assert!(err.contains("resolves outside the plugin directory"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn plugin_roots_filters_unc_and_traversal_directories() {
+        let app_dir = std::path::PathBuf::from("/tmp/geolibre-app-plugins");
+        let roots = super::plugin_roots(
+            vec![
+                r"\\attacker\share\plugins".to_string(),
+                "/tmp/a/../escape".to_string(),
+                "relative/path".to_string(),
+            ],
+            app_dir.clone(),
+        );
+        assert_eq!(roots, vec![app_dir]);
     }
 }

@@ -519,14 +519,10 @@ fn fetch_url_response_blocking(
         .map(str::to_owned);
     let body = if discard_error_body && !(200..300).contains(&status) {
         Vec::new()
-    } else if let Some(limit) = max_bytes {
-        let content_length = response.content_length();
-        crate::http_body::read_limited_body(response, content_length, limit)?
     } else {
-        response
-            .bytes()
-            .map(|bytes| bytes.to_vec())
-            .map_err(|error| format!("Could not read response body: {error}"))?
+        let effective_limit = resolve_max_fetch_bytes(max_bytes);
+        let content_length = response.content_length();
+        crate::http_body::read_limited_body(response, content_length, effective_limit)?
     };
     Ok(NativeHttpResponse {
         status,
@@ -534,6 +530,18 @@ fn fetch_url_response_blocking(
         content_type,
         body,
     })
+}
+
+/// Hard upper bound on response bodies buffered into memory by native HTTP
+/// commands (256 MiB), applied even when the caller omits `max_bytes`.
+const DEFAULT_MAX_FETCH_BYTES: u64 = 256 * 1024 * 1024;
+/// Upper bound on response bodies inspected by `resolve_url_redirect` (1 MiB).
+const MAX_URL_RESOLVE_BODY_BYTES: u64 = 1024 * 1024;
+
+fn resolve_max_fetch_bytes(max_bytes: Option<u64>) -> u64 {
+    max_bytes
+        .map(|limit| limit.min(DEFAULT_MAX_FETCH_BYTES))
+        .unwrap_or(DEFAULT_MAX_FETCH_BYTES)
 }
 
 /// Resolves the request budget for a fetch, defaulting to the tile timeout and
@@ -569,15 +577,9 @@ fn fetch_url_bytes_blocking(
         return Err(format!("Request failed with status {status}"));
     }
 
-    if let Some(limit) = max_bytes {
-        let content_length = response.content_length();
-        crate::http_body::read_limited_body(response, content_length, limit)
-    } else {
-        response
-            .bytes()
-            .map(|bytes| bytes.to_vec())
-            .map_err(|error| format!("Could not read response body: {error}"))
-    }
+    let effective_limit = resolve_max_fetch_bytes(max_bytes);
+    let content_length = response.content_length();
+    crate::http_body::read_limited_body(response, content_length, effective_limit)
 }
 
 #[tauri::command]
@@ -609,9 +611,10 @@ fn resolve_url_redirect_blocking(url: String) -> Result<String, String> {
         return Ok(response.url().to_string());
     }
 
-    let body = response
-        .text()
-        .map_err(|error| format!("Could not read response body: {error}"))?;
+    let content_length = response.content_length();
+    let body_bytes =
+        crate::http_body::read_limited_body(response, content_length, MAX_URL_RESOLVE_BODY_BYTES)?;
+    let body = String::from_utf8_lossy(&body_bytes);
 
     resolved_url_from_body(&body).ok_or_else(|| "Could not resolve URL".to_string())
 }
@@ -893,6 +896,19 @@ mod tests {
         assert_eq!(
             resolve_fetch_timeout_secs(Some(u64::MAX)),
             MAX_FETCH_TIMEOUT_SECS
+        );
+    }
+
+    #[test]
+    fn caps_fetch_max_bytes_even_when_unbounded() {
+        assert_eq!(
+            super::resolve_max_fetch_bytes(None),
+            super::DEFAULT_MAX_FETCH_BYTES
+        );
+        assert_eq!(super::resolve_max_fetch_bytes(Some(1024)), 1024);
+        assert_eq!(
+            super::resolve_max_fetch_bytes(Some(u64::MAX)),
+            super::DEFAULT_MAX_FETCH_BYTES
         );
     }
 }

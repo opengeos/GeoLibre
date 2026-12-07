@@ -74,12 +74,17 @@ pub(crate) struct SidecarServerState {
 #[cfg(not(feature = "mas"))]
 pub(crate) struct SidecarProcess {
     child: Child,
+    reaped: bool,
 }
 
 #[cfg(not(feature = "mas"))]
 impl SidecarProcess {
     fn terminate(&mut self) {
+        if self.reaped {
+            return;
+        }
         terminate_sidecar_child(&mut self.child);
+        self.reaped = true;
     }
 }
 
@@ -194,6 +199,7 @@ fn start_geolibre_sidecar_blocking(
                     token: sidecar_token().to_string(),
                 });
             }
+            sidecar.reaped = true;
             *process = None;
         }
     }
@@ -291,14 +297,23 @@ fn start_geolibre_sidecar_blocking(
     if state.generation.load(std::sync::atomic::Ordering::SeqCst) != start_gen {
         drop(process);
         // Drop triggers `SidecarProcess::drop` -> `terminate()` exactly once.
-        drop(SidecarProcess { child });
+        drop(SidecarProcess {
+            child,
+            reaped: false,
+        });
         return Err("GeoLibre sidecar startup was cancelled.".to_string());
     }
     if process.is_some() {
         drop(process);
-        drop(SidecarProcess { child });
+        drop(SidecarProcess {
+            child,
+            reaped: false,
+        });
     } else {
-        *process = Some(SidecarProcess { child });
+        *process = Some(SidecarProcess {
+            child,
+            reaped: false,
+        });
     }
 
     Ok(SidecarServerInfo {

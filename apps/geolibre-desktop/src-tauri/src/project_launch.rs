@@ -185,11 +185,22 @@ pub(crate) fn read_project_file(path: String) -> Result<String, String> {
     // `\\?\C:\…` verbatim path on Windows, which the UNC check would reject.
     let canonical =
         fs::canonicalize(&path).map_err(|error| format!("Could not read project file: {error}"))?;
-    let resolved = canonical.to_string_lossy().to_ascii_lowercase();
+    let resolved_raw = canonical.to_string_lossy();
+    if crate::local_files::is_unc_resolved_path(&resolved_raw) {
+        return Err(format!(
+            "Refusing to read \"{path}\": resolves to a network path"
+        ));
+    }
+    let resolved = resolved_raw.to_ascii_lowercase();
     if !(resolved.ends_with(".geolibre") || resolved.ends_with(".geolibre.json")) {
         return Err(format!(
             "Refusing to read \"{path}\": resolves to a non-project file"
         ));
+    }
+    let meta = fs::metadata(&canonical)
+        .map_err(|error| format!("Could not read project file: {error}"))?;
+    if !meta.is_file() {
+        return Err(format!("Refusing to read \"{path}\": not a regular file"));
     }
     fs::read_to_string(&canonical).map_err(|error| format!("Could not read project file: {error}"))
 }

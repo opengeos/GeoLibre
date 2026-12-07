@@ -468,10 +468,11 @@ fn load_native_vector_file_binary_blocking(
                 .iter()
                 .map(|column| quote_identifier(column))
                 .collect();
+            let geom_alias = export_geometry_alias(&prepared.property_columns);
             select_columns.push(format!(
                 "{} AS {}",
                 prepared.geometry_wgs84_sql,
-                quote_identifier("geom")
+                quote_identifier(&geom_alias)
             ));
             let select_sql = format!(
                 "SELECT {} FROM ({}) AS data{}",
@@ -1394,12 +1395,44 @@ fn read_prj_sidecar_crs(shp_path: &str) -> Option<String> {
     None
 }
 
-/// The trimmed contents of a file, or `None` when it cannot be read or is empty.
+/// Maximum size of a shapefile `.prj` WKT sidecar read into memory (64 KiB).
+const MAX_PRJ_SIDECAR_BYTES: u64 = 64 * 1024;
+
+fn export_geometry_alias(property_columns: &[String]) -> String {
+    if !property_columns
+        .iter()
+        .any(|col| col.eq_ignore_ascii_case("geom"))
+    {
+        return "geom".to_string();
+    }
+    let mut candidate = "__geolibre_export_geom".to_string();
+    let mut index = 2usize;
+    while property_columns
+        .iter()
+        .any(|col| col.eq_ignore_ascii_case(&candidate))
+    {
+        candidate = format!("__geolibre_export_geom_{index}");
+        index += 1;
+    }
+    candidate
+}
+
+/// The trimmed contents of a bounded regular local file, or `None` when it
+/// cannot be safely read or is empty.
 fn read_nonempty_trimmed(path: &Path) -> Option<String> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    let resolved = canonical.to_string_lossy();
+    if crate::local_files::is_unc_resolved_path(&resolved) {
+        return None;
+    }
+    let meta = std::fs::metadata(&canonical).ok()?;
+    if !meta.is_file() || meta.len() > MAX_PRJ_SIDECAR_BYTES {
+        return None;
+    }
     // Decode lossily rather than with `read_to_string` so a `.prj` carrying a
     // stray non-UTF-8 byte still yields its WKT instead of silently reverting to
     // the pre-fix "no reprojection" behavior.
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = std::fs::read(&canonical).ok()?;
     let trimmed = String::from_utf8_lossy(&bytes).trim().to_string();
     if trimmed.is_empty() {
         None
@@ -3010,6 +3043,22 @@ mod tests {
             decoded["features"].as_array().map(|f| f.len()),
             Some(0),
             "empty bbox FlatGeobuf must contain zero features"
+        );
+    }
+
+    #[test]
+    fn export_geometry_alias_avoids_colliding_with_property_columns() {
+        assert_eq!(
+            export_geometry_alias(&["id".to_string(), "name".to_string()]),
+            "geom"
+        );
+        assert_eq!(
+            export_geometry_alias(&["id".to_string(), "GEOM".to_string()]),
+            "__geolibre_export_geom"
+        );
+        assert_eq!(
+            export_geometry_alias(&["geom".to_string(), "__geolibre_export_geom".to_string(),]),
+            "__geolibre_export_geom_2"
         );
     }
 }

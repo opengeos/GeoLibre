@@ -56,14 +56,19 @@ pub(crate) struct JupyterServerState {
 #[cfg(not(feature = "mas"))]
 pub(crate) struct JupyterProcess {
     child: Child,
+    reaped: bool,
 }
 
 #[cfg(not(feature = "mas"))]
 impl JupyterProcess {
     fn terminate(&mut self) {
+        if self.reaped {
+            return;
+        }
         // Same process-group teardown as the sidecar (the child is spawned with
         // its own group, so this reaps `uv`/`jupyter`/kernel descendants).
         terminate_sidecar_child(&mut self.child);
+        self.reaped = true;
     }
 }
 
@@ -154,6 +159,7 @@ fn start_jupyter_server_blocking(
                     token,
                 });
             }
+            server.reaped = true;
             *process = None;
         }
     }
@@ -246,8 +252,8 @@ fn start_jupyter_server_blocking(
         // Fail fast instead of hopping to another port we'd never discover.
         .arg("--ServerApp.port_retries=0")
         .arg(format!("--ServerApp.root_dir={}", notebooks_dir.display()))
-        .arg(format!("--IdentityProvider.token={token}"))
         .current_dir(&project_dir)
+        .env("JUPYTER_TOKEN", &token)
         .env("GEOLIBRE_UV", &uv)
         .env("GEOLIBRE_RUNTIME_DIR", &runtime_dir)
         .env("UV_CACHE_DIR", runtime_dir.join("uv-cache"))
@@ -293,7 +299,10 @@ fn start_jupyter_server_blocking(
             terminate_sidecar_child(&mut child);
             return Err("Jupyter server startup was cancelled.".to_string());
         }
-        *process = Some(JupyterProcess { child });
+        *process = Some(JupyterProcess {
+            child,
+            reaped: false,
+        });
         *state
             .token
             .lock()

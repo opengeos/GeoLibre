@@ -175,7 +175,11 @@ pub(crate) fn match_ble_profile(
 
 fn find_notify_characteristic(
     characteristics: &BTreeSet<Characteristic>,
-) -> Option<(&'static BleNmeaProfile, Characteristic, Option<Characteristic>)> {
+) -> Option<(
+    &'static BleNmeaProfile,
+    Characteristic,
+    Option<Characteristic>,
+)> {
     let pairs: Vec<(Uuid, Uuid)> = characteristics
         .iter()
         .map(|c| (c.service_uuid, c.uuid))
@@ -220,7 +224,10 @@ fn map_btleplug_error(err: btleplug::Error) -> GnssNativeError {
         }
         btleplug::Error::TimedOut(dur) => GnssNativeError::new(
             "CONNECT_FAILED",
-            format!("Bluetooth LE operation timed out after {} s.", dur.as_secs()),
+            format!(
+                "Bluetooth LE operation timed out after {} s.",
+                dur.as_secs()
+            ),
         ),
         other => {
             let text = other.to_string();
@@ -396,60 +403,71 @@ pub async fn gnss_ble_connect(
         ));
     };
 
-    // Open the notification stream before subscribing or granting SPS credits
-    // so early packets emitted right after subscription cannot be missed.
-    let mut notifications = match peripheral.notifications().await {
-        Ok(stream) => stream,
-        Err(err) => {
-            disconnect_best_effort(&peripheral).await;
-            return Err(GnssNativeError::new(
+    // Open the notification stream and finish GATT subscriptions under the
+    // connection timeout so a stalled receiver cannot hold `state.connecting`.
+    let gatt_setup = async {
+        let notifications = peripheral.notifications().await.map_err(|err| {
+            GnssNativeError::new(
                 "CONNECT_FAILED",
                 format!("Could not open notification stream: {err}"),
+            )
+        })?;
+
+        // Per u-blox SPS Figure 5, Credits CCCD must be enabled BEFORE FIFO CCCD
+        // on unbonded receivers so the server selects credit-controlled mode.
+        if let Some(ref credits) = credits_char {
+            peripheral.subscribe(credits).await.map_err(|err| {
+                GnssNativeError::new(
+                    "CONNECT_FAILED",
+                    format!("Could not subscribe to u-blox SPS credits: {err}"),
+                )
+            })?;
+        }
+
+        if let Err(err) = peripheral.subscribe(&notify_char).await {
+            if let Some(ref credits) = credits_char {
+                let _ = peripheral.unsubscribe(credits).await;
+            }
+            return Err(GnssNativeError::new(
+                "CONNECT_FAILED",
+                format!("Could not subscribe to NMEA notifications: {err}"),
+            ));
+        }
+
+        if let Some(ref credits) = credits_char {
+            if let Err(err) = peripheral
+                .write(
+                    credits,
+                    &[UBLOX_SPS_INITIAL_CREDITS],
+                    credits_write_type(credits),
+                )
+                .await
+            {
+                let _ = peripheral.unsubscribe(&notify_char).await;
+                let _ = peripheral.unsubscribe(credits).await;
+                return Err(GnssNativeError::new(
+                    "CONNECT_FAILED",
+                    format!("Could not grant initial u-blox SPS credits: {err}"),
+                ));
+            }
+        }
+        Ok(notifications)
+    };
+
+    let mut notifications = match tokio::time::timeout(CONNECT_TIMEOUT, gatt_setup).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(err)) => {
+            disconnect_best_effort(&peripheral).await;
+            return Err(err);
+        }
+        Err(_) => {
+            disconnect_best_effort(&peripheral).await;
+            return Err(GnssNativeError::new(
+                "CONNECT_TIMEOUT",
+                format!("Timed out configuring GATT notifications on {display_name}."),
             ));
         }
     };
-
-    // Per u-blox SPS Figure 5, Credits CCCD must be enabled BEFORE FIFO CCCD
-    // on unbonded receivers so the server selects credit-controlled mode.
-    if let Some(ref credits) = credits_char {
-        if let Err(err) = peripheral.subscribe(credits).await {
-            disconnect_best_effort(&peripheral).await;
-            return Err(GnssNativeError::new(
-                "CONNECT_FAILED",
-                format!("Could not subscribe to u-blox SPS credits: {err}"),
-            ));
-        }
-    }
-
-    if let Err(err) = peripheral.subscribe(&notify_char).await {
-        if let Some(ref credits) = credits_char {
-            let _ = peripheral.unsubscribe(credits).await;
-        }
-        disconnect_best_effort(&peripheral).await;
-        return Err(GnssNativeError::new(
-            "CONNECT_FAILED",
-            format!("Could not subscribe to NMEA notifications: {err}"),
-        ));
-    }
-
-    if let Some(ref credits) = credits_char {
-        if let Err(err) = peripheral
-            .write(
-                credits,
-                &[UBLOX_SPS_INITIAL_CREDITS],
-                credits_write_type(credits),
-            )
-            .await
-        {
-            let _ = peripheral.unsubscribe(&notify_char).await;
-            let _ = peripheral.unsubscribe(credits).await;
-            disconnect_best_effort(&peripheral).await;
-            return Err(GnssNativeError::new(
-                "CONNECT_FAILED",
-                format!("Could not grant initial u-blox SPS credits: {err}"),
-            ));
-        }
-    }
 
     let id = state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -554,7 +572,8 @@ pub async fn gnss_ble_connect(
         if let Some(ref credits) = credits_char {
             let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, peripheral.unsubscribe(credits)).await;
         }
-        let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, peripheral.unsubscribe(&notify_char)).await;
+        let _ =
+            tokio::time::timeout(DISCONNECT_TIMEOUT, peripheral.unsubscribe(&notify_char)).await;
         disconnect_best_effort(&peripheral).await;
         if let Ok(mut map) = connections.lock() {
             map.remove(&id);
