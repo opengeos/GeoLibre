@@ -277,7 +277,7 @@ function readAppearance(appearance: unknown): Appearance {
       if (!isRecord(texture) || typeof texture.image !== "string" || !texture.image) return null;
       return {
         image: texture.image,
-        wrap: typeof texture.wrapMode === "string" ? texture.wrapMode : null,
+        wrap: typeof texture.wrapMode === "string" && texture.wrapMode ? texture.wrapMode : null,
       };
     }),
     textureTheme: typeof textureTheme === "string" ? textureTheme : null,
@@ -333,7 +333,7 @@ function readFaceTexture(
       if (!Array.isArray(pair) || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1])) {
         return undefined;
       }
-      ring.push([pair[0] as number, pair[1] as number]);
+      ring.push(pair as CityUv);
     }
     uv.push(ring);
   }

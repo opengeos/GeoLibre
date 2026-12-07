@@ -33,6 +33,11 @@ const IMAGE_TYPES: Record<string, string> = {
   bmp: "image/bmp",
 };
 
+/** Whether a file name is a ZIP's. */
+export function isZipName(name: string): boolean {
+  return /\.zip$/i.test(name);
+}
+
 /** The images found for a model's textures. */
 export interface CityTextureImages {
   /** A data URL by the texture's place in the model's `textures`. */
@@ -182,7 +187,7 @@ export async function isCityModelArchive(
   read: ReadRange,
   maxBytes: number,
 ): Promise<boolean> {
-  if (!/\.zip$/i.test(name)) return false;
+  if (!isZipName(name)) return false;
   try {
     const length = await size();
     if (length === undefined) return false;
@@ -318,8 +323,12 @@ export function readArchiveImages(
       }
     }
   }
-  const byKey = new Map(Object.entries(files).map(([name, data]) => [name.toLowerCase(), data]));
-  // One URL per entry, however many textures name it.
+  // By spelling-blind name, the first entry of those that differ only in case.
+  const byKey = new Map<string, Uint8Array>();
+  for (const [name, data] of Object.entries(files)) {
+    if (!byKey.has(name.toLowerCase())) byKey.set(name.toLowerCase(), data);
+  }
+  // One string per entry in memory, however many textures name it: the layers still keep a copy each.
   const encoded = new Map<Uint8Array, string>();
   let kept = 0;
   const result: CityTextureImages = { urls: {}, missing: 0, omitted: 0 };

@@ -132,11 +132,13 @@ export async function buildCityJsonLayers(
     );
     layers.push({ ...base, style: { ...base.style, ...style }, geojson, sourcePath: path });
   }
-  const warnings = cityJsonNotices(model.skipped, built).map(({ kind, count }) =>
+  // With a ZIP, what its images leave out is counted instead.
+  const skipped = { ...model.skipped, textures: model.skipped.textures && !options.images };
+  const warnings = cityJsonNotices(skipped, built).map(({ kind, count }) =>
     t(`addData.cityjson.warning.${kind}`, { count }),
   );
   // The images of a ZIP that could not be read, which the notice above doesn't tell.
-  if (options.images && options.display === "surfaces") {
+  if (options.images && options.display === "surfaces" && options.textures !== false) {
     const counts = {
       missing: options.images.missing,
       omitted: options.images.omitted + built.texturesOmitted,

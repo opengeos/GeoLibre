@@ -74,6 +74,8 @@ export interface CityJsonImportOptions extends SliceOptions {
   materials?: boolean;
   /** The images of the model's textures, from a ZIP. */
   images?: CityTextureImages;
+  /** Whether the 3D surfaces draw them; true when omitted. */
+  textures?: boolean;
   /** A coordinate system given by the user, over the one the file names. */
   crs?: string;
 }
@@ -173,7 +175,15 @@ function modelCode(model: CityJsonModel, given: string): { code: number; assumed
  */
 export async function buildCityJsonImport(
   model: CityJsonModel,
-  { display, lod, materials = true, images, crs = "", ...slices }: CityJsonImportOptions,
+  {
+    display,
+    lod,
+    materials = true,
+    images,
+    textures = true,
+    crs = "",
+    ...slices
+  }: CityJsonImportOptions,
 ): Promise<CityJsonImport> {
   const { code, assumed } = modelCode(model, crs);
   const convert = await cityJsonConverter(code);
@@ -199,7 +209,7 @@ export async function buildCityJsonImport(
   let terrainLeftOut = 0;
   const droppedImages = new Set<number>();
   if (display === "surfaces") {
-    const urls = images?.urls ?? {};
+    const urls = textures ? (images?.urls ?? {}) : {};
     const budget = { left: CITY_TEXTURE_MAX_BYTES };
     const surfaces = await cityJsonSurfacesInSlices(inMetres, {
       ...slices,

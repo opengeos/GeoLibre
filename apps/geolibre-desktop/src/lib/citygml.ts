@@ -798,7 +798,7 @@ function readTextures(
   for (const { theme, element } of found) {
     const image = childText(element, "imageURI");
     if (theme !== found[0].theme || isBackOnly(element) || !image) continue;
-    const wrap = childText(element, "wrapMode") ?? null;
+    const wrap = childText(element, "wrapMode") || null;
     const key = JSON.stringify([image, wrap]);
     let index = indices.get(key);
     if (index === undefined) {

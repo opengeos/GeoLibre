@@ -48,6 +48,7 @@ export function CityJsonSource() {
   useEffect(() => () => abortRef.current?.abort(), []);
   const [lod, setLod] = useState("");
   const [materials, setMaterials] = useState(true);
+  const [textures, setTextures] = useState(true);
   // True from choosing a file until it is read: it can take seconds.
   const [reading, setReading] = useState(false);
   // The dialog renders on every progress step: walk the model once.
@@ -154,6 +155,7 @@ export function CityJsonSource() {
         lod: lods.includes(lod) ? lod : undefined,
         materials,
         images,
+        textures,
         crs: sourceCrs,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),
@@ -297,6 +299,18 @@ export function CityJsonSource() {
               onChange={(event) => setMaterials(event.target.checked)}
             />
             {t("addData.cityjson.materials")}
+          </label>
+        ) : null}
+
+        {display === "surfaces" && Object.keys(selectedFile?.images?.urls ?? {}).length > 0 ? (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={textures}
+              disabled={source.isSubmitting}
+              onChange={(event) => setTextures(event.target.checked)}
+            />
+            {t("addData.cityjson.textures")}
           </label>
         ) : null}
 

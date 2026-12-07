@@ -9,6 +9,7 @@ import {
   CITY_TEXTURE_MAX_IMAGES,
   isCityModelArchive,
   isZipData,
+  isZipName,
   readArchiveImages,
   readArchiveModel,
 } from "../apps/geolibre-desktop/src/lib/city-model-zip";
@@ -588,6 +589,11 @@ describe("readArchiveImages", () => {
     assert.ok(urls.length * urls[0].length <= CITY_TEXTURE_MAX_BYTES);
   });
 
+  it("gives a texture the first of the entries whose names differ only in case", () => {
+    const found = read({ "city/roof.png": bytes(1), "city/ROOF.png": bytes(2) }, "Roof.png");
+    assert.equal(found.urls[0], "data:image/png;base64,AQ==");
+  });
+
   it("leaves out the images past the limit", () => {
     const names = Array.from(
       { length: CITY_TEXTURE_MAX_IMAGES + 2 },
@@ -619,20 +625,30 @@ describe("textured city surfaces", () => {
     assert.equal(other.geometry.faceTextures, undefined);
   });
 
-  it("triangulates a small model as it does a large one", () => {
-    const at = (scale: number) =>
-      JSON.parse(texturedModel("roof.png")).transform
-        ? parseCityJson(
-            JSON.stringify({
-              ...JSON.parse(texturedModel("roof.png")),
-              transform: { scale: [scale, scale, scale], translate: [0, 0, 0] },
-            }),
-          )
-        : model;
-    const triangles = (scale: number) =>
-      cityJsonSurfaces(at(scale), undefined, true, new Set([0])).other.features[0].geometry
+  it("triangulates a face whatever its size and its place", () => {
+    const triangles = (scale: number, shift: number) => {
+      const small = parseCityJson(
+        JSON.stringify({
+          ...JSON.parse(texturedModel("roof.png")),
+          transform: { scale: [scale, scale, scale], translate: [shift, shift, 0] },
+        }),
+      );
+      return cityJsonSurfaces(small, undefined, true, new Set([0])).other.features[0].geometry
         .faceTextures?.[0]?.triangles.length;
-    assert.equal(triangles(0.001), 6);
-    assert.equal(triangles(1000), 6);
+    };
+    for (const [scale, shift] of [
+      [0.001, 0],
+      [1000, 0],
+      [0.001, 5_700_000],
+      [1, -5_700_000],
+    ]) {
+      assert.equal(triangles(scale, shift), 6);
+    }
+  });
+
+  it("knows a ZIP by its name, whatever its case", () => {
+    assert.equal(isZipName("a/town.zip"), true);
+    assert.equal(isZipName("TOWN.ZIP"), true);
+    assert.equal(isZipName("town.zip.json"), false);
   });
 });
