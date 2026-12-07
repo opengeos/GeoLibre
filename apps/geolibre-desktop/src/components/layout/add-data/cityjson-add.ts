@@ -18,7 +18,11 @@ import {
   type CityJsonModel,
   CITYJSON_MAX_BYTES,
 } from "../../../lib/cityjson";
-import { readArchiveModel } from "../../../lib/city-model-zip";
+import {
+  readArchiveImages,
+  readArchiveModel,
+  type CityTextureImages,
+} from "../../../lib/city-model-zip";
 import { parseCityGml } from "../../../lib/citygml";
 import { orientCityGml } from "../../../lib/citygml-crs";
 import {
@@ -57,10 +61,17 @@ export async function readCityModel(text: string, t: TFunction): Promise<CityJso
   );
 }
 
-/** Read the city model in a ZIP archive, with its errors translated. */
-export async function readCityArchive(bytes: Uint8Array, t: TFunction): Promise<CityJsonModel> {
-  const { text } = translated(() => readArchiveModel(bytes, CITYJSON_MAX_BYTES), t);
-  return readCityModel(text, t);
+/**
+ * Read the city model in a ZIP archive, and the images its faces use, with
+ * the errors translated.
+ */
+export async function readCityArchive(
+  bytes: Uint8Array,
+  t: TFunction,
+): Promise<{ model: CityJsonModel; images: CityTextureImages }> {
+  const { entry, text } = translated(() => readArchiveModel(bytes, CITYJSON_MAX_BYTES), t);
+  const model = await readCityModel(text, t);
+  return { model, images: translated(() => readArchiveImages(bytes, entry, model), t) };
 }
 
 export interface CityJsonLayers {
@@ -124,6 +135,16 @@ export async function buildCityJsonLayers(
   const warnings = cityJsonNotices(model.skipped, built).map(({ kind, count }) =>
     t(`addData.cityjson.warning.${kind}`, { count }),
   );
+  // The images of a ZIP that could not be read, which the notice above doesn't tell.
+  if (options.images && options.display === "surfaces") {
+    for (const kind of ["missing", "omitted"] as const) {
+      if (options.images[kind]) {
+        warnings.push(
+          t(`addData.cityjson.warning.${kind}Textures`, { count: options.images[kind] }),
+        );
+      }
+    }
+  }
   return { layers, warnings };
 }
 
@@ -210,10 +231,14 @@ export async function importCityJsonDrops(
         throw tooLarge();
       }
       const name = cityLayerName(file.path, t("addData.cityjson.defaultName"));
+      const { model, images } =
+        typeof data === "string"
+          ? { model: await readCityModel(data, t), images: undefined }
+          : await readCityArchive(data, t);
       const { layers, warnings } = await buildCityJsonLayers(
-        typeof data === "string" ? await readCityModel(data, t) : await readCityArchive(data, t),
+        model,
         { path: file.path, name, t },
-        { display: "surfaces" },
+        { display: "surfaces", images },
       );
       if (replaced()) return 0;
       for (const layer of layers) useAppStore.getState().addLayer(layer);

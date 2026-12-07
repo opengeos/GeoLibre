@@ -4,11 +4,19 @@ import { strToU8, zipSync } from "fflate";
 import type { TFunction } from "i18next";
 import { readCityArchive } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
 import {
+  archiveImagePath,
+  CITY_TEXTURE_MAX_IMAGES,
   isCityModelArchive,
   isZipData,
+  readArchiveImages,
   readArchiveModel,
 } from "../apps/geolibre-desktop/src/lib/city-model-zip";
-import { CityJsonError, CITYJSON_MAX_BYTES } from "../apps/geolibre-desktop/src/lib/cityjson";
+import {
+  CityJsonError,
+  CITYJSON_MAX_BYTES,
+  parseCityJson,
+} from "../apps/geolibre-desktop/src/lib/cityjson";
+import { cityJsonSurfaces } from "../apps/geolibre-desktop/src/lib/cityjson-surfaces";
 
 const t = ((key: string) => key) as unknown as TFunction;
 
@@ -287,7 +295,8 @@ describe("isCityModelArchive", () => {
 describe("readCityArchive", () => {
   it("reads the model in an archive", async () => {
     const read = await readCityArchive(zip({ "town.city.json": model }), t);
-    assert.equal(read.objects.length, 1);
+    assert.equal(read.model.objects.length, 1);
+    assert.deepEqual(read.images, { urls: {}, missing: 0, omitted: 0 });
   });
 
   it("says an empty archive holds no model", async () => {
@@ -303,5 +312,160 @@ describe("readCityArchive", () => {
     await assert.rejects(readCityArchive(zip({ "bad.city.json": "{" }), t), {
       message: "addData.cityjson.error.invalidJson",
     });
+  });
+});
+
+/** A model with one textured square for each image named. */
+const texturedModel = (...images: string[]) =>
+  JSON.stringify({
+    type: "CityJSON",
+    version: "2.0",
+    transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+    vertices: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ],
+    appearance: {
+      textures: images.map((image) => ({ type: "PNG", image, wrapMode: "wrap" })),
+      "vertices-texture": [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+      ],
+    },
+    CityObjects: {
+      a: {
+        type: "Building",
+        geometry: [
+          {
+            type: "MultiSurface",
+            lod: "2",
+            boundaries: images.map(() => [[0, 1, 2, 3]]),
+            texture: { visual: { values: images.map((_, index) => [[index, 0, 1, 2, 3]]) } },
+          },
+        ],
+      },
+    },
+  });
+
+describe("archiveImagePath", () => {
+  it("is relative to the model's folder and stays in the archive", () => {
+    assert.equal(archiveImagePath("a/b.gml", "tex/x.jpg"), "a/tex/x.jpg");
+    assert.equal(archiveImagePath("a/b.gml", "../tex/x.jpg"), "tex/x.jpg");
+    assert.equal(archiveImagePath("b.gml", "./x.jpg"), "x.jpg");
+    assert.equal(archiveImagePath("a/b.gml", "tex\\x.jpg"), "a/tex/x.jpg");
+  });
+
+  it("never names a file outside the archive", () => {
+    for (const image of [
+      "https://example.com/x.jpg",
+      "file:///x.jpg",
+      "/etc/x.jpg",
+      "../../x.jpg",
+      "",
+    ]) {
+      assert.equal(archiveImagePath("a/b.gml", image), null);
+    }
+  });
+});
+
+describe("readArchiveImages", () => {
+  const bytes = (...values: number[]) => new Uint8Array(values);
+  const read = (files: Record<string, Uint8Array>, ...images: string[]) => {
+    const archive = zipSync({
+      "city/model.city.json": strToU8(texturedModel(...images)),
+      ...files,
+    });
+    const { entry, text } = readArchiveModel(archive, CITYJSON_MAX_BYTES);
+    return readArchiveImages(archive, entry, parseCityJson(text));
+  };
+
+  it("reads the images the faces use as data URLs, by texture", () => {
+    assert.deepEqual(read({ "city/appearance/roof.png": bytes(1, 2, 3) }, "appearance/roof.png"), {
+      urls: { 0: "data:image/png;base64,AQID" },
+      missing: 0,
+      omitted: 0,
+    });
+  });
+
+  it("finds an image whatever its case, and takes its type from the extension", () => {
+    const found = read({ "city/Appearance/ROOF.JPG": bytes(1) }, "appearance/roof.jpg");
+    assert.deepEqual(Object.keys(found.urls), ["0"]);
+    assert.ok(found.urls[0].startsWith("data:image/jpeg;base64,"));
+  });
+
+  it("counts an image that is missing, of another kind or outside the archive", () => {
+    const found = read(
+      { "city/a.txt": bytes(1), "city/ok.png": bytes(1) },
+      "ok.png",
+      "gone.png",
+      "a.txt",
+      "https://example.com/x.png",
+    );
+    assert.deepEqual(Object.keys(found.urls), ["0"]);
+    assert.equal(found.missing, 3);
+  });
+
+  it("counts a texture no face uses for nothing", () => {
+    const archive = zipSync({
+      "m.city.json": strToU8(texturedModel("a.png")),
+      "a.png": bytes(1),
+      "unused.png": bytes(2),
+    });
+    const model = parseCityJson(texturedModel("a.png"));
+    assert.deepEqual(readArchiveImages(archive, "m.city.json", model).urls, {
+      0: "data:image/png;base64,AQ==",
+    });
+  });
+
+  it("leaves out the images past the limit", () => {
+    const names = Array.from(
+      { length: CITY_TEXTURE_MAX_IMAGES + 2 },
+      (_, index) => `t${index}.png`,
+    );
+    const files = Object.fromEntries(names.map((name) => [`city/${name}`, bytes(1)]));
+    const found = read(files, ...names);
+    assert.equal(Object.keys(found.urls).length, CITY_TEXTURE_MAX_IMAGES);
+    assert.equal(found.omitted, 2);
+  });
+});
+
+describe("textured city surfaces", () => {
+  const model = parseCityJson(texturedModel("roof.png"));
+
+  it("keeps the triangles and coordinates of a face whose image is at hand", () => {
+    const [feature] = cityJsonSurfaces(model, undefined, true, new Set([0])).other.features;
+    const [texture] = feature.geometry.faceTextures ?? [];
+    assert.equal(texture?.image, 0);
+    assert.equal(texture?.uv.length, 4);
+    assert.equal(texture?.triangles.length, 6);
+    assert.ok(texture?.triangles.every((place) => place >= 0 && place < 4));
+  });
+
+  it("leaves a face untextured without its image", () => {
+    const [feature] = cityJsonSurfaces(model).other.features;
+    assert.equal(feature.geometry.faceTextures, undefined);
+    const other = cityJsonSurfaces(model, undefined, true, new Set([1])).other.features[0];
+    assert.equal(other.geometry.faceTextures, undefined);
+  });
+
+  it("triangulates a small model as it does a large one", () => {
+    const at = (scale: number) =>
+      JSON.parse(texturedModel("roof.png")).transform
+        ? parseCityJson(
+            JSON.stringify({
+              ...JSON.parse(texturedModel("roof.png")),
+              transform: { scale: [scale, scale, scale], translate: [0, 0, 0] },
+            }),
+          )
+        : model;
+    const triangles = (scale: number) =>
+      cityJsonSurfaces(at(scale), undefined, true, new Set([0])).other.features[0].geometry
+        .faceTextures?.[0]?.triangles.length;
+    assert.equal(triangles(0.001), 6);
+    assert.equal(triangles(1000), 6);
   });
 });

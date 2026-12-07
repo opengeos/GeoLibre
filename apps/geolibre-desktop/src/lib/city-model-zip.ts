@@ -10,12 +10,36 @@ import {
   declaresCityGml,
   declaresCityJson,
   isCityJsonFileName,
+  type CityJsonModel,
 } from "./cityjson";
 
 /** The largest archive read whole to look into its files for a model. */
 const PROBE_MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 /** Most files of an archive looked into, nearest the root first. */
 const PROBE_MAX_ENTRIES = 16;
+/** Most bytes of images read from one archive. */
+export const CITY_TEXTURE_MAX_BYTES = 100 * 1024 * 1024;
+/** Most images read for one model. */
+export const CITY_TEXTURE_MAX_IMAGES = 256;
+
+const IMAGE_TYPES: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+  bmp: "image/bmp",
+};
+
+/** The images found for a model's textures. */
+export interface CityTextureImages {
+  /** A data URL by the texture's place in the model's `textures`. */
+  urls: Record<number, string>;
+  /** Textures in use whose image isn't in the archive or can't be shown. */
+  missing: number;
+  /** Textures in use left out by the limits on images. */
+  omitted: number;
+}
 
 /** Whether bytes start like a ZIP archive: a file's header, or the end of an empty one. */
 export function isZipData(bytes: Uint8Array): boolean {
@@ -165,4 +189,91 @@ export async function isCityModelArchive(
   } catch {
     return false;
   }
+}
+
+/**
+ * The path in the archive an image address names, relative to the model's
+ * folder; null for an address elsewhere (a URL, an absolute path, or one that
+ * climbs out of the archive), which is never read.
+ *
+ * @param entry - The model's path in the archive.
+ * @param image - The address the model gives.
+ */
+export function archiveImagePath(entry: string, image: string): string | null {
+  const address = image.trim().replace(/\\/g, "/");
+  if (!address || address.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(address)) return null;
+  const path = entry.split("/").slice(0, -1);
+  for (const part of address.split("/")) {
+    if (part === "..") {
+      if (path.pop() === undefined) return null;
+    } else if (part && part !== ".") path.push(part);
+  }
+  return path.join("/");
+}
+
+function dataUrl(type: string, bytes: Uint8Array): string {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x2000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x2000));
+  }
+  return `data:${type};base64,${btoa(binary)}`;
+}
+
+/** The textures some face of a model uses, by index. */
+function usedTextures(model: CityJsonModel): number[] {
+  const used = new Set<number>();
+  for (const object of model.objects) {
+    for (const geometry of object.geometries) {
+      for (const face of geometry.faces) if (face.texture) used.add(face.texture.index);
+    }
+  }
+  return [...used].sort((a, b) => a - b);
+}
+
+/**
+ * Read from an archive the images a model's faces use. Of a name the archive
+ * repeats only its first entry is read, and no more than
+ * {@link CITY_TEXTURE_MAX_IMAGES} images or {@link CITY_TEXTURE_MAX_BYTES}
+ * bytes together.
+ *
+ * @param bytes - The archive.
+ * @param entry - The model's path in it.
+ * @param model - The parsed model.
+ * @returns The images, and how many textures go without one.
+ */
+export function readArchiveImages(
+  bytes: Uint8Array,
+  entry: string,
+  model: CityJsonModel,
+): CityTextureImages {
+  const used = usedTextures(model);
+  const paths = used.map((index) => archiveImagePath(entry, model.textures?.[index]?.image ?? ""));
+  const wanted = new Set(paths.flatMap((path) => (path ? [path.toLowerCase()] : [])));
+  const taken = new Set<string>();
+  const refused = new Set<string>();
+  let total = 0;
+  const files = unzip(bytes, (name, size) => {
+    const key = name.toLowerCase();
+    if (!wanted.has(key) || taken.has(name)) return false;
+    if (taken.size >= CITY_TEXTURE_MAX_IMAGES || total + size > CITY_TEXTURE_MAX_BYTES) {
+      refused.add(key);
+      return false;
+    }
+    taken.add(name);
+    total += size;
+    return true;
+  });
+  const byKey = new Map(Object.entries(files).map(([name, data]) => [name.toLowerCase(), data]));
+  const result: CityTextureImages = { urls: {}, missing: 0, omitted: 0 };
+  used.forEach((index, position) => {
+    const path = paths[position];
+    const key = path?.toLowerCase() ?? "";
+    // The exact name first, for archives whose names differ only in case.
+    const data = (path && files[path]) || byKey.get(key);
+    const type = IMAGE_TYPES[key.split(".").pop() ?? ""];
+    if (refused.has(key)) result.omitted += 1;
+    else if (!data || !type) result.missing += 1;
+    else result.urls[index] = dataUrl(type, data);
+  });
+  return result;
 }

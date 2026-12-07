@@ -3,7 +3,7 @@ import { FileUp } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ResponseLimitError } from "../../../../lib/bounded-response";
-import { isZipData } from "../../../../lib/city-model-zip";
+import { isZipData, type CityTextureImages } from "../../../../lib/city-model-zip";
 import { CITYJSON_MAX_BYTES, exceedsByteLimit, type CityJsonModel } from "../../../../lib/cityjson";
 import type { CityJsonDisplay } from "../../../../lib/cityjson-import";
 import { cityJsonHasMaterials, cityJsonLods } from "../../../../lib/cityjson-surfaces";
@@ -26,6 +26,8 @@ import type { CityJsonMode } from "../types";
 interface SelectedCityJson {
   path: string;
   model: CityJsonModel;
+  /** The texture images, when the source is a ZIP. */
+  images?: CityTextureImages;
 }
 
 /**
@@ -75,19 +77,19 @@ export function CityJsonSource() {
       if (!result) return;
       setLod("");
       setMaterials(true);
-      let model: CityJsonModel;
+      let read: { model: CityJsonModel; images?: CityTextureImages };
       if (result.data) {
-        model = await readCityArchive(new Uint8Array(result.data), t);
+        read = await readCityArchive(new Uint8Array(result.data), t);
       } else {
         if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
         if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
           throw new Error(t("addData.cityjson.error.tooLarge"));
         }
-        model = await readCityModel(result.text, t);
+        read = { model: await readCityModel(result.text, t) };
       }
       // A CRS typed for the previous file doesn't apply to this one.
       if (selectedFile) setSourceCrs("");
-      setSelectedFile({ path: result.path, model });
+      setSelectedFile({ path: result.path, ...read });
       source.setLayerName((current) =>
         current.trim() && current !== defaultName
           ? current
@@ -135,12 +137,12 @@ export function CityJsonSource() {
       }
       throw error;
     }
-    if (isZipData(bytes)) return { path, model: await readCityArchive(bytes, t) };
+    if (isZipData(bytes)) return { path, ...(await readCityArchive(bytes, t)) };
     return { path, model: await readCityModel(new TextDecoder().decode(bytes), t) };
   };
 
   const addCityModel = async (signal: AbortSignal) => {
-    const { path, model } = await readSource(signal);
+    const { path, model, images } = await readSource(signal);
     signal.throwIfAborted();
     const name = source.layerName.trim() || defaultName;
     const { layers, warnings } = await buildCityJsonLayers(
@@ -151,6 +153,7 @@ export function CityJsonSource() {
         // A level left from another file must not apply to this one.
         lod: lods.includes(lod) ? lod : undefined,
         materials,
+        images,
         crs: sourceCrs,
         signal,
         onProgress: (done, total) => setProgress({ done, total }),

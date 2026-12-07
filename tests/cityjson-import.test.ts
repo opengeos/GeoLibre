@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { TFunction } from "i18next";
 import { parseCityJson } from "../apps/geolibre-desktop/src/lib/cityjson";
+import { buildCityJsonLayers } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
 import {
   buildCityJsonImport,
   cityJsonNotices,
@@ -193,6 +195,95 @@ describe("buildCityJsonImport", () => {
       buildCityJsonImport(model(), { display: "surfaces", signal: AbortSignal.abort() }),
       { name: "AbortError" },
     );
+  });
+});
+
+describe("textured surfaces", () => {
+  const textured = () =>
+    parseCityJson(
+      JSON.stringify({
+        type: "CityJSON",
+        version: "2.0",
+        transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+        vertices: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [1, 1, 0],
+          [0, 1, 0],
+        ],
+        appearance: {
+          textures: [
+            { type: "PNG", image: "a.png", wrapMode: "wrap" },
+            { type: "PNG", image: "b.png" },
+          ],
+          "vertices-texture": [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+          ],
+        },
+        CityObjects: {
+          b: {
+            type: "Building",
+            geometry: [
+              {
+                type: "MultiSurface",
+                lod: "2",
+                boundaries: [[[0, 1, 2, 3]], [[0, 1, 2, 3]]],
+                semantics: {
+                  surfaces: [{ type: "WallSurface" }, { type: "RoofSurface" }],
+                  values: [0, 1],
+                },
+                texture: { visual: { values: [[[0, 0, 1, 2, 3]], [[1, 0, 1, 2, 3]]] } },
+              },
+            ],
+          },
+        },
+      }),
+    );
+  const t = ((key: string, options?: { count?: number }) =>
+    `${key}:${options?.count ?? ""}`) as unknown as TFunction;
+
+  it("records the images each layer's faces use, by texture", async () => {
+    const urls = { 0: "data:image/png;base64,AQ==" };
+    const built = await buildCityJsonImport(textured(), {
+      display: "surfaces",
+      crs: "EPSG:3857",
+      images: { urls, missing: 1, omitted: 0 },
+    });
+    const byKind = Object.fromEntries(built.layers.map((layer) => [layer.kind, layer.metadata]));
+    // Only the wall's image is at hand: the roof's has none, so it records nothing.
+    assert.deepEqual(byKind.wall.cityTextures, { 0: { url: urls[0], wrap: "wrap" } });
+    assert.equal(byKind.roof.cityTextures, undefined);
+  });
+
+  it("records no textures without images, or for footprints", async () => {
+    for (const options of [
+      { display: "surfaces" as const },
+      { display: "footprints" as const, images: { urls: { 0: "data:x" }, missing: 0, omitted: 0 } },
+    ]) {
+      const built = await buildCityJsonImport(textured(), { ...options, crs: "EPSG:3857" });
+      assert.ok(built.layers.every((layer) => layer.metadata.cityTextures === undefined));
+    }
+  });
+
+  it("tells the images that are missing or left out, only for surfaces", async () => {
+    const images = { urls: {}, missing: 2, omitted: 1 };
+    const source = { path: "a.zip", name: "a", t };
+    const surfaces = await buildCityJsonLayers(textured(), source, {
+      display: "surfaces",
+      crs: "EPSG:3857",
+      images,
+    });
+    assert.ok(surfaces.warnings.includes("addData.cityjson.warning.missingTextures:2"));
+    assert.ok(surfaces.warnings.includes("addData.cityjson.warning.omittedTextures:1"));
+    const footprints = await buildCityJsonLayers(textured(), source, {
+      display: "footprints",
+      crs: "EPSG:3857",
+      images,
+    });
+    assert.ok(!footprints.warnings.some((warning) => warning.includes("Textures")));
   });
 });
 

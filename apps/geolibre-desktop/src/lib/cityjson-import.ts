@@ -5,6 +5,7 @@
  */
 import type { LayerStyle } from "@geolibre/core";
 import type { FeatureCollection, Geometry } from "geojson";
+import type { CityTextureImages } from "./city-model-zip";
 import type { CityJsonModel, CityJsonSkipped } from "./cityjson";
 import {
   cityJsonConverter,
@@ -22,6 +23,7 @@ import {
   CITY_SURFACE_KINDS,
   cityJsonSurfacesInSlices,
   cityJsonWires,
+  type CityMultiPolygon,
   type CitySurfaceKind,
 } from "./cityjson-surfaces";
 
@@ -68,6 +70,8 @@ export interface CityJsonImportOptions extends SliceOptions {
   lod?: string;
   /** Whether the 3D surfaces take the file's material colors; true when omitted. */
   materials?: boolean;
+  /** The images of the model's textures, from a ZIP. */
+  images?: CityTextureImages;
   /** A coordinate system given by the user, over the one the file names. */
   crs?: string;
 }
@@ -100,6 +104,32 @@ function surfaceStyle(kind: CitySurfaceKind): Partial<LayerStyle> {
 }
 
 /**
+ * The `cityTextures` metadata of a surface layer: the images its faces use, by
+ * the place of the texture in the model's `textures`.
+ */
+function layerTextures(
+  collection: FeatureCollection<CityMultiPolygon>,
+  model: CityJsonModel,
+  urls: Record<number, string>,
+): Record<string, unknown> {
+  const used = new Set<number>();
+  for (const feature of collection.features) {
+    for (const texture of feature.geometry.faceTextures ?? []) {
+      if (texture) used.add(texture.image);
+    }
+  }
+  if (used.size === 0) return {};
+  return {
+    cityTextures: Object.fromEntries(
+      [...used].map((index) => [
+        index,
+        { url: urls[index], wrap: model.textures?.[index]?.wrap ?? null },
+      ]),
+    ),
+  };
+}
+
+/**
  * The EPSG code to read a model in: the user's choice, else the file's, else
  * longitude/latitude when the coordinates fit it.
  */
@@ -125,7 +155,7 @@ function modelCode(model: CityJsonModel, given: string): { code: number; assumed
  */
 export async function buildCityJsonImport(
   model: CityJsonModel,
-  { display, lod, materials = true, crs = "", ...slices }: CityJsonImportOptions,
+  { display, lod, materials = true, images, crs = "", ...slices }: CityJsonImportOptions,
 ): Promise<CityJsonImport> {
   const { code, assumed } = modelCode(model, crs);
   const convert = await cityJsonConverter(code);
@@ -150,11 +180,18 @@ export async function buildCityJsonImport(
   let partials = 0;
   let terrainLeftOut = 0;
   if (display === "surfaces") {
-    const surfaces = await cityJsonSurfacesInSlices(inMetres, { ...slices, lod, materials });
+    const urls = images?.urls ?? {};
+    const surfaces = await cityJsonSurfacesInSlices(inMetres, {
+      ...slices,
+      lod,
+      materials,
+      images: new Set(Object.keys(urls).map(Number)),
+    });
     for (const kind of CITY_SURFACE_KINDS) {
       add(kind, surfaces[kind], surfaceStyle(kind), {
         shadeFaces: true,
         ...(lod ? { cityJsonLod: lod } : {}),
+        ...layerTextures(surfaces[kind], model, urls),
       });
     }
   } else {
