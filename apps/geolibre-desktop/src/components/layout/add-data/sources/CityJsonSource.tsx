@@ -68,7 +68,7 @@ export function CityJsonSource() {
     try {
       const result = await openLocalDataFileWithFallback({
         filters: [
-          { name: "CityJSON / CityGML", extensions: ["json", "cityjson", "gml", "xml", "zip"] },
+          { name: "CityGML / CityJSON", extensions: ["json", "cityjson", "gml", "xml", "zip"] },
         ],
         accept: ".json,.cityjson,.gml,.xml,.zip",
         readText: true,

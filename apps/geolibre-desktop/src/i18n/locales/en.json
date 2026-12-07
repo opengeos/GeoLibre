@@ -810,8 +810,8 @@
         "description": "Import LandXML TIN surfaces, horizontal alignments, vertical profile metadata, and survey points with source CRS reprojection."
       },
       "cityjson": {
-        "label": "Add CityJSON or CityGML layer",
-        "description": "Import a CityJSON 1.1/2.0 or CityGML 1.0–3.0 city model as 3D surfaces or extruded footprints."
+        "label": "Add CityGML or CityJSON layer",
+        "description": "Import a CityGML 1.0–3.0 or CityJSON 1.1/2.0 city model as 3D surfaces or extruded footprints."
       },
       "indoorgml": {
         "label": "Add IndoorGML layer",
@@ -1239,7 +1239,7 @@
     "cityjson": {
       "defaultName": "City model",
       "url": "City model URL",
-      "file": "CityJSON or CityGML file",
+      "file": "CityGML or CityJSON file",
       "urlPlaceholder": "https://example.com/model.city.json",
       "summary_one": "{{count}} city object.",
       "summary_other": "{{count}} city objects.",
@@ -1306,8 +1306,8 @@
         "transform": "This CityJSON file has no valid transform.",
         "fileMissing": "City model file data is missing.",
         "read": "Could not read this city model file.",
-        "chooseFile": "Choose a CityJSON or CityGML file.",
-        "url": "Enter a CityJSON or CityGML URL.",
+        "chooseFile": "Choose a CityGML or CityJSON file.",
+        "url": "Enter a CityGML or CityJSON URL.",
         "tooLarge": "This city model file is larger than 200 MB.",
         "missingCrs": "This file names no coordinate system and its coordinates are not longitude/latitude. Enter its CRS.",
         "unknownCrs": "Unsupported coordinate system: {{crs}}",
@@ -1316,7 +1316,7 @@
         "notCityGml": "The file is not a CityGML model.",
         "gmlVersion": "Only CityGML 1.0, 2.0 and 3.0 are supported.",
         "zip": "The ZIP archive can't be read.",
-        "zipNoModel": "The ZIP archive holds no CityJSON or CityGML model."
+        "zipNoModel": "The ZIP archive holds no CityGML or CityJSON model."
       }
     },
     "indoorgml": {
@@ -4622,7 +4622,7 @@
       "gpx": "GPX layer",
       "geopdf": "GeoPDF layer",
       "landxml": "LandXML layer",
-      "cityjson": "CityJSON / CityGML layer",
+      "cityjson": "CityGML / CityJSON layer",
       "indoorgml": "IndoorGML layer",
       "polyline": "Encoded polyline",
       "mbtiles": "MBTiles layer",
