@@ -550,7 +550,11 @@ export class CollabSession extends DurableObject<Env> {
 
     let message: ClientMessage;
     try {
-      message = JSON.parse(raw) as ClientMessage;
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("not an object");
+      }
+      message = parsed as ClientMessage;
     } catch {
       this.send(ws, {
         type: "error",
@@ -629,6 +633,7 @@ export class CollabSession extends DurableObject<Env> {
     const attachment = ws.deserializeAttachment() as SocketAttachment | null;
     if (attachment) {
       this.presence.delete(attachment.clientId);
+      this.lastLogged.delete(attachment.clientId);
       this.relayDoc?.forget(attachment.clientId);
       await this.appendLog({
         type: "leave",
@@ -664,6 +669,7 @@ export class CollabSession extends DurableObject<Env> {
     if (this.ctx.getWebSockets().length === 0) {
       await this.ctx.storage.deleteAll();
       this.relayDoc = null;
+      this.lastLogged.clear();
       this.rev = 0;
     }
   }
@@ -1108,6 +1114,7 @@ export class CollabSession extends DurableObject<Env> {
     const payload = JSON.stringify(message);
     for (const socket of this.ctx.getWebSockets()) {
       if (socket === except) continue;
+      if (!socket.deserializeAttachment()) continue;
       try {
         socket.send(payload);
       } catch {
@@ -1120,7 +1127,7 @@ export class CollabSession extends DurableObject<Env> {
     const payload = JSON.stringify(message);
     for (const socket of this.ctx.getWebSockets()) {
       const a = socket.deserializeAttachment() as SocketAttachment | null;
-      if (a?.clientId === clientId) continue;
+      if (!a || a.clientId === clientId) continue;
       try {
         socket.send(payload);
       } catch {

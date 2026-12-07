@@ -144,9 +144,11 @@ interface Pending {
 }
 
 function validOrigin(value: string): string {
-  const origin = new URL(value).origin;
-  if (origin === "null") throw new Error("origin must be an http(s) origin");
-  return origin;
+  const url = new URL(value);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("origin must be an http(s) origin");
+  }
+  return url.origin;
 }
 
 /** Connect to a framed GeoLibre app and wait until its embed API is ready. */
@@ -176,7 +178,11 @@ export function connect(
   const send = <T>(type: string, payload: Record<string, unknown> = {}): Promise<T> => {
     if (disconnected) return Promise.reject(new Error("The GeoLibre client is disconnected"));
     const requestId = `geolibre-${Date.now()}-${++sequence}`;
-    target.postMessage({ v: EMBED_API_VERSION, type, payload, requestId }, origin);
+    try {
+      target.postMessage({ v: EMBED_API_VERSION, type, payload, requestId }, origin);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         pending.delete(requestId);
