@@ -336,7 +336,7 @@ export function createRelay(options: RelayOptions = {}): {
   function broadcast(session: LiveSession, message: ServerMessage, except?: Peer): void {
     const payload = JSON.stringify(message);
     for (const peer of session.peers) {
-      if (peer !== except) sendRaw(peer, payload);
+      if (peer !== except && peer.participant) sendRaw(peer, payload);
     }
   }
 
@@ -372,11 +372,16 @@ export function createRelay(options: RelayOptions = {}): {
     if (!session.peers.delete(peer)) return;
     if (peer.participant) {
       session.presence.delete(peer.participant.clientId);
+      session.lastLogged.delete(peer.participant.clientId);
       session.doc?.forget(peer.participant.clientId);
       appendLog(id, { type: "leave", ts: Date.now(), clientId: peer.participant.clientId });
     }
     broadcastParticipants(session);
     if (session.peers.size === 0) {
+      session.doc?.project.destroy();
+      session.doc = undefined;
+      session.presence.clear();
+      session.lastLogged.clear();
       session.cleanup = setTimeout(() => {
         if (session.peers.size !== 0) return;
         sessions.delete(id);
@@ -451,6 +456,7 @@ export function createRelay(options: RelayOptions = {}): {
           code: joined.code,
           message: joined.message,
         });
+        peer.socket.close(4003, joined.code);
         return;
       }
 
@@ -957,8 +963,17 @@ export function createRelay(options: RelayOptions = {}): {
     }
   }
 
+  function parseRequestUrl(rawUrl: string | undefined): URL | null {
+    try {
+      return new URL(rawUrl ?? "/", "http://localhost");
+    } catch {
+      return null;
+    }
+  }
+
   const server = createServer((request, response) => {
-    const url = new URL(request.url ?? "/", "http://localhost");
+    const url = parseRequestUrl(request.url);
+    if (!url) return json(response, 400, { error: "Bad request URL" });
     if (request.method === "OPTIONS") return json(response, 204, null);
     if ((url.pathname === "/" || url.pathname === "/health") && request.method === "GET")
       // `identitySupported` lets the client hide the "require a signed-in
@@ -1091,7 +1106,12 @@ export function createRelay(options: RelayOptions = {}): {
     // path, so it takes whatever port scanners and stray health checks send,
     // and the reject branch below writes to the socket and destroys it.
     socket.on("error", () => socket.destroy());
-    const url = new URL(request.url ?? "/", "http://localhost");
+    const url = parseRequestUrl(request.url);
+    if (!url) {
+      socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     const match = url.pathname.match(/^\/sessions\/([^/]+)\/ws$/);
     if (request.method !== "GET" || !match || !store.get(match[1])) {
       socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");

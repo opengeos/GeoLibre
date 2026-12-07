@@ -157,11 +157,22 @@ function readValue(value: unknown): unknown {
     });
     return out;
   }
+  if (value instanceof Y.Array) {
+    return value.toArray().map(readValue);
+  }
+  if (value instanceof Y.Text) {
+    return value.toString();
+  }
+  if (value instanceof Y.AbstractType) {
+    return safeJson(value.toJSON());
+  }
   return safeJson(value);
 }
 
 /** Values already checked by {@link safeJson} (they are immutable). */
 const checked = new WeakSet<object>();
+
+const MAX_SAFE_JSON_DEPTH = 64;
 
 /**
  * A stored JSON value with no object whose prototype is not
@@ -171,34 +182,40 @@ const checked = new WeakSet<object>();
  * checked value is not walked again.
  */
 function safeJson(value: unknown): unknown {
-  return isCleanJson(value) ? value : rebuildJson(value);
+  return isCleanJson(value, new WeakSet(), 0) ? value : rebuildJson(value, new WeakSet(), 0);
 }
 
-function isCleanJson(value: unknown): boolean {
+function isCleanJson(value: unknown, seen: WeakSet<object>, depth: number): boolean {
   if (typeof value !== "object" || value === null || checked.has(value)) return true;
+  if (depth > MAX_SAFE_JSON_DEPTH || seen.has(value)) return false;
+  seen.add(value);
   if (Array.isArray(value)) {
     // Coordinate arrays: numbers all the way down, nothing to check.
     if (value.every((entry) => typeof entry === "number")) {
       checked.add(value);
       return true;
     }
-    for (const entry of value) if (!isCleanJson(entry)) return false;
+    for (const entry of value) if (!isCleanJson(entry, seen, depth + 1)) return false;
   } else {
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) return false;
     for (const key of Object.keys(value)) {
-      if (!isCleanJson((value as JsonObject)[key])) return false;
+      if (!isCleanJson((value as JsonObject)[key], seen, depth + 1)) return false;
     }
   }
   checked.add(value);
   return true;
 }
 
-function rebuildJson(value: unknown): unknown {
+function rebuildJson(value: unknown, seen: WeakSet<object>, depth: number): unknown {
   if (typeof value !== "object" || value === null) return value;
-  if (Array.isArray(value)) return value.map(rebuildJson);
+  if (depth > MAX_SAFE_JSON_DEPTH || seen.has(value)) return null;
+  seen.add(value);
+  if (Array.isArray(value)) return value.map((entry) => rebuildJson(entry, seen, depth + 1));
   const out: JsonObject = {};
-  for (const key of Object.keys(value)) setOwn(out, key, rebuildJson((value as JsonObject)[key]));
+  for (const key of Object.keys(value)) {
+    setOwn(out, key, rebuildJson((value as JsonObject)[key], seen, depth + 1));
+  }
   return out;
 }
 

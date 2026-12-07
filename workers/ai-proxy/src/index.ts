@@ -286,8 +286,8 @@ export function parseMessagesSearchResponse(data: unknown, limit = 20): Messages
   for (const block of content) {
     if (block?.type === "web_search_tool_result" && Array.isArray(block.content)) {
       for (const hit of block.content as Record<string, unknown>[]) {
-        const url = typeof hit?.url === "string" ? hit.url : "";
-        if (!url) continue;
+        const url = typeof hit?.url === "string" ? hit.url.trim() : "";
+        if (!/^https?:\/\//i.test(url)) continue;
         // page_age is absent for many pages and arrives as the string "None".
         const age =
           typeof hit.page_age === "string" && hit.page_age !== "None" ? hit.page_age : undefined;
@@ -323,7 +323,7 @@ export function parseMessagesSearchResponse(data: unknown, limit = 20): Messages
   const results = claimed
     .map((entry) => {
       const url = typeof entry?.url === "string" ? entry.url.trim() : "";
-      if (!url) return undefined;
+      if (!/^https?:\/\//i.test(url)) return undefined;
       // Only URLs the search actually returned may be cited: the model writes
       // the snippets, so without this an invented link reaches the client
       // looking exactly as citable as a real one.

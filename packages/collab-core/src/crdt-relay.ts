@@ -272,6 +272,9 @@ export class RelayDoc {
         : { status: "error", code: "resync", message: "Update could not be read; resyncing." };
     }
     const update = assembled.update;
+    if (this.byteSize + update.length > this.maxDocBytes && this.logBytes > 0) {
+      this.compact();
+    }
     if (this.byteSize + update.length > this.maxDocBytes) {
       return { status: "error", code: "too-large", message: tooLargeMessage() };
     }
