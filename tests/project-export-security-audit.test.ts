@@ -23,7 +23,7 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
   it("normalizeHtmlState strips script tags and inline event handlers", () => {
     const state = normalizeHtmlState({
       visible: true,
-      html: '<p>Hello</p><img src=x onerror=alert(1)><script>alert(2)</script>',
+      html: "<p>Hello</p><img src=x onerror=alert(1)><script>alert(2)</script>",
       htmls: [
         {
           title: "Card",
@@ -36,7 +36,10 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
     assert.ok(state);
     assert.ok(!/onerror/i.test(state.html), `unexpected onerror in: ${state.html}`);
     assert.ok(!/<script/i.test(state.html), `unexpected script in: ${state.html}`);
-    assert.ok(!/javascript:/i.test(state.htmls[0].html), `unexpected javascript: in: ${state.htmls[0].html}`);
+    assert.ok(
+      !/javascript:/i.test(state.htmls[0].html),
+      `unexpected javascript: in: ${state.htmls[0].html}`,
+    );
     assert.ok(!/onload/i.test(state.htmls[0].html), `unexpected onload in: ${state.htmls[0].html}`);
   });
 
@@ -48,7 +51,11 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
           legendPosition: "bottom-left",
           items: [
             { label: "BadScheme", color: "#ff0000", icon: "javascript:alert(1)" },
-            { label: "CssBreak", color: "#00ff00", icon: "https://example.com/a.png);background:red" },
+            {
+              label: "CssBreak",
+              color: "#00ff00",
+              icon: "https://example.com/a.png);background:red",
+            },
             { label: "Good", color: "#0000ff", icon: "https://example.com/icon.png" },
           ],
         },
@@ -106,7 +113,8 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
 
   it("buildStoryMapHtml redacts credentials and skips non-exportable layer features", () => {
     const html = buildStoryMapHtml({
-      basemapStyleUrl: "https://user:basemapsecret@tiles.example.com/style.json?api_key=stylekey123",
+      basemapStyleUrl:
+        "https://user:basemapsecret@tiles.example.com/style.json?api_key=stylekey123",
       storymap: {
         title: "Story",
         subtitle: "",

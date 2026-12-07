@@ -325,9 +325,7 @@ const SAFE_LEGEND_ICON_CHARS = /^[^\s"'()\\<>]+$/;
 
 function isSafeLegendIconUrl(value: unknown): value is string {
   return (
-    typeof value === "string" &&
-    SAFE_LEGEND_ICON_CHARS.test(value) &&
-    isSafePopupUrl(value, true)
+    typeof value === "string" && SAFE_LEGEND_ICON_CHARS.test(value) && isSafePopupUrl(value, true)
   );
 }
 
@@ -387,8 +385,7 @@ function normalizeHtmlEntry(entry: unknown): ComponentHtmlGuiEntryState {
   const candidate = (
     entry && typeof entry === "object" ? entry : {}
   ) as Partial<ComponentHtmlGuiEntryState>;
-  const rawHtml =
-    typeof candidate.html === "string" ? candidate.html : DEFAULT_HTML_GUI_ENTRY.html;
+  const rawHtml = typeof candidate.html === "string" ? candidate.html : DEFAULT_HTML_GUI_ENTRY.html;
   return {
     title: typeof candidate.title === "string" ? candidate.title : DEFAULT_HTML_GUI_ENTRY.title,
     html: sanitizeHtmlControlMarkup(rawHtml),
