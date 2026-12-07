@@ -75,7 +75,7 @@ describe("Processing, CRS, and Store correctness regressions", () => {
             geojson: fc,
           },
         ],
-        parameters: { layer: "pts", field: "v", weights: "knn", k: 1, permutations: 0 },
+        parameters: { layer: "pts", field: "v", weightsType: "knn", k: 1, permutations: 99 },
         log: (msg: string) => logs.push(msg),
         addLayer: () => {},
       } as never);
@@ -135,6 +135,8 @@ describe("Processing, CRS, and Store correctness regressions", () => {
   it("CRS resolvers accept valid codes > 32767 and reject GeoTIFF user-defined sentinel 32767", async () => {
     const mollweide = await resolveCrsDefinition("EPSG:54009");
     assert.ok(mollweide, "EPSG:54009 should resolve");
+    const privateUse = await resolveEpsgProjection(40000);
+    assert.equal(privateUse, null, "unmapped private-use code 40000 must return null");
     const sentinel = await resolveEpsgProjection(32767);
     assert.equal(sentinel, null, "sentinel 32767 must not resolve to WGS84");
   });
