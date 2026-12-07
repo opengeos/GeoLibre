@@ -40,11 +40,11 @@ self-hosted F-Droid repository is built separately, from `packaging/fdroid-repo/
   `images/phoneScreenshots/` and `images/sevenInchScreenshots/` (PNG/JPEG,
   named `1.png`, `2.png`, etc.) when updating store artwork.
 
-## Status
+## Status (as of December 2026)
 
 The first `fdroiddata` submission,
-[!60930](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60930), is a
-draft. F-Droid builds everything from source, and the app has three kinds of
+[!60930](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/60930), was
+marked as a draft. F-Droid builds everything from source, and the app has three kinds of
 prebuilt code that need work first:
 
 - **WebAssembly bundled into the APK** from npm packages: Cesium (Draco and
@@ -57,16 +57,19 @@ prebuilt code that need work first:
   from the CDN even though a copy is bundled. F-Droid reviews runtime code
   downloads separately from the build.
 - **Prebuilt native build tools** (rolldown, the Tauri CLI, Tailwind oxide,
-  lightningcss). F-Droid allows some prebuilt FLOSS build tools under
-  conditions, so these need a review rather than being certain blockers.
+  lightningcss). The [F-Droid Inclusion
+  Policy](https://f-droid.org/docs/Inclusion_Policy/) allows some prebuilt
+  FLOSS build tools under conditions, so these need a review rather than being
+  certain blockers.
 
 The recipe in `org.geolibre.app.yml` runs `npm ci` in `build`, after the source
 scanner, so the scanner never sees any of this. Meanwhile GeoLibre publishes its
 own F-Droid repository at <https://geolibre.app/fdroid/repo>, serving the signed
 GitHub Release APKs (see the "Self-hosted F-Droid repository" section of
-`docs/android.md`). IzzyOnDroid is not an option: its inclusion policy rejects
-apps whose code is largely written with generative AI tools, and apps that
-integrate LLM services.
+`docs/android.md`). IzzyOnDroid is not an option: the AI section of its [App
+Inclusion Policy](https://izzyondroid.org/docs/general/AppInclusionPolicy/#ai-policy)
+(read December 2026) rejects apps whose code is largely written with generative
+AI tools, and apps that integrate LLM services.
 
 ## Submitting to F-Droid (one-time maintainer setup)
 
