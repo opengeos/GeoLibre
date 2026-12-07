@@ -1827,8 +1827,8 @@ output when a build actually runs. Rebuild, or delete the stale directory.
   to set `preferences.map.geoEditor`, and it finds the Sketches layer by
   `metadata.sourceKind`; `tests/digitize-skill.test.ts` fails when one of those
   commands stops being a scripting handler or `SKETCHES_SOURCE_KIND` changes.
-  Everything else is a
-  click on DOM that `maplibre-gl-geo-editor` renders, which no test can see:
+  Everything else is a click on DOM that `maplibre-gl-geo-editor` renders,
+  which no test can see:
   `.geo-editor-tool-button[data-mode]` with modes `polygon`, `line`, `marker`,
   `select` and `delete`, the `--active` modifier, the "Clear selection" button
   by `title`, and the Feature properties form

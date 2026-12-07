@@ -63,8 +63,13 @@ function parseArgs(argv) {
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       const name = arg.slice(2, eq > 0 ? eq : undefined);
-      if (SWITCHES.has(name)) opts[name] = eq > 0 ? arg.slice(eq + 1) !== "false" : true;
-      else if (eq > 0) opts[name] = arg.slice(eq + 1);
+      if (SWITCHES.has(name)) {
+        // `--osm=PATH` and `--project=PATH` name the file; other switches take no value.
+        const value = eq > 0 ? arg.slice(eq + 1) : "true";
+        if (value === "true" || value === "false") opts[name] = value === "true";
+        else if ((name === "osm" || name === "project") && value) opts[name] = value;
+        else fail(`--${name} is a switch and takes no value`);
+      } else if (eq > 0) opts[name] = arg.slice(eq + 1);
       else if (i + 1 < argv.length && !/^--[a-z]/.test(argv[i + 1])) opts[name] = argv[++i];
       else opts[name] = true;
     } else opts._.push(arg);
@@ -87,6 +92,18 @@ function numbers(text, count, label) {
   }
   return values;
 }
+
+// A lng,lat pair inside web mercator's range.
+function lngLat(text, label) {
+  const [lng, lat] = numbers(text, 2, label);
+  if (Math.abs(lng) > 180 || Math.abs(lat) > 85) {
+    fail(`${label} needs lng from -180 to 180 and lat from -85 to 85, got "${text}"`);
+  }
+  return [lng, lat];
+}
+
+// The id a sketch goes by: its own, or the editor's when it has none.
+const sketchId = (feature) => String(feature.id ?? feature.properties?.__gm_id);
 
 // One numeric option: the fallback when absent, a refusal when it is present
 // without a usable value (`--zoom` alone would otherwise read as 1).
@@ -797,9 +814,16 @@ async function bodyDraw(page, P, T) {
       // Tags go in through the Feature properties form, as a person types them.
       let untagged = Object.keys(tags);
       await page.waitForTimeout(80);
-      if (await T.panel().count()) {
-        if (untagged.length) untagged = await T.fillForm(tags, P.form);
-        else await T.closePanel();
+      // From here the sketch exists: a form that fails is reported with the
+      // id, so nobody traces the shape a second time.
+      try {
+        if (await T.panel().count()) {
+          if (untagged.length) untagged = await T.fillForm(tags, P.form);
+          else await T.closePanel();
+        }
+      } catch (error) {
+        await T.closePanel().catch(() => {});
+        return { id, untagged, formError: String((error && error.message) || error) };
       }
       return { id, untagged };
     };
@@ -828,7 +852,7 @@ async function bodyDraw(page, P, T) {
       throw new Error(`${failure}${note}`);
     }
     return page.evaluate(
-      async ({ id, untagged, style }) => {
+      async ({ id, untagged, formError, style }) => {
         const D = window.__digitize;
         await D.styleSketches(style);
         const f = (await D.features()).find((item) => item.id === id);
@@ -836,9 +860,12 @@ async function bodyDraw(page, P, T) {
           id,
           ...(f ? { shape: f.shape, tags: f.tags, px: f.px.map((p) => p.map(Math.round)) } : {}),
           ...(untagged.length ? { untagged } : {}),
+          ...(formError
+            ? { warning: `traced, but the tag form failed (${formError}); set its tags with tag` }
+            : {}),
         };
       },
-      { id: made.id, untagged: made.untagged, style: P.style },
+      { id: made.id, untagged: made.untagged, formError: made.formError || null, style: P.style },
     );
   };
 
@@ -1019,7 +1046,7 @@ function toOsmXml(features) {
       });
     }
     relationXml.push(
-      `  <relation id="${nextId--}" action="modify" visible="true">\n${members.join("\n")}\n${tagXml({ type: "multipolygon", ...tags })}\n  </relation>`,
+      `  <relation id="${nextId--}" action="modify" visible="true">\n${members.join("\n")}\n${tagXml({ ...tags, type: "multipolygon" })}\n  </relation>`,
     );
   };
   const area = (polygons, tags) => {
@@ -1063,7 +1090,9 @@ const commands = {
   async open(opts) {
     const session = opts.session;
     if (!opts.center) fail("open needs --center <lng,lat>");
-    const center = numbers(opts.center, 2, "--center");
+    const center = lngLat(opts.center, "--center");
+    // Options are checked before a browser is closed or opened.
+    const snap = number(opts, "snap", 6, { min: 0, max: 50 });
     const zoom = number(opts, "zoom", 19, { min: 0, max: 24 });
     const [width, height] = String(opts.size ?? "1440x900")
       .split("x")
@@ -1130,7 +1159,7 @@ const commands = {
       center,
       zoom,
       fields,
-      snap: number(opts, "snap", 6, { min: 0, max: 50 }),
+      snap,
       imagery,
       caption:
         opts.caption === undefined ? "Claude is digitizing from imagery" : String(opts.caption),
@@ -1152,6 +1181,12 @@ const commands = {
       imagery: imagery.name,
       imageryMaxZoom: imagery.maxzoom,
       fields: fields.map((f) => `${f.name}:${f.geometry}`),
+      ...(reloadSafe === false
+        ? {
+            fixedFields:
+              "this imagery's URL carries a credential, so the tag form cannot grow later; if a tag key is missing above, open again now with it in --fields",
+          }
+        : {}),
       ...info,
     });
   },
@@ -1193,7 +1228,7 @@ const commands = {
       params.center = frame.center;
       params.zoom = frame.zoom;
     } else {
-      if (opts.center) params.center = numbers(opts.center, 2, "--center");
+      if (opts.center) params.center = lngLat(opts.center, "--center");
       if (opts.by) params.by = numbers(opts.by, 2, "--by");
       if (opts.zoom !== undefined) params.zoom = number(opts, "zoom", 19, { min: 0, max: 24 });
       if (!params.center && !params.by && params.zoom === undefined)
@@ -1211,6 +1246,9 @@ const commands = {
     const state = loadState(opts.session);
     if (!opts.bbox) fail("frames needs --bbox <west,south,east,north>");
     const [west, south, east, north] = numbers(opts.bbox, 4, "--bbox");
+    if (west >= east || south >= north || Math.abs(south) > 85 || Math.abs(north) > 85) {
+      fail(`--bbox needs west < east and south < north within ±85° latitude, got "${opts.bbox}"`);
+    }
     const here = run(state, bodyGoto, { duration: 0 });
     const zoom = number(opts, "zoom", here.view.zoom, { min: 0, max: 24 });
     const overlap = number(opts, "overlap", 0.2, { min: 0, max: 0.9 });
@@ -1285,9 +1323,9 @@ const commands = {
     }
     if (addedFields.length && state.reloadSafe === false) {
       fail(
-        `the tag form has no field for ${addedFields.join(", ")}, and it cannot grow mid-session with this imagery: ` +
-          "its URL carries a credential the app keeps out of project snapshots. " +
-          "Export, close, and open again with those keys in --fields",
+        `the tag form has no field for ${addedFields.join(", ")}, and it cannot grow mid-session with this imagery ` +
+          "(its URL carries a credential the app keeps out of project snapshots). " +
+          "Nothing was traced and the sketches on the map are untouched: leave those keys out of this draw and note them for review",
       );
     }
     if (addedFields.length) {
@@ -1311,7 +1349,7 @@ const commands = {
       };
     });
     // Short batches keep each browser call well inside its time limit.
-    const known = new Set(run(state, bodyCollect).features.map((f) => String(f.id)));
+    const known = new Set(run(state, bodyCollect).features.map(sketchId));
     for (let i = 0; i < jobs.length; i += batch) {
       const reply = tryRun(state, bodyDraw, {
         features: jobs.slice(i, i + batch),
@@ -1327,7 +1365,7 @@ const commands = {
         // draw it twice.
         const now = tryRun(state, bodyCollect);
         const appeared = now.ok
-          ? now.value.features.map((f) => String(f.id)).filter((id) => !known.has(id))
+          ? now.value.features.map(sketchId).filter((id) => !known.has(id))
           : null;
         const note = appeared
           ? appeared.length
@@ -1385,7 +1423,7 @@ const commands = {
       features: features.map((f) => {
         const clean = cleanFeature(f);
         return {
-          id: String(f.id ?? f.properties?.__gm_id),
+          id: sketchId(f),
           type: clean.geometry.type,
           tags: clean.properties,
         };
@@ -1494,6 +1532,10 @@ const commands = {
 const [command, ...rest] = process.argv.slice(2);
 const opts = parseArgs(rest);
 opts.session = String(opts.session || process.env.DIGITIZE_SESSION || "digitize");
+// The name becomes a file name and a browser session name.
+if (!/^[A-Za-z0-9_-]{1,64}$/.test(opts.session)) {
+  fail("--session needs 1 to 64 letters, digits, - or _");
+}
 if (!commands[command]) {
   fail(`usage: digitize.mjs <${Object.keys(commands).join("|")}> [options] (see SKILL.md)`);
 }
