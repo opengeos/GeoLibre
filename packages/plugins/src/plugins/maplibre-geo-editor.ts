@@ -11,12 +11,24 @@ import {
   normalizeGeoEditorSettings,
   geoEditorSnapTolerancePx,
   isGeoEditorFieldName,
+  circleRadiusValue,
   currentEditorIdentity,
   editorTrackingFieldNames,
   lineWidthValue,
   registerMapClickClaim,
+  scaleByOpacity,
+  simpleStyleNumberValue,
+  strokeBlurValue,
+  strokeDashValue,
+  strokeOpacityPaintValue,
   styleValue,
   useAppStore,
+  vectorCircleColorValue,
+  vectorFillColorValue,
+  vectorFillOpacityValue,
+  vectorLineColorValue,
+  vectorOutlineColorValue,
+  vectorStrokeWidthValue,
   type GeoLibreLayer,
 } from "@geolibre/core";
 import type { Geoman } from "@geoman-io/maplibre-geoman-free";
@@ -2373,8 +2385,9 @@ function applyGeomanSketchesStyle(map: maplibregl.Map, sketchesLayer: GeoLibreLa
 
   for (const layer of style.layers) {
     if (!isGeomanDisplayLayer(layer)) continue;
-    applyGeomanDisplayLayerOpacity(map, layer, sketchesLayer.opacity);
-    applyGeomanDisplayLayerWidth(map, layer, sketchesLayer.style);
+    for (const [property, value] of Object.entries(geomanDisplayLayerPaint(layer, sketchesLayer))) {
+      setGeomanPaintProperty(map, layer.id, property, value);
+    }
     if (!isGeomanTextMarkerLayer(layer)) continue;
     try {
       map.setLayoutProperty(
@@ -2400,43 +2413,120 @@ function applyGeomanSketchesStyle(map: maplibregl.Map, sketchesLayer: GeoLibreLa
   }
 }
 
-/**
- * Mirror the Sketches layer's stroke width onto Geoman's committed-feature
- * display line layers. While the draw/edit tools are active the store Sketches
- * layer is suppressed and Geoman renders the existing features instead; without
- * this, those features fall back to Geoman's fixed default width, so a custom
- * (or scale-proportional "meters") stroke width would visibly revert. The
- * transient drawing aids (in-progress `gm_temporary-*` geometry and snap
- * guides) keep Geoman's defaults so editing stays legible.
- */
-function applyGeomanDisplayLayerWidth(
-  map: maplibregl.Map,
-  layer: maplibregl.LayerSpecification,
-  style: GeoLibreLayer["style"],
-): void {
-  if (layer.type !== "line") return;
-  const id = layer.id.toLowerCase();
-  if (!id.startsWith("gm_main") || id.includes("snap")) return;
-  setGeomanPaintProperty(map, layer.id, "line-width", lineWidthValue(style));
+/** The fill opacity the store layer draws polygons with, layer opacity included. */
+function geomanFillOpacity(style: GeoLibreLayer["style"], opacity: number): unknown {
+  return scaleByOpacity(
+    vectorFillOpacityValue(
+      style,
+      simpleStyleNumberValue(style, "fill-opacity", styleValue(style, "fillOpacity")),
+    ),
+    opacity,
+  );
 }
 
-function applyGeomanDisplayLayerOpacity(
-  map: maplibregl.Map,
-  layer: maplibregl.LayerSpecification,
+/**
+ * The paint that makes one of Geoman's committed-feature layers draw the way
+ * the store layer it stands in for does.
+ *
+ * While a draw or edit tool is active the store layer is hidden and Geoman
+ * renders its features instead. Left alone, those fall back to Geoman's fixed
+ * blue at the layer's full opacity, so a styled layer changes colour and a
+ * translucent fill turns solid over the imagery being traced for as long as
+ * the tool stays armed. The values match `fillPaint`, `linePaint` and
+ * `circlePaint` in @geolibre/map (asserted by `geo-editor-plugin.test.ts`),
+ * minus the blend-mode compositing keys and the fill hairline, which are not
+ * Geoman's to carry.
+ *
+ * A dash or blur the style does not set is `null`, the value
+ * `setPaintProperty` takes as a reset, so one an earlier style applied clears.
+ *
+ * @param type - The Geoman layer's type.
+ * @param style - The store layer's style.
+ * @param opacity - The store layer's opacity.
+ * @returns The paint to apply, or `null` for a layer type left as Geoman draws it.
+ */
+export function geomanCommittedLayerPaint(
+  type: string,
+  style: GeoLibreLayer["style"],
   opacity: number,
-): void {
-  if (layer.type === "circle") {
-    setGeomanPaintProperty(map, layer.id, "circle-opacity", opacity);
-    setGeomanPaintProperty(map, layer.id, "circle-stroke-opacity", opacity);
-  } else if (layer.type === "line") {
-    setGeomanPaintProperty(map, layer.id, "line-opacity", opacity);
-  } else if (layer.type === "fill") {
-    setGeomanPaintProperty(map, layer.id, "fill-opacity", opacity);
-  } else if (layer.type === "fill-extrusion") {
-    setGeomanPaintProperty(map, layer.id, "fill-extrusion-opacity", opacity);
-  } else if (layer.type === "symbol") {
-    setGeomanPaintProperty(map, layer.id, "icon-opacity", opacity);
-    setGeomanPaintProperty(map, layer.id, "text-opacity", opacity);
+): Record<string, unknown> | null {
+  if (type === "fill") {
+    return {
+      "fill-color": vectorFillColorValue(style),
+      "fill-opacity": geomanFillOpacity(style, opacity),
+    };
+  }
+  if (type === "line") {
+    const blur = strokeBlurValue(style);
+    return {
+      "line-color": vectorLineColorValue(style),
+      "line-width": lineWidthValue(style),
+      "line-opacity": scaleByOpacity(strokeOpacityPaintValue(style), opacity),
+      "line-dasharray": strokeDashValue(style),
+      "line-blur": blur > 0 ? blur : null,
+    };
+  }
+  if (type === "circle") {
+    return {
+      "circle-color": vectorCircleColorValue(style),
+      "circle-radius": circleRadiusValue(style),
+      "circle-opacity": scaleByOpacity(
+        vectorFillOpacityValue(
+          style,
+          simpleStyleNumberValue(style, "marker-opacity", styleValue(style, "fillOpacity")),
+        ),
+        opacity,
+      ),
+      "circle-stroke-color": vectorOutlineColorValue(style),
+      "circle-stroke-width": vectorStrokeWidthValue(style, styleValue(style, "strokeWidth")),
+      "circle-stroke-opacity": scaleByOpacity(strokeOpacityPaintValue(style), opacity),
+    };
+  }
+  return null;
+}
+
+/**
+ * The paint one Geoman display layer takes from the store layer it stands in
+ * for.
+ *
+ * A committed-feature layer draws the way the store layer does
+ * ({@link geomanCommittedLayerPaint}). Everything else is a transient drawing
+ * aid (the in-progress `gm_temporary-*` geometry, vertex handles, snap guides)
+ * that keeps Geoman's own colours so editing stays legible, and only fades
+ * with the store layer's opacity. A fill among them also takes the style's
+ * flat fill opacity: at the bare layer opacity a polygon being drawn would
+ * cover what it is traced over. That is deliberate even for a low or zero fill
+ * opacity, where the shape in progress shows as its outline alone, the way it
+ * will once committed. The flat value is used, not the data-driven one, since
+ * a shape in progress has none of the properties a rule or simplestyle
+ * expression reads and would fall back to MapLibre's opaque default.
+ *
+ * @param layer - The Geoman style layer.
+ * @param storeLayer - The Sketches layer, or the layer a session is editing.
+ * @returns The paint properties to set on `layer`.
+ */
+export function geomanDisplayLayerPaint(
+  layer: maplibregl.LayerSpecification,
+  storeLayer: Pick<GeoLibreLayer, "style" | "opacity">,
+): Record<string, unknown> {
+  const { style, opacity } = storeLayer;
+  if (isGeomanCommittedDisplayLayer(layer) && !layer.id.toLowerCase().includes("snap")) {
+    const committed = geomanCommittedLayerPaint(layer.type, style, opacity);
+    if (committed) return committed;
+  }
+  switch (layer.type) {
+    case "circle":
+      return { "circle-opacity": opacity, "circle-stroke-opacity": opacity };
+    case "line":
+      return { "line-opacity": opacity };
+    case "fill":
+      return { "fill-opacity": styleValue(style, "fillOpacity") * opacity };
+    case "fill-extrusion":
+      return { "fill-extrusion-opacity": opacity };
+    case "symbol":
+      return { "icon-opacity": opacity, "text-opacity": opacity };
+    default:
+      return {};
   }
 }
 
