@@ -184,12 +184,15 @@ jobs:
           if [ "${{ github.event_name }}" = "issue_comment" ]; then
             number="${{ github.event.issue.number }}"
             sha="$(gh pr view "$number" --repo "${{ github.repository }}" --json headRefOid --jq .headRefOid)"
+            base="$(gh pr view "$number" --repo "${{ github.repository }}" --json baseRefName --jq .baseRefName)"
           else
             number="${{ github.event.pull_request.number }}"
             sha="${{ github.event.pull_request.head.sha }}"
+            base="${{ github.event.pull_request.base.ref }}"
           fi
           echo "number=$number" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
 
       - name: Checkout PR head for review context (read-only; never executed)
         uses: actions/checkout@v7
@@ -227,6 +230,33 @@ jobs:
           # checkout. Do not add a build, install, or test step here — put it in
           # ci.yml, which runs under `pull_request` and gets no secrets.
           allow-unsafe-pr-checkout: true
+
+      # Match claude-autofix.yml's checkout boundary checks: refuse symlinks
+      # escaping the checkout or entering .git, move PR-supplied instruction
+      # files aside, and load CLAUDE.md from the trusted base branch instead.
+      - name: Harden PR checkout context
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE: ${{ steps.pr.outputs.base }}
+        run: |
+          set -euo pipefail
+          root="$(realpath .)"
+          find . -path ./.git -prune -o -type l -print0 > "$RUNNER_TEMP/links.z"
+          while IFS= read -r -d '' l; do
+            t="$(realpath -m -- "$l")" || { echo "::error::$(printf %q "$l") cannot be resolved; aborting review."; exit 1; }
+            case "$t" in
+              "$root" | "$root/.git" | "$root/.git/"*) ;;
+              "$root"/*) continue ;;
+            esac
+            echo "::error::$(printf %q "$l") links outside the checkout or into .git ($(printf %q "$t")); aborting review."
+            exit 1
+          done < "$RUNNER_TEMP/links.z"
+          find . \( -path ./.git -o -name node_modules -o -name target \) -prune \
+            -o -name .claude -prune -print0 \
+            -o \( -iname AGENTS.md -o -iname CLAUDE.md -o -name CLAUDE.local.md -o -path ./.mcp.json \) -print0 \
+            | xargs -0 -r rm -rf
+          gh api -X GET "repos/$GITHUB_REPOSITORY/contents/CLAUDE.md" -f ref="$BASE" \
+            -H "Accept: application/vnd.github.raw" > CLAUDE.md
 
       # Claude cannot fetch the diff itself (no token in its subprocesses — see
       # the header). Stage it on disk instead. This runs AFTER the checkout and
@@ -402,6 +432,7 @@ jobs:
           # inline-comment MCP server and the final message. See the header.
           claude_args: |
             --model claude-haiku-5-5
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(.git/config),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(.git/config)"
             --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
@@ -414,6 +445,7 @@ jobs:
         if: ${{ steps.claude-review.outputs.execution_file != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLAUDE_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           REPO: ${{ github.repository }}
           EXECUTION_FILE: ${{ steps.claude-review.outputs.execution_file }}
@@ -450,6 +482,11 @@ jobs:
             head -c 65000 "$summary_file" > "$trimmed_file"
             printf '\n\n_[summary truncated]_\n' >> "$trimmed_file"
             mv "$trimmed_file" "$summary_file"
+          fi
+
+          if [ -z "$CLAUDE_TOKEN" ] || [ -z "$GH_TOKEN" ] || grep -qaF -- "$CLAUDE_TOKEN" "$summary_file" || grep -qaF -- "$GH_TOKEN" "$summary_file"; then
+            echo "::error::Review summary failed output token check; skipping comment."
+            exit 1
           fi
 
           gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$summary_file"
