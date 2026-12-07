@@ -400,14 +400,10 @@ function routeBookmarkFileIoThroughHost(control: BookmarkControl, app: GeoLibreA
           console.warn("BookmarkControl: imported data is not an array");
           return;
         }
-        const valid = data.filter(
-          (bookmark): bookmark is MapBookmark =>
-            !!bookmark &&
-            typeof (bookmark as MapBookmark).name === "string" &&
-            Number.isFinite((bookmark as MapBookmark).lng) &&
-            Number.isFinite((bookmark as MapBookmark).lat) &&
-            Number.isFinite((bookmark as MapBookmark).zoom),
-        );
+        const valid = normalizeBookmarks(
+          data,
+          useAppStore.getState().bookmarkGroups,
+        ) as MapBookmark[];
         if (valid.length === 0) {
           console.warn("BookmarkControl: no valid bookmarks found in file");
           return;

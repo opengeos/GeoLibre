@@ -118,6 +118,7 @@ export interface SandboxTransport {
 
 const PRIVATE_HOST_PATTERNS: readonly RegExp[] = [
   /^localhost$/i,
+  /\.localhost$/i,
   /\.local$/i,
   /\.internal$/i,
   /^127\./,
@@ -132,6 +133,7 @@ const PRIVATE_HOST_PATTERNS: readonly RegExp[] = [
   /^\[?0*:0*:0*:0*:0*:0*:0*:[01]\]?$/i,
   /^\[?::ffff:/i,
   /^\[?0*:0*:0*:0*:0*:ffff:/i,
+  /^\[?64:ff9b:/i,
   /^\[?fe[89ab][0-9a-f]:/i,
   /^\[?f[cd][0-9a-f]{2}:/i,
 ];
@@ -150,6 +152,7 @@ function isPrivateOrLocalHostname(hostname: string): boolean {
       bare === "::1" ||
       bare.startsWith("::ffff:") ||
       /^0*:0*:0*:0*:0*:ffff:/i.test(bare) ||
+      /^64:ff9b:/i.test(bare) ||
       /^fe[89ab][0-9a-f]:/i.test(bare) ||
       /^f[cd][0-9a-f]{2}:/i.test(bare)
     ) {

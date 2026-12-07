@@ -82,6 +82,184 @@ const BARE_SOURCE_PATTERN =
 const REMOTE_READER_ARG_PATTERN =
   /\b(read_parquet|parquet_scan|read_csv_auto|read_csv|read_json_auto|read_json|read_ndjson_auto|read_ndjson)\s*\(\s*'(https?:\/\/[^']+)'/gi;
 
+// Broader guard for automatic/reactive queries (`allowExternalAccess: false`):
+// tokenizes SQL outside comments and string literals so plain string constants
+// like `SELECT 'from https://example.org'` are not false positives, while
+// remote URIs passed to reader functions (`ST_Read`, `read_*`, `parquet_scan`,
+// including array/nested arguments) or directly after `FROM`/`JOIN` are caught.
+const REMOTE_URI_SCHEME_RE = /(?:https?|s3|gs|az|abfss?|hf):\/\/|\/vsicurl\//i;
+const EXTERNAL_READER_FN_RE = /^(?:st_read|read_[a-z0-9_]+|parquet_scan)$/i;
+
+type SqlScanToken =
+  | { kind: "word"; value: string }
+  | { kind: "string"; value: string }
+  | { kind: "lparen" }
+  | { kind: "rparen" }
+  | { kind: "other"; value: string };
+
+function tokenizeSqlForExternalCheck(sql: string): SqlScanToken[] {
+  const tokens: SqlScanToken[] = [];
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      i += 2;
+      while (i < n && sql[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      i += 2;
+      while (i + 1 < n && !(sql[i] === "*" && sql[i + 1] === "/")) i += 1;
+      i = i + 1 < n ? i + 2 : n;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      let text = "";
+      while (i < n) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          text += "'";
+          i += 2;
+        } else if (sql[i] === "'") {
+          i += 1;
+          break;
+        } else {
+          text += sql[i];
+          i += 1;
+        }
+      }
+      tokens.push({ kind: "string", value: text });
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      let text = "";
+      while (i < n) {
+        if (sql[i] === '"' && sql[i + 1] === '"') {
+          text += '"';
+          i += 2;
+        } else if (sql[i] === '"') {
+          i += 1;
+          break;
+        } else {
+          text += sql[i];
+          i += 1;
+        }
+      }
+      tokens.push({ kind: "word", value: text });
+      continue;
+    }
+    if (ch === "(") {
+      tokens.push({ kind: "lparen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      tokens.push({ kind: "rparen" });
+      i += 1;
+      continue;
+    }
+    if (/[A-Za-z0-9_/:.?&=%+-]/.test(ch)) {
+      let end = i + 1;
+      while (end < n && /[A-Za-z0-9_/:.?&=%+-]/.test(sql[end])) end += 1;
+      tokens.push({ kind: "word", value: sql.slice(i, end) });
+      i = end;
+      continue;
+    }
+    tokens.push({ kind: "other", value: ch });
+    i += 1;
+  }
+  return tokens;
+}
+
+const FROM_LIST_END_KEYWORDS = new Set([
+  "where",
+  "group",
+  "having",
+  "order",
+  "limit",
+  "offset",
+  "fetch",
+  "union",
+  "intersect",
+  "except",
+  "qualify",
+  "window",
+  "values",
+  "set",
+  "on",
+  "using",
+  "inner",
+  "left",
+  "right",
+  "full",
+  "cross",
+  "natural",
+  "join",
+  "semi",
+  "anti",
+  "returning",
+]);
+
+/** @internal Exported for tests. */
+export function statementHasExternalSource(sql: string): boolean {
+  const tokens = tokenizeSqlForExternalCheck(sql);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok.kind !== "word") continue;
+    const lower = tok.value.toLowerCase();
+    if (lower === "from" || lower === "join") {
+      // Inspect every relation in the FROM/JOIN list (including comma-joined
+      // relations like `FROM local_table, 'https://example.org/data.csv'`).
+      let depth = 0;
+      for (let j = i + 1; j < tokens.length; j += 1) {
+        const next = tokens[j];
+        if (next.kind === "lparen") {
+          depth += 1;
+          continue;
+        }
+        if (next.kind === "rparen") {
+          if (depth === 0) break;
+          depth -= 1;
+          continue;
+        }
+        if (depth > 0) continue;
+        if (next.kind === "other" && next.value === ";") break;
+        if (next.kind === "word" && FROM_LIST_END_KEYWORDS.has(next.value.toLowerCase())) break;
+        if (
+          (next.kind === "string" || next.kind === "word") &&
+          REMOTE_URI_SCHEME_RE.test(next.value)
+        ) {
+          return true;
+        }
+      }
+    }
+    // Check the unqualified function name so schema-qualified calls like
+    // `main.read_csv(...)` or `system.main.read_parquet(...)` are also caught.
+    const fnName = tok.value.split(".").pop() ?? tok.value;
+    if (EXTERNAL_READER_FN_RE.test(fnName) && tokens[i + 1]?.kind === "lparen") {
+      let depth = 1;
+      for (let j = i + 2; j < tokens.length && depth > 0; j += 1) {
+        const inner = tokens[j];
+        if (inner.kind === "lparen") depth += 1;
+        else if (inner.kind === "rparen") depth -= 1;
+        else if (
+          (inner.kind === "string" || inner.kind === "word") &&
+          REMOTE_URI_SCHEME_RE.test(inner.value)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 // Public sample dataset used both by the dialog's example queries and as the
 // pre-spatial HTTP warm-up read. A pre-spatial remote read_parquet is what
 // initialises the HTTP read path (see ensureSpatialExtension); when a query has
@@ -597,6 +775,10 @@ export async function runSqlQuery(
     // instance path, so gate the recovery on a real remote reader call (not an
     // http URL that merely appears in a string literal or WHERE clause).
     hasRemoteReader = statementHasRemoteReader(rewritten);
+  } else if (statementHasExternalSource(rewritten)) {
+    throw new Error(
+      "External URL access is disabled for automatic SQL queries; run the query manually in the SQL Workspace to read remote sources.",
+    );
   }
 
   // Run one attempt, ref-counting the instance so a poison recovery can defer
@@ -607,7 +789,7 @@ export async function runSqlQuery(
     }
     acquireSqlDatabase(db);
     try {
-      return await runSqlStatementOnce(rewritten, layers, db);
+      return await runSqlStatementOnce(rewritten, layers, db, allowExternalAccess);
     } finally {
       await releaseSqlDatabase(db);
     }
@@ -672,6 +854,7 @@ async function runSqlStatementOnce(
   rewritten: string,
   layers: GeoLibreLayer[],
   db: AsyncDuckDB,
+  allowExternalAccess = true,
 ): Promise<SqlQueryResult> {
   const connection = await db.connect();
   // Per-run prefix so concurrent queries on the shared database do not register
@@ -682,25 +865,22 @@ async function runSqlStatementOnce(
   const registeredFiles: string[] = [];
 
   try {
-    // Register remote URLs as DuckDB file handles so they stream over HTTP
-    // range requests instead of the unreliable in-WASM httpfs path. Done before
-    // loading spatial so the handles can warm up the HTTP read path first.
-    const { statement, readerCalls } = await registerRemoteSources(
-      db,
-      filePrefix,
-      rewritten,
-      registeredFiles,
-    );
-    // Load spatial, warming up the HTTP read path first: duckdb-wasm breaks
-    // remote read_parquet if spatial is loaded before the first remote read. A
-    // single pre-spatial read_parquet initialises the path for all later remote
-    // reads. Warm up with the query's own remote readers (no extra request),
-    // and guarantee at least one read_parquet runs by falling back to a tiny
-    // default parquet when the query has none of its own.
-    const warmups = [...readerCalls];
-    // read_parquet and its alias parquet_scan both initialise the HTTP read
-    // path; only fall back to the default warmup when neither is present.
+    let statement = rewritten;
+    let readerCalls: string[] = [];
+    if (allowExternalAccess) {
+      // Register remote URLs as DuckDB file handles so they stream over HTTP
+      // range requests instead of the unreliable in-WASM httpfs path. Done before
+      // loading spatial so the handles can warm up the HTTP read path first.
+      const remote = await registerRemoteSources(db, filePrefix, rewritten, registeredFiles);
+      statement = remote.statement;
+      readerCalls = remote.readerCalls;
+    }
+    // Load spatial, warming up the HTTP read path first when external access is
+    // permitted: duckdb-wasm breaks remote read_parquet if spatial is loaded
+    // before the first remote read.
+    const warmups = allowExternalAccess ? [...readerCalls] : [];
     if (
+      allowExternalAccess &&
       !warmups.some((call) => call.startsWith("read_parquet") || call.startsWith("parquet_scan"))
     ) {
       warmups.push(`read_parquet(${quoteSqlString(SAMPLE_DATASET_URL)})`);

@@ -1,6 +1,11 @@
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, useAppStore } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  isSafePopupUrl,
+  type GeoLibreLayer,
+  useAppStore,
+} from "@geolibre/core";
 import type { Feature, FeatureCollection, Position } from "geojson";
 // A value (not type-only) namespace import: main added runtime use of
 // `maplibregl.LngLat`/`maplibregl.Marker` here, and v6 has no default export.
@@ -589,7 +594,8 @@ function showElementPopup(map: maplibregl.Map, lngLat: maplibregl.LngLat, featur
   activePopupLngLat = lngLat;
   const title = String(props.title || props.text || "Element");
   const description = props.description ? String(props.description) : "";
-  const imageUrl = props.imageUrl ? String(props.imageUrl) : "";
+  const rawImageUrl = typeof props.imageUrl === "string" ? props.imageUrl.trim() : "";
+  const imageUrl = isSafePopupUrl(rawImageUrl, true) ? rawImageUrl : "";
 
   const pos = computePopupPosition(map, lngLat);
 

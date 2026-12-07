@@ -9,6 +9,7 @@ import {
   type RestorableHtmlGuiControl,
   normalizeHtmlState,
   restoreGuiControlState,
+  sanitizeHtmlControlMarkup,
 } from "./gui-state";
 import { constrainGuiPanelToViewport } from "./shared";
 import { GEOLIBRE_GUI_OUTPUT_STYLE } from "./gui-output-style";
@@ -87,7 +88,7 @@ export async function openHtmlPanelWithEntry(
         }
         const entry = {
           title: options.title,
-          html: options.html,
+          html: sanitizeHtmlControlMarkup(options.html),
           htmlPosition: options.htmlPosition ?? "bottom-left",
           collapsible: true,
         };

@@ -325,6 +325,9 @@ function redactConfigurationValue(
       if (Object.keys(kept).length > 0) result[key] = kept;
       continue;
     }
+    if (key === "__proto__") {
+      continue;
+    }
     if (isCredentialFieldName(key)) {
       recordRedaction(accumulator, nestedPath, nested);
       continue;
