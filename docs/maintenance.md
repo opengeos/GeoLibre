@@ -1828,8 +1828,8 @@ output when a build actually runs. Rebuild, or delete the stale directory.
   one of those commands stops being a scripting handler. Everything else is a
   click on DOM that `maplibre-gl-geo-editor` renders, which no test can see:
   `.geo-editor-tool-button[data-mode]` with modes `polygon`, `line`, `marker`,
-  `select` and `delete`, the `--active` modifier, the Undo and "Clear
-  selection" buttons by `title`, and the Feature properties form
+  `select` and `delete`, the `--active` modifier, the "Clear selection" button
+  by `title`, and the Feature properties form
   (`.geo-editor-attribute-panel`, its `--hidden` modifier and `-close` button,
   inputs by `name`, `[data-save-btn]`). It also relies on a sketch's `id`
   surviving into `getDrawnFeatures`, on Select then Delete removing the

@@ -44,18 +44,39 @@ function done(value) {
   process.stdout.write(JSON.stringify({ ok: true, ...value }, null, 2) + "\n");
 }
 
+// Flags that never take a value, so `draw --fast features.json` keeps its file.
+const SWITCHES = new Set([
+  "fast",
+  "force",
+  "headless",
+  "no-grid",
+  "no-ids",
+  "node-labels",
+  "osm",
+  "project",
+]);
+
 function parseArgs(argv) {
   const opts = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
-      if (eq > 0) opts[arg.slice(2, eq)] = arg.slice(eq + 1);
-      else if (i + 1 < argv.length && !/^--[a-z]/.test(argv[i + 1])) opts[arg.slice(2)] = argv[++i];
-      else opts[arg.slice(2)] = true;
+      const name = arg.slice(2, eq > 0 ? eq : undefined);
+      if (SWITCHES.has(name)) opts[name] = eq > 0 ? arg.slice(eq + 1) !== "false" : true;
+      else if (eq > 0) opts[name] = arg.slice(eq + 1);
+      else if (i + 1 < argv.length && !/^--[a-z]/.test(argv[i + 1])) opts[name] = argv[++i];
+      else opts[name] = true;
     } else opts._.push(arg);
   }
   return opts;
+}
+
+// A tag-form field as `name` or `name:geometry`. OSM keys carry colons of
+// their own (`addr:housenumber`), so only a known geometry counts as a suffix.
+function parseField(text) {
+  const [, name, geometry = "all"] = text.match(/^(.+?)(?::(all|polygon|line|point))?$/);
+  return { name, geometry };
 }
 
 function numbers(text, count, label) {
@@ -421,35 +442,57 @@ function makeTools(page, P) {
       return missing;
     },
 
-    // Pick a sketch the way a person does: the Select tool, then a click on it.
+    features: () => page.evaluate(() => window.__digitize.features()),
+
+    // Pick a sketch the way a person does: the Select tool, then a click on
+    // it, at a pixel no other sketch shares. Returns the sketch as it was, or
+    // null when the id is unknown.
     async select(id) {
       const target = await page.evaluate(async (id) => {
         const D = window.__digitize;
-        const feature = (await D.features()).find((item) => item.id === id);
-        return feature ? { point: D.clickPoint(feature) } : null;
+        const all = await D.features();
+        const feature = all.find((item) => item.id === id);
+        if (!feature) return null;
+        const point = D.clickPoint(
+          feature,
+          all.filter((item) => item.id !== id),
+        );
+        return { feature, point };
       }, id);
-      if (!target) return false;
+      if (!target) return null;
       if (!target.point) {
-        throw new Error(`${id} has no part inside the safe rect; goto it, then try again`);
+        throw new Error(
+          `no pixel of ${id} is both inside the safe rect and clear of other features; goto it or zoom in, then try again`,
+        );
       }
       await T.arm("select");
       await T.click(target.point[0], target.point[1]);
       await T.pace(250);
-      return true;
+      return target.feature;
     },
 
-    undo: () => page.locator('.geo-editor-tool-button[title^="Undo"]').first().click(),
+    // What it takes to trace a sketch again, for a reply that reports its loss.
+    redrawable: (feature) =>
+      JSON.stringify({
+        type: feature.kind,
+        tags: feature.tags,
+        px: (feature.kind === "polygon" ? feature.px.slice(0, -1) : feature.px).map((p) =>
+          p.map(Math.round),
+        ),
+      }),
 
-    // Select a sketch and press the toolbar's Delete. Returns false when the
-    // id is already gone.
+    // Select a sketch and press the toolbar's Delete. Returns the sketch as it
+    // was, or null when the id is already gone. The editor's Undo does not
+    // bring a deleted sketch back, so the reply carries what a redraw needs.
     async remove(id) {
-      const before = await T.ids();
-      if (!(await T.select(id))) return false;
+      const before = await T.features();
+      const removed = await T.select(id);
+      if (!removed) return null;
       await T.clickOn(
         page.locator('.geo-editor-tool-button[data-mode="delete"]'),
         "Delete tool in the Geo Editor toolbar",
       );
-      let after = before;
+      let after = before.map((item) => item.id);
       for (let i = 0; i < 25 && after.length === before.length; i++) {
         await page.waitForTimeout(80);
         after = await T.ids();
@@ -459,12 +502,12 @@ function makeTools(page, P) {
         throw new Error(`clicking ${id} did not select it, so nothing was deleted`);
       }
       if (after.includes(id)) {
-        await T.undo();
+        const lost = before.filter((item) => !after.includes(item.id));
         throw new Error(
-          `the click meant for ${id} selected an overlapping feature; it was restored`,
+          `the click meant for ${id} deleted ${lost.map((item) => item.id).join(", ")} instead; redraw from ${lost.map(T.redrawable).join(" ")}`,
         );
       }
-      return true;
+      return removed;
     },
   };
   return T;
@@ -651,33 +694,51 @@ async function bodyDraw(page, P, T) {
       { F, expect: P.expect },
     );
     if (blocked) throw new Error(blocked);
-    if (F.replace) await T.remove(F.replace);
 
-    const before = await T.ids();
-    await T.arm({ polygon: "polygon", line: "line", point: "marker" }[F.type]);
-    for (const [x, y] of F.px) await T.click(x, y);
-    if (F.type === "polygon") await T.click(F.px[0][0], F.px[0][1]);
-    if (F.type === "line") {
-      await T.pace(100);
-      await page.mouse.click(T.pointer[0], T.pointer[1]);
-    }
+    // Trace one shape and tag it. Returns null when the editor made nothing.
+    const trace = async (type, px, tags) => {
+      const before = await T.ids();
+      await T.arm({ polygon: "polygon", line: "line", point: "marker" }[type]);
+      for (const [x, y] of px) await T.click(x, y);
+      if (type === "polygon") await T.click(px[0][0], px[0][1]);
+      if (type === "line") {
+        await T.pace(100);
+        await page.mouse.click(T.pointer[0], T.pointer[1]);
+      }
+      let id = null;
+      for (let i = 0; i < 40 && !id; i++) {
+        await page.waitForTimeout(60);
+        id = (await T.ids()).find((item) => !before.includes(item)) || null;
+      }
+      if (!id) {
+        await page.keyboard.press("Escape");
+        return null;
+      }
+      // Tags go in through the Feature properties form, as a person types them.
+      let untagged = Object.keys(tags);
+      await page.waitForTimeout(80);
+      if (await T.panel().count()) {
+        if (untagged.length) untagged = await T.fillForm(tags, P.form);
+        else await T.closePanel();
+      }
+      return { id, untagged };
+    };
 
-    let created = null;
-    for (let i = 0; i < 40 && !created; i++) {
-      await page.waitForTimeout(60);
-      created = (await T.ids()).find((id) => !before.includes(id)) || null;
-    }
-    if (!created) {
-      await page.keyboard.press("Escape");
-      throw new Error("the shape did not finish (no new feature); it was cancelled with Escape");
-    }
-
-    // Tags go in through the Feature properties form, as a person types them.
-    let untagged = Object.keys(F.tags);
-    await page.waitForTimeout(80);
-    if (await T.panel().count()) {
-      if (untagged.length) untagged = await T.fillForm(F.tags, P.form);
-      else await T.closePanel();
+    const old = F.replace ? await T.remove(F.replace) : null;
+    const made = await trace(F.type, F.px, F.tags);
+    if (!made) {
+      // The outline being replaced is already deleted: trace it again as it was.
+      let note = "";
+      if (old) {
+        const again = JSON.parse(T.redrawable(old));
+        const back = await trace(again.type, again.px, again.tags);
+        note = back
+          ? `; ${old.id}, which it was replacing, was redrawn as ${back.id}`
+          : `; ${old.id} was deleted and could not be redrawn from ${T.redrawable(old)}`;
+      }
+      throw new Error(
+        `the shape did not finish (no new feature); it was cancelled with Escape${note}`,
+      );
     }
     return page.evaluate(
       async ({ id, untagged, style }) => {
@@ -690,7 +751,7 @@ async function bodyDraw(page, P, T) {
           ...(untagged.length ? { untagged } : {}),
         };
       },
-      { id: created, untagged, style: P.style },
+      { id: made.id, untagged: made.untagged, style: P.style },
     );
   };
 
@@ -731,22 +792,28 @@ async function bodyEdit(page, P, T) {
   for (const id of P.remove || []) ((await T.remove(id)) ? out.removed : out.missing).push(id);
   if (P.tag) {
     const { id, tags } = P.tag;
+    const before = await T.features();
     if (!(await T.select(id))) throw new Error(`no feature ${id}`);
     if (!(await T.panel().count())) {
       throw new Error(`clicking ${id} did not open its Feature properties form`);
     }
     const noField = await T.fillForm(tags, true);
     await page.waitForTimeout(300);
-    const now = await page.evaluate(
-      async (id) => (await window.__digitize.features()).find((item) => item.id === id)?.tags,
-      id,
+    const after = await T.features();
+    const now = after.find((item) => item.id === id)?.tags || {};
+    const applied = Object.entries(tags).every(
+      ([key, value]) => noField.includes(key) || String(now[key] ?? "") === value,
     );
-    const wrong = Object.entries(tags).filter(
-      ([key, value]) => !noField.includes(key) && String((now || {})[key] ?? "") !== value,
-    );
-    if (wrong.length) {
-      await T.undo();
-      throw new Error(`the click meant for ${id} selected an overlapping feature; it was restored`);
+    if (!applied) {
+      const changed = after
+        .filter((item) => {
+          const was = before.find((entry) => entry.id === item.id);
+          return was && JSON.stringify(was.tags) !== JSON.stringify(item.tags);
+        })
+        .map((item) => item.id);
+      throw new Error(
+        `the click meant for ${id} changed ${changed.join(", ") || "no feature"} instead; check its tags`,
+      );
     }
     out.tagged = { id, tags: now, ...(noField.length ? { untagged: noField } : {}) };
   }
@@ -891,7 +958,7 @@ const commands = {
     const session = opts.session;
     if (!opts.center) fail("open needs --center <lng,lat>");
     const center = numbers(opts.center, 2, "--center");
-    const zoom = Number(opts.zoom ?? 18);
+    const zoom = Number(opts.zoom ?? 19);
     const [width, height] = String(opts.size ?? "1440x900")
       .split("x")
       .map(Number);
@@ -929,10 +996,7 @@ const commands = {
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean)
-      .map((item) => {
-        const [name, geometry = "all"] = item.split(":");
-        return { name, type: "string", geometry };
-      });
+      .map((item) => ({ ...parseField(item), type: "string" }));
     const state = {
       session,
       dir,
@@ -1087,29 +1151,24 @@ const commands = {
     if (!state.look && !opts.force)
       fail("run look first: draw works in the pixels of the latest look image");
     // Tags are typed into the Feature properties form, so each key needs a field.
-    const unknown = new Set();
-    for (const feature of list) {
-      for (const key of Object.keys(feature.tags)) {
-        const field = (state.fields || []).find((item) => item.name === key);
-        if (!field || (field.geometry !== "all" && field.geometry !== feature.type)) {
-          unknown.add(`${key}:${feature.type}`);
+    // A field for another geometry is widened to all; a missing one is added.
+    const addedFields = [];
+    if (state.fields) {
+      for (const feature of list) {
+        for (const name of Object.keys(feature.tags)) {
+          const field = state.fields.find((item) => item.name === name);
+          if (field && (field.geometry === "all" || field.geometry === feature.type)) continue;
+          if (field) field.geometry = "all";
+          else state.fields.push({ name, geometry: feature.type });
+          addedFields.push(name);
         }
       }
     }
-    let addedFields;
-    if (unknown.size && state.fields) {
-      // Widen a field that exists for another geometry, add the rest.
-      for (const item of unknown) {
-        const [name, geometry] = item.split(":");
-        const field = state.fields.find((entry) => entry.name === name);
-        if (field) field.geometry = "all";
-        else state.fields.push({ name, geometry });
-      }
+    if (addedFields.length) {
       run(state, bodyFields, {
         fields: state.fields.map((field) => ({ ...field, type: "string" })),
       });
       saveState(state);
-      addedFields = [...unknown];
     }
     const speed = Number(opts.speed ?? 1);
     const drawn = [];
@@ -1153,7 +1212,7 @@ const commands = {
       failed,
       total: idle.total,
       sketchesLayer: idle.sketchesLayer,
-      ...(addedFields ? { addedFields } : {}),
+      ...(addedFields.length ? { addedFields } : {}),
     });
   },
 
@@ -1184,7 +1243,7 @@ const commands = {
       features: features.map((f) => {
         const clean = cleanFeature(f);
         return {
-          id: String(f.properties?.__gm_id ?? f.id),
+          id: String(f.id ?? f.properties?.__gm_id),
           type: clean.geometry.type,
           tags: clean.properties,
         };

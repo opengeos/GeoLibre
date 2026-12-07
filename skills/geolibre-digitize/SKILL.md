@@ -38,7 +38,7 @@ Settle the area (a center or a bbox), the feature classes, and their tags
 `natural=tree`). A place name becomes coordinates through Nominatim:
 
 ```bash
-curl -s -A geolibre-digitize "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=<place>"
+curl -s -G -A geolibre-digitize --data-urlencode 'q=<place>' -d format=jsonv2 -d limit=1 https://nominatim.openstreetmap.org/search
 ```
 
 ## 2. Open the session
@@ -187,10 +187,13 @@ Tracing takes about 3 s per feature; a `draw` of 10 features runs ~35 s.
   `look` again and re-read the pixels from the new image.
 - **"vertex … is not on the open map"**: the point lies under the toolbar or a
   panel. Keep to the safe rect; reach the rest from a neighbouring frame.
-- **"… has no part inside the safe rect"**: `delete`, `tag` and `replace` click
-  the feature, so `goto` it and `look` first.
-- **"selected an overlapping feature; it was restored"**: two features share
-  that spot. Zoom in with `goto --zoom`, or fix that one by hand.
+- **"no pixel of … is both inside the safe rect and clear of other features"**:
+  `delete`, `tag` and `replace` click the feature at a spot no other sketch
+  shares. `goto` it, or zoom in with `goto --zoom` until one exists.
+- **"… which it was replacing, was redrawn as …"**: the new outline did not
+  finish, so the old one was traced again under a new id. Fix the `px` and
+  `replace` that id. The editor's Undo does not bring back a deleted sketch, so
+  a reply that ends in `redraw from {…}` holds the only copy: draw it.
 - **`look` replies `straightened`**: someone rotated or tilted the map. It was
   put back north-up, which the pixel grid needs.
 - **Solid fills that hide the imagery while a tool is armed**: the GeoLibre

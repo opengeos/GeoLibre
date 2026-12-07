@@ -1,7 +1,7 @@
 // Injected into the GeoLibre page by digitize.mjs (evaluated as one expression).
 // Everything hangs off window.__digitize; re-injection is a no-op.
 (() => {
-  const VERSION = 5;
+  const VERSION = 7;
   if (window.__digitize && window.__digitize.v === VERSION) return "ready";
   const D = (window.__digitize = { v: VERSION });
   const ACCENT = "#D97757";
@@ -161,13 +161,15 @@
     return tags;
   };
 
-  D.drawnIds = async () => (await D.cmd("getDrawnFeatures")).map((f) => String(f.id));
+  const idOf = (f) => String(f.id ?? (f.properties && f.properties.__gm_id));
+
+  D.drawnIds = async () => (await D.cmd("getDrawnFeatures")).map(idOf);
 
   // Every sketch with its outline in page pixels of the current view.
   D.features = async () => {
     const view = await D.view();
     return (await D.cmd("getDrawnFeatures")).map((f) => ({
-      id: String(f.id ?? (f.properties && f.properties.__gm_id)),
+      id: idOf(f),
       shape: (f.properties && f.properties.__gm_shape) || f.geometry.type,
       kind: /Polygon/.test(f.geometry.type)
         ? "polygon"
@@ -179,48 +181,73 @@
     }));
   };
 
-  // A page pixel that lies on the feature and inside the safe rect: where a
-  // click with the Select tool picks it. Null when none of it is reachable.
-  D.clickPoint = (feature) => {
+  const segmentDistance = ([x, y], [ax, ay], [bx, by]) => {
+    const len2 = (bx - ax) ** 2 + (by - ay) ** 2 || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / len2));
+    return Math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay));
+  };
+  // Distance from a point to a feature's outline; a polygon's ring is closed.
+  const outlineDistance = (point, feature) => {
+    const px = feature.px;
+    if (px.length === 1) return Math.hypot(point[0] - px[0][0], point[1] - px[0][1]);
+    let least = Infinity;
+    for (let i = 0; i + 1 < px.length; i++) {
+      least = Math.min(least, segmentDistance(point, px[i], px[i + 1]));
+    }
+    if (feature.kind === "polygon") {
+      least = Math.min(least, segmentDistance(point, px[px.length - 1], px[0]));
+    }
+    return least;
+  };
+  const insideRing = ([x, y], px) => {
+    let hit = false;
+    for (let i = 0, j = px.length - 1; i < px.length; j = i++) {
+      const [xi, yi] = px[i];
+      const [xj, yj] = px[j];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+    }
+    return hit;
+  };
+
+  // A page pixel where a click with the Select tool can pick this feature and
+  // no other: on it, inside the safe rect, and clear of every other sketch.
+  // Null when no such pixel exists.
+  D.clickPoint = (feature, others = []) => {
     const s = D.safeRect();
-    const reachable = ([x, y]) => {
+    const CLEAR = 10;
+    const usable = (point) => {
+      const [x, y] = point;
       if (x < s.x0 || x > s.x1 || y < s.y0 || y > s.y1) return false;
       const el = document.elementFromPoint(x, y);
-      return !!el && el.classList.contains("maplibregl-canvas");
+      if (!el || !el.classList.contains("maplibregl-canvas")) return false;
+      return others.every(
+        (other) =>
+          outlineDistance(point, other) > CLEAR &&
+          !(other.kind === "polygon" && insideRing(point, other.px)),
+      );
     };
     const px = feature.px;
     if (!px.length) return null;
-    if (feature.kind === "point") return reachable(px[0]) ? px[0] : null;
+    if (feature.kind === "point") return usable(px[0]) ? px[0].map(Math.round) : null;
     if (feature.kind === "line") {
+      // The sample along the line that sits farthest from its ends.
       let best = null;
       for (let i = 0; i + 1 < px.length; i++) {
-        const mid = [(px[i][0] + px[i + 1][0]) / 2, (px[i][1] + px[i + 1][1]) / 2];
         const length = Math.hypot(px[i + 1][0] - px[i][0], px[i + 1][1] - px[i][1]);
-        if (reachable(mid) && (!best || length > best.length)) best = { mid, length };
+        const steps = Math.max(2, Math.round(length / 12));
+        for (let k = 1; k < steps; k++) {
+          const t = k / steps;
+          const point = [
+            px[i][0] + (px[i + 1][0] - px[i][0]) * t,
+            px[i][1] + (px[i + 1][1] - px[i][1]) * t,
+          ];
+          const margin = Math.min(t, 1 - t) * length;
+          if (usable(point) && (!best || margin > best.margin)) best = { point, margin };
+        }
       }
-      return best ? best.mid.map(Math.round) : null;
+      return best ? best.point.map(Math.round) : null;
     }
-    // Polygon: the sampled interior point farthest from every edge.
-    const inside = ([x, y]) => {
-      let hit = false;
-      for (let i = 0, j = px.length - 1; i < px.length; j = i++) {
-        const [xi, yi] = px[i];
-        const [xj, yj] = px[j];
-        if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
-      }
-      return hit;
-    };
-    const edgeDistance = ([x, y]) => {
-      let least = Infinity;
-      for (let i = 0, j = px.length - 1; i < px.length; j = i++) {
-        const [ax, ay] = px[j];
-        const [bx, by] = px[i];
-        const len2 = (bx - ax) ** 2 + (by - ay) ** 2 || 1;
-        const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / len2));
-        least = Math.min(least, Math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay)));
-      }
-      return least;
-    };
+    // Polygon: the sampled interior point farthest from its own edges.
     const xs = px.map((p) => p[0]);
     const ys = px.map((p) => p[1]);
     const x0 = Math.max(Math.min(...xs), s.x0);
@@ -228,12 +255,12 @@
     const y0 = Math.max(Math.min(...ys), s.y0);
     const y1 = Math.min(Math.max(...ys), s.y1);
     let best = null;
-    const n = 16;
+    const n = 20;
     for (let i = 1; i < n; i++) {
       for (let j = 1; j < n; j++) {
         const point = [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * j) / n];
-        if (!inside(point) || !reachable(point)) continue;
-        const distance = edgeDistance(point);
+        if (!insideRing(point, px) || !usable(point)) continue;
+        const distance = outlineDistance(point, feature);
         if (!best || distance > best.distance) best = { point, distance };
       }
     }
