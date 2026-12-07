@@ -262,6 +262,8 @@ export function readArchiveImages(
   const wanted = new Set(
     paths.flatMap((path) => (path && typeOf(path) ? [path.toLowerCase()] : [])),
   );
+  // The names seen, so that only the first entry of a repeated one counts, whatever becomes of it.
+  const seen = new Set<string>();
   const taken = new Set<string>();
   const refused = new Set<string>();
   let total = 0;
@@ -269,7 +271,8 @@ export function readArchiveImages(
   try {
     files = unzip(bytes, (name, size, compression) => {
       const key = name.toLowerCase();
-      if (!wanted.has(key) || taken.has(name)) return false;
+      if (!wanted.has(key) || seen.has(name)) return false;
+      seen.add(name);
       // Only stored and deflated entries can be unpacked.
       if (compression !== 0 && compression !== 8) return false;
       if (taken.size >= CITY_TEXTURE_MAX_IMAGES || total + size > ARCHIVE_IMAGE_MAX_BYTES) {
@@ -285,8 +288,8 @@ export function readArchiveImages(
     files = {};
   }
   const byKey = new Map(Object.entries(files).map(([name, data]) => [name.toLowerCase(), data]));
-  // One URL per image, however many textures name it.
-  const encoded = new Map<string, string>();
+  // One URL per entry, however many textures name it.
+  const encoded = new Map<Uint8Array, string>();
   let kept = 0;
   const result: CityTextureImages = { urls: {}, missing: 0, omitted: 0 };
   used.forEach((index, position) => {
@@ -299,10 +302,10 @@ export function readArchiveImages(
       result[refused.has(key) ? "omitted" : "missing"] += 1;
       return;
     }
-    let url = encoded.get(key);
+    let url = encoded.get(data);
     if (url === undefined) {
       url = dataUrl(type, data);
-      encoded.set(key, url);
+      encoded.set(data, url);
     }
     if (kept + url.length > CITY_TEXTURE_MAX_BYTES) {
       result.omitted += 1;
