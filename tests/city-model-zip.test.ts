@@ -93,6 +93,20 @@ function asBzip2(archive: Uint8Array, entry: string): Uint8Array {
   return marked;
 }
 
+/** The archive with the compressed data of an entry damaged, so that unpacking it fails. */
+function damaged(archive: Uint8Array, entry: string): Uint8Array {
+  const marked = archive.slice();
+  const view = new DataView(marked.buffer);
+  for (let at = 0; at + 30 < marked.length; at += 1) {
+    if (view.getUint32(at, true) !== 0x04034b50) continue;
+    const length = view.getUint16(at + 26, true);
+    const name = new TextDecoder().decode(marked.subarray(at + 30, at + 30 + length));
+    // A block type no deflate stream may use.
+    if (name === entry) marked[at + 30 + length + view.getUint16(at + 28, true)] = 0x07;
+  }
+  return marked;
+}
+
 /** A reader of byte ranges over an archive, as a dropped file offers it. */
 const ranges = (bytes: Uint8Array) => async (offset: number, length: number) =>
   bytes.slice(offset, offset + length);
@@ -445,6 +459,21 @@ describe("readArchiveImages", () => {
         "city/model.city.json": [strToU8(texturedModel("a.png", "b.png")), { level: 0 }],
         "city/a.png": [bytes(1), { level: 0 }],
         "city/b.png": bytes(2),
+      }),
+      "city/a.png",
+    );
+    const { entry, text } = readArchiveModel(archive, CITYJSON_MAX_BYTES);
+    const found = readArchiveImages(archive, entry, parseCityJson(text));
+    assert.deepEqual(Object.keys(found.urls), ["1"]);
+    assert.equal(found.missing, 1);
+  });
+
+  it("loses only the image of an entry that is damaged", () => {
+    const archive = damaged(
+      zipSync({
+        "city/model.city.json": [strToU8(texturedModel("a.png", "b.png")), { level: 0 }],
+        "city/a.png": new Uint8Array(500).fill(3),
+        "city/b.png": new Uint8Array(500).fill(4),
       }),
       "city/a.png",
     );

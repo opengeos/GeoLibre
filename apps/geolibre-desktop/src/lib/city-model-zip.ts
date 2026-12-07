@@ -267,25 +267,35 @@ export function readArchiveImages(
   const taken = new Set<string>();
   const refused = new Set<string>();
   let total = 0;
-  let files: Record<string, Uint8Array> = {};
-  try {
-    files = unzip(bytes, (name, size, compression) => {
-      const key = name.toLowerCase();
-      if (!wanted.has(key) || seen.has(name)) return false;
-      seen.add(name);
-      // Only stored and deflated entries can be unpacked.
-      if (compression !== 0 && compression !== 8) return false;
-      if (taken.size >= CITY_TEXTURE_MAX_IMAGES || total + size > ARCHIVE_IMAGE_MAX_BYTES) {
-        refused.add(key);
-        return false;
-      }
-      taken.add(name);
-      total += size;
-      return true;
-    });
-  } catch {
-    // An entry that is damaged: its image, and those not yet read, are missing.
-    files = {};
+  // Which entries to unpack is settled first, without unpacking any.
+  unzip(bytes, (name, size, compression) => {
+    const key = name.toLowerCase();
+    if (!wanted.has(key) || seen.has(name)) return false;
+    seen.add(name);
+    // Only stored and deflated entries can be unpacked.
+    if (compression !== 0 && compression !== 8) return false;
+    if (taken.size >= CITY_TEXTURE_MAX_IMAGES || total + size > ARCHIVE_IMAGE_MAX_BYTES) {
+      refused.add(key);
+      return false;
+    }
+    taken.add(name);
+    total += size;
+    return false;
+  });
+  // Each one on its own: a damaged entry loses its image, and no other.
+  const files: Record<string, Uint8Array> = {};
+  for (const name of taken) {
+    let first = true;
+    try {
+      const data = unzip(bytes, (candidate) => {
+        const wantedNow = first && candidate === name;
+        if (wantedNow) first = false;
+        return wantedNow;
+      })[name];
+      if (data) files[name] = data;
+    } catch {
+      // Left out: its texture counts as missing.
+    }
   }
   const byKey = new Map(Object.entries(files).map(([name, data]) => [name.toLowerCase(), data]));
   // One URL per entry, however many textures name it.
