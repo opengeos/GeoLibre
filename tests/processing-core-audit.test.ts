@@ -41,12 +41,7 @@ describe("Processing, CRS, and Store correctness regressions", () => {
     });
     const clean: FeatureCollection = {
       type: "FeatureCollection",
-      features: [
-        makePt(0, 0, 10),
-        makePt(0.01, 0, 11),
-        makePt(1, 0, 100),
-        makePt(1.01, 0, 101),
-      ],
+      features: [makePt(0, 0, 10), makePt(0.01, 0, 11), makePt(1, 0, 100), makePt(1.01, 0, 101)],
     };
     const withMissing: FeatureCollection = {
       type: "FeatureCollection",
