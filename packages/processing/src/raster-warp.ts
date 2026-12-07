@@ -661,6 +661,8 @@ export async function reprojectRaster(
   const srcDef = await rasterCrsDefinition(src, "reproject");
   const dstDef = await epsgDefinition(code);
   const targetGeographic = isGeographicDefinition(dstDef);
+  // Validate output GeoKeys before starting the warp so unrepresentable codes fail fast.
+  const geoKeys = geoKeysForEpsg(code, targetGeographic);
   const toDst = await crsTransform(srcDef, dstDef);
   const toSrc = await crsTransform(dstDef, srcDef);
   const sameCrs = rasterEpsg(src) === code;
@@ -710,7 +712,7 @@ export async function reprojectRaster(
     ...dst,
     bands,
     nodata,
-    geoKeys: geoKeysForEpsg(code, targetGeographic),
+    geoKeys,
   };
 }
 

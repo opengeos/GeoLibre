@@ -49,6 +49,7 @@ export function resolveEpsgProjection(code: number): Promise<EpsgProjection | nu
       // ProjectedCSTypeGeoKey too (EPSG:4269 gives +proj=longlat).
       // tests/wms-projected.test.ts covers both kinds, so a dependency bump
       // that changes this fails there.
+      if (!Number.isInteger(code) || code <= 0 || code === 32767) return null;
       const resolved = toProj4({ ProjectedCSTypeGeoKey: code });
       const raw = resolved.proj4 ?? "";
       if (!raw || resolved.errors?.CRSNotSupported) return null;

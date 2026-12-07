@@ -52,7 +52,7 @@ export function resolveCrsDefinition(crsInput: string): Promise<ResolvedCrs | nu
     let definition: string;
     if (epsgMatch) {
       const code = Number(epsgMatch[1]);
-      if (!Number.isInteger(code) || code <= 0 || code >= 32767) return null;
+      if (!Number.isInteger(code) || code <= 0 || code === 32767) return null;
       const { toProj4 } = await import("geotiff-geokeys-to-proj4");
       const resolved = toProj4({ ProjectedCSTypeGeoKey: code });
       const raw = resolved.proj4 ?? "";

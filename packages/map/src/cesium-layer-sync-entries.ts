@@ -469,6 +469,20 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
           }" on the globe shows a ${cloud.count.toLocaleString()}-point preview of the point cloud`,
         );
     } catch (error) {
+      if (entry.streamer) {
+        try {
+          entry.streamer.destroy();
+        } catch {
+          // Ignore cleanup errors on failed point-cloud start.
+        }
+        try {
+          viewer.scene.primitives.remove(entry.streamer.collection);
+        } catch {
+          // Ignore primitive removal errors if already detached.
+        }
+        if (entry.handle === entry.streamer.collection) entry.handle = null;
+        entry.streamer = undefined;
+      }
       if (entry.cancelled) return;
       entry.loadError = error instanceof Error ? error.message : String(error);
     }
@@ -839,6 +853,10 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
       this.applyHighlight();
       viewer.scene?.requestRender?.();
     } catch (error) {
+      entry.documentCleanup?.();
+      entry.documentCleanup = undefined;
+      // Keep the handle when the data source was already added so destroyEntry can remove it.
+      if (!entry.added) entry.handle = null;
       if (entry.cancelled) return;
       entry.loadError = error instanceof Error ? error.message : String(error);
     }

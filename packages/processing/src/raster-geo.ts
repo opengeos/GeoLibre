@@ -170,17 +170,25 @@ export function crsMember(epsg: number | null): Record<string, unknown> | undefi
 
 /** GeoTIFF GeoKeys for an EPSG code, geographic or projected. */
 export function geoKeysForEpsg(code: number, geographic: boolean): Record<string, unknown> {
+  const normalizedCode = code === 102100 || code === 900913 ? 3857 : code;
+  // GeoTIFF reserves 32767 (user-defined) and 32768-65535 (private-use), and
+  // codes above 65535 overflow 16-bit GeoKeys; align with convertRasterDataToCog.
+  if (!Number.isInteger(normalizedCode) || normalizedCode < 1 || normalizedCode >= 32767) {
+    throw new Error(
+      `CRS code ${code} cannot be stored as a standard GeoTIFF GeoKey. Use the sidecar engine instead.`,
+    );
+  }
   return geographic
     ? {
         GTModelTypeGeoKey: 2,
         GTRasterTypeGeoKey: 1,
-        GeographicTypeGeoKey: code,
+        GeographicTypeGeoKey: normalizedCode,
         GeogAngularUnitsGeoKey: 9102,
       }
     : {
         GTModelTypeGeoKey: 1,
         GTRasterTypeGeoKey: 1,
-        ProjectedCSTypeGeoKey: code,
+        ProjectedCSTypeGeoKey: normalizedCode,
       };
 }
 

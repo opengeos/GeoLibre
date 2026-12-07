@@ -216,6 +216,14 @@ function collectNumericSample(features: Feature[], field: string): NumericSample
     const position = coords[index];
     if (!position) return;
     const raw = feature.properties?.[field];
+    if (
+      raw === null ||
+      raw === undefined ||
+      typeof raw === "boolean" ||
+      (typeof raw === "string" && raw.trim() === "")
+    ) {
+      return;
+    }
     const value = typeof raw === "number" ? raw : Number(raw);
     if (!Number.isFinite(value)) return;
     out.features.push(feature);
@@ -248,7 +256,10 @@ export function buildNeighbors(
   const thresholdM = thresholdKm * 1000;
   const angles = new Float64Array(n);
   // The k smallest upper bounds of a row, kept sorted; one buffer for all rows.
-  const kk = Math.max(0, Math.min(k, n - 1));
+  const kk = Math.max(0, Math.min(Math.trunc(k), n - 1));
+  if (type === "knn" && kk === 0) {
+    return Array.from({ length: n }, () => []);
+  }
   const smallest = new Float64Array(kk);
   const neighbors: number[][] = [];
   for (let i = 0; i < n; i++) {

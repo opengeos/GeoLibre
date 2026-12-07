@@ -175,19 +175,24 @@ export function projectedAreaScale(
       const col = nodesX > 1 ? (i / (nodesX - 1)) * raster.width : 0;
       const x = raster.originX + col * dx;
       const y = raster.originY - row * dy;
-      const [lon0, lat0] = inverse([x - dx / 2, y - dy / 2]);
-      const [lon1, lat1] = inverse([x + dx / 2, y - dy / 2]);
-      const [lon2, lat2] = inverse([x - dx / 2, y + dy / 2]);
-      const phi = ((lat0 + lat1 + lat2) / 3) * rad;
-      const w = 1 - WGS84_E2 * Math.sin(phi) ** 2;
-      const m = (WGS84_A * (1 - WGS84_E2)) / w ** 1.5;
-      const n = WGS84_A / Math.sqrt(w);
-      // Edge vectors in local metres (east, north); the cell is their parallelogram.
-      const ex = wrapLon(lon1 - lon0) * rad * n * Math.cos(phi);
-      const ey = (lat1 - lat0) * rad * m;
-      const nx = wrapLon(lon2 - lon0) * rad * n * Math.cos(phi);
-      const ny = (lat2 - lat0) * rad * m;
-      const ground = Math.abs(ex * ny - ey * nx);
+      let ground = Number.NaN;
+      try {
+        const [lon0, lat0] = inverse([x - dx / 2, y - dy / 2]);
+        const [lon1, lat1] = inverse([x + dx / 2, y - dy / 2]);
+        const [lon2, lat2] = inverse([x - dx / 2, y + dy / 2]);
+        const phi = ((lat0 + lat1 + lat2) / 3) * rad;
+        const w = 1 - WGS84_E2 * Math.sin(phi) ** 2;
+        const m = (WGS84_A * (1 - WGS84_E2)) / w ** 1.5;
+        const n = WGS84_A / Math.sqrt(w);
+        // Edge vectors in local metres (east, north); the cell is their parallelogram.
+        const ex = wrapLon(lon1 - lon0) * rad * n * Math.cos(phi);
+        const ey = (lat1 - lat0) * rad * m;
+        const nx = wrapLon(lon2 - lon0) * rad * n * Math.cos(phi);
+        const ny = (lat2 - lat0) * rad * m;
+        ground = Math.abs(ex * ny - ey * nx);
+      } catch {
+        ground = Number.NaN;
+      }
       const ok = Number.isFinite(ground) && ground > 0 && mapArea > 0;
       if (!ok) failedNodes += 1;
       scale[j * nodesX + i] = ok ? ground / mapArea : 1;
@@ -366,7 +371,12 @@ export function cutFill(
         continue;
       }
       const depth = x - y;
-      out[i] = depth;
+      const depthF32 = Math.fround(depth);
+      if (!Number.isFinite(depthF32)) {
+        out[i] = CUT_FILL_NODATA;
+        continue;
+      }
+      out[i] = depthF32;
       summary.cells += 1;
       summary.analysedArea += area;
       if (depth > 0) {

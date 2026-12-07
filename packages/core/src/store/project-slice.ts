@@ -311,6 +311,7 @@ export const createProjectSlice: SliceCreator<ProjectSlice> = (set, get) => ({
       selectedLayerId,
       selectedFeatureId: null,
       selectedFeatureIds: [],
+      attributeFilter: "",
       comparePin: null,
       featureSelectionActive: false,
       // A project that saved an Identify target (issue #2688) opens with it
