@@ -263,8 +263,12 @@ describe("F-Droid repository metadata invariants", () => {
       buildSection.indexOf("wasm-pack build") < buildSection.indexOf("export RUSTFLAGS="),
       "export RUSTFLAGS must appear after wasm-pack build",
     );
-    // Directory-local commands in prebuild/build must stay isolated in subshells.
+    // Directory-local commands in prebuild/build must use pushd/popd (fdroid lint rejects `(cd ...)` subshells).
     assert.doesNotMatch(recipe, /^\s*-\s+cd\s+/m);
+    assert.doesNotMatch(recipe, /\(cd\s+/);
+    // Toolchains come from Debian packages rather than srclibs (fdroiddata has no nvm srclib, and JDK 21 is preinstalled).
+    assert.doesNotMatch(recipe, /^\s*srclibs:/m);
+    assert.doesNotMatch(recipe, /openjdk-21-jdk-headless/);
   });
 
   it("commits the Android versionCode that F-Droid checkupdates reads from each tag", () => {
@@ -272,7 +276,7 @@ describe("F-Droid repository metadata invariants", () => {
     // cannot see, so it is committed in tauri.android.conf.json. It must match
     // Tauri's own formula, or a release bump that forgot it ships a stale code.
     const recipe = readFileSync("packaging/fdroid/org.geolibre.app.yml", "utf8");
-    const updateCheckData = recipe.match(/^UpdateCheckData: (.+)$/m)?.[1];
+    const updateCheckData = recipe.match(/^UpdateCheckData:[ \t]*\n?[ \t]*(.+)$/m)?.[1]?.trim();
     assert.ok(updateCheckData, "recipe has UpdateCheckData");
     const fields = updateCheckData.split("|");
     assert.equal(fields.length, 4, "UpdateCheckData has file|regex|file|regex");
