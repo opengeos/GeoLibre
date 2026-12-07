@@ -16,7 +16,10 @@ describe("Claude workflow hardening", () => {
     // Ensure checkout hardening runs before Claude Code starts.
     const hardenIdx = workflow.indexOf("name: Harden PR checkout context");
     const runClaudeIdx = workflow.indexOf("uses: anthropics/claude-code-action");
-    assert.ok(hardenIdx > 0 && runClaudeIdx > hardenIdx, "Harden PR checkout context must run before Claude");
+    assert.ok(
+      hardenIdx > 0 && runClaudeIdx > hardenIdx,
+      "Harden PR checkout context must run before Claude",
+    );
 
     // Reject symlinks escaping the checkout or entering .git before running Claude.
     assert.match(workflow, /find \. -path \.\/\.git -prune -o -type l -print0/);
