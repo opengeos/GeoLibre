@@ -141,6 +141,9 @@ def test_obia_job_file_and_pruning_enforce_tenant_isolation(
 
             old_ts = 1_000_000_000
             os.utime(job_dir, (old_ts, old_ts))
+            # A newer sibling ensures pruning must choose whether to evict job_dir.
+            sibling = tmp_path / "job_b"
+            sibling.mkdir()
             monkeypatch.setattr(obia, "_base_dir", lambda: tmp_path)
             monkeypatch.setattr(obia, "MAX_JOB_DIRS", 1)
             new_dir = obia._new_job_dir()
