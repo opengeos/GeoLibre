@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isCityModelArchive } from "../../lib/city-model-zip";
 import { CITYJSON_MAX_BYTES, isCityModelFile, isCityModelPath } from "../../lib/cityjson";
 import { localFileSizeBytes, readLocalFileRange } from "../../lib/file-io/local-fs";
 import { importGeoPackageDrops } from "../../lib/geopackage-drop";
@@ -197,15 +198,22 @@ export function useFileDrop({
             // before the vector loader would read them as plain features.
             const cityPaths: string[] = [];
             for (const path of offer.unclaimed) {
-              const isCity = await isCityModelPath(
-                path,
-                {
-                  size: () => localFileSizeBytes(path),
-                  range: (offset, length) => readLocalFileRange(path, offset, length),
-                  bytes: () => readLocalFileBytes(path),
-                },
-                CITYJSON_MAX_BYTES,
-              );
+              const isCity =
+                (await isCityModelPath(
+                  path,
+                  {
+                    size: () => localFileSizeBytes(path),
+                    range: (offset, length) => readLocalFileRange(path, offset, length),
+                    bytes: () => readLocalFileBytes(path),
+                  },
+                  CITYJSON_MAX_BYTES,
+                )) ||
+                (await isCityModelArchive(
+                  path,
+                  () => localFileSizeBytes(path),
+                  (offset, length) => readLocalFileRange(path, offset, length),
+                  CITYJSON_MAX_BYTES,
+                ));
               if (isCity) cityPaths.push(path);
             }
             const otherPaths = offer.unclaimed.filter(
@@ -227,7 +235,8 @@ export function useFileDrop({
                 cityPaths.map((path) => ({
                   path,
                   size: () => localFileSizeBytes(path),
-                  read: () => readLocalFileText(path),
+                  read: (): Promise<string | Uint8Array> =>
+                    /\.zip$/i.test(path) ? readLocalFileBytes(path) : readLocalFileText(path),
                 })),
                 { map: mapControllerRef.current, onError: setDropError, t, project: droppedOn },
               );
@@ -463,12 +472,11 @@ export function useFileDrop({
         const cloudFiles = offer.unclaimed.filter((file) => isPointCloudFileName(file.name));
         const cityFiles: File[] = [];
         for (const file of offer.unclaimed) {
-          const isCity = await isCityModelFile(
-            file.name,
-            () => file.size,
-            async (offset, length) =>
-              new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()),
-          );
+          const read = async (offset: number, length: number) =>
+            new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+          const isCity =
+            (await isCityModelFile(file.name, () => file.size, read)) ||
+            (await isCityModelArchive(file.name, () => file.size, read, CITYJSON_MAX_BYTES));
           if (isCity) cityFiles.push(file);
         }
         const otherFiles = offer.unclaimed.filter(
@@ -487,7 +495,8 @@ export function useFileDrop({
             cityFiles.map((file) => ({
               path: file.name,
               size: () => file.size,
-              read: () => file.text(),
+              read: async (): Promise<string | Uint8Array> =>
+                /\.zip$/i.test(file.name) ? new Uint8Array(await file.arrayBuffer()) : file.text(),
             })),
             { map: mapControllerRef.current, onError: setDropError, t, project: droppedOn },
           );

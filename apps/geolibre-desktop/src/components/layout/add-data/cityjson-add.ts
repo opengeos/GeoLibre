@@ -18,6 +18,7 @@ import {
   type CityJsonModel,
   CITYJSON_MAX_BYTES,
 } from "../../../lib/cityjson";
+import { readArchiveModel } from "../../../lib/city-model-zip";
 import { parseCityGml } from "../../../lib/citygml";
 import { orientCityGml } from "../../../lib/citygml-crs";
 import {
@@ -36,16 +37,30 @@ export function cityLayerName(path: string, fallback: string): string {
   return layerNameFromPath(path, fallback).replace(/\.city$/i, "") || fallback;
 }
 
-/** Read a CityJSON or CityGML document, with its errors translated. */
-export async function readCityModel(text: string, t: TFunction): Promise<CityJsonModel> {
+/** Run a read, with a city model error turned into its translated message. */
+function translated<T>(read: () => T, t: TFunction): T {
   try {
-    // A CityGML model keeps the file's axis order here: the order to use
-    // depends on the coordinate system in effect, known only when it is added.
-    return /^\uFEFF?\s*</.test(text) ? parseCityGml(text) : parseCityJson(text);
+    return read();
   } catch (error) {
     if (error instanceof CityJsonError) throw new Error(t(`addData.cityjson.error.${error.code}`));
     throw error;
   }
+}
+
+/** Read a CityJSON or CityGML document, with its errors translated. */
+export async function readCityModel(text: string, t: TFunction): Promise<CityJsonModel> {
+  // A CityGML model keeps the file's axis order here: the order to use
+  // depends on the coordinate system in effect, known only when it is added.
+  return translated(
+    () => (/^\uFEFF?\s*</.test(text) ? parseCityGml(text) : parseCityJson(text)),
+    t,
+  );
+}
+
+/** Read the city model in a ZIP archive, with its errors translated. */
+export async function readCityArchive(bytes: Uint8Array, t: TFunction): Promise<CityJsonModel> {
+  const { text } = translated(() => readArchiveModel(bytes, CITYJSON_MAX_BYTES), t);
+  return readCityModel(text, t);
 }
 
 export interface CityJsonLayers {
@@ -146,12 +161,13 @@ export function zoomToCityLayers(layers: GeoLibreLayer[], map: MapEngine | null)
   if (bounds) map?.fitBounds(bounds);
 }
 
-/** A dropped CityJSON file. */
+/** A dropped CityJSON file, or a ZIP holding one. */
 export interface DroppedCityJson {
   path: string;
   /** The size in bytes when it can be known without reading the file. */
   size: () => number | undefined | Promise<number | undefined>;
-  read: () => Promise<string>;
+  /** The document's text, or a ZIP's bytes. */
+  read: () => Promise<string | Uint8Array>;
 }
 
 /**
@@ -185,11 +201,17 @@ export async function importCityJsonDrops(
       const tooLarge = () => new Error(t("addData.cityjson.error.tooLarge"));
       // Before reading when the size is known, so an oversized file never reaches memory.
       if (((await file.size()) ?? 0) > CITYJSON_MAX_BYTES) throw tooLarge();
-      const text = await file.read();
-      if (exceedsByteLimit(text, CITYJSON_MAX_BYTES)) throw tooLarge();
+      const data = await file.read();
+      if (
+        typeof data === "string"
+          ? exceedsByteLimit(data, CITYJSON_MAX_BYTES)
+          : data.byteLength > CITYJSON_MAX_BYTES
+      ) {
+        throw tooLarge();
+      }
       const name = cityLayerName(file.path, t("addData.cityjson.defaultName"));
       const { layers, warnings } = await buildCityJsonLayers(
-        await readCityModel(text, t),
+        typeof data === "string" ? await readCityModel(data, t) : await readCityArchive(data, t),
         { path: file.path, name, t },
         { display: "surfaces" },
       );

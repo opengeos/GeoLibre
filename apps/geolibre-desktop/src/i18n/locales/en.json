@@ -1309,7 +1309,9 @@
         "nothingToDraw": "This file has no geometry to draw.",
         "xml": "The file is not well-formed XML.",
         "notCityGml": "The file is not a CityGML model.",
-        "gmlVersion": "Only CityGML 1.0, 2.0 and 3.0 are supported."
+        "gmlVersion": "Only CityGML 1.0, 2.0 and 3.0 are supported.",
+        "zip": "The ZIP archive can't be read.",
+        "zipNoModel": "The ZIP archive holds no CityJSON or CityGML model."
       }
     },
     "indoorgml": {

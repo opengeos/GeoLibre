@@ -85,7 +85,7 @@ export interface CityJsonModel {
   /** `metadata.referenceSystem`, when the document names one. */
   referenceSystem: string | null;
   objects: CityObject[];
-  /** The images the faces' textures point to, by index; null for one without an image. */
+  /** The document's images, by the index a face's texture gives; null for one without an image. */
   textures?: (CityTexture | null)[];
   /** True when every vertex and placed instance point fits longitude/latitude bounds. */
   coordinatesLookGeographic: boolean;
@@ -110,6 +110,21 @@ export function declaresCityGml(sample: string): boolean {
 
 /** How much of each end of a `.json`, `.gml` or `.xml` file is searched for the model's type. */
 export const CITYJSON_SNIFF_BYTES = 64 * 1024;
+
+/**
+ * What a sample of a `.json` file says. True when it declares CityJSON; false
+ * when it opens as a GeoJSON collection, which stays GeoJSON whatever it quotes
+ * later; undefined when it says neither, so the file's end is worth a look.
+ *
+ * @param sample - The text of the start or the end of the file.
+ * @param atStart - Whether it is the start.
+ */
+export function declaresCityJson(sample: string, atStart: boolean): boolean | undefined {
+  const city = sample.search(/"type"\s*:\s*"CityJSON"/);
+  const collection = atStart ? sample.search(/"type"\s*:\s*"FeatureCollection"/) : -1;
+  if (collection >= 0 && (city < 0 || collection < city)) return false;
+  return city >= 0 ? true : undefined;
+}
 
 /** The largest CityJSON file that is read. */
 export const CITYJSON_MAX_BYTES = 200 * 1024 * 1024;
@@ -188,11 +203,8 @@ export async function isCityModelFile(
     for (const offset of new Set(xml ? [0] : [0, total - length])) {
       const sample = new TextDecoder().decode(await read(offset, length));
       if (xml) return declaresCityGml(sample);
-      const city = sample.search(/"type"\s*:\s*"CityJSON"/);
-      // A collection that opens as GeoJSON stays GeoJSON, whatever it quotes later.
-      const collection = offset === 0 ? sample.search(/"type"\s*:\s*"FeatureCollection"/) : -1;
-      if (collection >= 0 && (city < 0 || collection < city)) return false;
-      if (city >= 0) return true;
+      const declared = declaresCityJson(sample, offset === 0);
+      if (declared !== undefined) return declared;
     }
   } catch {
     return false;
@@ -207,7 +219,10 @@ export type CityJsonErrorCode =
   | "transform"
   | "xml"
   | "notCityGml"
-  | "gmlVersion";
+  | "gmlVersion"
+  | "zip"
+  | "zipNoModel"
+  | "tooLarge";
 
 export class CityJsonError extends Error {
   constructor(

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
+import { strToU8, zipSync } from "fflate";
 import type { TFunction } from "i18next";
 import { importCityJsonDrops } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
 import { CITYJSON_MAX_BYTES } from "../apps/geolibre-desktop/src/lib/cityjson";
@@ -56,6 +57,25 @@ describe("importCityJsonDrops", () => {
       "huge.city.json: addData.cityjson.error.tooLarge bad.city.json: addData.cityjson.error.invalidJson",
     ]);
     assert.equal(zoomed.length, 1);
+  });
+
+  it("adds a model from a ZIP and reads a ZIP only up to the limit", async () => {
+    const archive = zipSync({ "town.city.json": strToU8(text) });
+    const errors: string[] = [];
+    const count = await importCityJsonDrops(
+      [
+        { path: "/tmp/town.zip", size: () => archive.byteLength, read: async () => archive },
+        {
+          path: "huge.zip",
+          size: () => undefined,
+          read: async () => ({ byteLength: CITYJSON_MAX_BYTES + 1 }) as Uint8Array,
+        },
+      ],
+      { map: null, onError: (message) => errors.push(message), t },
+    );
+    assert.equal(count, 1);
+    assert.equal(useAppStore.getState().layers[0].metadata.sourceKind, "cityjson");
+    assert.deepEqual(errors, ["huge.zip: addData.cityjson.error.tooLarge"]);
   });
 
   it("keeps the layers when zooming to them fails", async () => {

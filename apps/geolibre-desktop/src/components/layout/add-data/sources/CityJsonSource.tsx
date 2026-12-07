@@ -3,6 +3,7 @@ import { FileUp } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ResponseLimitError } from "../../../../lib/bounded-response";
+import { isZipData } from "../../../../lib/city-model-zip";
 import { CITYJSON_MAX_BYTES, exceedsByteLimit, type CityJsonModel } from "../../../../lib/cityjson";
 import type { CityJsonDisplay } from "../../../../lib/cityjson-import";
 import { cityJsonHasMaterials, cityJsonLods } from "../../../../lib/cityjson-surfaces";
@@ -14,6 +15,7 @@ import {
   buildCityJsonLayers,
   cityLayerName,
   notifyCityJsonWarnings,
+  readCityArchive,
   readCityModel,
   zoomToCityLayers,
 } from "../cityjson-add";
@@ -62,19 +64,27 @@ export function CityJsonSource() {
     setReading(true);
     try {
       const result = await openLocalDataFileWithFallback({
-        filters: [{ name: "CityJSON / CityGML", extensions: ["json", "cityjson", "gml", "xml"] }],
-        accept: ".json,.cityjson,.gml,.xml",
+        filters: [
+          { name: "CityJSON / CityGML", extensions: ["json", "cityjson", "gml", "xml", "zip"] },
+        ],
+        accept: ".json,.cityjson,.gml,.xml,.zip",
         readText: true,
+        binaryExtensions: ["zip"],
         maxBytes: CITYJSON_MAX_BYTES,
       });
       if (!result) return;
       setLod("");
       setMaterials(true);
-      if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
-      if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
-        throw new Error(t("addData.cityjson.error.tooLarge"));
+      let model: CityJsonModel;
+      if (result.data) {
+        model = await readCityArchive(new Uint8Array(result.data), t);
+      } else {
+        if (!result.text) throw new Error(t("addData.cityjson.error.fileMissing"));
+        if (exceedsByteLimit(result.text, CITYJSON_MAX_BYTES)) {
+          throw new Error(t("addData.cityjson.error.tooLarge"));
+        }
+        model = await readCityModel(result.text, t);
       }
-      const model = await readCityModel(result.text, t);
       // A CRS typed for the previous file doesn't apply to this one.
       if (selectedFile) setSourceCrs("");
       setSelectedFile({ path: result.path, model });
@@ -125,6 +135,7 @@ export function CityJsonSource() {
       }
       throw error;
     }
+    if (isZipData(bytes)) return { path, model: await readCityArchive(bytes, t) };
     return { path, model: await readCityModel(new TextDecoder().decode(bytes), t) };
   };
 
