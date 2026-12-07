@@ -5,6 +5,7 @@ import type { TFunction } from "i18next";
 import { readCityArchive } from "../apps/geolibre-desktop/src/components/layout/add-data/cityjson-add";
 import {
   archiveImagePath,
+  CITY_TEXTURE_MAX_BYTES,
   CITY_TEXTURE_MAX_IMAGES,
   isCityModelArchive,
   isZipData,
@@ -419,6 +420,71 @@ describe("readArchiveImages", () => {
     assert.deepEqual(readArchiveImages(archive, "m.city.json", model).urls, {
       0: "data:image/png;base64,AQ==",
     });
+  });
+
+  it("opens the model whose image is compressed in a way that can't be unpacked", () => {
+    const archive = zipSync({
+      "city/model.city.json": [strToU8(texturedModel("a.png", "b.png")), { level: 0 }],
+      "city/a.png": [bytes(1), { level: 0 }],
+      "city/b.png": bytes(2),
+    });
+    // Mark a.png as BZIP2 (method 12), in its local header and in the directory.
+    const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength);
+    const name = (at: number, offset: number, length: number) =>
+      new TextDecoder().decode(archive.subarray(at + offset, at + offset + length));
+    for (let at = 0; at + 46 < archive.length; at += 1) {
+      const signature = view.getUint32(at, true);
+      // The method, the name's length and the name sit at other places in each header.
+      const [method, length, nameAt] =
+        signature === 0x04034b50
+          ? [8, 26, 30]
+          : signature === 0x02014b50
+            ? [10, 28, 46]
+            : [0, 0, 0];
+      if (nameAt && name(at, nameAt, view.getUint16(at + length, true)) === "city/a.png") {
+        view.setUint16(at + method, 12, true);
+      }
+    }
+    const { entry, text } = readArchiveModel(archive, CITYJSON_MAX_BYTES);
+    const found = readArchiveImages(archive, entry, parseCityJson(text));
+    assert.deepEqual(Object.keys(found.urls), ["1"]);
+    assert.equal(found.missing, 1);
+  });
+
+  it("does not count another kind of file toward the limit of images", () => {
+    const refs = Array.from({ length: CITY_TEXTURE_MAX_IMAGES }, (_, index) => `n${index}.txt`);
+    const files = Object.fromEntries(refs.map((name) => [`city/${name}`, bytes(1)]));
+    const found = read({ ...files, "city/roof.png": bytes(1) }, ...refs, "roof.png");
+    assert.deepEqual(Object.keys(found.urls), [String(CITY_TEXTURE_MAX_IMAGES)]);
+    assert.equal(found.missing, CITY_TEXTURE_MAX_IMAGES);
+    assert.equal(found.omitted, 0);
+  });
+
+  it("keeps an image found when another entry of the name differs in case", () => {
+    const names = Array.from(
+      { length: CITY_TEXTURE_MAX_IMAGES - 1 },
+      (_, index) => `t${index}.png`,
+    );
+    const files = Object.fromEntries(names.map((name) => [`city/${name}`, bytes(1)]));
+    // roof.png takes the last place; ROOF.PNG, after it, finds none.
+    const found = read(
+      { ...files, "city/roof.png": bytes(1), "city/ROOF.PNG": bytes(2) },
+      ...names,
+      "roof.png",
+    );
+    assert.equal(Object.keys(found.urls).length, CITY_TEXTURE_MAX_IMAGES);
+    assert.equal(found.omitted, 0);
+  });
+
+  it("keeps one copy of an image many textures name, within the limit of data", () => {
+    const image = new Uint8Array(8 * 1024 * 1024).fill(7);
+    const names = Array.from({ length: 12 }, () => "big.png");
+    const found = read({ "city/big.png": image }, ...names);
+    const urls = Object.values(found.urls);
+    assert.ok(urls.length > 0 && urls.length < names.length);
+    assert.equal(new Set(urls).size, 1);
+    assert.equal(found.omitted, names.length - urls.length);
+    assert.ok(urls.length * urls[0].length <= CITY_TEXTURE_MAX_BYTES);
   });
 
   it("leaves out the images past the limit", () => {

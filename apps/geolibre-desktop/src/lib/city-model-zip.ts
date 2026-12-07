@@ -17,8 +17,10 @@ import {
 const PROBE_MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 /** Most files of an archive looked into, nearest the root first. */
 const PROBE_MAX_ENTRIES = 16;
-/** Most bytes of images read from one archive. */
+/** Most bytes of image data URLs kept for one model, however many textures name an image. */
 export const CITY_TEXTURE_MAX_BYTES = 100 * 1024 * 1024;
+/** Most bytes of images unpacked from one archive: what fits in the data URLs kept. */
+const ARCHIVE_IMAGE_MAX_BYTES = Math.floor((CITY_TEXTURE_MAX_BYTES * 3) / 4);
 /** Most images read for one model. */
 export const CITY_TEXTURE_MAX_IMAGES = 256;
 
@@ -47,9 +49,14 @@ export function isZipData(bytes: Uint8Array): boolean {
   return a === 0x50 && b === 0x4b && ((c === 0x03 && d === 0x04) || (c === 0x05 && d === 0x06));
 }
 
-function unzip(bytes: Uint8Array, wanted: (name: string, size: number) => boolean) {
+function unzip(
+  bytes: Uint8Array,
+  wanted: (name: string, size: number, compression: number) => boolean,
+) {
   try {
-    return unzipSync(bytes, { filter: (file) => wanted(file.name, file.originalSize) });
+    return unzipSync(bytes, {
+      filter: (file) => wanted(file.name, file.originalSize, file.compression),
+    });
   } catch (error) {
     if (error instanceof CityJsonError) throw error;
     throw new CityJsonError("zip", "The ZIP archive can't be read.");
@@ -233,8 +240,10 @@ function usedTextures(model: CityJsonModel): number[] {
 /**
  * Read from an archive the images a model's faces use. Of a name the archive
  * repeats only its first entry is read, and no more than
- * {@link CITY_TEXTURE_MAX_IMAGES} images or {@link CITY_TEXTURE_MAX_BYTES}
- * bytes together.
+ * {@link CITY_TEXTURE_MAX_IMAGES} images or, as data URLs,
+ * {@link CITY_TEXTURE_MAX_BYTES} bytes are kept. An image that can't be
+ * unpacked, or is of a kind that can't be shown, counts as missing: it never
+ * stops the model from opening.
  *
  * @param bytes - The archive.
  * @param entry - The model's path in it.
@@ -248,32 +257,59 @@ export function readArchiveImages(
 ): CityTextureImages {
   const used = usedTextures(model);
   const paths = used.map((index) => archiveImagePath(entry, model.textures?.[index]?.image ?? ""));
-  const wanted = new Set(paths.flatMap((path) => (path ? [path.toLowerCase()] : [])));
+  const typeOf = (path: string) => IMAGE_TYPES[path.toLowerCase().split(".").pop() ?? ""];
+  // Only the kinds that can be shown are looked for, so no other takes a place.
+  const wanted = new Set(
+    paths.flatMap((path) => (path && typeOf(path) ? [path.toLowerCase()] : [])),
+  );
   const taken = new Set<string>();
   const refused = new Set<string>();
   let total = 0;
-  const files = unzip(bytes, (name, size) => {
-    const key = name.toLowerCase();
-    if (!wanted.has(key) || taken.has(name)) return false;
-    if (taken.size >= CITY_TEXTURE_MAX_IMAGES || total + size > CITY_TEXTURE_MAX_BYTES) {
-      refused.add(key);
-      return false;
-    }
-    taken.add(name);
-    total += size;
-    return true;
-  });
+  let files: Record<string, Uint8Array> = {};
+  try {
+    files = unzip(bytes, (name, size, compression) => {
+      const key = name.toLowerCase();
+      if (!wanted.has(key) || taken.has(name)) return false;
+      // Only stored and deflated entries can be unpacked.
+      if (compression !== 0 && compression !== 8) return false;
+      if (taken.size >= CITY_TEXTURE_MAX_IMAGES || total + size > ARCHIVE_IMAGE_MAX_BYTES) {
+        refused.add(key);
+        return false;
+      }
+      taken.add(name);
+      total += size;
+      return true;
+    });
+  } catch {
+    // An entry that is damaged: its image, and those not yet read, are missing.
+    files = {};
+  }
   const byKey = new Map(Object.entries(files).map(([name, data]) => [name.toLowerCase(), data]));
+  // One URL per image, however many textures name it.
+  const encoded = new Map<string, string>();
+  let kept = 0;
   const result: CityTextureImages = { urls: {}, missing: 0, omitted: 0 };
   used.forEach((index, position) => {
     const path = paths[position];
     const key = path?.toLowerCase() ?? "";
+    const type = path ? typeOf(path) : undefined;
     // The exact name first, for archives whose names differ only in case.
     const data = (path && files[path]) || byKey.get(key);
-    const type = IMAGE_TYPES[key.split(".").pop() ?? ""];
-    if (refused.has(key)) result.omitted += 1;
-    else if (!data || !type) result.missing += 1;
-    else result.urls[index] = dataUrl(type, data);
+    if (!type || !data) {
+      result[refused.has(key) ? "omitted" : "missing"] += 1;
+      return;
+    }
+    let url = encoded.get(key);
+    if (url === undefined) {
+      url = dataUrl(type, data);
+      encoded.set(key, url);
+    }
+    if (kept + url.length > CITY_TEXTURE_MAX_BYTES) {
+      result.omitted += 1;
+      return;
+    }
+    kept += url.length;
+    result.urls[index] = url;
   });
   return result;
 }
