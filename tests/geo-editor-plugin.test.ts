@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { Feature, FeatureCollection } from "geojson";
 import {
   GEO_EDITOR_PLUGIN_ID,
+  geomanCommittedLayerPaint,
   getGeoEditorOptions,
   hasMassingFeatures,
   installGeomanActionPatches,
@@ -14,6 +15,7 @@ import {
   withoutSupersededSketchCopies,
 } from "../packages/plugins/src/plugins/maplibre-geo-editor";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "../packages/core/src";
+import { circlePaint, fillPaint, linePaint } from "../packages/map/src/style-mapper";
 import { NULL_GEOMETRY } from "./helpers/null-geometry";
 
 const polygon = (properties: Record<string, unknown>) => ({
@@ -161,6 +163,70 @@ describe("maplibreGeoEditorPlugin", () => {
       isGeomanCommittedDisplayLayer(layer("layer-sketches-extrusion", "source-sketches")),
       false,
     );
+  });
+
+  it("paints Geoman's committed layers the way the store layer draws", () => {
+    const styles = [
+      { ...DEFAULT_LAYER_STYLE },
+      {
+        ...DEFAULT_LAYER_STYLE,
+        fillColor: "#ff5a36",
+        fillOpacity: 0.22,
+        strokeColor: "#ff3b1f",
+        strokeWidth: 2.5,
+        strokeOpacity: 0.6,
+        strokeDash: [2, 1],
+        strokeBlur: 1.5,
+        circleRadius: 9,
+      },
+      // Per-feature simplestyle turns every channel into an expression.
+      { ...DEFAULT_LAYER_STYLE, simpleStyleEnabled: true, fillOpacity: 0.3 },
+    ];
+    // The blend-mode keys belong to the store layer's own compositing pass, and
+    // the fill hairline is the fill layer's own edge: Geoman draws polygon
+    // outlines on a separate line layer.
+    const withoutStoreOnlyKeys = (paint: Record<string, unknown>) =>
+      Object.fromEntries(
+        Object.entries(paint).filter(
+          ([key]) => !key.endsWith("-layer-opacity") && key !== "fill-outline-color",
+        ),
+      );
+    const set = (paint: Record<string, unknown> | null) =>
+      Object.fromEntries(Object.entries(paint ?? {}).filter(([, value]) => value !== null));
+
+    for (const style of styles) {
+      for (const opacity of [1, 0.5]) {
+        assert.deepEqual(
+          geomanCommittedLayerPaint("fill", style, opacity),
+          withoutStoreOnlyKeys(fillPaint(style, opacity)),
+        );
+        assert.deepEqual(
+          set(geomanCommittedLayerPaint("line", style, opacity)),
+          withoutStoreOnlyKeys(linePaint(style, opacity)),
+        );
+        assert.deepEqual(
+          geomanCommittedLayerPaint("circle", style, opacity),
+          circlePaint(style, opacity),
+        );
+      }
+    }
+  });
+
+  it("resets a dash and blur the style no longer sets, and leaves symbols to Geoman", () => {
+    const line = geomanCommittedLayerPaint("line", { ...DEFAULT_LAYER_STYLE }, 1);
+    assert.equal(line?.["line-dasharray"], null);
+    assert.equal(line?.["line-blur"], null);
+    assert.equal(geomanCommittedLayerPaint("symbol", { ...DEFAULT_LAYER_STYLE }, 1), null);
+    assert.equal(geomanCommittedLayerPaint("fill-extrusion", { ...DEFAULT_LAYER_STYLE }, 1), null);
+  });
+
+  it("keeps a translucent fill translucent while a tool is armed", () => {
+    const paint = geomanCommittedLayerPaint(
+      "fill",
+      { ...DEFAULT_LAYER_STYLE, fillOpacity: 0.2 },
+      0.5,
+    );
+    assert.equal(paint?.["fill-opacity"], 0.1);
   });
 
   it("keeps a manual 2D switch when the last massing feature is removed", () => {
