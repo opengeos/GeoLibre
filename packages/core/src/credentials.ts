@@ -325,7 +325,7 @@ function redactConfigurationValue(
       if (Object.keys(kept).length > 0) result[key] = kept;
       continue;
     }
-    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+    if (key === "__proto__") {
       continue;
     }
     if (isCredentialFieldName(key)) {

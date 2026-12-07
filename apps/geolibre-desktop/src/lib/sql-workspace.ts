@@ -82,6 +82,16 @@ const BARE_SOURCE_PATTERN =
 const REMOTE_READER_ARG_PATTERN =
   /\b(read_parquet|parquet_scan|read_csv_auto|read_csv|read_json_auto|read_json|read_ndjson_auto|read_ndjson)\s*\(\s*'(https?:\/\/[^']+)'/gi;
 
+// Broader guard for automatic/reactive queries (`allowExternalAccess: false`):
+// matches remote URLs in ST_Read, array-argument readers, or FROM/JOIN clauses,
+// including cloud URI schemes and GDAL /vsicurl/ paths.
+const EXTERNAL_READER_OR_FROM_PATTERN =
+  /(?:\b(?:st_read|read_[a-z0-9_]+|parquet_scan)\s*\([^)]*(?:https?:\/\/|s3:\/\/|gs:\/\/|az:\/\/|abfss?:\/\/|hf:\/\/|\/vsicurl\/))|(?:\b(?:from|join)\s+['"]?(?:https?:\/\/|s3:\/\/|gs:\/\/|az:\/\/|abfss?:\/\/|hf:\/\/|\/vsicurl\/))/i;
+
+function statementHasExternalSource(sql: string): boolean {
+  return statementHasRemoteReader(sql) || EXTERNAL_READER_OR_FROM_PATTERN.test(sql);
+}
+
 // Public sample dataset used both by the dialog's example queries and as the
 // pre-spatial HTTP warm-up read. A pre-spatial remote read_parquet is what
 // initialises the HTTP read path (see ensureSpatialExtension); when a query has
@@ -597,7 +607,7 @@ export async function runSqlQuery(
     // instance path, so gate the recovery on a real remote reader call (not an
     // http URL that merely appears in a string literal or WHERE clause).
     hasRemoteReader = statementHasRemoteReader(rewritten);
-  } else if (statementHasRemoteReader(rewritten)) {
+  } else if (statementHasExternalSource(rewritten)) {
     throw new Error(
       "External URL access is disabled for automatic SQL queries; run the query manually in the SQL Workspace to read remote sources.",
     );

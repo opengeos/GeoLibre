@@ -1318,6 +1318,12 @@ const INDICATOR_AGGREGATIONS: readonly IndicatorAggregation[] = [
 /** Bookmarks kept per project, as the panel's own default limit allows. */
 export const MAX_PROJECT_BOOKMARKS = 500;
 
+const SAFE_BOOKMARK_ID_RE = /^[^"'<>\\\r\n]+$/;
+
+function isSafeRecordKey(key: string): boolean {
+  return key.length > 0 && key !== "__proto__" && key !== "constructor" && key !== "prototype";
+}
+
 /**
  * Coerce an untrusted `bookmarkGroups` array into valid folders: drops entries
  * without a string id and de-duplicates by id. A missing name becomes
@@ -1326,12 +1332,6 @@ export const MAX_PROJECT_BOOKMARKS = 500;
  * @param value Raw `bookmarkGroups` value from the project JSON.
  * @returns The folders (possibly empty).
  */
-const SAFE_BOOKMARK_ID_RE = /^[^"'<>\\\r\n]+$/;
-
-function isSafeRecordKey(key: string): boolean {
-  return key.length > 0 && key !== "__proto__" && key !== "constructor" && key !== "prototype";
-}
-
 export function normalizeBookmarkGroups(value: unknown): ProjectBookmarkGroup[] {
   if (!Array.isArray(value)) return [];
   const groups: ProjectBookmarkGroup[] = [];
