@@ -24,7 +24,7 @@ node <this skill's directory>/scripts/digitize.mjs <command> [options]
 
 Every command prints one JSON object (`ok`, then results or `error`). Session
 state persists between calls, so later commands need no flags to find the
-browser. Requires Node 20+ and `playwright-cli` on PATH
+browser. Requires Linux or macOS, Node 20+ and `playwright-cli` on PATH
 (`npm install -g @playwright/cli@latest`).
 
 The driver works the app from outside, as an embedding page would: camera and
@@ -202,10 +202,13 @@ Tracing takes about 3 s per feature; a `draw` of 10 features runs ~35 s.
   named keys, and give each omitted `key=value` in your report beside its
   feature's `id` in the exported GeoJSON. A session cannot be reopened with
   its sketches, so set `--fields` before tracing.
-- **"session … is open with N sketches"** (or "did not answer"): `open` would
-  close that browser and lose them. `export` first and pass `--force`, or use
-  `--session`. In a folder that already holds an export, the new session
-  writes `digitized-2.geojson`, and so on.
+- **"session … is open with N sketches"**: `open` would close that browser
+  and lose them. `export` first and pass `--force`, or use `--session`. In a
+  folder that already holds an export, the new session writes
+  `digitized-2.geojson`, and so on.
+- **"session … is open but did not answer"**: its sketches cannot be exported
+  until it answers. Leave it open for the user and work under `--session
+  <another name>`; `--force` only once the user gives those sketches up.
 - **"no pixel of … is both inside the safe rect and clear of other features"**:
   `delete`, `tag` and `replace` click the feature at a spot no other sketch
   shares. `goto` it, or zoom in with `goto --zoom` until one exists.
@@ -222,7 +225,9 @@ Tracing takes about 3 s per feature; a `draw` of 10 features runs ~35 s.
   imagery pass `--imagery-maxzoom <z>`.
 - **"addCogLayer: Failed to fetch"**: the COG's host sends no CORS headers
   (GitHub release assets do not). Use a host that does, such as S3.
-- **No desktop display**: `open` borrows the display of the running desktop
-  session on Linux; with none it says so. `--headless` works without a window.
+- **No desktop display**: on Linux `open` borrows the display of the running
+  desktop session, reading `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY` and
+  `XDG_RUNTIME_DIR` from the desktop shell's process; with none it says so.
+  `--headless` works without a window.
 - **Another GeoLibre session open**: `--session <name>` (or `DIGITIZE_SESSION`)
   on every command runs a second, independent browser.

@@ -35,13 +35,17 @@ const STYLE = {
 
 // ---------------------------------------------------------------- utilities
 
+// A URL's query string is where an imagery key lives, and map libraries put
+// the whole URL in their fetch errors: no reply carries one.
+const redact = (text) => text.replace(/(https?:\/\/[^\s"'\\?]+)\?[^\s"'\\)]+/g, "$1?…");
+
 function fail(message) {
-  process.stdout.write(JSON.stringify({ ok: false, error: message }, null, 2) + "\n");
+  process.stdout.write(redact(JSON.stringify({ ok: false, error: message }, null, 2)) + "\n");
   process.exit(1);
 }
 
 function done(value) {
-  process.stdout.write(JSON.stringify({ ok: true, ...value }, null, 2) + "\n");
+  process.stdout.write(redact(JSON.stringify({ ok: true, ...value }, null, 2)) + "\n");
 }
 
 // Flags that never take a value, so `draw --fast features.json` keeps its file.
@@ -140,12 +144,13 @@ function loadState(session) {
   }
 }
 
-// The record of a session, or null when there is none.
+// The record of a session, or null when there is none. A record that exists
+// but cannot be read still names a session whose browser may hold sketches.
 function priorState(session) {
   try {
     return JSON.parse(fs.readFileSync(statePath(session), "utf8"));
-  } catch {
-    return null;
+  } catch (error) {
+    return error.code === "ENOENT" ? null : { session, dir: os.tmpdir() };
   }
 }
 
@@ -652,14 +657,15 @@ async function bodyOpen(page, P, T) {
     D.loadProject(project);
   }, P);
   // The imagery goes in once the load has landed, or the load would wipe it.
-  for (let i = 0; i < 40; i++) {
+  let loaded = false;
+  for (let i = 0; i < 80 && !loaded; i++) {
     await page.waitForTimeout(150);
-    const loaded = await page.evaluate(
+    loaded = await page.evaluate(
       async (name) => (await window.__digitize.project()).name === name,
       P.name,
     );
-    if (loaded) break;
   }
+  if (!loaded) throw new Error("GeoLibre did not load the session's project; try open again");
   await page.waitForTimeout(400);
   const imagery = await page.evaluate(async (P) => {
     const D = window.__digitize;
@@ -1137,7 +1143,8 @@ async function esriMaxZoom([lng, lat]) {
       const body = await reply.json();
       if (body.valid && body.data && body.data[0] === 1) return z;
     } catch {
-      return IMAGERY.esri.maxzoom;
+      // One level that does not answer says nothing about the next.
+      continue;
     }
   }
   return IMAGERY.esri.maxzoom;
@@ -1168,12 +1175,6 @@ const commands = {
         ),
     );
     fs.mkdirSync(path.join(dir, "frames"), { recursive: true });
-    // A folder that already holds an export keeps it: this session's default
-    // export gets the next free name.
-    let exportName = "digitized";
-    for (let n = 2; fs.existsSync(path.join(dir, `${exportName}.geojson`)); n++) {
-      exportName = `digitized-${n}`;
-    }
     const app = String(
       opts.app || process.env.GEOLIBRE_APP_URL || "https://web.geolibre.app",
     ).replace(/\/+$/, "");
@@ -1204,7 +1205,6 @@ const commands = {
       dir,
       app,
       imagery: imagery.name,
-      exportName,
       size: `${width}x${height}`,
       fields: fields.map(({ name, geometry }) => ({ name, geometry })),
       frame: 0,
@@ -1527,6 +1527,19 @@ const commands = {
     const state = loadState(opts.session);
     const { features } = run(state, bodyCollect);
     const cleaned = features.map(cleanFeature);
+    // The default name is taken at this session's first export and kept for
+    // its later ones. Files already in the folder, in any of the three
+    // formats, belong to an earlier session and are left alone.
+    if (!opts.out && !state.exportName) {
+      const taken = (name) =>
+        [".geojson", ".osm", ".geolibre.json"].some((extension) =>
+          fs.existsSync(path.join(state.dir, name + extension)),
+        );
+      let name = "digitized";
+      for (let n = 2; taken(name); n++) name = `digitized-${n}`;
+      state.exportName = name;
+      saveState(state);
+    }
     const out = path.resolve(
       opts.out
         ? String(opts.out)
@@ -1633,17 +1646,22 @@ const commands = {
   },
 };
 
-const [command, ...rest] = process.argv.slice(2);
-const opts = parseArgs(rest);
-for (const [name, value] of Object.entries(opts)) {
-  if (value === true && !SWITCHES.has(name)) fail(`--${name} needs a value`);
+export { cleanFeature, parseArgs, parseField, squareRing, toOsmXml };
+
+// Run as a command; stay quiet when imported.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [command, ...rest] = process.argv.slice(2);
+  const opts = parseArgs(rest);
+  for (const [name, value] of Object.entries(opts)) {
+    if (value === true && !SWITCHES.has(name)) fail(`--${name} needs a value`);
+  }
+  opts.session = String(opts.session || process.env.DIGITIZE_SESSION || "digitize");
+  // The name becomes a file name and a browser session name.
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(opts.session)) {
+    fail("--session needs 1 to 64 letters, digits, - or _");
+  }
+  if (!commands[command]) {
+    fail(`usage: digitize.mjs <${Object.keys(commands).join("|")}> [options] (see SKILL.md)`);
+  }
+  await commands[command](opts);
 }
-opts.session = String(opts.session || process.env.DIGITIZE_SESSION || "digitize");
-// The name becomes a file name and a browser session name.
-if (!/^[A-Za-z0-9_-]{1,64}$/.test(opts.session)) {
-  fail("--session needs 1 to 64 letters, digits, - or _");
-}
-if (!commands[command]) {
-  fail(`usage: digitize.mjs <${Object.keys(commands).join("|")}> [options] (see SKILL.md)`);
-}
-await commands[command](opts);

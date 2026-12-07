@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The digitizing skill (skills/geolibre-digitize) drives a running GeoLibre
 // from outside, through the `?embed=1` command bridge. It ships outside the
@@ -61,5 +61,150 @@ describe("geolibre-digitize skill", () => {
   it("names its directory in the frontmatter", () => {
     const skill = read("skills/geolibre-digitize/SKILL.md");
     assert.match(skill, /^---\nname: geolibre-digitize\ndescription: \S/);
+  });
+});
+
+// The driver's pure helpers. It is plain JavaScript outside the build, so it
+// is loaded by path; importing it runs no command.
+describe("geolibre-digitize driver helpers", async () => {
+  const driver = await import(
+    pathToFileURL(join(root, "skills/geolibre-digitize/scripts/digitize.mjs")).href
+  );
+  type Point = [number, number];
+
+  const corners = (ring: Point[]) =>
+    ring.map((point, i) => {
+      const [ax, ay] = ring[(i + ring.length - 1) % ring.length];
+      const [cx, cy] = ring[(i + 1) % ring.length];
+      const dot = (ax - point[0]) * (cx - point[0]) + (ay - point[1]) * (cy - point[1]);
+      const lengths =
+        Math.hypot(ax - point[0], ay - point[1]) * Math.hypot(cx - point[0], cy - point[1]);
+      return Math.abs(dot / lengths);
+    });
+
+  it("squares a hand-placed outline and keeps its rotation", () => {
+    const sketch: Point[] = [
+      [0, 0],
+      [100, 3],
+      [102, 60],
+      [50, 58],
+      [49, 100],
+      [-2, 99],
+    ];
+    const turn = (Math.PI / 180) * 30;
+    const rotated = sketch.map(
+      ([x, y]): Point => [
+        x * Math.cos(turn) - y * Math.sin(turn),
+        x * Math.sin(turn) + y * Math.cos(turn),
+      ],
+    );
+    for (const ring of [sketch, rotated]) {
+      const squared: Point[] = driver.squareRing(ring);
+      assert.equal(squared.length, ring.length);
+      // Every corner is a right angle, and no vertex moved far.
+      for (const cosine of corners(squared)) assert.ok(cosine < 0.01, `corner cosine ${cosine}`);
+      squared.forEach(([x, y], i) => {
+        assert.ok(Math.hypot(x - ring[i][0], y - ring[i][1]) < 5, `vertex ${i} moved`);
+      });
+    }
+  });
+
+  it("leaves a shape that is not rectilinear alone", () => {
+    const kite: Point[] = [
+      [0, 0],
+      [100, 0],
+      [50, 80],
+      [20, 60],
+    ];
+    assert.equal(driver.squareRing(kite), kite);
+  });
+
+  it("parses switches, values and tag-form fields", () => {
+    assert.deepEqual(
+      driver.parseArgs(["--fast", "f.json", "--osm=a.osm", "--zoom", "19", "--center=-1,2"]),
+      { _: ["f.json"], fast: true, osm: "a.osm", zoom: "19", center: "-1,2" },
+    );
+    assert.deepEqual(driver.parseField("addr:housenumber:point"), {
+      name: "addr:housenumber",
+      geometry: "point",
+    });
+    assert.deepEqual(driver.parseField("roof:shape"), { name: "roof:shape", geometry: "all" });
+  });
+
+  it("writes shared nodes once and holes as a multipolygon relation", () => {
+    const square = (x: number, y: number, size: number): Point[] => [
+      [x, y],
+      [x + size, y],
+      [x + size, y + size],
+      [x, y + size],
+      [x, y],
+    ];
+    const xml: string = driver.toOsmXml([
+      { geometry: { type: "Polygon", coordinates: [square(0, 0, 10)] }, properties: { a: "1" } },
+      {
+        geometry: { type: "Polygon", coordinates: [square(20, 0, 10), square(23, 3, 2)] },
+        properties: { building: "yes", name: "Court & Co", type: "site" },
+      },
+      {
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [0, 0],
+            [10, 0],
+            [40, 0],
+          ],
+        },
+        properties: { highway: "path" },
+      },
+      { geometry: { type: "Point", coordinates: [5, 5] }, properties: { natural: "tree" } },
+    ]);
+    const count = (pattern: RegExp) => (xml.match(pattern) ?? []).length;
+    // 4 + 4 + 4 ring corners, 1 new line end (two are shared), 1 tagged point.
+    assert.equal(count(/<node /g), 14);
+    assert.equal(count(/<way /g), 4);
+    assert.equal(count(/<relation /g), 1);
+    assert.equal(count(/role="outer"/g), 1);
+    assert.equal(count(/role="inner"/g), 1);
+    assert.equal(count(/k="type" v="multipolygon"/g), 1);
+    assert.equal(count(/k="type" v="site"/g), 0);
+    assert.match(xml, /v="Court &amp; Co"/);
+    assert.match(xml, /upload="false"/);
+  });
+
+  it("cleans a sketch for export", () => {
+    assert.deepEqual(
+      driver.cleanFeature({
+        id: "feature-1",
+        geometry: {
+          type: "MultiPolygon",
+          coordinates: [
+            [
+              [
+                [0.123456789, 1],
+                [1, 1],
+                [1, 0],
+                [0.123456789, 1],
+              ],
+            ],
+          ],
+        },
+        properties: { __gm_id: "x", building: "yes", name: "" },
+      }),
+      {
+        type: "Feature",
+        properties: { building: "yes" },
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [0.1234568, 1],
+              [1, 1],
+              [1, 0],
+              [0.1234568, 1],
+            ],
+          ],
+        },
+      },
+    );
   });
 });
