@@ -810,8 +810,8 @@
         "description": "Importa superficies TIN, ejes en planta, metadatos de perfiles longitudinales y puntos topográficos de LandXML, con reproyección desde el CRS de origen."
       },
       "cityjson": {
-        "label": "Añadir capa CityJSON o CityGML",
-        "description": "Importa un modelo de ciudad CityJSON 1.1/2.0 o CityGML 1.0–3.0 como superficies 3D o huellas extruidas."
+        "label": "Añadir capa CityGML o CityJSON",
+        "description": "Importa un modelo de ciudad CityGML 1.0–3.0 o CityJSON 1.1/2.0 como superficies 3D o huellas extruidas."
       },
       "indoorgml": {
         "label": "Añadir capa IndoorGML",
@@ -1239,7 +1239,7 @@
     "cityjson": {
       "defaultName": "Modelo de ciudad",
       "url": "URL del modelo de ciudad",
-      "file": "Archivo CityJSON o CityGML",
+      "file": "Archivo CityGML o CityJSON",
       "urlPlaceholder": "https://example.com/model.city.json",
       "summary_one": "{{count}} objeto de ciudad.",
       "summary_other": "{{count}} objetos de ciudad.",
@@ -1253,6 +1253,7 @@
       "lodHighest": "El más alto de cada objeto",
       "lodValue": "LoD {{lod}}",
       "materials": "Usar los colores de los materiales del archivo",
+      "textures": "Dibujar las texturas del archivo",
       "lodHelp": "Un objeto sin este nivel se dibuja con el nivel inferior más cercano, o con el más bajo que tenga.",
       "crs": "CRS de origen",
       "crsHelp": "Déjelo en blanco para usar el sistema de coordenadas que indica el archivo. Introduzca un código EPSG cuando no indique ninguno o sea erróneo.",
@@ -1285,7 +1286,7 @@
         "invalidGeometries_other": "No se pudieron leer {{count}} geometrías.",
         "hulls_one": "{{count}} huella es solo el contorno de sus puntos.",
         "hulls_other": "{{count}} huellas son solo el contorno de sus puntos.",
-        "textures": "Las texturas del archivo aún no se muestran.",
+        "textures": "Las texturas necesitan sus imágenes: agregue un .zip con el modelo y su carpeta de imágenes.",
         "missingTextures_one": "Falta {{count}} imagen de textura en el ZIP o está en un formato no admitido.",
         "missingTextures_other": "Faltan {{count}} imágenes de textura en el ZIP o están en un formato no admitido.",
         "omittedTextures_one": "Se omitió {{count}} imagen de textura: el modelo tiene demasiadas imágenes o son demasiado grandes.",
@@ -1305,8 +1306,8 @@
         "transform": "Este archivo CityJSON no tiene una transformación válida.",
         "fileMissing": "Faltan los datos del archivo del modelo de ciudad.",
         "read": "No se pudo leer este modelo de ciudad.",
-        "chooseFile": "Elija un archivo CityJSON o CityGML.",
-        "url": "Introduzca una URL de CityJSON o CityGML.",
+        "chooseFile": "Elija un archivo CityGML o CityJSON.",
+        "url": "Introduzca una URL de CityGML o CityJSON.",
         "tooLarge": "Este archivo de modelo de ciudad supera los 200 MB.",
         "missingCrs": "Este archivo no indica un sistema de coordenadas y sus coordenadas no son longitud/latitud. Introduzca su CRS.",
         "unknownCrs": "Sistema de coordenadas no admitido: {{crs}}",
@@ -1315,7 +1316,7 @@
         "notCityGml": "El archivo no es un modelo CityGML.",
         "gmlVersion": "Solo se admiten CityGML 1.0, 2.0 y 3.0.",
         "zip": "No se puede leer el archivo ZIP.",
-        "zipNoModel": "El archivo ZIP no contiene ningún modelo CityJSON ni CityGML."
+        "zipNoModel": "El archivo ZIP no contiene ningún modelo CityGML ni CityJSON."
       }
     },
     "indoorgml": {
@@ -4621,7 +4622,7 @@
       "gpx": "Capa GPX",
       "geopdf": "Capa GeoPDF",
       "landxml": "Capa LandXML",
-      "cityjson": "Capa CityJSON / CityGML",
+      "cityjson": "Capa CityGML / CityJSON",
       "indoorgml": "Capa IndoorGML",
       "polyline": "Polilínea codificada",
       "mbtiles": "Capa MBTiles",

@@ -284,6 +284,37 @@ describe("textured surfaces", () => {
     assert.ok(layers.warnings.includes("addData.cityjson.warning.omittedTextures:1"));
   });
 
+  it("tells textures need their images unless a ZIP gave them", async () => {
+    const source = { path: "a.json", name: "a", t };
+    const surfaces = { display: "surfaces" as const, crs: "EPSG:3857" };
+    const without = await buildCityJsonLayers(textured(), source, surfaces);
+    assert.ok(without.warnings.includes("addData.cityjson.warning.textures:1"));
+    // From a ZIP the images are counted instead, drawn or not.
+    for (const draw of [true, false]) {
+      const images = { urls: { 0: "data:image/png;base64,AQ==" }, missing: 0, omitted: 0 };
+      const withImages = await buildCityJsonLayers(textured(), source, {
+        ...surfaces,
+        images,
+        textures: draw,
+      });
+      assert.ok(!withImages.warnings.some((warning) => warning.includes("warning.textures")));
+    }
+  });
+
+  it("leaves the textures out when they are turned off, and says nothing of their images", async () => {
+    const images = { urls: { 0: "data:image/png;base64,AQ==" }, missing: 2, omitted: 1 };
+    const options = { display: "surfaces" as const, crs: "EPSG:3857", images, textures: false };
+    const built = await buildCityJsonImport(textured(), options);
+    assert.ok(built.layers.every((layer) => layer.metadata.cityTextures === undefined));
+    const layers = await buildCityJsonLayers(textured(), { path: "a.zip", name: "a", t }, options);
+    assert.ok(!layers.warnings.some((warning) => warning.includes("Textures:")));
+    for (const layer of layers.layers) {
+      for (const feature of layer.geojson?.features ?? []) {
+        assert.equal((feature.geometry as { faceTextures?: unknown }).faceTextures, undefined);
+      }
+    }
+  });
+
   it("records no textures without images, or for footprints", async () => {
     for (const options of [
       { display: "surfaces" as const },

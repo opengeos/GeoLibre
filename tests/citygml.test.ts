@@ -540,6 +540,22 @@ describe("CityGML textures", () => {
     });
   };
 
+  it("reads an empty wrap mode as none, so the image keeps its default", () => {
+    const empty = texture("").replace("<app:wrapMode>wrap</app:wrapMode>", "<app:wrapMode/>");
+    const used = parseCityGml(
+      model(
+        SQUARE +
+          empty.replace(
+            "</app:ParameterizedTexture>",
+            `<app:target uri="#face"><app:TexCoordList>` +
+              `<app:textureCoordinates ring="#ring">0 0 3 0 3 3 0 0</app:textureCoordinates>` +
+              `</app:TexCoordList></app:target></app:ParameterizedTexture>`,
+          ),
+      ),
+    );
+    assert.deepEqual(used.textures, [{ image: "appearance/roof.jpg", wrap: null }]);
+  });
+
   it("reads 2.0 coordinates that name their ring", () => {
     check(
       model(

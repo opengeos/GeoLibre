@@ -6,10 +6,10 @@
 import type { Feature, FeatureCollection, Position } from "geojson";
 
 /**
- * A single face with the brightness to draw it at, 0 to 1, and its own color
- * (red, green, blue, opacity, 0 to 255) when the source gave one.
+ * A single face with the brightness to draw it at, 0 to 1, its own color
+ * (red, green, blue, opacity, 0 to 255) and its texture, when the source gave them.
  */
-export type ShadedFeature = Feature & { shade: number; color?: number[] };
+export type ShadedFeature = Feature & { shade: number; color?: number[]; texture?: unknown };
 
 const METRES_PER_DEGREE = 111_320;
 /** Brightness of a face turned away from the light. */
@@ -63,9 +63,9 @@ export function shadedFrom(face: Feature): Feature {
 
 /**
  * Split polygon features into one shaded feature per face, each keeping its
- * feature's properties. A MultiPolygon's `faceColors` member, one entry per
- * polygon, gives faces their own color. Used only for drawing: the layer's data
- * is untouched.
+ * feature's properties. A MultiPolygon's `faceColors` and `faceTextures`
+ * members, one entry per polygon, give faces their own color and texture. Used
+ * only for drawing: the layer's data is untouched.
  * Other geometries pass through at full brightness.
  *
  * @param data - The features to draw.
@@ -85,8 +85,10 @@ export function shadeFaces(data: FeatureCollection): FeatureCollection {
     }
     const faces = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
     const colors: unknown = (geometry as { faceColors?: unknown }).faceColors;
+    const textures: unknown = (geometry as { faceTextures?: unknown }).faceTextures;
     for (const [index, coordinates] of faces.entries()) {
       const color: unknown = Array.isArray(colors) ? colors[index] : undefined;
+      const texture: unknown = Array.isArray(textures) ? textures[index] : undefined;
       const face: ShadedFeature = {
         ...feature,
         // A saved project may hold anything here.
@@ -95,6 +97,7 @@ export function shadeFaces(data: FeatureCollection): FeatureCollection {
         color.every((value) => Number.isFinite(value) && value >= 0 && value <= 255)
           ? { color: color as number[] }
           : {}),
+        ...(texture ? { texture } : {}),
         geometry: { type: "Polygon", coordinates },
         shade: faceShade(coordinates[0] ?? []),
       };

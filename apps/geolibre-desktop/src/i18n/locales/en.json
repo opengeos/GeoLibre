@@ -810,8 +810,8 @@
         "description": "Import LandXML TIN surfaces, horizontal alignments, vertical profile metadata, and survey points with source CRS reprojection."
       },
       "cityjson": {
-        "label": "Add CityJSON or CityGML layer",
-        "description": "Import a CityJSON 1.1/2.0 or CityGML 1.0–3.0 city model as 3D surfaces or extruded footprints."
+        "label": "Add CityGML or CityJSON layer",
+        "description": "Import a CityGML 1.0–3.0 or CityJSON 1.1/2.0 city model as 3D surfaces or extruded footprints."
       },
       "indoorgml": {
         "label": "Add IndoorGML layer",
@@ -1239,7 +1239,7 @@
     "cityjson": {
       "defaultName": "City model",
       "url": "City model URL",
-      "file": "CityJSON or CityGML file",
+      "file": "CityGML or CityJSON file",
       "urlPlaceholder": "https://example.com/model.city.json",
       "summary_one": "{{count}} city object.",
       "summary_other": "{{count}} city objects.",
@@ -1253,6 +1253,7 @@
       "lodHighest": "Highest of each object",
       "lodValue": "LoD {{lod}}",
       "materials": "Use the file's material colors",
+      "textures": "Draw the file's textures",
       "lodHelp": "An object without this level is drawn with the closest one below it, or its lowest.",
       "crs": "Source CRS",
       "crsHelp": "Leave blank to use the coordinate system the file names. Enter an EPSG code when it names none or the wrong one.",
@@ -1285,7 +1286,7 @@
         "invalidGeometries_other": "{{count}} geometries could not be read.",
         "hulls_one": "{{count}} footprint is only the outline of its points.",
         "hulls_other": "{{count}} footprints are only the outline of their points.",
-        "textures": "The file's textures are not shown yet.",
+        "textures": "Textures need their images: add a .zip holding the model and its image folder.",
         "missingTextures_one": "{{count}} texture image is missing from the ZIP or in an unsupported format.",
         "missingTextures_other": "{{count}} texture images are missing from the ZIP or in an unsupported format.",
         "omittedTextures_one": "{{count}} texture image was left out: the model has too many or too large images.",
@@ -1305,8 +1306,8 @@
         "transform": "This CityJSON file has no valid transform.",
         "fileMissing": "City model file data is missing.",
         "read": "Could not read this city model file.",
-        "chooseFile": "Choose a CityJSON or CityGML file.",
-        "url": "Enter a CityJSON or CityGML URL.",
+        "chooseFile": "Choose a CityGML or CityJSON file.",
+        "url": "Enter a CityGML or CityJSON URL.",
         "tooLarge": "This city model file is larger than 200 MB.",
         "missingCrs": "This file names no coordinate system and its coordinates are not longitude/latitude. Enter its CRS.",
         "unknownCrs": "Unsupported coordinate system: {{crs}}",
@@ -1315,7 +1316,7 @@
         "notCityGml": "The file is not a CityGML model.",
         "gmlVersion": "Only CityGML 1.0, 2.0 and 3.0 are supported.",
         "zip": "The ZIP archive can't be read.",
-        "zipNoModel": "The ZIP archive holds no CityJSON or CityGML model."
+        "zipNoModel": "The ZIP archive holds no CityGML or CityJSON model."
       }
     },
     "indoorgml": {
@@ -4621,7 +4622,7 @@
       "gpx": "GPX layer",
       "geopdf": "GeoPDF layer",
       "landxml": "LandXML layer",
-      "cityjson": "CityJSON / CityGML layer",
+      "cityjson": "CityGML / CityJSON layer",
       "indoorgml": "IndoorGML layer",
       "polyline": "Encoded polyline",
       "mbtiles": "MBTiles layer",

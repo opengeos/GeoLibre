@@ -33,6 +33,11 @@ const IMAGE_TYPES: Record<string, string> = {
   bmp: "image/bmp",
 };
 
+/** Whether a file name is a ZIP's. */
+export function isZipName(name: string): boolean {
+  return /\.zip$/i.test(name);
+}
+
 /** The images found for a model's textures. */
 export interface CityTextureImages {
   /** A data URL by the texture's place in the model's `textures`. */
@@ -182,7 +187,7 @@ export async function isCityModelArchive(
   read: ReadRange,
   maxBytes: number,
 ): Promise<boolean> {
-  if (!/\.zip$/i.test(name)) return false;
+  if (!isZipName(name)) return false;
   try {
     const length = await size();
     if (length === undefined) return false;
@@ -223,6 +228,22 @@ export function archiveImagePath(entry: string, image: string): string | null {
     } else if (part && part !== ".") path.push(part);
   }
   return path.join("/");
+}
+
+/** The opening bytes of each kind of image the reader keeps. */
+const SIGNATURES: Record<string, (bytes: Uint8Array) => boolean> = {
+  "image/jpeg": (bytes) => startsWith(bytes, [0xff, 0xd8, 0xff]),
+  "image/png": (bytes) => startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  "image/gif": (bytes) => startsWith(bytes, [0x47, 0x49, 0x46, 0x38]),
+  "image/bmp": (bytes) => startsWith(bytes, [0x42, 0x4d]),
+  // "RIFF", a length, then "WEBP".
+  "image/webp": (bytes) =>
+    startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) &&
+    startsWith(bytes.subarray(8), [0x57, 0x45, 0x42, 0x50]),
+};
+
+function startsWith(bytes: Uint8Array, prefix: number[]): boolean {
+  return bytes.length >= prefix.length && prefix.every((byte, at) => bytes[at] === byte);
 }
 
 function dataUrl(type: string, bytes: Uint8Array): string {
@@ -318,8 +339,12 @@ export function readArchiveImages(
       }
     }
   }
-  const byKey = new Map(Object.entries(files).map(([name, data]) => [name.toLowerCase(), data]));
-  // One URL per entry, however many textures name it.
+  // By spelling-blind name, the first entry of those that differ only in case.
+  const byKey = new Map<string, Uint8Array>();
+  for (const [name, data] of Object.entries(files)) {
+    if (!byKey.has(name.toLowerCase())) byKey.set(name.toLowerCase(), data);
+  }
+  // One string per entry in memory, however many textures name it: the layers still keep a copy each.
   const encoded = new Map<Uint8Array, string>();
   let kept = 0;
   const result: CityTextureImages = { urls: {}, missing: 0, omitted: 0 };
@@ -329,7 +354,8 @@ export function readArchiveImages(
     const type = path ? typeOf(path) : undefined;
     // The exact name; another spelling of it only when the archive has no entry of that name.
     const data = (path && files[path]) || (path && !seen.has(path) ? byKey.get(key) : undefined);
-    if (!type || !data) {
+    // Bytes that are not of the kind the name says would draw as nothing: count it missing.
+    if (!type || !data || !SIGNATURES[type]?.(data)) {
       result[refused.has(key) ? "omitted" : "missing"] += 1;
       return;
     }

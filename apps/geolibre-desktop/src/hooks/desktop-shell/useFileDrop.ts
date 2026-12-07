@@ -14,7 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isCityModelArchive } from "../../lib/city-model-zip";
+import { isCityModelArchive, isZipName } from "../../lib/city-model-zip";
 import { CITYJSON_MAX_BYTES, isCityModelFile, isCityModelPath } from "../../lib/cityjson";
 import { localFileSizeBytes, readLocalFileRange } from "../../lib/file-io/local-fs";
 import { importGeoPackageDrops } from "../../lib/geopackage-drop";
@@ -236,7 +236,7 @@ export function useFileDrop({
                   path,
                   size: () => localFileSizeBytes(path),
                   read: (): Promise<string | Uint8Array> =>
-                    /\.zip$/i.test(path) ? readLocalFileBytes(path) : readLocalFileText(path),
+                    isZipName(path) ? readLocalFileBytes(path) : readLocalFileText(path),
                 })),
                 { map: mapControllerRef.current, onError: setDropError, t, project: droppedOn },
               );
@@ -496,7 +496,7 @@ export function useFileDrop({
               path: file.name,
               size: () => file.size,
               read: async (): Promise<string | Uint8Array> =>
-                /\.zip$/i.test(file.name) ? new Uint8Array(await file.arrayBuffer()) : file.text(),
+                isZipName(file.name) ? new Uint8Array(await file.arrayBuffer()) : file.text(),
             })),
             { map: mapControllerRef.current, onError: setDropError, t, project: droppedOn },
           );

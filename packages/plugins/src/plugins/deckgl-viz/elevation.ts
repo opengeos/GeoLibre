@@ -12,6 +12,7 @@ import type { Feature, FeatureCollection, Geometry, GeometryCollection, Position
 import type { GeoLibreDeckGL } from "../../types";
 import { colorToRgba } from "../deck-style-utils";
 import { shadedFrom, shadeFaces, type ShadedFeature } from "./face-shading";
+import { textureMeshLayers, texturedFaces } from "./face-textures";
 
 /**
  * 3D Z-value rendering for ordinary vector (geojson) layers. When a layer's
@@ -269,10 +270,14 @@ export function buildElevation3dLayers(
   // Set by importers of 3D models (CityJSON): each face is shaded by its
   // orientation, and edges are drawn only when the stroke has a width.
   const shaded = layer.metadata?.shadeFaces === true;
+  const faces = shaded ? drawnFaces(nonPointData) : nonPointData;
+  const textured = shaded ? texturedFaces(faces, layer.metadata?.cityTextures) : null;
   /** A drawn feature's fill: highlighted when selected, shaded on 3D models. */
   const featureFill = (feature: unknown): [number, number, number, number] => {
     if (isSelected(feature)) return [...SELECTED_COLOR, 255];
     if (!shaded) return fillColor;
+    // Its mesh shows a textured face; only the highlight is drawn over it.
+    if (textured?.drawn.has(feature as ShadedFeature)) return [0, 0, 0, 0];
     const { shade, color } = feature as ShadedFeature;
     // The layer's fill opacity still applies over a face's own color.
     const [r, g, b, a] = color
@@ -285,7 +290,7 @@ export function buildElevation3dLayers(
     deckLayers.push(
       new deckGL.layers.GeoJsonLayer<Record<string, unknown>>({
         id: layer.id,
-        data: shaded ? drawnFaces(nonPointData) : nonPointData,
+        data: faces,
         filled: true,
         stroked: !shaded || styleValue(style, "strokeWidth") > 0,
         extruded: false,
@@ -311,6 +316,16 @@ export function buildElevation3dLayers(
         opacity: layer.opacity,
         pickable: true,
       }),
+    );
+    // The overlay draws this list in reverse: the meshes go after the GeoJSON
+    // layer to be drawn before it, or its invisible faces would cut holes in them.
+    deckLayers.push(
+      ...textureMeshLayers(
+        deckGL,
+        layer.id,
+        textured?.meshes ?? [],
+        (layer.opacity * fillColor[3]) / 255,
+      ),
     );
   }
 
