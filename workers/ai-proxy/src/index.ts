@@ -314,13 +314,15 @@ export function parseMessagesSearchResponse(data: unknown, limit = 20): Messages
   // empty content array -- the search ran, the citations just never reach us.
   // Checking claimed URLs against that empty set would drop every result and
   // leave the client an answer with no sources at all, so grounding is enforced
-  // only when there is something to ground against. The residual trust boundary
-  // is real and worth naming: against a backend that *always* strips the hits,
-  // no URL is ever verified and an invented one would reach the client looking
-  // citable. That case is indistinguishable from a genuinely empty search, so
-  // the flag rides along on the payload and the route logs it -- an operator
-  // pointing SEARCH_MESSAGES_URL at such a backend can see it in the logs
-  // rather than infer it.
+  // whenever the search tool returned any raw result entries (even if every
+  // returned URL was subsequently discarded for using an unsafe scheme, in
+  // which case claimed citations are dropped rather than treated as ungrounded).
+  // The residual trust boundary is real and worth naming: against a backend
+  // that *always* strips the hits, no URL is ever verified and an invented one
+  // would reach the client looking citable. That case is indistinguishable from
+  // a genuinely empty search, so the flag rides along on the payload and the
+  // route logs it -- an operator pointing SEARCH_MESSAGES_URL at such a backend
+  // can see it in the logs rather than infer it.
   const grounded = rawSearchHits > 0;
 
   const results = claimed

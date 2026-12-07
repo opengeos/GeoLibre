@@ -145,7 +145,7 @@ interface Pending {
 
 function validOrigin(value: string): string {
   const url = new URL(value);
-  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.origin === "null") {
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("origin must be an http(s) origin");
   }
   return url.origin;
@@ -181,17 +181,7 @@ export function connect(
     try {
       target.postMessage({ v: EMBED_API_VERSION, type, payload, requestId }, origin);
     } catch (error) {
-      let reason: Error;
-      if (error instanceof Error) {
-        reason = error;
-      } else {
-        try {
-          reason = new Error(String(error));
-        } catch {
-          reason = new Error("postMessage failed");
-        }
-      }
-      return Promise.reject(reason);
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {

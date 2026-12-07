@@ -214,7 +214,11 @@ function isCleanJson(value: unknown, seen: WeakSet<object>, depth: number): bool
 
 function rebuildJson(value: unknown, seen: WeakSet<object>, depth: number): unknown {
   if (typeof value !== "object" || value === null) return value;
-  if (depth > MAX_SAFE_JSON_DEPTH || seen.has(value)) return null;
+  if (seen.has(value)) return null;
+  if (depth > MAX_SAFE_JSON_DEPTH) {
+    console.warn(`[collab] truncated nested JSON value deeper than ${MAX_SAFE_JSON_DEPTH} levels`);
+    return null;
+  }
   seen.add(value);
   try {
     if (Array.isArray(value)) return value.map((entry) => rebuildJson(entry, seen, depth + 1));
