@@ -260,6 +260,15 @@ describe("maplibreGeoEditorPlugin", () => {
       geomanDisplayLayerPaint(layer("gm_temporary-polygon__line-layer-0", "line"), store),
       { "line-opacity": 0.5 },
     );
+    // A shape in progress has no properties for a data-driven opacity to
+    // read, so its fill takes the flat value.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_temporary-polygon__fill-layer-0", "fill"), {
+        style: { ...store.style, simpleStyleEnabled: true },
+        opacity: 0.5,
+      }),
+      { "fill-opacity": 0.2 },
+    );
     // Vertex handles and snap guides stay Geoman's, on any source.
     assert.deepEqual(
       geomanDisplayLayerPaint(layer("gm_temporary-vertex_marker__circle-layer-0", "circle"), store),

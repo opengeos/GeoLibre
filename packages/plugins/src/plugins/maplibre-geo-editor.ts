@@ -2434,7 +2434,8 @@ function geomanFillOpacity(style: GeoLibreLayer["style"], opacity: number): unkn
  * translucent fill turns solid over the imagery being traced for as long as
  * the tool stays armed. The values match `fillPaint`, `linePaint` and
  * `circlePaint` in @geolibre/map (asserted by `geo-editor-plugin.test.ts`),
- * minus the blend-mode compositing keys, which are not Geoman's to carry.
+ * minus the blend-mode compositing keys and the fill hairline, which are not
+ * Geoman's to carry.
  *
  * A dash or blur the style does not set is `null`, the value
  * `setPaintProperty` takes as a reset, so one an earlier style applied clears.
@@ -2493,8 +2494,12 @@ export function geomanCommittedLayerPaint(
  * aid (the in-progress `gm_temporary-*` geometry, vertex handles, snap guides)
  * that keeps Geoman's own colours so editing stays legible, and only fades
  * with the store layer's opacity. A fill among them also takes the style's
- * fill opacity: at the bare layer opacity a polygon being drawn would cover
- * what it is traced over.
+ * flat fill opacity: at the bare layer opacity a polygon being drawn would
+ * cover what it is traced over. That is deliberate even for a low or zero fill
+ * opacity, where the shape in progress shows as its outline alone, the way it
+ * will once committed. The flat value is used, not the data-driven one, since
+ * a shape in progress has none of the properties a rule or simplestyle
+ * expression reads and would fall back to MapLibre's opaque default.
  *
  * @param layer - The Geoman style layer.
  * @param storeLayer - The Sketches layer, or the layer a session is editing.
@@ -2515,7 +2520,7 @@ export function geomanDisplayLayerPaint(
     case "line":
       return { "line-opacity": opacity };
     case "fill":
-      return { "fill-opacity": geomanFillOpacity(style, opacity) };
+      return { "fill-opacity": styleValue(style, "fillOpacity") * opacity };
     case "fill-extrusion":
       return { "fill-extrusion-opacity": opacity };
     case "symbol":
