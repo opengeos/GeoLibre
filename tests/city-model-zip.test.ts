@@ -468,6 +468,16 @@ describe("readArchiveImages", () => {
     assert.equal(found.missing, 1);
   });
 
+  it("takes an extension that is a property of every object for no kind of image", () => {
+    const found = read(
+      { "city/a.constructor": bytes(1), "city/b.toString": bytes(2) },
+      "a.constructor",
+      "b.toString",
+    );
+    assert.deepEqual(found.urls, {});
+    assert.equal(found.missing, 2);
+  });
+
   it("loses only the image of an entry that is damaged", () => {
     const archive = damaged(
       zipSync({

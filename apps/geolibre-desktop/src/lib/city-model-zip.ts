@@ -257,7 +257,11 @@ export function readArchiveImages(
 ): CityTextureImages {
   const used = usedTextures(model);
   const paths = used.map((index) => archiveImagePath(entry, model.textures?.[index]?.image ?? ""));
-  const typeOf = (path: string) => IMAGE_TYPES[path.toLowerCase().split(".").pop() ?? ""];
+  const typeOf = (path: string) => {
+    const extension = path.toLowerCase().split(".").pop() ?? "";
+    // Own keys only: `constructor` and the like are not kinds of image.
+    return Object.hasOwn(IMAGE_TYPES, extension) ? IMAGE_TYPES[extension] : undefined;
+  };
   // Only the kinds that can be shown are looked for, so no other takes a place.
   const wanted = new Set(
     paths.flatMap((path) => (path && typeOf(path) ? [path.toLowerCase()] : [])),
