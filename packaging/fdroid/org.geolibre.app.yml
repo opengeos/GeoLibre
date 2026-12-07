@@ -34,8 +34,7 @@ Builds:
       - echo "deb https://deb.debian.org/debian forky main" > /etc/apt/sources.list.d/forky.list
       - apt-get update
       - apt-get install -y -t forky npm
-    output: 
-      apps/geolibre-desktop/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk
+    output: apps/geolibre-desktop/src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk
     rm:
       - packages/plugins/src/plugins/point-cloud-annotation/laz-encoder/laz_encoder_bg.wasm
     prebuild:
@@ -56,7 +55,7 @@ Builds:
       - node ../../scripts/pin-android-sdk.mjs 36
       - popd
       - cp -r apps/geolibre-desktop/src-tauri/icons/android/. apps/geolibre-desktop/src-tauri/gen/android/app/src/main/res/
-      - cp apps/geolibre-desktop/src-tauri/android/MainActivity.kt 
+      - cp apps/geolibre-desktop/src-tauri/android/MainActivity.kt
         apps/geolibre-desktop/src-tauri/gen/android/app/src/main/java/org/geolibre/app/MainActivity.kt
       # Build laz-encoder WASM without Android-specific RUSTFLAGS (wasm-ld rejects -z max-page-size).
       - pushd packages/plugins/src/plugins/point-cloud-annotation/laz-encoder/crate
@@ -76,7 +75,6 @@ Builds:
 # checkupdates can read it from each new tag.
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9]+\.[0-9]+\.[0-9]+$
-UpdateCheckData: 
-  apps/geolibre-desktop/src-tauri/tauri.android.conf.json|"versionCode":\s*(\d+)|apps/geolibre-desktop/src-tauri/tauri.conf.json|"version":\s*"(\d+\.\d+\.\d+)"
+UpdateCheckData: apps/geolibre-desktop/src-tauri/tauri.android.conf.json|"versionCode":\s*(\d+)|apps/geolibre-desktop/src-tauri/tauri.conf.json|"version":\s*"(\d+\.\d+\.\d+)"
 CurrentVersion: 3.13.0
 CurrentVersionCode: 3013000
