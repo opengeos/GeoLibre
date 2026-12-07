@@ -76,12 +76,6 @@ test("shows hover tooltips alongside Identify and replaces them with the popup o
   await expect(identifyPopup).toContainText("Target West");
   await expect(hoverTooltip).toHaveCount(0);
 
-  // Moving onto the open Identify popup keeps the hover tooltip hidden.
-  const popupBox = await identifyPopup.boundingBox();
-  expect(popupBox).not.toBeNull();
-  await page.mouse.move(popupBox!.x + popupBox!.width / 2, popupBox!.y + popupBox!.height / 2);
-  await expect(hoverTooltip).toHaveCount(0);
-
   // Hovering East while West's Identify popup is open previews East in a tooltip.
   const east = await projectLngLat(page, EAST_TARGET);
   await page.mouse.move(east.x, east.y);
@@ -89,7 +83,16 @@ test("shows hover tooltips alongside Identify and replaces them with the popup o
   await expect(hoverTooltip).toContainText("Target East");
   await expect(identifyPopup).toContainText("Target West");
 
-  // Clicking East dismisses the tooltip and switches the Identify popup to East.
+  // Moving from a hovered feature onto the open Identify popup dismisses the tooltip.
+  const popupBox = await identifyPopup.boundingBox();
+  expect(popupBox).not.toBeNull();
+  await page.mouse.move(popupBox!.x + popupBox!.width / 2, popupBox!.y + popupBox!.height / 2);
+  await expect(hoverTooltip).toHaveCount(0);
+
+  // Hovering East again and clicking replaces the tooltip with East's Identify popup.
+  await page.mouse.move(east.x, east.y);
+  await expect(hoverTooltip).toBeVisible();
+  await expect(hoverTooltip).toContainText("Target East");
   await page.mouse.click(east.x, east.y);
   await expect(identifyPopup).toBeVisible();
   await expect(identifyPopup).toContainText("Target East");
