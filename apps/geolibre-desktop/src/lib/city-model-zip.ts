@@ -230,6 +230,22 @@ export function archiveImagePath(entry: string, image: string): string | null {
   return path.join("/");
 }
 
+/** The opening bytes of each kind of image the reader keeps. */
+const SIGNATURES: Record<string, (bytes: Uint8Array) => boolean> = {
+  "image/jpeg": (bytes) => startsWith(bytes, [0xff, 0xd8, 0xff]),
+  "image/png": (bytes) => startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  "image/gif": (bytes) => startsWith(bytes, [0x47, 0x49, 0x46, 0x38]),
+  "image/bmp": (bytes) => startsWith(bytes, [0x42, 0x4d]),
+  // "RIFF", a length, then "WEBP".
+  "image/webp": (bytes) =>
+    startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) &&
+    startsWith(bytes.subarray(8), [0x57, 0x45, 0x42, 0x50]),
+};
+
+function startsWith(bytes: Uint8Array, prefix: number[]): boolean {
+  return bytes.length >= prefix.length && prefix.every((byte, at) => bytes[at] === byte);
+}
+
 function dataUrl(type: string, bytes: Uint8Array): string {
   let binary = "";
   for (let at = 0; at < bytes.length; at += 0x2000) {
@@ -338,7 +354,8 @@ export function readArchiveImages(
     const type = path ? typeOf(path) : undefined;
     // The exact name; another spelling of it only when the archive has no entry of that name.
     const data = (path && files[path]) || (path && !seen.has(path) ? byKey.get(key) : undefined);
-    if (!type || !data) {
+    // Bytes that are not of the kind the name says would draw as nothing: count it missing.
+    if (!type || !data || !SIGNATURES[type]?.(data)) {
       result[refused.has(key) ? "omitted" : "missing"] += 1;
       return;
     }

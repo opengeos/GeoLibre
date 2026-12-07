@@ -333,7 +333,7 @@ function readFaceTexture(
       if (!Array.isArray(pair) || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1])) {
         return undefined;
       }
-      ring.push(pair as CityUv);
+      ring.push([pair[0], pair[1]] as CityUv);
     }
     uv.push(ring);
   }

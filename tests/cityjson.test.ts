@@ -1407,6 +1407,44 @@ describe("CityJSON textures", () => {
     });
   });
 
+  it("keeps only the two numbers of a texture coordinate, not the array it was read from", () => {
+    const document = {
+      type: "CityJSON",
+      version: "2.0",
+      transform: { scale: [1, 1, 1], translate: [0, 0, 0] },
+      vertices: square,
+      appearance: {
+        textures: [{ type: "JPG", image: "a.jpg" }],
+        "vertices-texture": [
+          [0, 0, 9],
+          [1, 0, 9],
+          [1, 1, 9],
+          [0, 1, 9],
+        ],
+      },
+      CityObjects: {
+        a: {
+          type: "Building",
+          geometry: [
+            {
+              type: "MultiSurface",
+              lod: "2",
+              boundaries: [[[0, 1, 2, 3]]],
+              texture: { visual: { values: [[[0, 0, 1, 2, 3]]] } },
+            },
+          ],
+        },
+      },
+    };
+    const face = parseCityJson(JSON.stringify(document)).objects[0].geometries[0].faces[0];
+    assert.deepEqual(face.texture?.uv[0], [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ]);
+  });
+
   it("reads an empty wrap mode as none, so the image keeps its default", () => {
     const document = JSON.parse(
       JSON.stringify({

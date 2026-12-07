@@ -25,6 +25,9 @@ const DOCUMENT = JSON.stringify({
   },
 });
 
+/** Bytes that start as a PNG. */
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
 /** Answer the file picker with `file` once `release` is called. */
 function holdPicker(file: File) {
   let release = () => {};
@@ -112,7 +115,7 @@ describe("CityJsonSource", () => {
 
   it("offers to draw textures only when the ZIP brings their images", async () => {
     for (const [files, offered] of [
-      [{ "town.city.json": strToU8(TEXTURED), "wall.png": new Uint8Array([1, 2, 3]) }, true],
+      [{ "town.city.json": strToU8(TEXTURED), "wall.png": PNG }, true],
       [{ "town.city.json": strToU8(TEXTURED) }, false],
     ] as const) {
       const picker = holdPicker(new File([zipSync(files)], "town.zip"));
@@ -133,7 +136,7 @@ describe("CityJsonSource", () => {
     for (const draw of [true, false]) {
       const archive = zipSync({
         "town.city.json": strToU8(TEXTURED),
-        "wall.png": new Uint8Array([1, 2, 3]),
+        "wall.png": PNG,
       });
       const picker = holdPicker(new File([archive], "town.zip"));
       try {
@@ -151,5 +154,33 @@ describe("CityJsonSource", () => {
         picker.restore();
       }
     }
+  });
+
+  it("draws the textures again for each file chosen, whatever was ticked for the last", async () => {
+    const archive = zipSync({ "town.city.json": strToU8(TEXTURED), "wall.png": PNG });
+    const picker = holdPicker(new File([archive], "town.zip"));
+    try {
+      renderAddDataSource(createElement(CityJsonSource));
+      fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
+      picker.release();
+      await waitFor(() => assert.ok(screen.queryByLabelText("Draw the file's textures")));
+      const box = () => screen.getByLabelText("Draw the file's textures") as HTMLInputElement;
+      fireEvent.click(box());
+      assert.equal(box().checked, false);
+      fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
+      await waitFor(() => assert.equal(box().checked, true));
+    } finally {
+      cleanup();
+      picker.restore();
+    }
+  });
+
+  it("offers to draw textures up front for a URL, as it does for materials", () => {
+    renderAddDataSource(createElement(CityJsonSource));
+    assert.equal(screen.queryByLabelText("Draw the file's textures"), null);
+    fireEvent.change(screen.getByLabelText("Source type"), { target: { value: "url" } });
+    assert.ok(screen.getByLabelText("Draw the file's textures"));
+    fireEvent.change(screen.getByLabelText("Display as"), { target: { value: "footprints" } });
+    assert.equal(screen.queryByLabelText("Draw the file's textures"), null);
   });
 });

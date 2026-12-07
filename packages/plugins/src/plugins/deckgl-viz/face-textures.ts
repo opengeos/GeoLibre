@@ -36,7 +36,10 @@ function textureImages(value: unknown): Map<number, TextureImage> {
   for (const [key, entry] of Object.entries(value)) {
     const { url, wrap } = (entry ?? {}) as { url?: unknown; wrap?: unknown };
     // Only images the layer carries: opening a project must not call out.
-    if (typeof url !== "string" || !url.startsWith("data:image/")) continue;
+    // The kinds the importer emits, and no other.
+    if (typeof url !== "string" || !/^data:image\/(jpeg|png|webp|gif|bmp);base64,/.test(url)) {
+      continue;
+    }
     images.set(Number(key), { url, wrap: typeof wrap === "string" ? wrap : null });
   }
   return images;
@@ -61,24 +64,30 @@ function faceTriangles(
   for (const index of triangles) {
     const position = points[index as number];
     const pair: unknown = uv[index as number];
-    if (!position || !Array.isArray(pair) || !pair.slice(0, 2).every(Number.isFinite)) return null;
-    corners.push({ position, uv: pair as number[] });
+    if (!position || !Array.isArray(pair) || pair.length < 2) return null;
+    const [u, v]: unknown[] = pair;
+    if (!Number.isFinite(u) || !Number.isFinite(v)) return null;
+    corners.push({ position, uv: [u as number, v as number] });
   }
   return { image: texture.image, corners };
 }
 
-const cache = new WeakMap<FeatureCollection, TexturedFaces>();
+/** What a layer without usable metadata is cached under. */
+const NO_METADATA = {};
+/** By faces, then by the metadata they were built with: both decide the meshes. */
+const cache = new WeakMap<FeatureCollection, WeakMap<object, TexturedFaces>>();
 
 /**
  * Build one mesh per image from shaded faces.
  *
  * @param faces - The faces, from `shadeFaces`.
  * @param metadata - The layer's `cityTextures` metadata.
- * @returns The meshes and the faces in them, cached per collection so redraws
- *   keep the same buffers.
+ * @returns The meshes and the faces in them, cached per collection and metadata
+ *   so redraws keep the same buffers.
  */
 export function texturedFaces(faces: FeatureCollection, metadata: unknown): TexturedFaces {
-  const cached = cache.get(faces);
+  const key = typeof metadata === "object" && metadata !== null ? metadata : NO_METADATA;
+  const cached = cache.get(faces)?.get(key);
   if (cached) return cached;
   const images = textureImages(metadata);
   const drawn = new Set<Feature>();
@@ -117,7 +126,9 @@ export function texturedFaces(faces: FeatureCollection, metadata: unknown): Text
     },
   }));
   const out = { meshes, drawn };
-  cache.set(faces, out);
+  const byMetadata = cache.get(faces) ?? new WeakMap<object, TexturedFaces>();
+  byMetadata.set(key, out);
+  cache.set(faces, byMetadata);
   return out;
 }
 

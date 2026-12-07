@@ -121,6 +121,9 @@ describe("texturedFaces", () => {
       { 0: { url: "https://example.com/x.png" } },
       { 0: { url: 5 } },
       { 0: null },
+      // Only the kinds of image the importer emits.
+      { 0: { url: "data:image/svg+xml;base64,PHN2Zy8+" } },
+      { 0: { url: "data:image/png,not-base64" } },
     ]) {
       const { meshes, drawn } = texturedFaces(shadeFaces(wallsOf([0, 1])), metadata as unknown);
       assert.equal(meshes.length, 0);
@@ -139,6 +142,26 @@ describe("texturedFaces", () => {
     const [face] = faces.features as { texture?: { uv: unknown[] } }[];
     face.texture!.uv = face.texture!.uv.slice(1);
     assert.equal(texturedFaces(faces, { 0: { url: URL, wrap: null } }).meshes.length, 0);
+  });
+
+  it("leaves out a face with a texture coordinate that has fewer than two numbers", () => {
+    for (const pair of [[], [0], [0, "1"], [0, null]]) {
+      const faces = shadeFaces(wallsOf([0]));
+      const [face] = faces.features as { texture?: { uv: unknown[] } }[];
+      face.texture!.uv = face.texture!.uv.map(() => pair);
+      const built = texturedFaces(faces, { 0: { url: URL, wrap: null } });
+      assert.equal(built.meshes.length, 0);
+      assert.equal(built.drawn.size, 0);
+    }
+  });
+
+  it("builds the meshes again for the same faces with other images", () => {
+    const faces = shadeFaces(wallsOf([0, 1]));
+    const both = texturedFaces(faces, { 0: { url: URL, wrap: null }, 1: { url: URL, wrap: null } });
+    const one = texturedFaces(faces, { 1: { url: URL, wrap: null } });
+    assert.equal(both.meshes.length, 2);
+    assert.equal(one.meshes.length, 1);
+    assert.notEqual(both, one);
   });
 
   it("keeps the same buffers for the same faces", () => {

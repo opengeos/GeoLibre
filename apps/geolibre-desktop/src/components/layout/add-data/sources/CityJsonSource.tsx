@@ -78,6 +78,7 @@ export function CityJsonSource() {
       if (!result) return;
       setLod("");
       setMaterials(true);
+      setTextures(true);
       let read: { model: CityJsonModel; images?: CityTextureImages };
       if (result.data) {
         read = await readCityArchive(new Uint8Array(result.data), t);
@@ -302,7 +303,9 @@ export function CityJsonSource() {
           </label>
         ) : null}
 
-        {display === "surfaces" && Object.keys(selectedFile?.images?.urls ?? {}).length > 0 ? (
+        {/* As with materials, a URL's ZIP is only read when it is added. */}
+        {display === "surfaces" &&
+        (mode === "url" || Object.keys(selectedFile?.images?.urls ?? {}).length > 0) ? (
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"

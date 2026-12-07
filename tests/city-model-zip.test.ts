@@ -418,6 +418,23 @@ describe("archiveImagePath", () => {
 
 describe("readArchiveImages", () => {
   const bytes = (...values: number[]) => new Uint8Array(values);
+  // Bytes that start as an image of each kind, then `values`.
+  const png = (...values: number[]) =>
+    bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...values);
+  const jpg = (...values: number[]) => bytes(0xff, 0xd8, 0xff, ...values);
+  const gif = (...values: number[]) => bytes(0x47, 0x49, 0x46, 0x38, ...values);
+  const bmp = (...values: number[]) => bytes(0x42, 0x4d, ...values);
+  const webp = (...values: number[]) =>
+    bytes(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, ...values);
+  /** A PNG of `size` bytes: its start, then `fill`. */
+  const bigPng = (size: number, fill: number) => {
+    const data = new Uint8Array(size).fill(fill);
+    data.set(png(), 0);
+    return data;
+  };
+  /** The data URL of a PNG's bytes. */
+  const pngUrl = (data: Uint8Array) =>
+    `data:image/png;base64,${Buffer.from(data).toString("base64")}`;
   const read = (files: Record<string, Uint8Array>, ...images: string[]) => {
     const archive = zipSync({
       "city/model.city.json": strToU8(texturedModel(...images)),
@@ -428,22 +445,22 @@ describe("readArchiveImages", () => {
   };
 
   it("reads the images the faces use as data URLs, by texture", () => {
-    assert.deepEqual(read({ "city/appearance/roof.png": bytes(1, 2, 3) }, "appearance/roof.png"), {
-      urls: { 0: "data:image/png;base64,AQID" },
+    assert.deepEqual(read({ "city/appearance/roof.png": png(1, 2, 3) }, "appearance/roof.png"), {
+      urls: { 0: pngUrl(png(1, 2, 3)) },
       missing: 0,
       omitted: 0,
     });
   });
 
   it("finds an image whatever its case, and takes its type from the extension", () => {
-    const found = read({ "city/Appearance/ROOF.JPG": bytes(1) }, "appearance/roof.jpg");
+    const found = read({ "city/Appearance/ROOF.JPG": jpg(1) }, "appearance/roof.jpg");
     assert.deepEqual(Object.keys(found.urls), ["0"]);
     assert.ok(found.urls[0].startsWith("data:image/jpeg;base64,"));
   });
 
   it("counts an image that is missing, of another kind or outside the archive", () => {
     const found = read(
-      { "city/a.txt": bytes(1), "city/ok.png": bytes(1) },
+      { "city/a.txt": bytes(1), "city/ok.png": png(1) },
       "ok.png",
       "gone.png",
       "a.txt",
@@ -453,15 +470,45 @@ describe("readArchiveImages", () => {
     assert.equal(found.missing, 3);
   });
 
+  it("keeps an image whose bytes start as its kind, and counts any other as missing", () => {
+    const found = read(
+      {
+        "city/a.png": png(1),
+        "city/b.jpg": jpg(1),
+        "city/c.gif": gif(1),
+        "city/d.bmp": bmp(1),
+        "city/e.webp": webp(1),
+        // Bytes that are no image, a kind that is not the name's, and an empty file.
+        "city/f.png": bytes(1, 2, 3),
+        "city/g.png": jpg(1),
+        "city/h.webp": new Uint8Array(0),
+        // "RIFF" without "WEBP" is a WAV, say.
+        "city/i.webp": bytes(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56, 0x45),
+      },
+      "a.png",
+      "b.jpg",
+      "c.gif",
+      "d.bmp",
+      "e.webp",
+      "f.png",
+      "g.png",
+      "h.webp",
+      "i.webp",
+    );
+    assert.deepEqual(Object.keys(found.urls), ["0", "1", "2", "3", "4"]);
+    assert.equal(found.missing, 4);
+    assert.equal(found.omitted, 0);
+  });
+
   it("counts a texture no face uses for nothing", () => {
     const archive = zipSync({
       "m.city.json": strToU8(texturedModel("a.png")),
-      "a.png": bytes(1),
-      "unused.png": bytes(2),
+      "a.png": png(1),
+      "unused.png": png(2),
     });
     const model = parseCityJson(texturedModel("a.png"));
     assert.deepEqual(readArchiveImages(archive, "m.city.json", model).urls, {
-      0: "data:image/png;base64,AQ==",
+      0: pngUrl(png(1)),
     });
   });
 
@@ -469,8 +516,8 @@ describe("readArchiveImages", () => {
     const archive = asBzip2(
       zipSync({
         "city/model.city.json": [strToU8(texturedModel("a.png", "b.png")), { level: 0 }],
-        "city/a.png": [bytes(1), { level: 0 }],
-        "city/b.png": bytes(2),
+        "city/a.png": [png(1), { level: 0 }],
+        "city/b.png": png(2),
       }),
       "city/a.png",
     );
@@ -491,7 +538,7 @@ describe("readArchiveImages", () => {
   });
 
   it("finds an image whose address is escaped", () => {
-    const found = read({ "city/appearance/roof tile.png": bytes(1) }, "appearance/roof%20tile.png");
+    const found = read({ "city/appearance/roof tile.png": png(1) }, "appearance/roof%20tile.png");
     assert.deepEqual(Object.keys(found.urls), ["0"]);
     assert.equal(found.missing, 0);
   });
@@ -501,8 +548,8 @@ describe("readArchiveImages", () => {
       const archive = spoil(
         zipSync({
           "city/model.city.json": [strToU8(texturedModel("roof.png", "ROOF.PNG")), { level: 0 }],
-          "city/roof.png": new Uint8Array(500).fill(3),
-          "city/ROOF.PNG": new Uint8Array(500).fill(4),
+          "city/roof.png": bigPng(500, 3),
+          "city/ROOF.PNG": bigPng(500, 4),
         }),
         "city/roof.png",
       );
@@ -517,8 +564,8 @@ describe("readArchiveImages", () => {
     const archive = damaged(
       zipSync({
         "city/model.city.json": [strToU8(texturedModel("a.png", "b.png")), { level: 0 }],
-        "city/a.png": new Uint8Array(500).fill(3),
-        "city/b.png": new Uint8Array(500).fill(4),
+        "city/a.png": bigPng(500, 3),
+        "city/b.png": bigPng(500, 4),
       }),
       "city/a.png",
     );
@@ -532,11 +579,11 @@ describe("readArchiveImages", () => {
     const first = asBzip2(
       zipSync({
         "city/model.city.json": strToU8(texturedModel("roof.png")),
-        "city/roof.png": bytes(1),
+        "city/roof.png": png(1),
       }),
       "city/roof.png",
     );
-    const archive = mergeZips(first, zipSync({ "city/roof.png": bytes(2) }));
+    const archive = mergeZips(first, zipSync({ "city/roof.png": png(2) }));
     const { entry, text } = readArchiveModel(archive, CITYJSON_MAX_BYTES);
     const found = readArchiveImages(archive, entry, parseCityJson(text));
     assert.deepEqual(found.urls, {});
@@ -545,18 +592,18 @@ describe("readArchiveImages", () => {
 
   it("gives each texture its own entry when names differ only in case", () => {
     const found = read(
-      { "city/roof.png": bytes(1), "city/ROOF.PNG": bytes(2) },
+      { "city/roof.png": png(1), "city/ROOF.PNG": png(2) },
       "roof.png",
       "ROOF.PNG",
     );
-    assert.equal(found.urls[0], "data:image/png;base64,AQ==");
-    assert.equal(found.urls[1], "data:image/png;base64,Ag==");
+    assert.equal(found.urls[0], pngUrl(png(1)));
+    assert.equal(found.urls[1], pngUrl(png(2)));
   });
 
   it("does not count another kind of file toward the limit of images", () => {
     const refs = Array.from({ length: CITY_TEXTURE_MAX_IMAGES }, (_, index) => `n${index}.txt`);
-    const files = Object.fromEntries(refs.map((name) => [`city/${name}`, bytes(1)]));
-    const found = read({ ...files, "city/roof.png": bytes(1) }, ...refs, "roof.png");
+    const files = Object.fromEntries(refs.map((name) => [`city/${name}`, png(1)]));
+    const found = read({ ...files, "city/roof.png": png(1) }, ...refs, "roof.png");
     assert.deepEqual(Object.keys(found.urls), [String(CITY_TEXTURE_MAX_IMAGES)]);
     assert.equal(found.missing, CITY_TEXTURE_MAX_IMAGES);
     assert.equal(found.omitted, 0);
@@ -567,10 +614,10 @@ describe("readArchiveImages", () => {
       { length: CITY_TEXTURE_MAX_IMAGES - 1 },
       (_, index) => `t${index}.png`,
     );
-    const files = Object.fromEntries(names.map((name) => [`city/${name}`, bytes(1)]));
+    const files = Object.fromEntries(names.map((name) => [`city/${name}`, png(1)]));
     // roof.png takes the last place; ROOF.PNG, after it, finds none.
     const found = read(
-      { ...files, "city/roof.png": bytes(1), "city/ROOF.PNG": bytes(2) },
+      { ...files, "city/roof.png": png(1), "city/ROOF.PNG": png(2) },
       ...names,
       "roof.png",
     );
@@ -579,7 +626,7 @@ describe("readArchiveImages", () => {
   });
 
   it("keeps one copy of an image many textures name, within the limit of data", () => {
-    const image = new Uint8Array(8 * 1024 * 1024).fill(7);
+    const image = bigPng(8 * 1024 * 1024, 7);
     const names = Array.from({ length: 12 }, () => "big.png");
     const found = read({ "city/big.png": image }, ...names);
     const urls = Object.values(found.urls);
@@ -590,8 +637,8 @@ describe("readArchiveImages", () => {
   });
 
   it("gives a texture the first of the entries whose names differ only in case", () => {
-    const found = read({ "city/roof.png": bytes(1), "city/ROOF.png": bytes(2) }, "Roof.png");
-    assert.equal(found.urls[0], "data:image/png;base64,AQ==");
+    const found = read({ "city/roof.png": png(1), "city/ROOF.png": png(2) }, "Roof.png");
+    assert.equal(found.urls[0], pngUrl(png(1)));
   });
 
   it("leaves out the images past the limit", () => {
@@ -599,7 +646,7 @@ describe("readArchiveImages", () => {
       { length: CITY_TEXTURE_MAX_IMAGES + 2 },
       (_, index) => `t${index}.png`,
     );
-    const files = Object.fromEntries(names.map((name) => [`city/${name}`, bytes(1)]));
+    const files = Object.fromEntries(names.map((name) => [`city/${name}`, png(1)]));
     const found = read(files, ...names);
     assert.equal(Object.keys(found.urls).length, CITY_TEXTURE_MAX_IMAGES);
     assert.equal(found.omitted, 2);
