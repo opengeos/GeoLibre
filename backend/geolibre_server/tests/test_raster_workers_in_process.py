@@ -744,3 +744,73 @@ def test_polygonize_float_band_with_nan_nodata(
     fc = json.loads(out.read_text())
     assert [f["properties"]["value"] for f in fc["features"]] == [4.0]
     assert ("crs" in fc) is has_wkt
+
+
+# --- terrain (geographic CRS) ---------------------------------------------------
+
+
+def test_slope_geographic_crs_converts_degrees_to_metres(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 0.001 deg ~ 111.32 m in latitude; a 111.32 m rise per row is a 45-degree slope.
+    rows = np.arange(5, dtype="float32")[:, None] * 111.32
+    dem = np.broadcast_to(rows, (5, 5)).copy()
+    src = _write_raster(tmp_path / "dem_4326.tif", dem, crs="EPSG:4326", origin=(0.0, 0.005), res=0.001)
+    out = tmp_path / "slope.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.slope",
+        {"input_path": str(src), "output_path": str(out), "units": "degrees", "z_factor": 1},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        center = float(ds.read(1)[2, 2])
+    assert center == pytest.approx(45.0, abs=0.5)
+
+
+def test_hillshade_geographic_crs_matches_projected_dem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Gentle 10 m rise per ~111.32 m pixel (~5.1 deg slope) near the equator.
+    rows = np.arange(5, dtype="float32")[:, None] * 10.0
+    dem = np.broadcast_to(rows, (5, 5)).copy()
+    src_geo = _write_raster(
+        tmp_path / "dem_geo.tif", dem, crs="EPSG:4326", origin=(0.0, 0.005), res=0.001
+    )
+    src_proj = _write_raster(
+        tmp_path / "dem_proj.tif", dem, crs="EPSG:3857", origin=(0.0, 556.6), res=111.32
+    )
+    out_geo = tmp_path / "hs_geo.tif"
+    out_proj = tmp_path / "hs_proj.tif"
+    for src, out in ((src_geo, out_geo), (src_proj, out_proj)):
+        _run_worker(
+            monkeypatch,
+            "raster_tools.hillshade",
+            {"input_path": str(src), "output_path": str(out), "azimuth": 315, "altitude": 45},
+        )
+        _result(capsys)
+    with rasterio.open(out_geo) as ds_geo, rasterio.open(out_proj) as ds_proj:
+        assert abs(int(ds_geo.read(1)[2, 2]) - int(ds_proj.read(1)[2, 2])) <= 1
+
+
+def test_aspect_geographic_crs_applies_latitude_scale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # At 60 deg N, cos(60 deg) = 0.5 so 0.001 deg longitude is ~55.66 m while
+    # 0.001 deg latitude is ~111.32 m. Equal rise/run in both axes faces NW (315 deg).
+    r = np.arange(5, dtype="float32")[:, None] * 111.32
+    c = np.arange(5, dtype="float32")[None, :] * 55.66
+    dem = r + c
+    src = _write_raster(
+        tmp_path / "dem_60n.tif", dem, crs="EPSG:4326", origin=(0.0, 60.0025), res=0.001
+    )
+    out = tmp_path / "aspect.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.aspect",
+        {"input_path": str(src), "output_path": str(out)},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        center = float(ds.read(1)[2, 2])
+    assert center == pytest.approx(315.0, abs=0.5)

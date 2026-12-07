@@ -3,6 +3,7 @@
 
 def main() -> None:
     import json
+    import math
     import sys
 
     import numpy as np
@@ -20,6 +21,11 @@ def main() -> None:
     with rasterio.open(input_path) as src:
         elev = src.read(1, masked=True).astype("float64")
         xres, yres = src.res
+        if src.crs is not None and src.crs.is_geographic:
+            mid_lat = (src.bounds.bottom + src.bounds.top) / 2.0
+            lon_scale = max(math.cos(math.radians(mid_lat)), 1e-4)
+            xres = xres * 111320.0 * lon_scale
+            yres = yres * 111320.0
         profile = src.profile.copy()
 
     input_invalid = np.ma.getmaskarray(elev) | ~np.isfinite(np.ma.filled(elev, np.nan))
