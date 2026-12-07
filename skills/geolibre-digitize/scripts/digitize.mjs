@@ -80,13 +80,37 @@ function parseField(text) {
 }
 
 function numbers(text, count, label) {
-  const parts = String(text)
-    .split(",")
-    .map((part) => Number(part.trim()));
-  if (parts.length !== count || parts.some((n) => !Number.isFinite(n))) {
-    fail(`${label} needs ${count} comma-separated numbers, got "${text}"`);
+  const parts = text === true ? [] : String(text).split(",");
+  const values = parts.map((part) => (part.trim() === "" ? NaN : Number(part)));
+  if (values.length !== count || values.some((n) => !Number.isFinite(n))) {
+    fail(`${label} needs ${count} comma-separated numbers, got "${text === true ? "" : text}"`);
   }
-  return parts;
+  return values;
+}
+
+// One numeric option: the fallback when absent, a refusal when it is present
+// without a usable value (`--zoom` alone would otherwise read as 1).
+function number(opts, name, fallback, { min = -Infinity, max = Infinity, whole = false } = {}) {
+  const raw = opts[name];
+  if (raw === undefined) return fallback;
+  const value = raw === true || String(raw).trim() === "" ? NaN : Number(raw);
+  if (
+    !Number.isFinite(value) ||
+    value < min ||
+    value > max ||
+    (whole && !Number.isInteger(value))
+  ) {
+    const range =
+      min > -Infinity && max < Infinity
+        ? ` from ${min} to ${max}`
+        : min > -Infinity
+          ? ` of at least ${min}`
+          : "";
+    fail(
+      `--${name} needs a ${whole ? "whole " : ""}number${range}, got "${raw === true ? "" : raw}"`,
+    );
+  }
+  return value;
 }
 
 const statePath = (session) => path.join(STATE_DIR, `${session}.json`);
@@ -101,7 +125,7 @@ function loadState(session) {
 
 function saveState(state) {
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  fs.writeFileSync(statePath(state.session), JSON.stringify(state, null, 2));
+  fs.writeFileSync(statePath(state.session), JSON.stringify(state, null, 2), { mode: 0o600 });
 }
 
 // A headed browser needs the desktop's display variables, which an agent's
@@ -119,11 +143,12 @@ function displayEnv() {
     "cinnamon",
   ];
   for (const name of names) {
-    const pid = spawnSync("pgrep", ["-u", String(os.userInfo().uid), "-x", name], {
+    const found = spawnSync("pgrep", ["-u", String(os.userInfo().uid), "-x", name], {
       encoding: "utf8",
-    })
-      .stdout.trim()
-      .split("\n")[0];
+    });
+    // No pgrep on this machine: there is nothing to borrow a display from.
+    if (found.error) return null;
+    const pid = (found.stdout || "").trim().split("\n")[0];
     if (!pid) continue;
     try {
       const env = {};
@@ -166,7 +191,11 @@ function pw(state, args, extra = {}) {
 // self-contained: it sees only `page`, `P`, the tools `T` from makeTools, and
 // what it defines.
 function tryRun(state, body, params = {}, extra = {}) {
-  const file = path.join(state.dir, ".digitize-run.js");
+  // Its own file per call: two sessions may share a folder.
+  const file = path.join(
+    state.dir,
+    `.digitize-run-${process.pid}-${Math.random().toString(36).slice(2, 8)}.js`,
+  );
   fs.writeFileSync(
     file,
     `async page => {
@@ -186,6 +215,7 @@ function tryRun(state, body, params = {}, extra = {}) {
 `,
   );
   const { stdout, stderr } = pw(state, ["--raw", "run-code", `--filename=${file}`], extra);
+  fs.rmSync(file, { force: true });
   for (const line of stdout.split("\n")) {
     if (!line.startsWith('"')) continue;
     try {
@@ -355,12 +385,13 @@ function makeTools(page, P) {
         .catch(() => {});
     },
 
-    // The camera at rest and no tile in flight for half a second.
+    // The camera at rest and no tile in flight for half a second, both true
+    // at once: the camera is read again each time the network goes quiet.
     async settle(timeout = 15000) {
       const started = Date.now();
-      const atRest = await page.evaluate(() => window.__digitize.atRest());
       while (Date.now() - started < timeout) {
-        if (flights.size === 0 && Date.now() - lastTraffic > 500) return atRest;
+        const atRest = await page.evaluate(() => window.__digitize.atRest(4000));
+        if (atRest && flights.size === 0 && Date.now() - lastTraffic > 500) return true;
         await page.waitForTimeout(100);
       }
       return false;
@@ -447,6 +478,10 @@ function makeTools(page, P) {
     // Pick a sketch the way a person does: the Select tool, then a click on
     // it, at a pixel no other sketch shares. Returns the sketch as it was, or
     // null when the id is unknown.
+    //
+    // Nothing reports the selected id, so the pick is checked two ways before
+    // a caller acts on it: the camera must not have moved since the pixel was
+    // chosen, and the Feature properties form must show this sketch's tags.
     async select(id) {
       const target = await page.evaluate(async (id) => {
         const D = window.__digitize;
@@ -457,7 +492,7 @@ function makeTools(page, P) {
           feature,
           all.filter((item) => item.id !== id),
         );
-        return { feature, point };
+        return { feature, point, view: D._view };
       }, id);
       if (!target) return null;
       if (!target.point) {
@@ -468,7 +503,38 @@ function makeTools(page, P) {
       await T.arm("select");
       await T.click(target.point[0], target.point[1]);
       await T.pace(250);
+      const mismatch = await page.evaluate(
+        async ({ view, tags }) => {
+          const D = window.__digitize;
+          const now = await D.view();
+          if (JSON.stringify([now.center, now.zoom]) !== JSON.stringify([view.center, view.zoom])) {
+            return "the map moved while it was being selected";
+          }
+          const panel = document.querySelector(
+            ".geo-editor-attribute-panel:not(.geo-editor-attribute-panel--hidden)",
+          );
+          if (!panel) return "the click did not select a feature";
+          for (const input of panel.querySelectorAll("[name]")) {
+            if (String(input.value ?? "") !== String(tags[input.name] ?? "")) {
+              return "the click selected a different feature";
+            }
+          }
+          return null;
+        },
+        { view: target.view, tags: target.feature.tags },
+      );
+      if (mismatch) {
+        await T.deselect();
+        throw new Error(`${mismatch}, so ${id} was left alone; look again, then retry`);
+      }
       return target.feature;
+    },
+
+    // Drop the selection and close its form without changing anything.
+    async deselect() {
+      await T.closePanel();
+      const reset = page.locator('.geo-editor-tool-button[title^="Clear selection"]').first();
+      if (await reset.count()) await reset.click();
     },
 
     // What it takes to trace a sketch again, for a reply that reports its loss.
@@ -575,7 +641,11 @@ async function bodyOpen(page, P, T) {
     async ({ P, settled, imagery }) => {
       const D = window.__digitize;
       D.hud(P.caption);
+      // The app keeps credentials out of project snapshots. A snapshot that
+      // lacks the imagery URL as given would break the imagery if reloaded.
+      const snapshot = JSON.stringify(await D.project());
       return {
+        reloadSafe: snapshot.includes(JSON.stringify(P.imagery.url).slice(1, -1)),
         view: await D.view(),
         map: D.mapRect(),
         safe: D.safeRect(),
@@ -597,40 +667,47 @@ async function bodyLook(page, P, T) {
     return true;
   });
   const settled = await T.settle();
-  await page.evaluate(async (P) => {
+  // The reply describes the camera the image was taken with: read it before
+  // the capture, and refuse the frame if it differs afterwards.
+  const shot = await page.evaluate(async (P) => {
     const D = window.__digitize;
     const features = await D.features();
     D.chrome(false);
     D.grid(true, { lines: P.grid, ids: P.ids, step: P.step, nodeLabels: P.nodeLabels, features });
-  }, P);
-  await page.waitForTimeout(150);
-  await page.screenshot({ path: P.image, scale: "css" });
-  return page.evaluate(
-    async ({ settled, straightened }) => {
-      const D = window.__digitize;
-      D.grid(false);
-      D.chrome(true);
-      const safe = D.safeRect();
-      const features = await D.features();
-      const inView = (f) =>
-        f.px.some(([x, y]) => x >= safe.x0 && x <= safe.x1 && y >= safe.y0 && y <= safe.y1);
-      return {
-        settled,
-        ...(straightened ? { straightened } : {}),
-        view: D._view,
-        map: D.mapRect(),
-        safe,
-        features: features.filter(inView).map((f) => ({
+    const safe = D.safeRect();
+    return {
+      view: D._view,
+      map: D.mapRect(),
+      safe,
+      total: features.length,
+      features: features
+        .filter((f) => D.inRect(f, safe))
+        .map((f) => ({
           id: f.id,
           shape: f.shape,
           tags: f.tags,
           px: f.px.map((p) => p.map(Math.round)),
         })),
-        total: features.length,
-      };
-    },
-    { settled, straightened },
-  );
+    };
+  }, P);
+  let moved = false;
+  try {
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: P.image, scale: "css" });
+  } finally {
+    moved = await page.evaluate(async (shot) => {
+      const D = window.__digitize;
+      D.grid(false);
+      D.chrome(true);
+      const now = await D.view();
+      return (
+        JSON.stringify([now.center, now.zoom, D.mapRect()]) !==
+        JSON.stringify([shot.view.center, shot.view.zoom, shot.map])
+      );
+    }, shot);
+  }
+  if (moved) throw new Error("the map moved during the capture; run look again");
+  return { settled, ...(straightened ? { straightened } : {}), ...shot };
 }
 
 async function bodyGoto(page, P, T) {
@@ -678,14 +755,17 @@ async function bodyDraw(page, P, T) {
           const m = D.mapRect();
           const [x, y] = D.toPagePx(expect.center, view);
           const drift = Math.hypot(x - (m.x + m.w / 2), y - (m.y + m.h / 2));
-          if (drift > 1.5 || Math.abs(view.zoom - expect.zoom) > 0.002) {
-            return "the map moved since the last look, so these pixels no longer match; run look again";
+          const resized = expect.map && JSON.stringify(expect.map) !== JSON.stringify(m);
+          if (resized || drift > 1.5 || Math.abs(view.zoom - expect.zoom) > 0.002) {
+            return "the map moved or was resized since the last look, so these pixels no longer match; run look again";
           }
         }
+        const safe = D.safeRect();
         for (const [x, y] of F.px) {
           const el = document.elementFromPoint(x, y);
-          if (!el || !el.classList.contains("maplibregl-canvas")) {
-            return `vertex [${x}, ${y}] is not on the open map (under a panel or control); keep inside the safe rect`;
+          const onMap = el && el.classList.contains("maplibregl-canvas");
+          if (!onMap || x < safe.x0 || x > safe.x1 || y < safe.y0 || y > safe.y1) {
+            return `vertex [${x}, ${y}] is outside the safe rect [${safe.x0}, ${safe.y0}]–[${safe.x1}, ${safe.y1}]; reach it from a neighbouring frame`;
           }
         }
         D.hud(F.caption);
@@ -725,20 +805,27 @@ async function bodyDraw(page, P, T) {
     };
 
     const old = F.replace ? await T.remove(F.replace) : null;
-    const made = await trace(F.type, F.px, F.tags);
+    if (F.replace && !old) {
+      throw new Error(`there is no ${F.replace} to replace; look again for the current ids`);
+    }
+    let made = null;
+    let failure = "the shape did not finish (no new feature); it was cancelled with Escape";
+    try {
+      made = await trace(F.type, F.px, F.tags);
+    } catch (error) {
+      failure = String((error && error.message) || error);
+    }
     if (!made) {
       // The outline being replaced is already deleted: trace it again as it was.
       let note = "";
       if (old) {
         const again = JSON.parse(T.redrawable(old));
-        const back = await trace(again.type, again.px, again.tags);
+        const back = await trace(again.type, again.px, again.tags).catch(() => null);
         note = back
           ? `; ${old.id}, which it was replacing, was redrawn as ${back.id}`
           : `; ${old.id} was deleted and could not be redrawn from ${T.redrawable(old)}`;
       }
-      throw new Error(
-        `the shape did not finish (no new feature); it was cancelled with Escape${note}`,
-      );
+      throw new Error(`${failure}${note}`);
     }
     return page.evaluate(
       async ({ id, untagged, style }) => {
@@ -896,6 +983,7 @@ function toOsmXml(features) {
   const nodes = new Map();
   const nodeXml = [];
   const wayXml = [];
+  const relationXml = [];
   let nextId = -1;
   const tagXml = (tags) =>
     Object.entries(tags)
@@ -915,20 +1003,38 @@ function toOsmXml(features) {
   const way = (coords, tags) => {
     const refs = coords.map((c) => node(c));
     const id = nextId--;
-    wayXml.push(
-      `  <way id="${id}" action="modify" visible="true">\n${refs.map((r) => `    <nd ref="${r}"/>`).join("\n")}\n${tagXml(tags)}\n  </way>`,
+    const body = [...refs.map((r) => `    <nd ref="${r}"/>`), tagXml(tags)].filter(Boolean);
+    wayXml.push(`  <way id="${id}" action="modify" visible="true">\n${body.join("\n")}\n  </way>`);
+    return id;
+  };
+  // A polygon with holes, or in several parts, is an OSM multipolygon: the
+  // tags go on a relation whose members are untagged outer and inner ways.
+  const multipolygon = (polygons, tags) => {
+    const members = [];
+    for (const rings of polygons) {
+      rings.forEach((ring, index) => {
+        members.push(
+          `    <member type="way" ref="${way(ring, {})}" role="${index ? "inner" : "outer"}"/>`,
+        );
+      });
+    }
+    relationXml.push(
+      `  <relation id="${nextId--}" action="modify" visible="true">\n${members.join("\n")}\n${tagXml({ type: "multipolygon", ...tags })}\n  </relation>`,
     );
+  };
+  const area = (polygons, tags) => {
+    if (polygons.length === 1 && polygons[0].length === 1) way(polygons[0][0], tags);
+    else multipolygon(polygons, tags);
   };
   for (const { geometry, properties } of features) {
     if (geometry.type === "Point") node(geometry.coordinates, properties);
     else if (geometry.type === "LineString") way(geometry.coordinates, properties);
-    else if (geometry.type === "Polygon") way(geometry.coordinates[0], properties);
-    else if (geometry.type === "MultiPolygon")
-      for (const poly of geometry.coordinates) way(poly[0], properties);
+    else if (geometry.type === "Polygon") area([geometry.coordinates], properties);
+    else if (geometry.type === "MultiPolygon") area(geometry.coordinates, properties);
     else if (geometry.type === "MultiLineString")
       for (const line of geometry.coordinates) way(line, properties);
   }
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6" generator="geolibre-digitize" upload="false">\n${nodeXml.join("\n")}\n${wayXml.join("\n")}\n</osm>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6" generator="geolibre-digitize" upload="false">\n${[...nodeXml, ...wayXml, ...relationXml].join("\n")}\n</osm>\n`;
 }
 
 // Esri serves a "Map data not yet available" placeholder past an area's deepest
@@ -958,7 +1064,7 @@ const commands = {
     const session = opts.session;
     if (!opts.center) fail("open needs --center <lng,lat>");
     const center = numbers(opts.center, 2, "--center");
-    const zoom = Number(opts.zoom ?? 19);
+    const zoom = number(opts, "zoom", 19, { min: 0, max: 24 });
     const [width, height] = String(opts.size ?? "1440x900")
       .split("x")
       .map(Number);
@@ -984,11 +1090,11 @@ const commands = {
         url,
         cog,
         attribution: String(opts["imagery-attribution"] || ""),
-        maxzoom: Number(opts["imagery-maxzoom"] ?? 22),
+        maxzoom: number(opts, "imagery-maxzoom", 22, { min: 0, max: 24 }),
       };
     } else {
       const maxzoom = opts["imagery-maxzoom"]
-        ? Number(opts["imagery-maxzoom"])
+        ? number(opts, "imagery-maxzoom", 19, { min: 0, max: 24 })
         : await esriMaxZoom(center);
       imagery = { ...imagery, maxzoom };
     }
@@ -1019,18 +1125,25 @@ const commands = {
       fail(`could not open the browser: ${(opened.stdout + opened.stderr).trim().slice(0, 500)}`);
     }
     pw(state, ["resize", String(width), String(height)]);
-    saveState(state);
-    const info = run(state, bodyOpen, {
+    const setup = tryRun(state, bodyOpen, {
       name: String(opts.name || "Digitizing session"),
       center,
       zoom,
       fields,
-      snap: Number(opts.snap ?? 6),
+      snap: number(opts, "snap", 6, { min: 0, max: 50 }),
       imagery,
       caption:
         opts.caption === undefined ? "Claude is digitizing from imagery" : String(opts.caption),
       style: STYLE,
     });
+    if (!setup.ok) {
+      // No session record for a browser that never came up.
+      pw(state, ["close"]);
+      fail(setup.error);
+    }
+    const { reloadSafe, ...info } = setup.value;
+    state.reloadSafe = reloadSafe;
+    saveState(state);
     done({
       session,
       dir,
@@ -1055,10 +1168,10 @@ const commands = {
       image,
       grid: !opts["no-grid"],
       ids: !opts["no-ids"],
-      step: Number(opts.step ?? 100),
+      step: number(opts, "step", 100, { min: 20, max: 1000 }),
       nodeLabels: !!opts["node-labels"],
     });
-    state.look = { center: info.view.center, zoom: info.view.zoom };
+    state.look = { center: info.view.center, zoom: info.view.zoom, map: info.map };
     saveState(state);
     done({
       image,
@@ -1070,16 +1183,19 @@ const commands = {
 
   goto(opts) {
     const state = loadState(opts.session);
-    const params = { duration: Number(opts.duration ?? 900), caption: opts.caption };
+    const params = {
+      duration: number(opts, "duration", 900, { min: 0, max: 20000 }),
+      caption: opts.caption,
+    };
     if (opts.frame !== undefined) {
-      const frame = (state.frames || [])[Number(opts.frame) - 1];
+      const frame = (state.frames || [])[number(opts, "frame", 0, { min: 1, whole: true }) - 1];
       if (!frame) fail(`no frame ${opts.frame}; run frames --bbox first`);
       params.center = frame.center;
       params.zoom = frame.zoom;
     } else {
       if (opts.center) params.center = numbers(opts.center, 2, "--center");
       if (opts.by) params.by = numbers(opts.by, 2, "--by");
-      if (opts.zoom !== undefined) params.zoom = Number(opts.zoom);
+      if (opts.zoom !== undefined) params.zoom = number(opts, "zoom", 19, { min: 0, max: 24 });
       if (!params.center && !params.by && params.zoom === undefined)
         fail("goto needs --center, --by, --zoom or --frame");
     }
@@ -1096,8 +1212,8 @@ const commands = {
     if (!opts.bbox) fail("frames needs --bbox <west,south,east,north>");
     const [west, south, east, north] = numbers(opts.bbox, 4, "--bbox");
     const here = run(state, bodyGoto, { duration: 0 });
-    const zoom = Number(opts.zoom ?? here.view.zoom);
-    const overlap = Number(opts.overlap ?? 0.2);
+    const zoom = number(opts, "zoom", here.view.zoom, { min: 0, max: 24 });
+    const overlap = number(opts, "overlap", 0.2, { min: 0, max: 0.9 });
     const { map, safe } = here;
     const sw = safe.x1 - safe.x0;
     const sh = safe.y1 - safe.y0;
@@ -1111,7 +1227,7 @@ const commands = {
       Math.max(1, Math.ceil((span - size) / (size * (1 - overlap))) + 1);
     const nx = count(x1 - x0, sw);
     const ny = count(y1 - y0, sh);
-    if (nx * ny > Number(opts.max ?? 60)) {
+    if (nx * ny > number(opts, "max", 60, { min: 1, whole: true })) {
       fail(`${nx * ny} frames at zoom ${zoom}; shrink the bbox, lower --zoom, or raise --max`);
     }
     const at = (start, end, size, n, i) =>
@@ -1141,6 +1257,9 @@ const commands = {
     const state = loadState(opts.session);
     const source = opts._[0];
     if (!source) fail("draw needs a features JSON file (or - for stdin)");
+    // Options are checked before anything touches the session.
+    const speed = number(opts, "speed", 1, { min: 0.1, max: 20 });
+    const batch = number(opts, "batch", 6, { min: 1, max: 50, whole: true });
     let raw;
     try {
       raw = JSON.parse(fs.readFileSync(source === "-" ? 0 : source, "utf8"));
@@ -1164,13 +1283,19 @@ const commands = {
         }
       }
     }
+    if (addedFields.length && state.reloadSafe === false) {
+      fail(
+        `the tag form has no field for ${addedFields.join(", ")}, and it cannot grow mid-session with this imagery: ` +
+          "its URL carries a credential the app keeps out of project snapshots. " +
+          "Export, close, and open again with those keys in --fields",
+      );
+    }
     if (addedFields.length) {
       run(state, bodyFields, {
         fields: state.fields.map((field) => ({ ...field, type: "string" })),
       });
       saveState(state);
     }
-    const speed = Number(opts.speed ?? 1);
     const drawn = [];
     const failed = [];
     const jobs = list.map((feature, index) => {
@@ -1186,7 +1311,7 @@ const commands = {
       };
     });
     // Short batches keep each browser call well inside its time limit.
-    const batch = Number(opts.batch ?? 6);
+    const known = new Set(run(state, bodyCollect).features.map((f) => String(f.id)));
     for (let i = 0; i < jobs.length; i += batch) {
       const reply = tryRun(state, bodyDraw, {
         features: jobs.slice(i, i + batch),
@@ -1195,16 +1320,33 @@ const commands = {
         expect: opts.force ? null : state.look,
         style: STYLE,
       });
-      const results = reply.ok
-        ? reply.value
-        : jobs.slice(i, i + batch).map((job) => ({
-            index: job.index,
-            ok: false,
-            type: job.type,
-            tags: job.tags,
-            error: reply.error,
-          }));
-      for (const { ok, ...rest } of results) (ok ? drawn : failed).push(rest);
+      let results = reply.value;
+      if (!reply.ok) {
+        // The browser call was lost, not refused: some of the batch may have
+        // been traced before it died. Name what appeared, so a retry does not
+        // draw it twice.
+        const now = tryRun(state, bodyCollect);
+        const appeared = now.ok
+          ? now.value.features.map((f) => String(f.id)).filter((id) => !known.has(id))
+          : null;
+        const note = appeared
+          ? appeared.length
+            ? `; meanwhile ${appeared.join(", ")} appeared, so look before retrying`
+            : "; nothing new was traced"
+          : "; the session did not answer, so look before retrying";
+        results = jobs.slice(i, i + batch).map((job) => ({
+          index: job.index,
+          ok: false,
+          type: job.type,
+          tags: job.tags,
+          error: `${reply.error}${note}`,
+        }));
+        for (const id of appeared || []) known.add(id);
+      }
+      for (const { ok, ...rest } of results) {
+        if (ok && rest.id) known.add(rest.id);
+        (ok ? drawn : failed).push(rest);
+      }
     }
     const idle = run(state, bodyIdle, { style: STYLE, caption: opts["end-caption"] });
     done({
@@ -1255,7 +1397,26 @@ const commands = {
     const state = loadState(opts.session);
     const { features } = run(state, bodyCollect);
     const cleaned = features.map(cleanFeature);
-    const out = path.resolve(opts.out || path.join(state.dir, "digitized.geojson"));
+    const out = path.resolve(
+      opts.out && opts.out !== true ? String(opts.out) : path.join(state.dir, "digitized.geojson"),
+    );
+    const beside = (extension) => out.replace(/\.[^./\\]+$/, "") + extension;
+    const project = !opts.project
+      ? null
+      : opts.project === true
+        ? beside(".geolibre.json")
+        : path.resolve(String(opts.project));
+    const osm = !opts.osm
+      ? null
+      : opts.osm === true
+        ? beside(".osm")
+        : path.resolve(String(opts.osm));
+    const targets = [out, project, osm].filter(Boolean);
+    if (new Set(targets).size !== targets.length) {
+      fail(
+        `export would write two formats to one file (${targets.join(", ")}); give them distinct paths`,
+      );
+    }
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(
       out,
@@ -1265,17 +1426,13 @@ const commands = {
     const byType = {};
     for (const f of cleaned) byType[f.geometry.type] = (byType[f.geometry.type] || 0) + 1;
     result.byType = byType;
-    if (opts.project) {
-      const project =
-        opts.project === true
-          ? out.replace(/\.[^.]+$/, "") + ".geolibre.json"
-          : path.resolve(String(opts.project));
+    if (project) {
+      fs.mkdirSync(path.dirname(project), { recursive: true });
       fs.writeFileSync(project, JSON.stringify(run(state, bodyProject), null, 1) + "\n");
       result.project = project;
     }
-    if (opts.osm) {
-      const osm =
-        opts.osm === true ? out.replace(/\.[^.]+$/, "") + ".osm" : path.resolve(String(opts.osm));
+    if (osm) {
+      fs.mkdirSync(path.dirname(osm), { recursive: true });
       fs.writeFileSync(osm, toOsmXml(cleaned));
       result.osm = osm;
     }
@@ -1297,12 +1454,21 @@ const commands = {
         file,
         `--size=${opts.size || state.size || "1440x900"}`,
       ]);
+      if (result.status !== 0 || /is not open|Error/.test(result.stdout + result.stderr)) {
+        fail(`recording did not start: ${(result.stdout + result.stderr).trim().slice(0, 300)}`);
+      }
       state.video = file;
       saveState(state);
       done({ recording: file, log: result.stdout.trim().slice(0, 200) });
     } else if (action === "stop") {
       const result = pw(state, ["video-stop"]);
-      done({ video: state.video || null, log: result.stdout.trim().slice(0, 300) });
+      if (result.status !== 0 || /is not open|Error/.test(result.stdout + result.stderr)) {
+        fail(`recording did not stop: ${(result.stdout + result.stderr).trim().slice(0, 300)}`);
+      }
+      const video = state.video || null;
+      delete state.video;
+      saveState(state);
+      done({ video, log: result.stdout.trim().slice(0, 300) });
     } else fail("record needs start or stop");
   },
 
@@ -1314,9 +1480,12 @@ const commands = {
 
   close(opts) {
     const state = loadState(opts.session);
-    pw(state, ["close"]);
+    const closed = pw(state, ["close"]);
+    // Keep the record while the browser may still be open, so close can be retried.
+    if (closed.status !== 0 && !/not open|no browser|closed/i.test(closed.stdout + closed.stderr)) {
+      fail(`the browser did not close: ${(closed.stdout + closed.stderr).trim().slice(0, 300)}`);
+    }
     fs.rmSync(statePath(state.session), { force: true });
-    fs.rmSync(path.join(state.dir, ".digitize-run.js"), { force: true });
     fs.rmSync(path.join(state.dir, ".playwright-cli"), { recursive: true, force: true });
     done({ closed: state.session, dir: state.dir });
   },

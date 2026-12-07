@@ -48,6 +48,16 @@ describe("geolibre-digitize skill", () => {
     }
   });
 
+  it("finds the Sketches layer by the source kind the Geo Editor writes", () => {
+    const state = read("packages/plugins/src/geo-editor-state.ts");
+    const kind = /SKETCHES_SOURCE_KIND = "([^"]+)"/.exec(state)?.[1];
+    assert.ok(kind, "SKETCHES_SOURCE_KIND moved; update this test and the skill");
+    assert.ok(
+      skillSources[1].includes(`sourceKind === "${kind}"`),
+      `the skill no longer looks for sourceKind "${kind}"`,
+    );
+  });
+
   it("names its directory in the frontmatter", () => {
     const skill = read("skills/geolibre-digitize/SKILL.md");
     assert.match(skill, /^---\nname: geolibre-digitize\ndescription: \S/);

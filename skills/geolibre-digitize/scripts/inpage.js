@@ -1,7 +1,7 @@
 // Injected into the GeoLibre page by digitize.mjs (evaluated as one expression).
 // Everything hangs off window.__digitize; re-injection is a no-op.
 (() => {
-  const VERSION = 7;
+  const VERSION = 8;
   if (window.__digitize && window.__digitize.v === VERSION) return "ready";
   const D = (window.__digitize = { v: VERSION });
   const ACCENT = "#D97757";
@@ -209,12 +209,49 @@
     return hit;
   };
 
+  // The part of segment a-b inside a rect (Liang-Barsky), or null.
+  const clipSegment = ([ax, ay], [bx, by], r) => {
+    let t0 = 0;
+    let t1 = 1;
+    const dx = bx - ax;
+    const dy = by - ay;
+    for (const [p, q] of [
+      [-dx, ax - r.x0],
+      [dx, r.x1 - ax],
+      [-dy, ay - r.y0],
+      [dy, r.y1 - ay],
+    ]) {
+      if (p === 0) {
+        if (q < 0) return null;
+      } else {
+        const t = q / p;
+        if (p < 0) t0 = Math.max(t0, t);
+        else t1 = Math.min(t1, t);
+        if (t0 > t1) return null;
+      }
+    }
+    return [
+      [ax + t0 * dx, ay + t0 * dy],
+      [ax + t1 * dx, ay + t1 * dy],
+    ];
+  };
+
+  // Whether any part of a feature shows inside a rect: a vertex in it, an
+  // edge crossing it, or a polygon that swallows it whole.
+  D.inRect = (feature, r) => {
+    const px = feature.px;
+    if (px.some(([x, y]) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1)) return true;
+    for (let i = 0; i + 1 < px.length; i++) if (clipSegment(px[i], px[i + 1], r)) return true;
+    return feature.kind === "polygon" && insideRing([(r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2], px);
+  };
+
   // A page pixel where a click with the Select tool can pick this feature and
   // no other: on it, inside the safe rect, and clear of every other sketch.
   // Null when no such pixel exists.
   D.clickPoint = (feature, others = []) => {
     const s = D.safeRect();
     const CLEAR = 10;
+    // `point` is the whole pixel the mouse will be sent to.
     const usable = (point) => {
       const [x, y] = point;
       if (x < s.x0 || x > s.x1 || y < s.y0 || y > s.y1) return false;
@@ -228,24 +265,33 @@
     };
     const px = feature.px;
     if (!px.length) return null;
-    if (feature.kind === "point") return usable(px[0]) ? px[0].map(Math.round) : null;
+    if (feature.kind === "point") {
+      const point = px[0].map(Math.round);
+      return usable(point) ? point : null;
+    }
     if (feature.kind === "line") {
       // The sample along the line that sits farthest from its ends.
+      // Only the stretch inside the safe rect is sampled: a line drawn at a
+      // low zoom can run for millions of pixels at this one.
       let best = null;
       for (let i = 0; i + 1 < px.length; i++) {
-        const length = Math.hypot(px[i + 1][0] - px[i][0], px[i + 1][1] - px[i][1]);
+        const visible = clipSegment(px[i], px[i + 1], s);
+        if (!visible) continue;
+        const [a, b] = visible;
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
         const steps = Math.max(2, Math.round(length / 12));
         for (let k = 1; k < steps; k++) {
           const t = k / steps;
-          const point = [
-            px[i][0] + (px[i + 1][0] - px[i][0]) * t,
-            px[i][1] + (px[i + 1][1] - px[i][1]) * t,
-          ];
-          const margin = Math.min(t, 1 - t) * length;
+          const point = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t].map(Math.round);
+          // Rank by distance from the line's own ends, which other lines join.
+          const margin = Math.min(
+            Math.hypot(point[0] - px[i][0], point[1] - px[i][1]),
+            Math.hypot(point[0] - px[i + 1][0], point[1] - px[i + 1][1]),
+          );
           if (usable(point) && (!best || margin > best.margin)) best = { point, margin };
         }
       }
-      return best ? best.point.map(Math.round) : null;
+      return best ? best.point : null;
     }
     // Polygon: the sampled interior point farthest from its own edges.
     const xs = px.map((p) => p[0]);
@@ -258,24 +304,28 @@
     const n = 20;
     for (let i = 1; i < n; i++) {
       for (let j = 1; j < n; j++) {
-        const point = [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * j) / n];
+        const point = [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * j) / n].map(Math.round);
         if (!insideRing(point, px) || !usable(point)) continue;
         const distance = outlineDistance(point, feature);
         if (!best || distance > best.distance) best = { point, distance };
       }
     }
-    return best ? best.point.map(Math.round) : null;
+    return best ? best.point : null;
   };
 
   // Give the Sketches layer its look as soon as the first feature creates it.
+  // The layer is found by its role in the project, since any layer can carry
+  // the name "Sketches"; the layer list only says when to look again.
   D.styleSketches = async (look) => {
-    const layers = await D.cmd("listLayers");
-    const sketches = layers.find((item) => item.name === "Sketches");
+    const listed = (await D.cmd("listLayers")).map((item) => item.id);
+    if (D._styled && listed.includes(D._styled)) return D._styled;
+    const project = await D.project();
+    const sketches = (project.layers || []).find(
+      (item) => item.metadata && item.metadata.sourceKind === "geoeditor-sketches",
+    );
     if (!sketches) return null;
-    if (D._styled !== sketches.id) {
-      await D.cmd("setStyle", { layerId: sketches.id, style: look });
-      D._styled = sketches.id;
-    }
+    await D.cmd("setStyle", { layerId: sketches.id, style: look });
+    D._styled = sketches.id;
     return sketches.id;
   };
 
@@ -368,7 +418,7 @@
     }
     if (!on) return;
     const m = D.mapRect();
-    const step = opts.step || 100;
+    const step = Math.max(20, Number(opts.step) || 100);
     grid = document.createElement("div");
     grid.className = "dg-grid";
     grid.style.cssText = `left:${m.x}px;top:${m.y}px;width:${m.w}px;height:${m.h}px;`;

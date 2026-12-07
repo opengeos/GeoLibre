@@ -35,10 +35,11 @@ click on the Geo Editor toolbar.
 
 Settle the area (a center or a bbox), the feature classes, and their tags
 (OSM keys: `building=house`, `highway=residential`, `landuse=…`,
-`natural=tree`). A place name becomes coordinates through Nominatim:
+`natural=tree`). A place name becomes coordinates through Nominatim. Put the
+name in a file with the Write tool, so the shell never parses it:
 
 ```bash
-curl -s -G -A geolibre-digitize --data-urlencode 'q=<place>' -d format=jsonv2 -d limit=1 https://nominatim.openstreetmap.org/search
+curl -s -G -A geolibre-digitize --data-urlencode q@place.txt -d format=jsonv2 -d limit=1 https://nominatim.openstreetmap.org/search
 ```
 
 ## 2. Open the session
@@ -183,10 +184,18 @@ Tracing takes about 3 s per feature; a `draw` of 10 features runs ~35 s.
 
 ## When something refuses
 
-- **"the map moved since the last look"**: someone panned or zoomed. Run
-  `look` again and re-read the pixels from the new image.
-- **"vertex … is not on the open map"**: the point lies under the toolbar or a
-  panel. Keep to the safe rect; reach the rest from a neighbouring frame.
+- **"the map moved or was resized since the last look"**: someone panned,
+  zoomed or resized the window. Run `look` again and re-read the pixels from
+  the new image.
+- **"vertex … is outside the safe rect"**: the point lies under the toolbar, a
+  panel or the map's edge strip. Reach it from a neighbouring frame.
+- **"there is no … to replace"**: the id is stale, often because a failed
+  replace redrew it under a new one. `look` again for the current ids.
+- **"… was left alone"**: the Select click did not land on that feature (the
+  map moved, or another sketch took the click). `look`, then retry.
+- **"the tag form … cannot grow mid-session with this imagery"**: the imagery
+  URL carries a key. `export`, `close`, then `open` with every tag key in
+  `--fields`.
 - **"no pixel of … is both inside the safe rect and clear of other features"**:
   `delete`, `tag` and `replace` click the feature at a spot no other sketch
   shares. `goto` it, or zoom in with `goto --zoom` until one exists.
