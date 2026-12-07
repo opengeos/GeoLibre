@@ -168,7 +168,7 @@ export function installCesiumInteractions(
       hover?.remove();
       hover = null;
       hoverLayerId = null;
-      if (!point || moving || state.identifyLayerId || !state.hoverTooltipsEnabled) return;
+      if (!point || moving || !state.hoverTooltipsEnabled) return;
       if (!state.layers.some((layer) => isPopupHoverEnabled(layer.popup))) return;
       for (const hit of engine.identifyAtScreen(point)) {
         const layer = state.layers.find((item) => item.id === hit.layerId);
@@ -353,9 +353,9 @@ export function installCesiumInteractions(
         state.identifyLayerId !== IDENTIFY_ALL_LAYERS_ID &&
         !state.layers.some((layer) => layer.id === state.identifyLayerId))
     ) {
-      clearHover();
       clearPopup();
-    } else if (
+    }
+    if (
       hoverLayerId &&
       (state.layers !== prev.layers || state.layerGroups !== prev.layerGroups) &&
       layerHidden(state, hoverLayerId)
