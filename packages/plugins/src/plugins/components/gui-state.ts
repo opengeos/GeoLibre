@@ -3,6 +3,7 @@
 // Split out of maplibre-components.ts (opengeos/GeoLibre#2633).
 
 import type { ColorbarGuiControl, HtmlGuiControl, LegendGuiControl } from "maplibre-gl-components";
+import { isSafePopupUrl } from "@geolibre/core";
 import type { GeoLibreMapControlPosition } from "../../types";
 import { type ComponentImageState, normalizeImageStates } from "./image-model";
 
@@ -253,13 +254,144 @@ function normalizeLegendEntry(entry: unknown): ComponentLegendGuiEntryState {
   };
 }
 
+const HTML_CONTROL_ALLOWED_TAGS = new Set([
+  "a",
+  "abbr",
+  "b",
+  "blockquote",
+  "br",
+  "caption",
+  "code",
+  "dd",
+  "del",
+  "details",
+  "div",
+  "dl",
+  "dt",
+  "em",
+  "figcaption",
+  "figure",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "i",
+  "img",
+  "ins",
+  "kbd",
+  "li",
+  "mark",
+  "ol",
+  "p",
+  "pre",
+  "s",
+  "small",
+  "span",
+  "strong",
+  "sub",
+  "summary",
+  "sup",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
+  "u",
+  "ul",
+]);
+
+const HTML_CONTROL_DROP_SUBTREE_TAGS = new Set([
+  "script",
+  "style",
+  "iframe",
+  "object",
+  "embed",
+  "svg",
+  "math",
+  "head",
+  "meta",
+  "link",
+  "base",
+  "form",
+  "template",
+]);
+
+const SAFE_LEGEND_ICON_CHARS = /^[^\s"'()\\<>]+$/;
+
+function isSafeLegendIconUrl(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    SAFE_LEGEND_ICON_CHARS.test(value) &&
+    isSafePopupUrl(value, true)
+  );
+}
+
+/**
+ * Sanitize user- or project-supplied HTML control markup via an allowlist DOM
+ * walk, stripping scripts, embedded objects, event handlers, and unsafe URL
+ * schemes. Falls back to escaping when no DOMParser is available.
+ */
+export function sanitizeHtmlControlMarkup(html: string): string {
+  if (!html) return "";
+  if (typeof DOMParser === "undefined" || typeof document === "undefined") {
+    return html.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const copy = (node: Node, parent: Node): void => {
+    if (node.nodeType === 3) {
+      parent.appendChild(document.createTextNode(node.textContent ?? ""));
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const el = node as Element;
+    const tag = el.localName.toLowerCase();
+    if (HTML_CONTROL_DROP_SUBTREE_TAGS.has(tag)) return;
+    if (!HTML_CONTROL_ALLOWED_TAGS.has(tag)) {
+      for (const child of Array.from(el.childNodes)) copy(child, parent);
+      return;
+    }
+    const clean = document.createElement(tag);
+    if (tag === "a") {
+      const href = el.getAttribute("href")?.trim();
+      if (href && /^(https?:|mailto:)/i.test(href)) {
+        clean.setAttribute("href", href);
+        clean.setAttribute("target", "_blank");
+        clean.setAttribute("rel", "noopener noreferrer");
+      }
+    } else if (tag === "img") {
+      const src = el.getAttribute("src")?.trim();
+      if (src && isSafePopupUrl(src, true)) {
+        clean.setAttribute("src", src);
+      } else {
+        return;
+      }
+      const alt = el.getAttribute("alt");
+      if (alt !== null) clean.setAttribute("alt", alt);
+    }
+    const title = el.getAttribute("title");
+    if (title !== null) clean.setAttribute("title", title);
+    for (const child of Array.from(el.childNodes)) copy(child, clean);
+    parent.appendChild(clean);
+  };
+  const container = document.createElement("div");
+  for (const child of Array.from(parsed.body.childNodes)) copy(child, container);
+  return container.innerHTML;
+}
+
 function normalizeHtmlEntry(entry: unknown): ComponentHtmlGuiEntryState {
   const candidate = (
     entry && typeof entry === "object" ? entry : {}
   ) as Partial<ComponentHtmlGuiEntryState>;
+  const rawHtml =
+    typeof candidate.html === "string" ? candidate.html : DEFAULT_HTML_GUI_ENTRY.html;
   return {
     title: typeof candidate.title === "string" ? candidate.title : DEFAULT_HTML_GUI_ENTRY.title,
-    html: typeof candidate.html === "string" ? candidate.html : DEFAULT_HTML_GUI_ENTRY.html,
+    html: sanitizeHtmlControlMarkup(rawHtml),
     htmlPosition: normalizeControlPosition(
       candidate.htmlPosition,
       DEFAULT_HTML_GUI_ENTRY.htmlPosition,
@@ -286,7 +418,7 @@ function normalizeLegendItem(item: unknown): ComponentLegendItem | null {
     color: candidate.color,
     ...(isLegendItemShape(candidate.shape) ? { shape: candidate.shape } : {}),
     ...(typeof candidate.strokeColor === "string" ? { strokeColor: candidate.strokeColor } : {}),
-    ...(typeof candidate.icon === "string" ? { icon: candidate.icon } : {}),
+    ...(isSafeLegendIconUrl(candidate.icon) ? { icon: candidate.icon } : {}),
   };
 }
 

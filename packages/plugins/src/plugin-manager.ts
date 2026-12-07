@@ -386,7 +386,10 @@ export class PluginManager {
       if (this.renderer && !isPluginEngineSupported(plugin, this.renderer)) {
         const position = fallbackState?.mapControlPositions[plugin.id];
         if (position) mapControlPositions[plugin.id] = position;
-        if (fallbackState?.settings && plugin.id in fallbackState.settings)
+        if (
+          fallbackState?.settings &&
+          Object.prototype.hasOwnProperty.call(fallbackState.settings, plugin.id)
+        )
           settings[plugin.id] = fallbackState.settings[plugin.id];
         continue;
       }
@@ -404,7 +407,10 @@ export class PluginManager {
           const position = fallbackState?.mapControlPositions[plugin.id];
           if (position) mapControlPositions[plugin.id] = position;
         }
-        if (fallbackState?.settings && plugin.id in fallbackState.settings)
+        if (
+          fallbackState?.settings &&
+          Object.prototype.hasOwnProperty.call(fallbackState.settings, plugin.id)
+        )
           settings[plugin.id] = fallbackState.settings[plugin.id];
       }
     }
@@ -890,7 +896,8 @@ export class PluginManager {
       // project resets can opt into clearing cached state for every plugin,
       // and a plugin whose state is project data (not a preference) opts into
       // being cleared by any load that does not carry it.
-      const hasSetting = state?.settings && id in state.settings;
+      const hasSetting =
+        Boolean(state?.settings) && Object.prototype.hasOwnProperty.call(state?.settings, id);
       if (
         plugin.applyProjectState &&
         (hasSetting || options.resetMissingSettings || plugin.clearsStateOnProjectLoad)
@@ -898,7 +905,7 @@ export class PluginManager {
         try {
           const updated = plugin.applyProjectState(
             scopedApp,
-            hasSetting ? state.settings[id] : undefined,
+            hasSetting ? state?.settings[id] : undefined,
           );
           if (updated !== false) changed = true;
         } catch (error) {

@@ -16,6 +16,8 @@ import {
   lineWidthValue,
   mapZoomStepOutputs,
   materializeLayerGeoJson,
+  redactConfigurationCredentials,
+  redactUrlCredentials,
   resolveConfiguredPopupTitle,
   resolveLayerTileAddress,
   resolvePopupBody,
@@ -200,9 +202,18 @@ export function buildStoryMapHtml(options: StoryMapExportOptions): string {
   // Resolve popups the way the app would on the story's opening view.
   const popupContext = { zoom: storymap.chapters[0].location.zoom, locale: documentLocale() };
   for (const candidate of storyExportCandidates(storymap, layers)) {
-    // The page inlines each layer's raw features, so fields the author marked
-    // "excluded" are stripped here like every other export path does.
-    const layer = withoutExcludedFields(candidate);
+    if (candidate.capabilities?.export === false) continue;
+    // Strip credentials from layer source/metadata/sourcePath and remove
+    // excluded feature fields before embedding into standalone HTML.
+    const sanitizedCandidate: GeoLibreLayer = {
+      ...candidate,
+      source: redactConfigurationCredentials(candidate.source),
+      metadata: redactConfigurationCredentials(candidate.metadata),
+      ...(candidate.sourcePath !== undefined
+        ? { sourcePath: redactUrlCredentials(candidate.sourcePath) }
+        : {}),
+    };
+    const layer = withoutExcludedFields(sanitizedCandidate);
     // Inline GeoJSON layers and raster tile layers (the latter covers basemaps
     // added through the Basemaps plugin, which are raster layers rather than a
     // style URL, #936). Layers iterate in store order; the store array is
@@ -264,7 +275,7 @@ export function buildStoryMapHtml(options: StoryMapExportOptions): string {
     // Fall back to a blank style when the project carries no basemap style URL
     // (e.g. the basemap is a Basemaps-plugin raster layer, inlined above), so
     // MapLibre renders instead of showing a blank page (#936).
-    style: basemapStyleUrl || BLANK_EXPORT_STYLE,
+    style: basemapStyleUrl ? redactUrlCredentials(basemapStyleUrl) : BLANK_EXPORT_STYLE,
     projection,
     showMarkers: storymap.showMarkers,
     markerColor: storymap.markerColor,
@@ -302,7 +313,7 @@ export function buildStoryMapHtml(options: StoryMapExportOptions): string {
       alignment: chapter.alignment,
       hidden: chapter.hidden,
       title: chapter.title,
-      image: chapter.image ?? "",
+      image: chapter.image ? redactUrlCredentials(chapter.image) : "",
       description: sanitizeStoryHtml(chapter.description),
       location: {
         center: chapter.location.center,

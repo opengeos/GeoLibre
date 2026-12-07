@@ -204,22 +204,27 @@ function assertPublicHttpUrl(raw: string): void {
     throw new Error(`Only http(s) URLs are allowed (got ${url.protocol}).`);
   }
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  // Unwrap IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) before the IPv4 checks.
-  const v4 = host.startsWith("::ffff:") ? host.slice(7) : host;
   const isPrivate =
+    !host ||
     host === "localhost" ||
     host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    /^(0x[0-9a-f]+|\d+)$/i.test(host) ||
     host === "::" ||
     host === "::1" ||
-    /^0\./.test(v4) || // 0.0.0.0/8 (incl. 0.0.0.0)
-    /^127\./.test(v4) ||
-    /^10\./.test(v4) ||
-    /^192\.168\./.test(v4) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(v4) ||
-    /^169\.254\./.test(v4) || // link-local
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(v4) || // 100.64/10 CGNAT
+    host.startsWith("::ffff:") || // IPv4-mapped IPv6 (WHATWG normalizes to hex, e.g. ::ffff:7f00:1)
+    /^0*:0*:0*:0*:0*:ffff:/i.test(host) ||
+    /^64:ff9b:/i.test(host) || // NAT64 IPv6
+    /^0\./.test(host) || // 0.0.0.0/8 (incl. 0.0.0.0)
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^169\.254\./.test(host) || // link-local
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) || // 100.64/10 CGNAT
     /^(fc|fd)[0-9a-f]{2}:/.test(host) || // unique-local IPv6
-    /^fe80:/.test(host); // link-local IPv6
+    /^fe[89ab][0-9a-f]:/.test(host); // link-local IPv6
   if (isPrivate) {
     throw new Error(`Refusing to fetch a private/loopback address: ${host}`);
   }
@@ -634,6 +639,7 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
       if (!url) {
         throw new Error("Provide a known basemap name or an XYZ url template with {z}/{x}/{y}.");
       }
+      assertPublicHttpUrl(url);
       const tileUrl = createXyzTileUrlTemplate(url);
       const layer: GeoLibreLayer = {
         id: crypto.randomUUID(),
@@ -706,6 +712,9 @@ export function createHostAssistantTools(deps: AssistantToolDeps): Tool[] {
     callback: (input) => {
       const styleUrl = resolveBasemap(input.basemap);
       if (!styleUrl) throw new Error(`Unknown basemap "${input.basemap}".`);
+      if (/^https?:\/\//i.test(styleUrl)) {
+        assertPublicHttpUrl(styleUrl);
+      }
       store().setBasemapStyleUrl(styleUrl);
       return json({ basemap: styleUrl });
     },

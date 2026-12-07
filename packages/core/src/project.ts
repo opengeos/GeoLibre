@@ -614,7 +614,8 @@ export function normalizeLegendConfig(legend: unknown): LegendConfig | undefined
       // no-op overrides (matches what the UI mutations store).
       if (override.hidden === true) normalized.hidden = true;
       if (normalized.label !== undefined || normalized.hidden !== undefined) {
-        overrides[key.trim()] = normalized;
+        const trimmedKey = key.trim();
+        if (isSafeRecordKey(trimmedKey)) overrides[trimmedKey] = normalized;
       }
     }
   }
@@ -655,7 +656,9 @@ export function normalizeLegendConfig(legend: unknown): LegendConfig | undefined
         });
       }
       if (items.length === 0) continue;
-      customEntries[key.trim()] = {
+      const trimmedKey = key.trim();
+      if (!isSafeRecordKey(trimmedKey)) continue;
+      customEntries[trimmedKey] = {
         ...(typeof entry.title === "string" && entry.title.trim() !== ""
           ? { title: entry.title }
           : {}),
@@ -1323,6 +1326,12 @@ export const MAX_PROJECT_BOOKMARKS = 500;
  * @param value Raw `bookmarkGroups` value from the project JSON.
  * @returns The folders (possibly empty).
  */
+const SAFE_BOOKMARK_ID_RE = /^[^"'<>\\\r\n]+$/;
+
+function isSafeRecordKey(key: string): boolean {
+  return key.length > 0 && key !== "__proto__" && key !== "constructor" && key !== "prototype";
+}
+
 export function normalizeBookmarkGroups(value: unknown): ProjectBookmarkGroup[] {
   if (!Array.isArray(value)) return [];
   const groups: ProjectBookmarkGroup[] = [];
@@ -1331,7 +1340,7 @@ export function normalizeBookmarkGroups(value: unknown): ProjectBookmarkGroup[] 
     if (!raw || typeof raw !== "object") continue;
     const entry = raw as Record<string, unknown>;
     const id = typeof entry.id === "string" ? entry.id.trim() : "";
-    if (!id || seen.has(id)) continue;
+    if (!id || !SAFE_BOOKMARK_ID_RE.test(id) || seen.has(id)) continue;
     seen.add(id);
     groups.push({
       id,
@@ -1370,7 +1379,15 @@ export function normalizeBookmarks(
     const lng = finite(entry.lng);
     const lat = finite(entry.lat);
     const zoom = finite(entry.zoom);
-    if (!id || seen.has(id) || lng === null || lat === null || zoom === null) continue;
+    if (
+      !id ||
+      !SAFE_BOOKMARK_ID_RE.test(id) ||
+      seen.has(id) ||
+      lng === null ||
+      lat === null ||
+      zoom === null
+    )
+      continue;
     if (lng < -180 || lng > 180 || lat < -90 || lat > 90 || zoom < 0 || zoom > 24) continue;
     seen.add(id);
     const pitch = Math.min(85, Math.max(0, finite(entry.pitch) ?? 0));
@@ -1567,8 +1584,10 @@ export function normalizeProjectInteraction(value: unknown): ProjectInteraction 
       if (!shown || typeof shown !== "object" || Array.isArray(shown)) continue;
       const setting = shown as Record<string, unknown>;
       if (typeof setting.visible !== "boolean") continue;
+      if (!isSafeRecordKey(name)) continue;
       const kept: ProjectControlSetting = { visible: setting.visible };
       for (const [option, value] of Object.entries(setting)) {
+        if (!isSafeRecordKey(option)) continue;
         if (
           typeof value === "string" ||
           typeof value === "boolean" ||
@@ -1894,20 +1913,21 @@ function normalizeProjectPlugins(plugins: unknown): ProjectPluginState | null {
 
   if (candidate.mapControlPositions && typeof candidate.mapControlPositions === "object") {
     for (const [pluginId, position] of Object.entries(candidate.mapControlPositions)) {
+      const trimmedId = typeof pluginId === "string" ? pluginId.trim() : "";
       if (
-        typeof pluginId === "string" &&
-        pluginId.trim() &&
+        isSafeRecordKey(trimmedId) &&
         PROJECT_PLUGIN_CONTROL_POSITIONS.has(position as ProjectPluginControlPosition)
       ) {
-        mapControlPositions[pluginId.trim()] = position as ProjectPluginControlPosition;
+        mapControlPositions[trimmedId] = position as ProjectPluginControlPosition;
       }
     }
   }
 
   if (candidate.settings && typeof candidate.settings === "object") {
     for (const [pluginId, value] of Object.entries(candidate.settings)) {
-      if (typeof pluginId === "string" && pluginId.trim() && isJsonCompatible(value)) {
-        settings[pluginId.trim()] = value;
+      const trimmedId = typeof pluginId === "string" ? pluginId.trim() : "";
+      if (isSafeRecordKey(trimmedId) && isJsonCompatible(value)) {
+        settings[trimmedId] = value;
       }
     }
   }

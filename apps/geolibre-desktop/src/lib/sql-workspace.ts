@@ -597,6 +597,10 @@ export async function runSqlQuery(
     // instance path, so gate the recovery on a real remote reader call (not an
     // http URL that merely appears in a string literal or WHERE clause).
     hasRemoteReader = statementHasRemoteReader(rewritten);
+  } else if (statementHasRemoteReader(rewritten)) {
+    throw new Error(
+      "External URL access is disabled for automatic SQL queries; run the query manually in the SQL Workspace to read remote sources.",
+    );
   }
 
   // Run one attempt, ref-counting the instance so a poison recovery can defer
@@ -607,7 +611,7 @@ export async function runSqlQuery(
     }
     acquireSqlDatabase(db);
     try {
-      return await runSqlStatementOnce(rewritten, layers, db);
+      return await runSqlStatementOnce(rewritten, layers, db, allowExternalAccess);
     } finally {
       await releaseSqlDatabase(db);
     }
@@ -672,6 +676,7 @@ async function runSqlStatementOnce(
   rewritten: string,
   layers: GeoLibreLayer[],
   db: AsyncDuckDB,
+  allowExternalAccess = true,
 ): Promise<SqlQueryResult> {
   const connection = await db.connect();
   // Per-run prefix so concurrent queries on the shared database do not register
@@ -682,25 +687,22 @@ async function runSqlStatementOnce(
   const registeredFiles: string[] = [];
 
   try {
-    // Register remote URLs as DuckDB file handles so they stream over HTTP
-    // range requests instead of the unreliable in-WASM httpfs path. Done before
-    // loading spatial so the handles can warm up the HTTP read path first.
-    const { statement, readerCalls } = await registerRemoteSources(
-      db,
-      filePrefix,
-      rewritten,
-      registeredFiles,
-    );
-    // Load spatial, warming up the HTTP read path first: duckdb-wasm breaks
-    // remote read_parquet if spatial is loaded before the first remote read. A
-    // single pre-spatial read_parquet initialises the path for all later remote
-    // reads. Warm up with the query's own remote readers (no extra request),
-    // and guarantee at least one read_parquet runs by falling back to a tiny
-    // default parquet when the query has none of its own.
-    const warmups = [...readerCalls];
-    // read_parquet and its alias parquet_scan both initialise the HTTP read
-    // path; only fall back to the default warmup when neither is present.
+    let statement = rewritten;
+    let readerCalls: string[] = [];
+    if (allowExternalAccess) {
+      // Register remote URLs as DuckDB file handles so they stream over HTTP
+      // range requests instead of the unreliable in-WASM httpfs path. Done before
+      // loading spatial so the handles can warm up the HTTP read path first.
+      const remote = await registerRemoteSources(db, filePrefix, rewritten, registeredFiles);
+      statement = remote.statement;
+      readerCalls = remote.readerCalls;
+    }
+    // Load spatial, warming up the HTTP read path first when external access is
+    // permitted: duckdb-wasm breaks remote read_parquet if spatial is loaded
+    // before the first remote read.
+    const warmups = allowExternalAccess ? [...readerCalls] : [];
     if (
+      allowExternalAccess &&
       !warmups.some((call) => call.startsWith("read_parquet") || call.startsWith("parquet_scan"))
     ) {
       warmups.push(`read_parquet(${quoteSqlString(SAMPLE_DATASET_URL)})`);
