@@ -55,7 +55,8 @@ Editor toolbar, and a tag form holding `building`, `highway`, `landuse`,
 front, as `name:geometry` pairs with geometry `polygon`, `line`, `point` or
 `all`: `--fields building:polygon,highway:line,surface:line,name:all`. With
 keyed imagery the form is fixed at `open` (the reply carries `fixedFields`),
-so name every key up front.
+so name every key up front, with `all` for a key that tags more than one
+geometry.
 
 Pick the zoom from the feature size: buildings at 0.10–0.15 m/px (zoom ≈ 19
 at mid latitudes, a house spans 100–200 px), roads and land use at 0.3–0.6
@@ -197,8 +198,11 @@ Tracing takes about 3 s per feature; a `draw` of 10 features runs ~35 s.
   map moved, or another sketch took the click). `look`, then retry.
 - **"the tag form … cannot grow mid-session with this imagery"**: the imagery
   URL carries a key (`open` said so in `fixedFields`). Draw again without the
-  named keys and list them in your report for the reviewer to add. A session
-  cannot be reopened with its sketches, so set `--fields` before tracing.
+  named keys, and give each omitted `key=value` in your report beside the id
+  its feature was traced under. A session cannot be reopened with its
+  sketches, so set `--fields` before tracing.
+- **"session … is open with N sketches"**: `open` would close that browser
+  and lose them. `export` first and pass `--force`, or use `--session`.
 - **"no pixel of … is both inside the safe rect and clear of other features"**:
   `delete`, `tag` and `replace` click the feature at a spot no other sketch
   shares. `goto` it, or zoom in with `goto --zoom` until one exists.

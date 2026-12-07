@@ -327,6 +327,7 @@ function squareRing(points, toleranceDeg = 22) {
 
 function normalizeFeature(raw, index) {
   const where = `feature ${index + 1}`;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail(`${where}: must be an object`);
   const type = {
     polygon: "polygon",
     area: "polygon",
@@ -845,9 +846,14 @@ async function bodyDraw(page, P, T) {
       if (old) {
         const again = JSON.parse(T.redrawable(old));
         const back = await trace(again.type, again.px, again.tags).catch(() => null);
-        note = back
-          ? `; ${old.id}, which it was replacing, was redrawn as ${back.id}`
-          : `; ${old.id} was deleted and could not be redrawn from ${T.redrawable(old)}`;
+        const lost = back
+          ? [...new Set([...(back.formError ? Object.keys(again.tags) : []), ...back.untagged])]
+          : [];
+        note = !back
+          ? `; ${old.id} was deleted and could not be redrawn from ${T.redrawable(old)}`
+          : lost.length
+            ? `; ${old.id}, which it was replacing, was redrawn as ${back.id} but without its tags: set them with tag ${back.id} ${lost.map((key) => `${key}=${JSON.stringify(String(again.tags[key]))}`).join(" ")}`
+            : `; ${old.id}, which it was replacing, was redrawn as ${back.id}`;
       }
       throw new Error(`${failure}${note}`);
     }
@@ -903,7 +909,14 @@ async function bodyIdle(page, P) {
 
 async function bodyEdit(page, P, T) {
   const out = { removed: [], missing: [], tagged: null };
-  for (const id of P.remove || []) ((await T.remove(id)) ? out.removed : out.missing).push(id);
+  for (const id of P.remove || []) {
+    try {
+      ((await T.remove(id)) ? out.removed : out.missing).push(id);
+    } catch (error) {
+      const gone = out.removed.length ? `; already deleted: ${out.removed.join(", ")}` : "";
+      throw new Error(`${(error && error.message) || error}${gone}`);
+    }
+  }
   if (P.tag) {
     const { id, tags } = P.tag;
     const before = await T.features();
@@ -1094,9 +1107,11 @@ const commands = {
     // Options are checked before a browser is closed or opened.
     const snap = number(opts, "snap", 6, { min: 0, max: 50 });
     const zoom = number(opts, "zoom", 19, { min: 0, max: 24 });
-    const [width, height] = String(opts.size ?? "1440x900")
-      .split("x")
-      .map(Number);
+    const size = opts.size === undefined ? "1440x900" : String(opts.size);
+    if (!/^\d{3,5}x\d{3,5}$/.test(size)) {
+      fail(`--size needs WIDTHxHEIGHT in pixels, got "${opts.size === true ? "" : size}"`);
+    }
+    const [width, height] = size.split("x").map(Number);
     const dir = path.resolve(
       opts.dir ||
         path.join(
@@ -1148,6 +1163,17 @@ const commands = {
     const env = headed ? displayEnv() : {};
     if (headed && env === null)
       fail("no desktop display found for a headed browser; pass --headless or set DISPLAY");
+    // Opening again closes the session's browser, and its sketches with it.
+    if (fs.existsSync(statePath(session)) && !opts.force) {
+      const live = tryRun(state, bodyCollect);
+      const count = live.ok ? live.value.features.length : 0;
+      if (count) {
+        fail(
+          `session "${session}" is open with ${count} sketch${count === 1 ? "" : "es"}, which opening again would discard; ` +
+            "export first, then pass --force, or use --session <another name>",
+        );
+      }
+    }
     pw(state, ["close"]);
     const opened = pw(state, ["open", ...(headed ? ["--headed"] : []), url], { env: env || {} });
     if (opened.status !== 0 && !/opened/.test(opened.stdout)) {
@@ -1304,7 +1330,7 @@ const commands = {
     } catch (error) {
       fail(`could not read features from ${source}: ${error.message}`);
     }
-    const list = (Array.isArray(raw) ? raw : raw.features || [raw]).map(normalizeFeature);
+    const list = (Array.isArray(raw) ? raw : (raw && raw.features) || [raw]).map(normalizeFeature);
     if (!state.look && !opts.force)
       fail("run look first: draw works in the pixels of the latest look image");
     // Tags are typed into the Feature properties form, so each key needs a field.
@@ -1432,6 +1458,11 @@ const commands = {
   },
 
   export(opts) {
+    if (opts._.length) {
+      fail(
+        `export takes no positional arguments (got ${opts._.join(" ")}); name a file as --out PATH, --osm=PATH or --project=PATH`,
+      );
+    }
     const state = loadState(opts.session);
     const { features } = run(state, bodyCollect);
     const cleaned = features.map(cleanFeature);
