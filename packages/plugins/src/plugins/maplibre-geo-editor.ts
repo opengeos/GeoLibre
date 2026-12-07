@@ -15,8 +15,8 @@ import {
   currentEditorIdentity,
   editorTrackingFieldNames,
   lineWidthValue,
-  mapZoomStepOutputs,
   registerMapClickClaim,
+  scaleByOpacity,
   simpleStyleNumberValue,
   strokeBlurValue,
   strokeDashValue,
@@ -2385,8 +2385,9 @@ function applyGeomanSketchesStyle(map: maplibregl.Map, sketchesLayer: GeoLibreLa
 
   for (const layer of style.layers) {
     if (!isGeomanDisplayLayer(layer)) continue;
-    applyGeomanDisplayLayerOpacity(map, layer, sketchesLayer);
-    applyGeomanCommittedLayerPaint(map, layer, sketchesLayer);
+    for (const [property, value] of Object.entries(geomanDisplayLayerPaint(layer, sketchesLayer))) {
+      setGeomanPaintProperty(map, layer.id, property, value);
+    }
     if (!isGeomanTextMarkerLayer(layer)) continue;
     try {
       map.setLayoutProperty(
@@ -2412,20 +2413,9 @@ function applyGeomanSketchesStyle(map: maplibregl.Map, sketchesLayer: GeoLibreLa
   }
 }
 
-/**
- * Fold the store layer's opacity into a paint value that may be a data-driven
- * expression. Mirrors `scaleByOpacity` in @geolibre/map's style mapper, which
- * this package does not import.
- */
-function scaleGeomanOpacity(value: number | unknown[], opacity: number): unknown {
-  return mapZoomStepOutputs(value, (output) =>
-    typeof output === "number" ? output * opacity : ["*", output, opacity],
-  );
-}
-
 /** The fill opacity the store layer draws polygons with, layer opacity included. */
 function geomanFillOpacity(style: GeoLibreLayer["style"], opacity: number): unknown {
-  return scaleGeomanOpacity(
+  return scaleByOpacity(
     vectorFillOpacityValue(
       style,
       simpleStyleNumberValue(style, "fill-opacity", styleValue(style, "fillOpacity")),
@@ -2470,7 +2460,7 @@ export function geomanCommittedLayerPaint(
     return {
       "line-color": vectorLineColorValue(style),
       "line-width": lineWidthValue(style),
-      "line-opacity": scaleGeomanOpacity(strokeOpacityPaintValue(style), opacity),
+      "line-opacity": scaleByOpacity(strokeOpacityPaintValue(style), opacity),
       "line-dasharray": strokeDashValue(style),
       "line-blur": blur > 0 ? blur : null,
     };
@@ -2479,7 +2469,7 @@ export function geomanCommittedLayerPaint(
     return {
       "circle-color": vectorCircleColorValue(style),
       "circle-radius": circleRadiusValue(style),
-      "circle-opacity": scaleGeomanOpacity(
+      "circle-opacity": scaleByOpacity(
         vectorFillOpacityValue(
           style,
           simpleStyleNumberValue(style, "marker-opacity", styleValue(style, "fillOpacity")),
@@ -2488,58 +2478,50 @@ export function geomanCommittedLayerPaint(
       ),
       "circle-stroke-color": vectorOutlineColorValue(style),
       "circle-stroke-width": vectorStrokeWidthValue(style, styleValue(style, "strokeWidth")),
-      "circle-stroke-opacity": scaleGeomanOpacity(strokeOpacityPaintValue(style), opacity),
+      "circle-stroke-opacity": scaleByOpacity(strokeOpacityPaintValue(style), opacity),
     };
   }
   return null;
 }
 
 /**
- * Apply {@link geomanCommittedLayerPaint} to a committed-feature layer. The
- * transient drawing aids (the in-progress `gm_temporary-*` geometry, vertex
- * handles and snap guides) keep Geoman's own colours so editing stays legible.
+ * The paint one Geoman display layer takes from the store layer it stands in
+ * for.
+ *
+ * A committed-feature layer draws the way the store layer does
+ * ({@link geomanCommittedLayerPaint}). Everything else is a transient drawing
+ * aid (the in-progress `gm_temporary-*` geometry, vertex handles, snap guides)
+ * that keeps Geoman's own colours so editing stays legible, and only fades
+ * with the store layer's opacity. A fill among them also takes the style's
+ * fill opacity: at the bare layer opacity a polygon being drawn would cover
+ * what it is traced over.
+ *
+ * @param layer - The Geoman style layer.
+ * @param storeLayer - The Sketches layer, or the layer a session is editing.
+ * @returns The paint properties to set on `layer`.
  */
-function applyGeomanCommittedLayerPaint(
-  map: maplibregl.Map,
+export function geomanDisplayLayerPaint(
   layer: maplibregl.LayerSpecification,
-  storeLayer: GeoLibreLayer,
-): void {
-  if (!isGeomanCommittedDisplayLayer(layer) || layer.id.toLowerCase().includes("snap")) return;
-  const paint = geomanCommittedLayerPaint(layer.type, storeLayer.style, storeLayer.opacity);
-  if (!paint) return;
-  for (const [property, value] of Object.entries(paint)) {
-    setGeomanPaintProperty(map, layer.id, property, value);
+  storeLayer: Pick<GeoLibreLayer, "style" | "opacity">,
+): Record<string, unknown> {
+  const { style, opacity } = storeLayer;
+  if (isGeomanCommittedDisplayLayer(layer) && !layer.id.toLowerCase().includes("snap")) {
+    const committed = geomanCommittedLayerPaint(layer.type, style, opacity);
+    if (committed) return committed;
   }
-}
-
-/**
- * Fade every Geoman display layer with the store layer's opacity. A fill also
- * takes the style's fill opacity, in-progress shapes included: at the bare
- * layer opacity a polygon being drawn would cover what it is traced over.
- */
-function applyGeomanDisplayLayerOpacity(
-  map: maplibregl.Map,
-  layer: maplibregl.LayerSpecification,
-  storeLayer: GeoLibreLayer,
-): void {
-  const { opacity } = storeLayer;
-  if (layer.type === "circle") {
-    setGeomanPaintProperty(map, layer.id, "circle-opacity", opacity);
-    setGeomanPaintProperty(map, layer.id, "circle-stroke-opacity", opacity);
-  } else if (layer.type === "line") {
-    setGeomanPaintProperty(map, layer.id, "line-opacity", opacity);
-  } else if (layer.type === "fill") {
-    setGeomanPaintProperty(
-      map,
-      layer.id,
-      "fill-opacity",
-      geomanFillOpacity(storeLayer.style, opacity),
-    );
-  } else if (layer.type === "fill-extrusion") {
-    setGeomanPaintProperty(map, layer.id, "fill-extrusion-opacity", opacity);
-  } else if (layer.type === "symbol") {
-    setGeomanPaintProperty(map, layer.id, "icon-opacity", opacity);
-    setGeomanPaintProperty(map, layer.id, "text-opacity", opacity);
+  switch (layer.type) {
+    case "circle":
+      return { "circle-opacity": opacity, "circle-stroke-opacity": opacity };
+    case "line":
+      return { "line-opacity": opacity };
+    case "fill":
+      return { "fill-opacity": geomanFillOpacity(style, opacity) };
+    case "fill-extrusion":
+      return { "fill-extrusion-opacity": opacity };
+    case "symbol":
+      return { "icon-opacity": opacity, "text-opacity": opacity };
+    default:
+      return {};
   }
 }
 

@@ -116,6 +116,23 @@ export function mapZoomStepOutputs(
 }
 
 /**
+ * Fold a layer's opacity multiplier into a paint value that may itself be a
+ * data-driven (simplestyle or per-rule) expression rather than a plain number.
+ * A zoom-stepped value (per-rule scale ranges) keeps its step outermost: the
+ * multiplication is applied inside each step output, since MapLibre only
+ * allows `["zoom"]` as the input of a top-level step/interpolate.
+ *
+ * @param value - The opacity paint value, a number or an expression.
+ * @param opacity - The layer opacity to multiply in.
+ * @returns The scaled number, or the expression with the multiplier folded in.
+ */
+export function scaleByOpacity(value: number | unknown[], opacity: number): number | unknown[] {
+  return mapZoomStepOutputs(value, (output) =>
+    typeof output === "number" ? output * opacity : ["*", output, opacity],
+  ) as number | unknown[];
+}
+
+/**
  * Resolve a numeric paint value, letting a per-feature simplestyle property
  * override the layer value when {@link LayerStyle.simpleStyleEnabled} is set.
  *

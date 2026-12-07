@@ -6,7 +6,7 @@ import {
   extrusionHeightValue,
   heatmapRampColors,
   lineWidthValue,
-  mapZoomStepOutputs,
+  scaleByOpacity as scaleOpacityValue,
   simpleStyleNumberValue,
   strokeBlurValue,
   strokeDashValue,
@@ -27,18 +27,12 @@ function styleValue<K extends keyof LayerStyle>(style: LayerStyle, key: K): Laye
   return style[key] ?? DEFAULT_LAYER_STYLE[key];
 }
 
-// Fold the layer's opacity multiplier into a paint value that may itself be a
-// data-driven (simplestyle or per-rule) expression rather than a plain number.
-// A zoom-stepped value (per-rule scale ranges) keeps its step outermost: the
-// multiplication is applied inside each step output, since MapLibre only
-// allows ["zoom"] as the input of a top-level step/interpolate.
+// The core fold, typed as the paint value MapLibre's layer specs take.
 function scaleByOpacity(
   value: number | unknown[],
   opacity: number,
 ): PropertyValueSpecification<number> {
-  return mapZoomStepOutputs(value, (output) =>
-    typeof output === "number" ? output * opacity : ["*", output, opacity],
-  ) as PropertyValueSpecification<number>;
+  return scaleOpacityValue(value, opacity) as PropertyValueSpecification<number>;
 }
 
 /**

@@ -4,6 +4,7 @@ import type { Feature, FeatureCollection } from "geojson";
 import {
   GEO_EDITOR_PLUGIN_ID,
   geomanCommittedLayerPaint,
+  geomanDisplayLayerPaint,
   getGeoEditorOptions,
   hasMassingFeatures,
   installGeomanActionPatches,
@@ -218,6 +219,56 @@ describe("maplibreGeoEditorPlugin", () => {
     assert.equal(line?.["line-blur"], null);
     assert.equal(geomanCommittedLayerPaint("symbol", { ...DEFAULT_LAYER_STYLE }, 1), null);
     assert.equal(geomanCommittedLayerPaint("fill-extrusion", { ...DEFAULT_LAYER_STYLE }, 1), null);
+  });
+
+  it("restyles committed layers only, and fades the drawing aids", () => {
+    const store = {
+      style: { ...DEFAULT_LAYER_STYLE, fillColor: "#22cc66", fillOpacity: 0.4, strokeWidth: 4 },
+      opacity: 0.5,
+    };
+    const layer = (id: string, type: string) =>
+      ({ id, type, source: id.split("-")[0] }) as unknown as Parameters<
+        typeof geomanDisplayLayerPaint
+      >[0];
+
+    // Committed features take the whole look.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_main-polygon__fill-layer-0", "fill"), store),
+      geomanCommittedLayerPaint("fill", store.style, store.opacity),
+    );
+    assert.equal(
+      geomanDisplayLayerPaint(layer("gm_main-line__line-layer-0", "line"), store)["line-width"],
+      4,
+    );
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_main-circle_marker__circle-layer-0", "circle"), store),
+      geomanCommittedLayerPaint("circle", store.style, store.opacity),
+    );
+    // A committed symbol has no store paint to take, so it only fades.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_main-marker__symbol-layer-0", "symbol"), store),
+      { "icon-opacity": 0.5, "text-opacity": 0.5 },
+    );
+
+    // The shape being drawn keeps Geoman's colour and width; its fill takes the
+    // style's opacity so it does not cover what is traced.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_temporary-polygon__fill-layer-0", "fill"), store),
+      { "fill-opacity": 0.2 },
+    );
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_temporary-polygon__line-layer-0", "line"), store),
+      { "line-opacity": 0.5 },
+    );
+    // Vertex handles and snap guides stay Geoman's, on any source.
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_temporary-vertex_marker__circle-layer-0", "circle"), store),
+      { "circle-opacity": 0.5, "circle-stroke-opacity": 0.5 },
+    );
+    assert.deepEqual(
+      geomanDisplayLayerPaint(layer("gm_main-snap_guide__line-layer-0", "line"), store),
+      { "line-opacity": 0.5 },
+    );
   });
 
   it("keeps a translucent fill translucent while a tool is armed", () => {
