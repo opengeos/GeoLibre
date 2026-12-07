@@ -263,9 +263,16 @@ jobs:
           find . -path ./.git -prune -o -name .claude -prune -print0 \
             -o \( -iname AGENTS.md -o -iname CLAUDE.md -o -name CLAUDE.local.md -o -path ./.mcp.json \) -print0 \
             | xargs -0 -r rm -rf
-          if ! gh api -X GET "repos/$GITHUB_REPOSITORY/contents/CLAUDE.md" -f ref="$BASE" \
-            -H "Accept: application/vnd.github.raw" > CLAUDE.md 2>/dev/null; then
+          base_md="$RUNNER_TEMP/base-CLAUDE.md"
+          if gh api -X GET "repos/$GITHUB_REPOSITORY/contents/CLAUDE.md" -f ref="$BASE" \
+            -H "Accept: application/vnd.github.raw" > "$base_md" 2>"$RUNNER_TEMP/claude-md.err"; then
+            mv "$base_md" CLAUDE.md
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/claude-md.err"; then
             rm -f CLAUDE.md
+          else
+            echo "::error::Could not load CLAUDE.md from $BASE; aborting review."
+            cat "$RUNNER_TEMP/claude-md.err"
+            exit 1
           fi
 
       # Claude cannot fetch the diff itself (no token in its subprocesses — see
@@ -442,7 +449,7 @@ jobs:
           # inline-comment MCP server and the final message. See the header.
           claude_args: |
             --model claude-haiku-5-5
-            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(~/.npmrc),Read(~/.docker/**),Read(~/.git-credentials),Read(~/.netrc),Read(~/.pypirc),Read(~/.ssh/**),Read(~/.config/gh/**),Read(.git/**),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(~/.npmrc),Grep(~/.docker/**),Grep(~/.git-credentials),Grep(~/.netrc),Grep(~/.pypirc),Grep(~/.ssh/**),Grep(~/.config/gh/**),Grep(.git/**),Glob(//proc/**),Glob(//sys/**),Glob(/${{ runner.temp }}/**),Glob(~/.claude/**),Glob(~/.ssh/**),Glob(~/.config/gh/**),Glob(.git/**)"
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(/${{ runner.temp }}/**),Read(~/.claude/**),Read(~/.npmrc),Read(~/.docker/**),Read(~/.git-credentials),Read(~/.gitconfig),Read(~/.bash_history),Read(~/.netrc),Read(~/.pypirc),Read(~/.ssh/**),Read(~/.config/**),Read(.git/**),Grep(//proc/**),Grep(//sys/**),Grep(/${{ runner.temp }}/**),Grep(~/.claude/**),Grep(~/.npmrc),Grep(~/.docker/**),Grep(~/.git-credentials),Grep(~/.gitconfig),Grep(~/.bash_history),Grep(~/.netrc),Grep(~/.pypirc),Grep(~/.ssh/**),Grep(~/.config/**),Grep(.git/**),Glob(//proc/**),Glob(//sys/**),Glob(/${{ runner.temp }}/**),Glob(~/.claude/**),Glob(~/.ssh/**),Glob(~/.config/**),Glob(.git/**)"
             --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
