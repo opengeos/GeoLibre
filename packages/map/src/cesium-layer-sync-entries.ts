@@ -854,7 +854,8 @@ export class CesiumLayerSyncEntries extends CesiumLayerSyncImagery {
     } catch (error) {
       entry.documentCleanup?.();
       entry.documentCleanup = undefined;
-      entry.handle = null;
+      // Keep the handle when the data source was already added so destroyEntry can remove it.
+      if (!entry.added) entry.handle = null;
       if (entry.cancelled) return;
       entry.loadError = error instanceof Error ? error.message : String(error);
     }

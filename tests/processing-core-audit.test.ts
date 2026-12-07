@@ -11,7 +11,13 @@ import {
 } from "../packages/processing/src/raster-client";
 import { projectedAreaScale } from "../packages/processing/src/raster-volume";
 import { resolveEpsgProjection } from "../packages/map/src/epsg-proj4";
-import { useAppStore, undo, createEmptyProject } from "../packages/core/src/index";
+import {
+  IDENTIFY_ALL_LAYERS_ID,
+  useAppStore,
+  undo,
+  redo,
+  createEmptyProject,
+} from "../packages/core/src/index";
 
 function southUpRaster(): RasterData {
   // 2x2 south-up raster (flipY = true): row 0 is south (y = 0..10), row 1 is north (y = 10..20).
@@ -150,5 +156,26 @@ describe("Processing, CRS, and Store correctness regressions", () => {
     useAppStore.getState().setAttributeFilter("name = 'old'");
     useAppStore.getState().loadProject(createEmptyProject());
     assert.equal(useAppStore.getState().attributeFilter, "");
+  });
+
+  it("preserves all-layers Identify sentinel across undo and redo", () => {
+    const store = useAppStore.getState();
+    store.newProject();
+    store.setIdentifyLayer(IDENTIFY_ALL_LAYERS_ID);
+    const g1 = store.addLayerGroup("Group A");
+    assert.equal(useAppStore.getState().identifyLayerId, IDENTIFY_ALL_LAYERS_ID);
+    undo();
+    assert.equal(
+      useAppStore.getState().identifyLayerId,
+      IDENTIFY_ALL_LAYERS_ID,
+      "undo must preserve IDENTIFY_ALL_LAYERS_ID",
+    );
+    redo();
+    assert.equal(
+      useAppStore.getState().identifyLayerId,
+      IDENTIFY_ALL_LAYERS_ID,
+      "redo must preserve IDENTIFY_ALL_LAYERS_ID",
+    );
+    assert.ok(useAppStore.getState().layerGroups.some((g) => g.id === g1));
   });
 });

@@ -43,7 +43,7 @@ import {
   type VectorFeaturePatch,
 } from "../vector-diff";
 import { scrubAttributeTableDrafts, scrubSecondaryPaneLayerVisibility } from "./layer-removal";
-import { identifyStateWithoutLayers } from "./session-slice";
+import { IDENTIFY_ALL_LAYERS_ID, identifyStateWithoutLayers } from "./session-slice";
 import type { AppState } from "./types";
 
 /** The fields undo/redo snapshots, restores and compares. */
@@ -657,7 +657,11 @@ function finishHistoryStep(previousBasemapStyleUrl: string): void {
   const comparePinPatch =
     s.comparePin && !layerIds.has(s.comparePin.layerId) ? { comparePin: null } : {};
   const danglingIdentifyIds = new Set<string>();
-  if (s.identifyLayerId && !layerIds.has(s.identifyLayerId)) {
+  if (
+    s.identifyLayerId &&
+    s.identifyLayerId !== IDENTIFY_ALL_LAYERS_ID &&
+    !layerIds.has(s.identifyLayerId)
+  ) {
     danglingIdentifyIds.add(s.identifyLayerId);
   }
   for (const id of s.identifyLayerIds ?? []) {
