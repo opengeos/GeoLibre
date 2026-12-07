@@ -170,20 +170,26 @@ export function crsMember(epsg: number | null): Record<string, unknown> | undefi
 
 /** GeoTIFF GeoKeys for an EPSG code, geographic or projected. */
 export function geoKeysForEpsg(code: number, geographic: boolean): Record<string, unknown> {
-  if (!Number.isInteger(code) || code < 1 || code > 65535 || code === 32767) {
+  const normalizedCode = code === 102100 || code === 900913 ? 3857 : code;
+  if (
+    !Number.isInteger(normalizedCode) ||
+    normalizedCode < 1 ||
+    normalizedCode > 65535 ||
+    normalizedCode === 32767
+  ) {
     throw new Error(`EPSG:${code} cannot be stored in a 16-bit GeoTIFF GeoKey.`);
   }
   return geographic
     ? {
         GTModelTypeGeoKey: 2,
         GTRasterTypeGeoKey: 1,
-        GeographicTypeGeoKey: code,
+        GeographicTypeGeoKey: normalizedCode,
         GeogAngularUnitsGeoKey: 9102,
       }
     : {
         GTModelTypeGeoKey: 1,
         GTRasterTypeGeoKey: 1,
-        ProjectedCSTypeGeoKey: code,
+        ProjectedCSTypeGeoKey: normalizedCode,
       };
 }
 

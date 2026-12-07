@@ -141,6 +141,8 @@ describe("Processing, CRS, and Store correctness regressions", () => {
     assert.equal(privateUse, null, "unmapped private-use code 40000 must return null");
     const sentinel = await resolveEpsgProjection(32767);
     assert.equal(sentinel, null, "sentinel 32767 must not resolve to WGS84");
+    assert.equal(geoKeysForEpsg(102100, false).ProjectedCSTypeGeoKey, 3857);
+    assert.equal(geoKeysForEpsg(900913, false).ProjectedCSTypeGeoKey, 3857);
     assert.throws(
       () => geoKeysForEpsg(102001, false),
       /cannot be stored in a 16-bit GeoTIFF GeoKey/i,
