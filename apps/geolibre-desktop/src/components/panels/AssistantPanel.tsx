@@ -37,6 +37,7 @@ import { isOllamaNetworkFailure, withOllamaOriginHint } from "../../lib/assistan
 import { configForProfile, selectActiveAssistantProfile } from "../../lib/assistant/profiles";
 import { openReplyLink } from "../../lib/assistant/reply-links";
 import { isSendKey } from "../../lib/assistant/send-key";
+import { isAtLiveEdge } from "../../lib/assistant/transcript-follow";
 import { openExternalLink } from "../../lib/open-external";
 import { openSettingsSection } from "../layout/SettingsDialog";
 import { bedrockAuthFromConfig, hasModelPicker } from "../../lib/assistant/model-discovery";
@@ -183,6 +184,10 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
 
   const sectionRef = useRef<HTMLElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
+  // Whether the transcript follows new output. It does while the reader is at
+  // the bottom; scrolling up to reread stops it, and scrolling back down,
+  // sending a prompt or clearing the chat starts it again.
+  const followOutputRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Session-local prompt history. `null` means the user is editing a fresh
   // draft; otherwise it is the recalled entry's index.
@@ -421,11 +426,12 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     session.setSelection(activeProfile ?? null);
   }, [activeProfile, session, running]);
 
-  // Keep the latest turn in view. Skip when there is no conversation (e.g. the
-  // no-key setup card) so its heading stays pinned to the top instead of being
-  // scrolled out of view.
+  // Keep the latest turn in view while the reader is following it, so a
+  // streaming reply doesn't pull someone back down who scrolled up to reread.
+  // Skip when there is no conversation (e.g. the no-key setup card) so its
+  // heading stays pinned to the top instead of being scrolled out of view.
   useEffect(() => {
-    if (turns.length === 0) return;
+    if (turns.length === 0 || !followOutputRef.current) return;
     const el = outputRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [turns]);
@@ -538,6 +544,8 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     // generator from a stopped/cleared run can no longer corrupt a new one.
     const userId = (turnIdRef.current += 1);
     const assistantId = (turnIdRef.current += 1);
+    // Sending is a request to see the answer, wherever the reader had scrolled.
+    followOutputRef.current = true;
     setTurns((prev) => [
       ...prev,
       { id: userId, role: "user", text: prompt },
@@ -690,6 +698,7 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
   // message starts fresh), stopping any in-flight run first.
   const clearConversation = () => {
     stop();
+    followOutputRef.current = true;
     setTurns([]);
     session.reset();
   };
@@ -959,6 +968,9 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
 
       <div
         ref={outputRef}
+        onScroll={(event) => {
+          followOutputRef.current = isAtLiveEdge(event.currentTarget);
+        }}
         className="flex-1 space-y-2 overflow-auto px-3 py-2 text-sm leading-relaxed"
       >
         {showSetup ? (
