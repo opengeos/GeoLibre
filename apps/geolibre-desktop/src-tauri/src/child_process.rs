@@ -749,10 +749,20 @@ mod tests {
     #[cfg(all(target_os = "linux", not(feature = "mas")))]
     #[test]
     fn clear_managed_fontconfig_env_strips_only_geolibre_managed_path() {
+        struct FontconfigEnvGuard(Option<std::ffi::OsString>);
+        impl Drop for FontconfigEnvGuard {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("FONTCONFIG_FILE", value),
+                    None => std::env::remove_var("FONTCONFIG_FILE"),
+                }
+            }
+        }
+
         let _guard = crate::test_support::ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let saved = std::env::var_os("FONTCONFIG_FILE");
+        let _restore = FontconfigEnvGuard(std::env::var_os("FONTCONFIG_FILE"));
         let managed = std::path::Path::new("/tmp/geolibre-managed-fonts.conf");
 
         // When FONTCONFIG_FILE matches GeoLibre's managed config, remove it from child.
@@ -770,10 +780,5 @@ mod tests {
         assert!(!user_cmd
             .get_envs()
             .any(|(k, _)| k == OsStr::new("FONTCONFIG_FILE")));
-
-        match saved {
-            Some(value) => std::env::set_var("FONTCONFIG_FILE", value),
-            None => std::env::remove_var("FONTCONFIG_FILE"),
-        }
     }
 }

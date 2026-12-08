@@ -3,6 +3,10 @@
 //! cache isolation, and portal file dialogs.
 
 #[cfg(target_os = "linux")]
+use sha2::{Digest, Sha256};
+#[cfg(target_os = "linux")]
+use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "linux")]
 use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
 use std::fs;
@@ -116,13 +120,13 @@ fn linux_needs_wasm_osr_workaround(cpu_supports_avx: bool, opted_out: bool) -> b
 }
 
 #[cfg(target_os = "linux")]
-#[link(name = "fontconfig")]
 extern "C" {
-    /// Returns the linked libfontconfig version encoded as
-    /// `MAJOR * 10000 + MINOR * 100 + REVISION` (for example `21500` for
-    /// 2.15.0). Pure constant query: does not initialize fontconfig or read
-    /// any configuration or cache files.
-    fn FcGetVersion() -> std::ffi::c_int;
+    fn dlopen(filename: *const std::ffi::c_char, flags: std::ffi::c_int) -> *mut std::ffi::c_void;
+    fn dlsym(
+        handle: *mut std::ffi::c_void,
+        symbol: *const std::ffi::c_char,
+    ) -> *mut std::ffi::c_void;
+    fn dlclose(handle: *mut std::ffi::c_void) -> std::ffi::c_int;
 }
 
 /// Path to the GeoLibre-managed `FONTCONFIG_FILE` set by
@@ -137,9 +141,48 @@ pub(crate) fn managed_fontconfig_file() -> Option<&'static Path> {
     MANAGED_FONTCONFIG_FILE.get().map(PathBuf::as_path)
 }
 
+/// Query the runtime `libfontconfig.so.1` version (`MAJOR * 10000 + MINOR * 100
+/// + REVISION`, for example `21500` for 2.15.0) via `dlopen`/`dlsym`.
+///
+/// Using `dlopen("libfontconfig.so.1")` avoids requiring the unversioned
+/// `libfontconfig.so` `-dev` symlink at link time, and `FcGetVersion` is a pure
+/// constant query that does not initialize fontconfig or read any config/cache
+/// files.
 #[cfg(target_os = "linux")]
-fn fontconfig_version() -> i32 {
-    unsafe { FcGetVersion() }
+fn fontconfig_version() -> Option<i32> {
+    const RTLD_LAZY: std::ffi::c_int = 1;
+    const RTLD_LOCAL: std::ffi::c_int = 0;
+
+    unsafe {
+        let handle = dlopen(c"libfontconfig.so.1".as_ptr(), RTLD_LAZY | RTLD_LOCAL);
+        if handle.is_null() {
+            return None;
+        }
+        let sym = dlsym(handle, c"FcGetVersion".as_ptr());
+        let version = if sym.is_null() {
+            None
+        } else {
+            let func: extern "C" fn() -> std::ffi::c_int = std::mem::transmute(sym);
+            Some(func())
+        };
+        dlclose(handle);
+        version
+    }
+}
+
+/// Resolve the user's XDG config directory (`$XDG_CONFIG_HOME` when absolute,
+/// else `$HOME/.config`), matching fontconfig's `prefix="xdg"` resolution for
+/// `<include>` elements.
+#[cfg(target_os = "linux")]
+fn linux_xdg_config_home(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(xdg) = xdg_config_home {
+        let path = Path::new(xdg);
+        if path.is_absolute() {
+            return Some(path.to_path_buf());
+        }
+    }
+    let home = home.filter(|value| !value.is_empty())?;
+    Some(PathBuf::from(home).join(".config"))
 }
 
 /// Resolve GeoLibre's isolated fontconfig root directory following the XDG
@@ -347,7 +390,7 @@ fn xml_attr_value<'a>(attrs: &'a str, target_name: &str) -> Option<&'a str> {
         }
         if i >= bytes.len() || bytes[i] != b'=' {
             if i == name_start {
-                i += 1;
+                i += attrs[i..].chars().next().map_or(1, char::len_utf8);
             }
             continue;
         }
@@ -448,37 +491,234 @@ fn anchor_relative_xml_path(base_dir: &str, body: &str) -> String {
     anchored
 }
 
-/// Transform a system `fonts.conf` into an isolated GeoLibre fontconfig file:
-///
-/// 1. Removes `<cachedir>` and legacy `<cache>` elements so WebKitGTK never
-///    reads a poisoned or cross-version user cache in `~/.cache/fontconfig`
-///    (for example `.cache-9 -> .cache-12` symlinks written by Chromium 154+
-///    on distros with older system fontconfig).
-/// 2. Anchors relative `<include>` (and `<dir prefix="relative">`) paths to
-///    `base_dir` (normally `/etc/fonts`) so distro rules, aliases, hinting,
-///    and `~/.config/fontconfig` continue to load unchanged.
-/// 3. Injects `<selectfont><rejectfont>` rules for desktop-installed `.woff`
-///    and `.woff2` files (such as `fonts-opendyslexic` in `/usr/share/fonts/woff`),
-///    plus a `<match target="scan">` fallback assigning a family name to any
-///    scanned font pattern that lacks `FC_FAMILY` so Skia's
-///    `SkFontMgr_fontconfig::GetFamilyNames()` never spins forever on
-///    `FcResultNoMatch`.
-/// 4. Points fontconfig at GeoLibre's private `cache_dir`.
-///
-/// Returns `None` if `system_xml` has no closing `</fontconfig>` tag or if
-/// either path is not valid UTF-8.
+/// Basic XML entity unescaping for filesystem paths extracted from `<include>`
+/// elements.
 #[cfg(target_os = "linux")]
-fn build_isolated_fontconfig(
+fn xml_unescape_basic(value: &str) -> String {
+    value
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+/// Resolve an `<include>` target path on disk so we can inspect whether the
+/// included file or directory declares any shared `<cachedir>` / `<cache>`
+/// elements.
+#[cfg(target_os = "linux")]
+fn resolve_include_target_path(
+    prefix: Option<&str>,
+    raw_body: &str,
+    base_dir: &Path,
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    let unescaped = xml_unescape_basic(raw_body.trim());
+    if unescaped.is_empty() {
+        return None;
+    }
+    match prefix {
+        Some("xdg") => Some(xdg_config_home?.join(&unescaped)),
+        None | Some("default") | Some("relative") => {
+            if unescaped == "~" {
+                Some(home?.to_path_buf())
+            } else if let Some(rest) = unescaped.strip_prefix("~/") {
+                Some(home?.join(rest))
+            } else if unescaped.starts_with('/') {
+                Some(PathBuf::from(unescaped))
+            } else {
+                Some(base_dir.join(unescaped))
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+const MAX_INCLUDE_DEPTH: usize = 8;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+enum IncludeOutcome {
+    Clean,
+    SanitizedFile(PathBuf),
+    ExpandedDir(Vec<PathBuf>),
+}
+
+#[cfg(target_os = "linux")]
+struct IncludeSanitizeCtx {
+    includes_dir: PathBuf,
+    xdg_config_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+    visited: HashSet<PathBuf>,
+    outcomes: HashMap<PathBuf, IncludeOutcome>,
+    written_mirrors: HashSet<PathBuf>,
+    depth: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl IncludeSanitizeCtx {
+    fn new(includes_dir: PathBuf, xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> Self {
+        Self {
+            includes_dir,
+            xdg_config_home,
+            home,
+            visited: HashSet::new(),
+            outcomes: HashMap::new(),
+            written_mirrors: HashSet::new(),
+            depth: 0,
+        }
+    }
+
+    fn mirror_path_for(&self, source: &Path) -> PathBuf {
+        let mut hasher = Sha256::new();
+        hasher.update(source.as_os_str().as_encoded_bytes());
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(16);
+        for byte in &digest[..8] {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        let stem = source
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or("include.conf")
+            .replace('/', "_");
+        self.includes_dir.join(format!("{hex}-{stem}"))
+    }
+
+    fn sanitize_target(&mut self, target: &Path) -> IncludeOutcome {
+        if self.depth >= MAX_INCLUDE_DEPTH {
+            return IncludeOutcome::Clean;
+        }
+        let key = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+        if let Some(cached) = self.outcomes.get(&key) {
+            return cached.clone();
+        }
+        if !self.visited.insert(key.clone()) {
+            return IncludeOutcome::Clean;
+        }
+        self.depth += 1;
+        let outcome = self.sanitize_target_inner(target);
+        self.depth -= 1;
+        self.visited.remove(&key);
+        self.outcomes.insert(key, outcome.clone());
+        outcome
+    }
+
+    fn sanitize_target_inner(&mut self, target: &Path) -> IncludeOutcome {
+        let Ok(meta) = fs::metadata(target) else {
+            return IncludeOutcome::Clean;
+        };
+        if meta.is_dir() {
+            let Ok(entries) = fs::read_dir(target) else {
+                return IncludeOutcome::Clean;
+            };
+            // Fontconfig's FcConfigParseAndLoadDir loads directory entries
+            // whose filename starts with an ASCII digit and ends with `.conf`
+            // in sorted order.
+            let mut conf_files: Vec<(String, PathBuf)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    if name.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                        && name.ends_with(".conf")
+                    {
+                        Some((name, entry.path()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            conf_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+            let mut any_dirty = false;
+            let mut resolved_paths = Vec::with_capacity(conf_files.len());
+            for (_, path) in conf_files {
+                match self.sanitize_target(&path) {
+                    IncludeOutcome::Clean => resolved_paths.push(path),
+                    IncludeOutcome::SanitizedFile(mirror) => {
+                        any_dirty = true;
+                        resolved_paths.push(mirror);
+                    }
+                    IncludeOutcome::ExpandedDir(expanded) => {
+                        any_dirty = true;
+                        resolved_paths.extend(expanded);
+                    }
+                }
+            }
+            if any_dirty {
+                IncludeOutcome::ExpandedDir(resolved_paths)
+            } else {
+                IncludeOutcome::Clean
+            }
+        } else if meta.is_file() {
+            let Ok(xml) = fs::read_to_string(target) else {
+                return IncludeOutcome::Clean;
+            };
+            // Fast path: skip full XML scanning when the file cannot declare a
+            // cache location or include another file.
+            if !xml.contains("<cachedir") && !xml.contains("<cache") && !xml.contains("<include") {
+                return IncludeOutcome::Clean;
+            }
+            let parent = target.parent().unwrap_or_else(|| Path::new("/etc/fonts"));
+            let Some(rewritten) = rewrite_fontconfig_xml(&xml, parent, Some(self)) else {
+                return IncludeOutcome::Clean;
+            };
+            if !rewritten.stripped_cache && !rewritten.sanitized_include {
+                return IncludeOutcome::Clean;
+            }
+            if fs::create_dir_all(&self.includes_dir).is_err() {
+                return IncludeOutcome::Clean;
+            }
+            let mirror = self.mirror_path_for(target);
+            if write_if_changed_atomic(&mirror, &rewritten.xml).is_err() {
+                return IncludeOutcome::Clean;
+            }
+            self.written_mirrors.insert(mirror.clone());
+            IncludeOutcome::SanitizedFile(mirror)
+        } else {
+            IncludeOutcome::Clean
+        }
+    }
+
+    fn cleanup_stale_mirrors(&self) {
+        let Ok(entries) = fs::read_dir(&self.includes_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !self.written_mirrors.contains(&path) {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct RewrittenFontconfig {
+    xml: String,
+    last_close_pos: Option<usize>,
+    stripped_cache: bool,
+    sanitized_include: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn rewrite_fontconfig_xml(
     system_xml: &str,
     base_dir: &Path,
-    cache_dir: &Path,
-) -> Option<String> {
+    mut include_ctx: Option<&mut IncludeSanitizeCtx>,
+) -> Option<RewrittenFontconfig> {
     let base_dir_str = base_dir.to_str()?;
-    let cache_dir_str = cache_dir.to_str()?;
+    // Strip an optional UTF-8 BOM so scanning always starts on clean XML text.
+    let system_xml = system_xml.strip_prefix('\u{FEFF}').unwrap_or(system_xml);
 
     let mut out = String::with_capacity(system_xml.len() + 512);
     let mut pos = 0;
     let mut last_close_pos: Option<usize> = None;
+    let mut stripped_cache = false;
+    let mut sanitized_include = false;
 
     while pos < system_xml.len() {
         if system_xml[pos..].starts_with("<!--") {
@@ -519,10 +759,12 @@ fn build_isolated_fontconfig(
             };
             let self_closing = system_xml[pos + 1..gt].trim_end().ends_with('/');
             if self_closing {
+                stripped_cache = true;
                 pos = gt + 1;
                 continue;
             }
             if let Some((_, close_end)) = find_xml_close_tag(system_xml, gt + 1, tag_name) {
+                stripped_cache = true;
                 pos = close_end;
                 continue;
             }
@@ -545,6 +787,60 @@ fn build_isolated_fontconfig(
                         let body = &system_xml[gt + 1..close_start];
                         let trimmed = body.trim();
                         let prefix = xml_attr_value(raw_attrs, "prefix");
+
+                        // If this `<include>` targets a file or directory that
+                        // declares `<cachedir>` / `<cache>`, point it at a
+                        // cache-stripped mirror so included configs cannot
+                        // restore shared cache paths.
+                        if tag_name == "include" {
+                            if let Some(ctx) = include_ctx.as_deref_mut() {
+                                if let Some(target_path) = resolve_include_target_path(
+                                    prefix,
+                                    body,
+                                    base_dir,
+                                    ctx.xdg_config_home.as_deref(),
+                                    ctx.home.as_deref(),
+                                ) {
+                                    match ctx.sanitize_target(&target_path) {
+                                        IncludeOutcome::Clean => {}
+                                        IncludeOutcome::SanitizedFile(mirror) => {
+                                            if let Some(mirror_str) = mirror.to_str() {
+                                                let cleaned_attrs =
+                                                    strip_xml_attr(raw_attrs, "prefix");
+                                                out.push_str("<include");
+                                                out.push_str(&cleaned_attrs);
+                                                out.push('>');
+                                                out.push_str(&xml_escape(mirror_str));
+                                                out.push_str("</include>");
+                                                sanitized_include = true;
+                                                pos = close_end;
+                                                continue;
+                                            }
+                                        }
+                                        IncludeOutcome::ExpandedDir(paths) => {
+                                            let cleaned_attrs = strip_xml_attr(raw_attrs, "prefix");
+                                            for (idx, item) in paths.iter().enumerate() {
+                                                let Some(item_str) = item.to_str() else {
+                                                    continue;
+                                                };
+                                                if idx > 0 {
+                                                    out.push('\n');
+                                                }
+                                                out.push_str("<include");
+                                                out.push_str(&cleaned_attrs);
+                                                out.push('>');
+                                                out.push_str(&xml_escape(item_str));
+                                                out.push_str("</include>");
+                                            }
+                                            sanitized_include = true;
+                                            pos = close_end;
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         let should_anchor = if tag_name == "include" {
                             matches!(prefix, None | Some("default") | Some("relative"))
                         } else {
@@ -580,16 +876,55 @@ fn build_isolated_fontconfig(
             }
         }
 
-        // Advance to the next `<` (or end of input) verbatim.
-        let next = system_xml[pos + 1..]
+        // Advance past the current character (respecting UTF-8 boundaries) to
+        // the next `<` or end of input verbatim.
+        let step = system_xml[pos..].chars().next().map_or(1, char::len_utf8);
+        let next = system_xml[pos + step..]
             .find('<')
-            .map(|rel| pos + 1 + rel)
+            .map(|rel| pos + step + rel)
             .unwrap_or(system_xml.len());
         out.push_str(&system_xml[pos..next]);
         pos = next;
     }
 
-    let insert_at = last_close_pos?;
+    Some(RewrittenFontconfig {
+        xml: out,
+        last_close_pos,
+        stripped_cache,
+        sanitized_include,
+    })
+}
+
+/// Transform a system `fonts.conf` into an isolated GeoLibre fontconfig file:
+///
+/// 1. Removes `<cachedir>` and legacy `<cache>` elements (including inside
+///    referenced `<include>` files/directories when `include_ctx` is provided)
+///    so WebKitGTK never reads a poisoned or cross-version user cache in
+///    `~/.cache/fontconfig` (for example `.cache-9 -> .cache-12` symlinks
+///    written by Chromium 154+ on distros with older system fontconfig).
+/// 2. Anchors relative `<include>` (and `<dir prefix="relative">`) paths to
+///    `base_dir` (normally `/etc/fonts`) so distro rules, aliases, hinting,
+///    and `~/.config/fontconfig` continue to load unchanged.
+/// 3. Injects `<selectfont><rejectfont>` rules for desktop-installed `.woff`
+///    and `.woff2` files (such as `fonts-opendyslexic` in `/usr/share/fonts/woff`),
+///    plus a `<match target="scan">` fallback assigning a family name to any
+///    scanned font pattern that lacks `FC_FAMILY` so Skia's
+///    `SkFontMgr_fontconfig::GetFamilyNames()` never spins forever on
+///    `FcResultNoMatch`.
+/// 4. Points fontconfig at GeoLibre's private `cache_dir`.
+///
+/// Returns `None` if `system_xml` has no closing `</fontconfig>` tag or if
+/// either path is not valid UTF-8.
+#[cfg(target_os = "linux")]
+fn build_isolated_fontconfig_with_includes(
+    system_xml: &str,
+    base_dir: &Path,
+    cache_dir: &Path,
+    include_ctx: Option<&mut IncludeSanitizeCtx>,
+) -> Option<String> {
+    let cache_dir_str = cache_dir.to_str()?;
+    let mut rewritten = rewrite_fontconfig_xml(system_xml, base_dir, include_ctx)?;
+    let insert_at = rewritten.last_close_pos?;
     let injection = format!(
         "\n  <!-- GeoLibre isolated fontconfig workaround (issue #3911) -->\n\
          \x20 <selectfont>\n\
@@ -611,8 +946,17 @@ fn build_isolated_fontconfig(
          \x20 <cachedir>{}</cachedir>\n",
         xml_escape(cache_dir_str)
     );
-    out.insert_str(insert_at, &injection);
-    Some(out)
+    rewritten.xml.insert_str(insert_at, &injection);
+    Some(rewritten.xml)
+}
+
+#[cfg(all(test, target_os = "linux", not(feature = "mas")))]
+fn build_isolated_fontconfig(
+    system_xml: &str,
+    base_dir: &Path,
+    cache_dir: &Path,
+) -> Option<String> {
+    build_isolated_fontconfig_with_includes(system_xml, base_dir, cache_dir, None)
 }
 
 #[cfg(target_os = "linux")]
@@ -644,20 +988,50 @@ fn write_if_changed_atomic(path: &Path, content: &str) -> std::io::Result<()> {
 fn sanitize_private_fontconfig_cache(
     root: &Path,
     cache_dir: &Path,
-    fc_version: i32,
+    fc_version: Option<i32>,
 ) -> std::io::Result<()> {
-    let stamp_path = root.join("fc-version");
-    let expected_stamp = format!("{fc_version}\n");
-    let version_changed = fs::read_to_string(&stamp_path)
-        .ok()
-        .is_some_and(|existing| existing != expected_stamp);
+    if let Some(version) = fc_version {
+        let stamp_path = root.join("fc-version");
+        let expected_stamp = format!("{version}\n");
+        let version_changed = fs::read_to_string(&stamp_path)
+            .ok()
+            .is_some_and(|existing| existing != expected_stamp);
 
-    if cache_dir.exists() && (version_changed || private_cache_is_poisoned(cache_dir, fc_version)) {
-        let _ = fs::remove_dir_all(cache_dir);
+        if cache_dir.exists() && (version_changed || private_cache_is_poisoned(cache_dir, version))
+        {
+            let _ = fs::remove_dir_all(cache_dir);
+        }
+        fs::create_dir_all(cache_dir)?;
+        let _ = write_if_changed_atomic(&stamp_path, &expected_stamp);
+    } else {
+        fs::create_dir_all(cache_dir)?;
     }
-    fs::create_dir_all(cache_dir)?;
-    let _ = write_if_changed_atomic(&stamp_path, &expected_stamp);
     Ok(())
+}
+
+/// Locate the system `fonts.conf` by searching `FONTCONFIG_PATH` as a
+/// colon-separated directory list followed by the fontconfig default
+/// (`/etc/fonts`), returning the first directory with a readable `fonts.conf`.
+#[cfg(target_os = "linux")]
+fn resolve_system_fonts_conf(fontconfig_path: Option<&OsStr>) -> Option<(PathBuf, String)> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(raw_path) = fontconfig_path {
+        for dir in std::env::split_paths(raw_path) {
+            if !dir.as_os_str().is_empty() && !candidates.contains(&dir) {
+                candidates.push(dir);
+            }
+        }
+    }
+    let default_dir = PathBuf::from("/etc/fonts");
+    if !candidates.contains(&default_dir) {
+        candidates.push(default_dir);
+    }
+    for dir in candidates {
+        if let Ok(xml) = fs::read_to_string(dir.join("fonts.conf")) {
+            return Some((dir, xml));
+        }
+    }
+    None
 }
 
 /// Isolate WebKitGTK from poisoned user fontconfig caches and family-less WOFF
@@ -686,25 +1060,46 @@ fn prepare_isolated_fontconfig(
     existing_fontconfig_file: Option<&OsStr>,
     fontconfig_path: Option<&OsStr>,
     xdg_cache_home: Option<&OsStr>,
+    xdg_config_home: Option<&OsStr>,
     home: Option<&OsStr>,
-    fc_version: i32,
-) -> Option<PathBuf> {
+    fc_version: Option<i32>,
+) -> Result<Option<PathBuf>, String> {
     if existing_fontconfig_file.is_some_and(|value| !value.is_empty()) {
-        return None;
+        return Ok(None);
     }
-    let base_dir = fontconfig_path
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/fonts"));
-    let system_xml = fs::read_to_string(base_dir.join("fonts.conf")).ok()?;
-    let root = linux_fontconfig_root(xdg_cache_home, home)?;
+    let Some((base_dir, system_xml)) = resolve_system_fonts_conf(fontconfig_path) else {
+        return Err("could not read a system fonts.conf from FONTCONFIG_PATH or /etc/fonts".into());
+    };
+    let Some(root) = linux_fontconfig_root(xdg_cache_home, home) else {
+        return Err("neither XDG_CACHE_HOME nor HOME is set".into());
+    };
     let cache_dir = root.join("cache");
     let conf_path = root.join("fonts.conf");
-    let xml = build_isolated_fontconfig(&system_xml, &base_dir, &cache_dir)?;
-    fs::create_dir_all(&root).ok()?;
-    sanitize_private_fontconfig_cache(&root, &cache_dir, fc_version).ok()?;
-    write_if_changed_atomic(&conf_path, &xml).ok()?;
-    Some(conf_path)
+    fs::create_dir_all(&root)
+        .map_err(|err| format!("failed to create {}: {err}", root.display()))?;
+    sanitize_private_fontconfig_cache(&root, &cache_dir, fc_version)
+        .map_err(|err| format!("failed to prepare {}: {err}", cache_dir.display()))?;
+
+    let mut include_ctx = IncludeSanitizeCtx::new(
+        root.join("includes"),
+        linux_xdg_config_home(xdg_config_home, home),
+        home.filter(|v| !v.is_empty()).map(PathBuf::from),
+    );
+    let Some(xml) = build_isolated_fontconfig_with_includes(
+        &system_xml,
+        &base_dir,
+        &cache_dir,
+        Some(&mut include_ctx),
+    ) else {
+        return Err(format!(
+            "system {} could not be transformed (missing </fontconfig> or non-UTF-8 path)",
+            base_dir.join("fonts.conf").display()
+        ));
+    };
+    include_ctx.cleanup_stale_mirrors();
+    write_if_changed_atomic(&conf_path, &xml)
+        .map_err(|err| format!("failed to write {}: {err}", conf_path.display()))?;
+    Ok(Some(conf_path))
 }
 
 #[cfg(target_os = "linux")]
@@ -712,16 +1107,27 @@ fn configure_linux_fontconfig() {
     let existing = std::env::var_os("FONTCONFIG_FILE");
     let fontconfig_path = std::env::var_os("FONTCONFIG_PATH");
     let xdg_cache = std::env::var_os("XDG_CACHE_HOME");
+    let xdg_config = std::env::var_os("XDG_CONFIG_HOME");
     let home = std::env::var_os("HOME");
-    if let Some(conf_path) = prepare_isolated_fontconfig(
+    match prepare_isolated_fontconfig(
         existing.as_deref(),
         fontconfig_path.as_deref(),
         xdg_cache.as_deref(),
+        xdg_config.as_deref(),
         home.as_deref(),
         fontconfig_version(),
     ) {
-        let _ = MANAGED_FONTCONFIG_FILE.set(conf_path.clone());
-        std::env::set_var("FONTCONFIG_FILE", &conf_path);
+        Ok(Some(conf_path)) => {
+            let _ = MANAGED_FONTCONFIG_FILE.set(conf_path.clone());
+            std::env::set_var("FONTCONFIG_FILE", &conf_path);
+        }
+        Ok(None) => {}
+        Err(reason) => {
+            eprintln!(
+                "GeoLibre: could not isolate Linux fontconfig ({reason}); using the system \
+                 fontconfig."
+            );
+        }
     }
 }
 
@@ -1156,7 +1562,7 @@ mod tests {
         // Poisoned cache under fontconfig 2.15.0 gets cleared.
         std::fs::write(cache.join("abc-le64.cache-12"), b"v12").unwrap();
         std::os::unix::fs::symlink("abc-le64.cache-12", cache.join("abc-le64.cache-9")).unwrap();
-        sanitize_private_fontconfig_cache(root.path(), &cache, 21500).unwrap();
+        sanitize_private_fontconfig_cache(root.path(), &cache, Some(21500)).unwrap();
         assert!(cache.exists());
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
         assert_eq!(
@@ -1166,11 +1572,11 @@ mod tests {
 
         // A valid cache-9 file survives a subsequent startup with the same version.
         std::fs::write(cache.join("abc-le64.cache-9"), b"v9").unwrap();
-        sanitize_private_fontconfig_cache(root.path(), &cache, 21500).unwrap();
+        sanitize_private_fontconfig_cache(root.path(), &cache, Some(21500)).unwrap();
         assert!(cache.join("abc-le64.cache-9").exists());
 
         // Upgrading system libfontconfig clears stale entries from the prior version.
-        sanitize_private_fontconfig_cache(root.path(), &cache, 21804).unwrap();
+        sanitize_private_fontconfig_cache(root.path(), &cache, Some(21804)).unwrap();
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
         assert_eq!(
             std::fs::read_to_string(root.path().join("fc-version")).unwrap(),
@@ -1206,7 +1612,7 @@ mod tests {
     #[cfg(all(target_os = "linux", not(feature = "mas")))]
     #[test]
     fn reports_linked_fontconfig_version() {
-        assert!(fontconfig_version() >= 20000);
+        assert!(fontconfig_version().is_some_and(|version| version >= 20000));
     }
 
     #[cfg(all(target_os = "linux", not(feature = "mas")))]
@@ -1224,6 +1630,47 @@ mod tests {
         assert!(!isolated.contains("<cachedir>/var/cache/fontconfig</cachedir>"));
         assert!(!isolated.contains("<cachedir prefix=\"xdg\">fontconfig</cachedir>"));
         assert!(isolated.contains("<cachedir>/tmp/geolibre-test-fc-cache</cachedir>"));
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn handles_utf8_bom_multibyte_attributes_and_malformed_xml_without_panicking() {
+        // UTF-8 BOM at offset 0 plus multi-byte UTF-8 in attributes, comments, and text.
+        let bom_xml = "\u{FEFF}<?xml version=\"1.0\"?>\n\
+            <fontconfig>\n\
+              <!-- 日本語コメント -->\n\
+              <dir data-label=\"日本語 · café\">/usr/share/fonts</dir>\n\
+              <include data-note=\"über\" ignore_missing=\"yes\">conf.d</include>\n\
+              <cachedir>~/.cache/fontconfig</cachedir>\n\
+            </fontconfig>\n";
+        let isolated =
+            build_isolated_fontconfig(bom_xml, Path::new("/etc/fonts"), Path::new("/tmp/cache"))
+                .expect("BOM-prefixed XML with multi-byte UTF-8 should transform cleanly");
+        assert!(!isolated.starts_with('\u{FEFF}'));
+        assert!(isolated.contains("data-label=\"日本語 · café\""));
+        assert!(isolated.contains(
+            "<include data-note=\"über\" ignore_missing=\"yes\">/etc/fonts/conf.d</include>"
+        ));
+        assert!(!isolated.contains("~/.cache/fontconfig"));
+
+        // Malformed / truncated inputs must never panic and return None when </fontconfig> is absent.
+        for malformed in [
+            "",
+            "\u{FEFF}",
+            "<",
+            "<!-- unclosed comment with 日本語",
+            "<![CDATA[ unclosed cdata 日本語",
+            "<fontconfig><cachedir attr=\"unterminated",
+            "<fontconfig><include prefix=\"relative\">conf.d",
+            "<fontconfig><dir prefix=\"relative\" data=\"é\" />",
+            "<fontconfig>日本語 without closing tag",
+        ] {
+            assert_eq!(
+                build_isolated_fontconfig(malformed, Path::new("/etc/fonts"), Path::new("/tmp/c")),
+                None,
+                "malformed input should return None: {malformed:?}"
+            );
+        }
     }
 
     #[cfg(all(target_os = "linux", not(feature = "mas")))]
@@ -1246,9 +1693,10 @@ mod tests {
                 Some(etc_fonts.as_os_str()),
                 Some(xdg_cache.as_os_str()),
                 None,
-                21500,
+                None,
+                Some(21500),
             ),
-            None
+            Ok(None)
         );
         assert!(!xdg_cache.exists());
 
@@ -1258,8 +1706,10 @@ mod tests {
             Some(etc_fonts.as_os_str()),
             Some(xdg_cache.as_os_str()),
             None,
-            21500,
+            None,
+            Some(21500),
         )
+        .expect("should succeed")
         .expect("should provision isolated fonts.conf");
         assert_eq!(conf_path, xdg_cache.join("geolibre/fontconfig/fonts.conf"));
         assert!(xdg_cache.join("geolibre/fontconfig/cache").is_dir());
@@ -1273,5 +1723,153 @@ mod tests {
             "<cachedir>{}/geolibre/fontconfig/cache</cachedir>",
             xdg_cache.display()
         )));
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn resolves_colon_separated_fontconfig_path_and_sanitizes_included_cachedirs() {
+        let dir = ScratchDir::new("fc-path-and-includes");
+        let missing_dir = dir.path().join("first-without-fonts-conf");
+        let etc_fonts = dir.path().join("second-etc-fonts");
+        let conf_d = etc_fonts.join("conf.d");
+        let xdg_cache = dir.path().join("xdg-cache");
+        let xdg_config = dir.path().join("xdg-config");
+        let user_fc_dir = xdg_config.join("fontconfig");
+        std::fs::create_dir_all(&missing_dir).unwrap();
+        std::fs::create_dir_all(&conf_d).unwrap();
+        std::fs::create_dir_all(&user_fc_dir).unwrap();
+
+        std::fs::write(
+            etc_fonts.join("fonts.conf"),
+            "<?xml version=\"1.0\"?>\n<fontconfig>\n  <dir>/usr/share/fonts</dir>\n  <include ignore_missing=\"yes\">conf.d</include>\n  <cachedir>/var/cache/fontconfig</cachedir>\n</fontconfig>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conf_d.join("10-clean.conf"),
+            "<?xml version=\"1.0\"?>\n<fontconfig><alias><family>sans</family></alias></fontconfig>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conf_d.join("50-user.conf"),
+            "<?xml version=\"1.0\"?>\n<fontconfig><include ignore_missing=\"yes\" prefix=\"xdg\">fontconfig/fonts.conf</include></fontconfig>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user_fc_dir.join("fonts.conf"),
+            "<?xml version=\"1.0\"?>\n<fontconfig>\n  <dir>/opt/my-custom-fonts</dir>\n  <cachedir>~/.cache/fontconfig</cachedir>\n</fontconfig>\n",
+        )
+        .unwrap();
+
+        // Colon-separated FONTCONFIG_PATH: first entry has no fonts.conf, second entry does.
+        let search_path = std::env::join_paths([&missing_dir, &etc_fonts]).unwrap();
+        let conf_path = prepare_isolated_fontconfig(
+            None,
+            Some(search_path.as_os_str()),
+            Some(xdg_cache.as_os_str()),
+            Some(xdg_config.as_os_str()),
+            None,
+            Some(21500),
+        )
+        .expect("should succeed")
+        .expect("should provision isolated fonts.conf");
+
+        let root_xml = std::fs::read_to_string(&conf_path).unwrap();
+        // Clean 10-clean.conf is referenced directly; dirty 50-user.conf is mirrored.
+        assert!(root_xml.contains(&format!(
+            "<include ignore_missing=\"yes\">{}</include>",
+            conf_d.join("10-clean.conf").display()
+        )));
+        assert!(!root_xml.contains(&format!("{}", conf_d.join("50-user.conf").display())));
+
+        // Every generated mirror under includes/ must strip the shared cachedir
+        // while keeping the user's custom <dir>.
+        let includes_dir = xdg_cache.join("geolibre/fontconfig/includes");
+        let mirrors: Vec<String> = std::fs::read_dir(&includes_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        assert_eq!(mirrors.len(), 2);
+        assert!(mirrors
+            .iter()
+            .all(|xml| !xml.contains("~/.cache/fontconfig")));
+        assert!(mirrors
+            .iter()
+            .any(|xml| xml.contains("<dir>/opt/my-custom-fonts</dir>")));
+    }
+
+    // Live regression test for issue #3911: verifies against the real `fc-list`
+    // binary that our generated fonts.conf excludes desktop `.woff`/`.woff2`
+    // files AND that the `<test name="family" qual="all" compare="eq"><string></string></test>`
+    // rule actually fires on a family-less scanned font pattern while leaving
+    // normal fonts untouched.
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn live_fc_list_verifies_woff_rejection_and_missing_family_fallback() {
+        let Ok(list_out) = std::process::Command::new("fc-list")
+            .args([":", "file"])
+            .output()
+        else {
+            return;
+        };
+        if !list_out.status.success() {
+            return;
+        }
+        let stdout = String::from_utf8_lossy(&list_out.stdout);
+        let Some(sample_ttf) = stdout
+            .lines()
+            .filter_map(|line| line.split(':').next())
+            .map(str::trim)
+            .find(|path| path.ends_with(".ttf") && Path::new(path).is_file())
+        else {
+            return;
+        };
+
+        let dir = ScratchDir::new("fc-live-verify");
+        let fonts_dir = dir.path().join("fonts");
+        let cache_dir = dir.path().join("cache");
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::copy(sample_ttf, fonts_dir.join("normal.ttf")).unwrap();
+        std::fs::copy(sample_ttf, fonts_dir.join("no_family.ttf")).unwrap();
+        std::fs::copy(sample_ttf, fonts_dir.join("ignored.woff")).unwrap();
+        std::fs::copy(sample_ttf, fonts_dir.join("ignored.woff2")).unwrap();
+
+        let base_xml = format!(
+            "<?xml version=\"1.0\"?>\n\
+             <!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
+             <fontconfig>\n\
+               <dir>{}</dir>\n\
+               <match target=\"scan\">\n\
+                 <test name=\"file\" compare=\"contains\"><string>no_family.ttf</string></test>\n\
+                 <edit name=\"family\" mode=\"delete_all\"/>\n\
+               </match>\n\
+             </fontconfig>\n",
+            fonts_dir.display()
+        );
+        let isolated = build_isolated_fontconfig(&base_xml, dir.path(), &cache_dir)
+            .expect("should build isolated config");
+        let conf_path = dir.path().join("fonts.conf");
+        std::fs::write(&conf_path, isolated).unwrap();
+
+        let out = std::process::Command::new("fc-list")
+            .args([":", "file", "family"])
+            .env("FONTCONFIG_FILE", &conf_path)
+            .output()
+            .expect("run fc-list with isolated FONTCONFIG_FILE");
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !text.contains("ignored.woff"),
+            "desktop .woff/.woff2 should be rejected: {text}"
+        );
+        assert!(
+            text.contains("no_family.ttf: Unknown"),
+            "family-less font should receive Unknown fallback: {text}"
+        );
+        assert!(
+            text.contains("normal.ttf:") && !text.contains("normal.ttf: Unknown"),
+            "normal font should preserve its original family: {text}"
+        );
     }
 }
