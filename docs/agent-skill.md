@@ -103,8 +103,10 @@ Things to know:
   model reading it; expect to correct some outlines. The `.osm` export is
   marked `upload="false"`, so a person validates it in JOSM or iD before
   anything reaches OpenStreetMap.
-- **Imagery licensing is yours to check.** The default, Esri World Imagery, is
-  licensed for OpenStreetMap tracing. `--imagery` accepts any XYZ template or a
+- **Imagery licensing is yours to check.** Esri permits OpenStreetMap tracing
+  from the default, World Imagery (see the
+  [OSM wiki](https://wiki.openstreetmap.org/wiki/Esri)); check its terms for
+  any other use. `--imagery` accepts any XYZ template or a
   CORS-readable COG; make sure its terms allow deriving vector data.
 - **It needs a display** for the watchable mode. `--headless` runs without a
   window and still records video.

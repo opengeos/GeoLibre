@@ -167,8 +167,9 @@ Report the counts by type, the file paths, and what you left untraced
 result lives in the editable **Sketches** layer and the user can keep working
 with the same toolbar. `digitize close` when they are done.
 
-The output is a draft for human review. Esri World Imagery is licensed for
-OpenStreetMap tracing, and the `.osm` file is marked `upload="false"`: a person
+The output is a draft for human review. Esri permits OpenStreetMap tracing
+from World Imagery (<https://wiki.openstreetmap.org/wiki/Esri>), and the
+`.osm` file is marked `upload="false"`: a person
 validates it in JOSM or iD before anything reaches OSM.
 
 ## Commands
@@ -196,7 +197,7 @@ Tracing takes about 3 s per feature; a `draw` of 10 features runs ~35 s.
   panel or the map's edge strip. Reach it from a neighbouring frame.
 - **"… reaches outside the safe rect, so it could not be restored"**: a
   `replace` starts only when the old outline lies whole inside the safe rect.
-  `goto` until it does, or `delete` it and draw the new outline.
+  `goto` until it does, zooming out with `goto --zoom` if it is too long.
 - **"there is no … to replace"**: the id is stale, often because a failed
   replace redrew it under a new one. `look` again for the current ids.
 - **"… was left alone"**: the Select click did not land on that feature (the

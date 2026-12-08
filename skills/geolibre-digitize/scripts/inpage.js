@@ -1,7 +1,7 @@
 // Injected into the GeoLibre page by digitize.mjs (evaluated as one expression).
 // Everything hangs off window.__digitize; re-injection is a no-op.
 (() => {
-  const VERSION = 8;
+  const VERSION = 9;
   if (window.__digitize && window.__digitize.v === VERSION) return "ready";
   const D = (window.__digitize = { v: VERSION });
   const ACCENT = "#D97757";
@@ -169,6 +169,14 @@
   D.drawnIds = async () => (await D.cmd("getDrawnFeatures")).map(idOf);
 
   // Every sketch with its outline in page pixels of the current view.
+  // How many rings or lines a geometry holds; `px` describes only the first.
+  const partsOf = (geometry) => {
+    const c = (geometry && geometry.coordinates) || [];
+    if (geometry.type === "Polygon" || geometry.type === "MultiLineString") return c.length;
+    if (geometry.type === "MultiPolygon") return c.reduce((sum, rings) => sum + rings.length, 0);
+    return 1;
+  };
+
   D.features = async () => {
     const view = await D.view();
     return (await D.cmd("getDrawnFeatures")).map((f) => ({
@@ -180,6 +188,7 @@
           ? "line"
           : "point",
       tags: tagsOf(f.properties),
+      parts: partsOf(f.geometry),
       px: ringOf(f.geometry).map((c) => D.toPagePx(c, view)),
     }));
   };

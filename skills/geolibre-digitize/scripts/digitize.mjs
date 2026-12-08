@@ -417,6 +417,8 @@ function normalizeFeature(raw, index) {
   ) {
     fail(`${where}: "px" must be a list of [x, y] page-pixel pairs`);
   }
+  // Every click of the marker tool makes a marker of its own.
+  if (type === "point" && px.length !== 1) fail(`${where}: a point takes exactly one [x, y]`);
   if (type === "polygon") {
     const first = px[0];
     const last = px[px.length - 1];
@@ -927,9 +929,14 @@ async function bodyDraw(page, P, T) {
       if (!target) {
         throw new Error(`there is no ${F.replace} to replace; look again for the current ids`);
       }
+      if (target.parts > 1) {
+        throw new Error(
+          `${F.replace} has several parts or a hole, which a redraw could not restore; edit it with the toolbar instead`,
+        );
+      }
       if (await unreachable(target.px)) {
         throw new Error(
-          `${F.replace} reaches outside the safe rect, so it could not be restored if its replacement failed; goto so it lies whole inside, or delete it and draw the new outline`,
+          `${F.replace} reaches outside the safe rect, so it could not be restored if its replacement failed; goto (zooming out if need be) until it lies whole inside`,
         );
       }
     }
@@ -1132,11 +1139,12 @@ function cleanFeature(feature) {
 }
 
 function toOsmXml(features) {
+  // XML 1.0 has no way to write most control characters, so they are dropped.
   const esc = (text) =>
-    String(text).replace(
-      /[&<>"]/g,
-      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
-    );
+    String(text)
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
+      .replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const nodes = new Map();
   const nodeXml = [];
   const wayXml = [];
@@ -1203,7 +1211,7 @@ async function esriMaxZoom([lng, lat]) {
     try {
       const reply = await fetch(
         `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tilemap/${z}/${y}/${x}`,
-        { signal: AbortSignal.timeout(8000) },
+        { signal: AbortSignal.timeout(3000) },
       );
       const body = await reply.json();
       if (body.valid && body.data && body.data[0] === 1) return z;
@@ -1244,9 +1252,11 @@ const commands = {
       opts.app || process.env.GEOLIBRE_APP_URL || "https://web.geolibre.app",
     ).replace(/\/+$/, "");
     let imagery = IMAGERY.esri;
+    let customImagery = false;
     if (opts.imagery && opts.imagery !== "esri") {
       const url = String(opts.imagery);
       keepSecret(url);
+      customImagery = true;
       const cog = !url.includes("{z}");
       imagery = {
         name: String(opts["imagery-name"] || (cog ? "Imagery (COG)" : "Imagery")),
@@ -1271,6 +1281,7 @@ const commands = {
       dir,
       app,
       imagery: imagery.name,
+      customImagery,
       size: `${width}x${height}`,
       fields: fields.map(({ name, geometry }) => ({ name, geometry })),
       frame: 0,
@@ -1655,6 +1666,9 @@ const commands = {
       if (state.reloadSafe === false) {
         result.projectNote =
           "GeoLibre keeps credentials out of saved projects, so this file's imagery layer lacks its key; set the layer's URL again after opening it";
+      } else if (state.customImagery) {
+        result.projectNote =
+          "this file stores the imagery URL as GeoLibre saves it; a key in the URL's path, if it has one, is in the file";
       }
     }
     if (osm) {
