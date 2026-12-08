@@ -212,8 +212,15 @@ function displayEnv(spawn = spawnSync, { platform = process.platform, env = proc
     const found = spawn("pgrep", ["-u", String(os.userInfo().uid), "-x", name], {
       encoding: "utf8",
     });
-    // No pgrep on this machine: there is nothing to borrow a display from.
-    if (found.error) return { error: "pgrep not found; set DISPLAY or pass --headless" };
+    // No pgrep (or pgrep failed to spawn): there is nothing to borrow a display from.
+    if (found.error) {
+      return {
+        error:
+          found.error.code === "ENOENT"
+            ? "pgrep not found; set DISPLAY or pass --headless"
+            : `pgrep failed (${found.error.message}); set DISPLAY or pass --headless`,
+      };
+    }
     const pid = (found.stdout || "").trim().split("\n")[0];
     if (!pid) continue;
     try {
@@ -266,23 +273,39 @@ function browserOpen(state) {
   }
 }
 
-// Run files hold a call's params; cleaned up on normal exit and termination
-// signals (an uncatchable SIGKILL can still leave one behind).
+// Run files hold a call's params. Normal exits clean up via the exit hook;
+// stale files left by a killed process are swept at CLI startup without
+// installing signal handlers that would defer termination during spawnSync.
 const runFiles = new Set();
 function cleanupRunFiles() {
   for (const file of runFiles) fs.rmSync(file, { force: true });
   runFiles.clear();
 }
 process.on("exit", cleanupRunFiles);
-for (const [signal, code] of [
-  ["SIGHUP", 129],
-  ["SIGINT", 130],
-  ["SIGTERM", 143],
-]) {
-  process.on(signal, () => {
-    cleanupRunFiles();
-    process.exit(code);
-  });
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== "ESRCH";
+  }
+}
+
+function sweepStaleRunFiles(dir = STATE_DIR, isAlive = processAlive) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const match = /^\.run-(\d+)-[a-z0-9]+\.js$/i.exec(name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    if (!isAlive(pid)) fs.rmSync(path.join(dir, name), { force: true });
+  }
 }
 
 function tryRun(state, body, params = {}, extra = {}) {
@@ -953,11 +976,12 @@ async function bodyDraw(page, P, T) {
         );
       }
     }
+    const before = new Set(await T.ids());
     const old = F.replace ? await T.remove(F.replace) : null;
     if (F.replace && !old) {
       throw new Error(`there is no ${F.replace} to replace; look again for the current ids`);
     }
-    const before = new Set(await T.ids());
+    if (F.replace) before.delete(F.replace);
     let made = null;
     let failure = "the shape did not finish (no new feature); it was cancelled with Escape";
     try {
@@ -1482,6 +1506,9 @@ const commands = {
     } catch (error) {
       fail(`could not read features from ${source}: ${error.message}`);
     }
+    if (raw && typeof raw === "object" && "features" in raw && !Array.isArray(raw.features)) {
+      fail('"features" must be an array of features');
+    }
     const list = (
       Array.isArray(raw) ? raw : Array.isArray(raw?.features) ? raw.features : [raw]
     ).map(normalizeFeature);
@@ -1767,10 +1794,20 @@ function resolveGoto(opts, state) {
   return params;
 }
 
-export { cleanFeature, displayEnv, parseArgs, parseField, resolveGoto, squareRing, toOsmXml };
+export {
+  cleanFeature,
+  displayEnv,
+  parseArgs,
+  parseField,
+  resolveGoto,
+  squareRing,
+  sweepStaleRunFiles,
+  toOsmXml,
+};
 
 // Run as a command; stay quiet when imported.
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  sweepStaleRunFiles();
   const [command, ...rest] = process.argv.slice(2);
   const opts = parseArgs(rest);
   for (const [name, value] of Object.entries(opts)) {
