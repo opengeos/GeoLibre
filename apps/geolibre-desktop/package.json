@@ -80,7 +80,7 @@
     "i18next": "^27.2.11",
     "jspdf": "^4.2.1",
     "mapillary-js": "^4.1.2",
-    "maplibre-gl": "6.20.0",
+    "maplibre-gl": "6.21.0",
     "maplibre-gl-3d-tiles": "^0.5.11",
     "maplibre-gl-basemap-control": "^0.15.0",
     "maplibre-gl-components": "^0.33.0",
