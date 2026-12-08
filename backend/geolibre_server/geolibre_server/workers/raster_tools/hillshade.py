@@ -8,6 +8,8 @@ def main() -> None:
     import numpy as np
     import rasterio
 
+    from geolibre_server.workers.terrain_helpers import terrain_cell_size_m
+
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
     output_path = params["output_path"]
@@ -19,7 +21,7 @@ def main() -> None:
 
     with rasterio.open(input_path) as src:
         elev = src.read(1, masked=True).astype("float64")
-        xres, yres = src.res
+        xres, yres = terrain_cell_size_m(src)
         profile = src.profile.copy()
 
     input_invalid = np.ma.getmaskarray(elev) | ~np.isfinite(np.ma.filled(elev, np.nan))
