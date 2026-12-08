@@ -116,18 +116,26 @@ describe("AssistantPanel transcript follow", () => {
     await waitFor(() => assert.equal(streaming(), true));
 
     // A streaming reply that outgrows the transcript is followed to its end.
+    // The panel scrolls in an effect that can run after the chunk is on
+    // screen, so wait for both.
     box.content = 1000;
     model.write("First line. ");
-    await waitFor(() => assert.match(text(), /First line\./));
-    assert.equal(box.top, 800);
+    await waitFor(() => {
+      assert.match(text(), /First line\./);
+      assert.equal(box.top, 800);
+    });
 
     // A scroll up of a few pixels, inside the at-bottom threshold, keeps the
-    // reader's place as the next chunk arrives.
+    // reader's place as the next chunk arrives. React runs a render's effects
+    // before it starts the next render, so once a later chunk is on screen,
+    // the effect for this one has run.
     box.top = 790;
     fireEvent.scroll(transcript);
     box.content = 1300;
     model.write("Second line. ");
     await waitFor(() => assert.match(text(), /Second line\./));
+    model.write("Still the second line. ");
+    await waitFor(() => assert.match(text(), /Still the second line\./));
     assert.equal(box.top, 790);
 
     // Making the panel taller brings the bottom into view without a scroll
@@ -136,8 +144,10 @@ describe("AssistantPanel transcript follow", () => {
     act(() => resized.forEach((notify) => notify()));
     box.content = 1600;
     model.write("Third line. ");
-    await waitFor(() => assert.match(text(), /Third line\./));
-    assert.equal(box.top, 1100);
+    await waitFor(() => {
+      assert.match(text(), /Third line\./);
+      assert.equal(box.top, 1100);
+    });
 
     // A new prompt follows its reply even if the reader had scrolled away.
     box.top = 400;
@@ -149,8 +159,10 @@ describe("AssistantPanel transcript follow", () => {
     await waitFor(() => assert.equal(box.top, 1200));
     box.content = 2000;
     model.write("Porto reply. ");
-    await waitFor(() => assert.match(text(), /Porto reply\./));
-    assert.equal(box.top, 1500);
+    await waitFor(() => {
+      assert.match(text(), /Porto reply\./);
+      assert.equal(box.top, 1500);
+    });
     model.end();
     await waitFor(() => assert.equal(streaming(), false));
   });
