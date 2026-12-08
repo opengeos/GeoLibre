@@ -809,6 +809,15 @@ def test_to_html_maplibre_asks_the_displayed_map(m, monkeypatch):
     assert calls == [("toLightweightHtml", {"title": "Padova"}, 5)]
 
 
+def test_to_html_maplibre_sends_the_identify_target(m, monkeypatch):
+    # set_identify is session state in the app, so the export carries it, as
+    # the iframe export writes it into the project's interaction block.
+    calls = _reply_with(m, monkeypatch, {"html": "<!DOCTYPE html>", "skippedLayers": []})
+    m._ui = {"identify": ["a", "b"]}
+    m.to_html(mode="maplibre")
+    assert calls[0][1] == {"title": "GeoLibre Map", "identify": ["a", "b"]}
+
+
 def test_to_html_maplibre_writes_path_and_warns_on_skipped_layers(m, monkeypatch, tmp_path):
     _reply_with(m, monkeypatch, {"html": "<!DOCTYPE html>", "skippedLayers": ["Tiles", "DEM"]})
     out = tmp_path / "nested" / "light.html"

@@ -714,8 +714,9 @@ class Map(
                 with MapLibre GL JS directly, with their symbology, labels,
                 popups and a legend, without loading the app. It needs the map
                 shown with a running kernel (like :meth:`to_image`); ``width``,
-                ``height`` and ``app_url`` do not apply. A warning names the
-                layers the page cannot draw, and clustered point layers it
+                ``height`` and ``app_url`` do not apply. Click popups follow
+                :meth:`set_identify`, as in the iframe export. A warning names
+                the layers the page cannot draw, and clustered point layers it
                 draws as individual points.
             timeout: Seconds to wait for the displayed map in ``"maplibre"``
                 mode.
@@ -730,7 +731,9 @@ class Map(
             URLs or tile sources for a fully self-contained export.
         """
         if mode == "maplibre":
-            result = self.request("toLightweightHtml", {"title": title}, timeout=timeout)
+            result = self.request(
+                "toLightweightHtml", self._lightweight_html_params(title), timeout=timeout
+            )
             return self._write_lightweight_html(result, path)
         if mode != "iframe":
             raise ValueError(f"mode must be 'iframe' or 'maplibre', not {mode!r}")
@@ -759,8 +762,30 @@ class Map(
         timeout: float = 60.0,
     ) -> str | None:
         """Async variant of ``to_html(mode="maplibre")``; see :meth:`request_async`."""
-        result = await self.request_async("toLightweightHtml", {"title": title}, timeout=timeout)
+        result = await self.request_async(
+            "toLightweightHtml", self._lightweight_html_params(title), timeout=timeout
+        )
         return self._write_lightweight_html(result, path)
+
+    def _lightweight_html_params(self, title: str) -> dict[str, Any]:
+        """Build the ``toLightweightHtml`` command parameters.
+
+        The Identify target set with :meth:`set_identify` is session state in
+        the displayed app, which its project snapshot does not carry, so it is
+        sent along, as the iframe export writes it into the project's
+        ``interaction`` block.
+
+        Args:
+            title: The page title.
+
+        Returns:
+            The command parameters.
+        """
+        params: dict[str, Any] = {"title": title}
+        identify = self._ui.get("identify")
+        if identify is not None:
+            params["identify"] = list(identify) if isinstance(identify, list) else identify
+        return params
 
     @staticmethod
     def _write_lightweight_html(result: Any, path: str | None) -> str | None:

@@ -2,7 +2,6 @@ import {
   DEFAULT_PROJECT_NAME,
   detachProjectCopy,
   estimateGeoArrowSerializedGeoJsonBytes,
-  isFetchedGeoJson,
   materializeLayerGeoJson,
   parseProject,
   projectFromStore,
@@ -27,6 +26,7 @@ import {
   hasEditedGeometry,
 } from "../lib/edited-geometry-save";
 import { getPluginManager } from "./usePlugins";
+import { buildSelfContainedLayers } from "../lib/self-contained-layers";
 import { pluginManifestUrlsForIds } from "../lib/external-plugins";
 import {
   browserSaveFallsBackToDownload,
@@ -1285,14 +1285,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   // original files do not exist, so it must be self-contained — never file
   // references. Used by the Share dialog.
   const buildEmbeddedProject = async (nameOverride?: string) => {
-    const layers = (await buildEmbeddedLayers(useAppStore.getState().layers)).map(
-      // A save leaves a URL-referenced GeoJSON layer's downloaded features out;
-      // a self-contained export carries them. An unmarked copy is embedded.
-      (layer) =>
-        layer.geojson && isFetchedGeoJson(layer.geojson)
-          ? { ...layer, geojson: { ...layer.geojson } }
-          : layer,
-    );
+    // Shared with the scripting API's `toLightweightHtml`, so a Python export
+    // carries the same layers as the Project menu's.
+    const layers = await buildSelfContainedLayers(useAppStore.getState().layers);
     return buildCurrentProject(nameOverride, layers);
   };
 

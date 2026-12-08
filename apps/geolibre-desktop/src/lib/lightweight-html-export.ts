@@ -10,6 +10,7 @@ import {
   applyGroupEffects,
   documentLocale,
   excludeHiddenFieldsFromProject,
+  normalizeProjectInteraction,
   redactCredentials,
   styleValue,
   type GeoLibreLayer,
@@ -98,6 +99,26 @@ export function lightweightExportCandidates(
   groups: LayerGroup[] = [],
 ): GeoLibreLayer[] {
   return applyGroupEffects(layers, groups).filter((layer) => layer.visible);
+}
+
+/**
+ * The project with an Identify target a scripting caller passed, for the
+ * page's click popups.
+ *
+ * The app keeps a scripted Identify target (`setIdentify`) as session state,
+ * which a project snapshot does not carry, so Python's
+ * `to_html(mode="maplibre")` sends the target it set along with the command.
+ *
+ * @param project The project snapshot.
+ * @param identify A layer id, a list of layer ids, `"all"` or `null` (off).
+ *   `undefined` or an invalid value keeps the project's own target.
+ * @returns The project, with its `interaction.identify` replaced when given.
+ */
+export function withIdentifyTarget(project: GeoLibreProject, identify: unknown): GeoLibreProject {
+  const target = normalizeProjectInteraction({ identify })?.identify;
+  return target === undefined
+    ? project
+    : { ...project, interaction: { ...project.interaction, identify: target } };
 }
 
 /**
