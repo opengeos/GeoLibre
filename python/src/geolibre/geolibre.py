@@ -715,7 +715,7 @@ class Map(
                 popups and a legend, without loading the app. It needs the map
                 shown with a running kernel (like :meth:`to_image`); ``width``,
                 ``height`` and ``app_url`` do not apply. Click popups follow
-                :meth:`set_identify`, as in the iframe export. A warning names
+                :meth:`set_identify` (``None`` turns them off). A warning names
                 the layers the page cannot draw, and clustered point layers it
                 draws as individual points.
             timeout: Seconds to wait for the displayed map in ``"maplibre"``
@@ -772,8 +772,9 @@ class Map(
 
         The Identify target set with :meth:`set_identify` is session state in
         the displayed app, which its project snapshot does not carry, so it is
-        sent along, as the iframe export writes it into the project's
-        ``interaction`` block.
+        sent along. ``None`` (Identify off) is sent too: the iframe export can
+        leave it out because the app opens with Identify off, but the page
+        opens click popups on every layer when it gets no target.
 
         Args:
             title: The page title.
@@ -782,8 +783,6 @@ class Map(
             The command parameters.
         """
         params: dict[str, Any] = {"title": title}
-        # ``None`` is set_identify(None), Identify off, which the page must
-        # receive: without a target it opens click popups on every layer.
         if "identify" in self._ui:
             identify = self._ui["identify"]
             params["identify"] = list(identify) if isinstance(identify, list) else identify

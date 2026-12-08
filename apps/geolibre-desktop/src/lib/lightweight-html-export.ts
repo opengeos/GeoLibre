@@ -132,7 +132,8 @@ export function withExportFeatures(
   const live = new Map(liveLayers.map((layer) => [layer.id, layer]));
   let changed = false;
   const layers = project.layers.map((layer) => {
-    if (layer.type !== "geojson" || materializeLayerGeoJson(layer)) return layer;
+    // Cached: the page build converts the same GeoArrow batch again.
+    if (layer.type !== "geojson" || materializeLayerGeoJson(layer, { cache: true })) return layer;
     const embedded = layer.metadata?.embeddedGeoJSON;
     const geojson = isFeatureCollection(embedded)
       ? embedded
