@@ -1119,6 +1119,9 @@ pointing fontconfig at a private cache directory, rejecting desktop `.woff` and
 `.woff2` files (web `@font-face` fonts are unaffected), and assigning a fallback
 family to any remaining scanned font that lacks one. All system font
 directories, aliases, hinting, and `~/.config/fontconfig` rules remain active.
+The first launch populates GeoLibre's private font cache (which may add a brief
+one-time startup delay on systems with thousands of fonts); subsequent launches
+reuse the cache at normal speed.
 
 Setting `FONTCONFIG_FILE` in the environment always wins and opts out of this
 isolation:
