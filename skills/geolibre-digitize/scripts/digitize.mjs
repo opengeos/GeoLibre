@@ -83,6 +83,19 @@ function parseArgs(argv) {
 
 // A tag-form field as `name` or `name:geometry`. OSM keys carry colons of
 // their own (`addr:housenumber`), so only a known geometry counts as a suffix.
+// A tag key the Feature properties form can hold: the app's own rule for a
+// field name (isGeoEditorFieldName in @geolibre/core), which drops the rest.
+function tagKey(key, where) {
+  const bad =
+    !key.trim() ||
+    key.startsWith("__") ||
+    Object.hasOwn(Object.prototype, key) ||
+    // eslint-disable-next-line no-control-regex
+    /["\\\u0000-\u001f\u007f]/u.test(key);
+  if (bad) fail(`${where}: "${key}" cannot be a tag key`);
+  return key;
+}
+
 function parseField(text) {
   const [, name, geometry = "all"] = text.match(/^(.+?)(?::(all|polygon|line|point))?$/);
   return { name, geometry };
@@ -384,7 +397,9 @@ function normalizeFeature(raw, index) {
   }
   if (type === "line" && px.length < 2) fail(`${where}: a line needs at least 2 vertices`);
   const tags = {};
-  for (const [key, value] of Object.entries(raw.tags || {})) tags[key] = String(value);
+  for (const [key, value] of Object.entries(raw.tags || {})) {
+    tags[tagKey(key, where)] = String(value);
+  }
   const square = raw.square ?? (type === "polygon" && "building" in tags);
   if (type === "polygon" && square) px = squareRing(px);
   return { type, px, tags, replace: raw.replace ? String(raw.replace) : null };
@@ -1497,7 +1512,7 @@ const commands = {
     for (const pair of pairs) {
       const eq = pair.indexOf("=");
       if (eq < 1) fail(`bad tag "${pair}", expected key=value`);
-      tags[pair.slice(0, eq)] = pair.slice(eq + 1);
+      tags[tagKey(pair.slice(0, eq), "tag")] = pair.slice(eq + 1);
     }
     done(run(state, bodyEdit, { tag: { id: featureId(id), tags } }));
   },
@@ -1586,6 +1601,10 @@ const commands = {
       fs.mkdirSync(path.dirname(project), { recursive: true });
       fs.writeFileSync(project, JSON.stringify(run(state, bodyProject), null, 1) + "\n");
       result.project = project;
+      if (state.reloadSafe === false) {
+        result.projectNote =
+          "GeoLibre keeps credentials out of saved projects, so this file's imagery layer lacks its key; set the layer's URL again after opening it";
+      }
     }
     if (osm) {
       fs.mkdirSync(path.dirname(osm), { recursive: true });

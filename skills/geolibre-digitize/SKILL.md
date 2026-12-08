@@ -57,7 +57,8 @@ front, as `name:geometry` pairs with geometry `polygon`, `line`, `point` or
 keyed imagery the form is fixed at `open` (the reply carries `fixedFields`),
 so name every key up front, with `all` for a key that tags more than one
 geometry. Pass a keyed URL from an environment variable
-(`--imagery "$TILES_URL"`), so the key stays out of the transcript.
+(`--imagery "$TILES_URL"`), so the key stays out of the transcript. Replies
+hide a URL's query string, not its path: prefer a `?key=` form.
 
 Pick the zoom from the feature size: buildings at 0.10–0.15 m/px (zoom ≈ 19
 at mid latitudes, a house spans 100–200 px), roads and land use at 0.3–0.6
