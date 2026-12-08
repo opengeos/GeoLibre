@@ -37,6 +37,11 @@ import { isOllamaNetworkFailure, withOllamaOriginHint } from "../../lib/assistan
 import { configForProfile, selectActiveAssistantProfile } from "../../lib/assistant/profiles";
 import { openReplyLink } from "../../lib/assistant/reply-links";
 import { isSendKey } from "../../lib/assistant/send-key";
+import {
+  followsAfterScroll,
+  isAtLiveEdge,
+  maxScrollTop,
+} from "../../lib/assistant/transcript-follow";
 import { openExternalLink } from "../../lib/open-external";
 import { openSettingsSection } from "../layout/SettingsDialog";
 import { bedrockAuthFromConfig, hasModelPicker } from "../../lib/assistant/model-discovery";
@@ -183,6 +188,15 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
 
   const sectionRef = useRef<HTMLElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
+  // Whether the transcript follows new output. It does while the reader is at
+  // the bottom; scrolling up to reread stops it, and scrolling back down,
+  // sending a prompt or clearing the chat starts it again.
+  const followOutputRef = useRef(true);
+  // The transcript's scroll offset and max scroll offset at its last
+  // observation, to tell a reader scroll up from the panel's own scroll to
+  // the bottom or a browser clamp after shrinking content.
+  const lastScrollTopRef = useRef(0);
+  const lastMaxScrollTopRef = useRef(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Session-local prompt history. `null` means the user is editing a fresh
   // draft; otherwise it is the recalled entry's index.
@@ -421,14 +435,47 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     session.setSelection(activeProfile ?? null);
   }, [activeProfile, session, running]);
 
-  // Keep the latest turn in view. Skip when there is no conversation (e.g. the
-  // no-key setup card) so its heading stays pinned to the top instead of being
-  // scrolled out of view.
+  // Keep the latest turn in view while the reader is following it, so a
+  // streaming reply doesn't pull someone back down who scrolled up to reread.
+  // Skip when there is no conversation (e.g. the no-key setup card) so its
+  // heading stays pinned to the top instead of being scrolled out of view.
   useEffect(() => {
-    if (turns.length === 0) return;
+    if (turns.length === 0 || !followOutputRef.current) return;
     const el = outputRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    // Honour a reader scroll-up that has already moved scrollTop even if its
+    // scroll event has not been dispatched yet.
+    followOutputRef.current = followsAfterScroll(
+      true,
+      el,
+      lastScrollTopRef.current,
+      lastMaxScrollTopRef.current,
+    );
+    if (!followOutputRef.current) return;
+    el.scrollTop = el.scrollHeight;
+    // This scroll's event fires a frame later. Measure the reader's next scroll
+    // from where it left the transcript, so a scroll up in between still counts.
+    lastScrollTopRef.current = el.scrollTop;
+    lastMaxScrollTopRef.current = maxScrollTop(el);
   }, [turns]);
+
+  // Making the panel taller can bring the bottom into view without a scroll
+  // event (when nothing needed clamping), so a resize that reaches the bottom
+  // starts following again. A resize never stops it: one that shrinks the
+  // panel while following is caught up by the next streamed chunk.
+  useEffect(() => {
+    const el = outputRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (isAtLiveEdge(el)) {
+        followOutputRef.current = true;
+        lastScrollTopRef.current = el.scrollTop;
+        lastMaxScrollTopRef.current = maxScrollTop(el);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // Links in a reply open outside the app instead of navigating its webview
   // (system browser on the desktop, new tab on the web); see openReplyLink.
@@ -538,6 +585,12 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     // generator from a stopped/cleared run can no longer corrupt a new one.
     const userId = (turnIdRef.current += 1);
     const assistantId = (turnIdRef.current += 1);
+    // Sending is a request to see the answer, wherever the reader had scrolled.
+    followOutputRef.current = true;
+    if (outputRef.current) {
+      lastScrollTopRef.current = outputRef.current.scrollTop;
+      lastMaxScrollTopRef.current = maxScrollTop(outputRef.current);
+    }
     setTurns((prev) => [
       ...prev,
       { id: userId, role: "user", text: prompt },
@@ -690,6 +743,9 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
   // message starts fresh), stopping any in-flight run first.
   const clearConversation = () => {
     stop();
+    followOutputRef.current = true;
+    lastScrollTopRef.current = 0;
+    lastMaxScrollTopRef.current = 0;
     setTurns([]);
     session.reset();
   };
@@ -959,6 +1015,17 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
 
       <div
         ref={outputRef}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          followOutputRef.current = followsAfterScroll(
+            followOutputRef.current,
+            el,
+            lastScrollTopRef.current,
+            lastMaxScrollTopRef.current,
+          );
+          lastScrollTopRef.current = el.scrollTop;
+          lastMaxScrollTopRef.current = maxScrollTop(el);
+        }}
         className="flex-1 space-y-2 overflow-auto px-3 py-2 text-sm leading-relaxed"
       >
         {showSetup ? (
