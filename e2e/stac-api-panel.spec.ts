@@ -736,7 +736,7 @@ test("ticked results are added to the map together", async ({ page }) => {
   await expect(page.getByText("2 selected")).toBeVisible();
 
   await addSelected.selectOption("data");
-  await expect(page.getByText("Added 2 asset(s) to the map.")).toBeVisible();
+  await expect(page.getByText("Added 2 assets to the map.")).toBeVisible();
 
   // A new search starts with nothing ticked.
   await page.getByRole("button", { name: "Search items" }).click();
@@ -782,7 +782,7 @@ test("ticked results download into a chosen folder under distinct names", async 
   await searchTwoScenes(page);
   await page.getByRole("checkbox", { name: "Select all" }).check();
   await page.getByRole("button", { name: "Download to folder…" }).click();
-  await expect(page.getByText("Downloaded 2 file(s) to picked-folder.")).toBeVisible();
+  await expect(page.getByText("Downloaded 2 files to picked-folder.")).toBeVisible();
 
   const files = await page.evaluate(
     () => (window as unknown as { __downloaded: Record<string, string> }).__downloaded,

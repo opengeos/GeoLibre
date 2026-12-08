@@ -436,17 +436,20 @@ let labels: StacLabels = {
   bulkAdd: "Add selected",
   bulkAddHint: "Add one asset of every selected item to the map",
   bulkAddProgress: (done, total) => `Adding ${done} of ${total}…`,
-  bulkAdded: (count) => `Added ${count} asset(s) to the map.`,
+  bulkAdded: (count) => `Added ${count} ${count === 1 ? "asset" : "assets"} to the map.`,
   bulkFailed: (names) => `Failed: ${names}.`,
-  bulkSkipped: (count) => `Skipped ${count} selected item(s) without a usable asset.`,
+  bulkSkipped: (count) =>
+    `Skipped ${count} selected ${count === 1 ? "item" : "items"} without a usable asset.`,
   downloadAsset: "Asset to download",
   downloadToFolder: "Download to folder…",
   downloadUnsupported: "Downloading to a folder needs the desktop app, Chrome or Edge.",
   parallelDownloads: "Parallel downloads",
   downloadProgress: (done, total, percent) =>
     `Downloading: ${done} of ${total} file(s), ${percent}%`,
-  downloadDone: (count, folder) => `Downloaded ${count} file(s) to ${folder}.`,
-  downloadCancelled: (count) => `Download cancelled. ${count} file(s) were saved.`,
+  downloadDone: (count, folder) =>
+    `Downloaded ${count} ${count === 1 ? "file" : "files"} to ${folder}.`,
+  downloadCancelled: (count) =>
+    `Download cancelled. ${count} ${count === 1 ? "file was" : "files were"} saved.`,
   cancelDownload: "Cancel download",
   sortLabel: "Sort by date",
   sortDefault: "Server default",

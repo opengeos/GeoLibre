@@ -53,9 +53,13 @@ function baseName(href: string): string {
   return safeName(name) || "download";
 }
 
-/** A name with path separators and reserved characters replaced. */
+/** Names Windows reserves for devices, with or without an extension. */
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
+
+/** A name with path separators, reserved characters and Windows device names made safe. */
 function safeName(name: string): string {
-  return name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/^\.+/, "");
+  const safe = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/^\.+/, "");
+  return WINDOWS_DEVICE.test(safe) ? `_${safe}` : safe;
 }
 
 /**
@@ -267,7 +271,12 @@ export function browserDownloadFolder(
     label: directory.name,
     async save(url, fileName, onProgress, signal) {
       const response = await fetcher(url, { signal });
-      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        // Release the connection rather than leave it held until collected.
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(`HTTP ${response.status}`);
+      }
+      if (!response.body) throw new Error("The server sent no file.");
       const length = Number(response.headers.get("content-length"));
       // A compressed response's length is not the size of what is written out. A cross-origin
       // response hides `Content-Encoding` but not `Content-Length`, so there a decoded body may

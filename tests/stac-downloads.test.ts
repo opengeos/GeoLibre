@@ -248,3 +248,8 @@ test("a cross-origin download shorter than its length is still refused", async (
   );
   assert.equal(files.size, 0);
 });
+
+test("a Windows device name is not used as a file name", () => {
+  const { jobs: planned } = planDownloads([item("a", "https://x.test/dir/CON.tif")], "data");
+  assert.equal(planned[0].fileName, "_CON.tif");
+});
