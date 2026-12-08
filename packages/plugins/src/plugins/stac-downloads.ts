@@ -23,6 +23,11 @@ export function clampParallelDownloads(value: number): number {
   return Math.min(MAX_PARALLEL_DOWNLOADS, Math.max(MIN_PARALLEL_DOWNLOADS, Math.floor(value)));
 }
 
+/** Whether an asset address can be fetched into a folder: plain HTTP(S) only. */
+export function isDownloadableHref(href: string | undefined): href is string {
+  return Boolean(href) && /^https?:\/\//i.test(href as string);
+}
+
 /** One file to fetch. */
 export interface DownloadJob {
   item: StacItem;
@@ -70,7 +75,7 @@ export function planDownloads(
   const seen = new Set<string>();
   for (const item of items) {
     const href = item.assets?.[key]?.href;
-    if (!href || !/^https?:\/\//i.test(href)) {
+    if (!isDownloadableHref(href)) {
       missing.push(item);
       continue;
     }
@@ -265,8 +270,8 @@ export function browserDownloadFolder(
       if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
       const length = Number(response.headers.get("content-length"));
       // A compressed response's length is not the size of what is written out. A cross-origin
-      // response hides `Content-Encoding` but not `Content-Length`, so there the length only
-      // guides progress and is not held against the bytes received.
+      // response hides `Content-Encoding` but not `Content-Length`, so there a decoded body may
+      // run past the length; only falling short of it shows a cut-off transfer.
       const total = !response.headers.get("content-encoding") && length > 0 ? length : null;
       const exact = response.type !== "cors" && response.type !== "opaque";
       const name = await claim(fileName);
@@ -285,7 +290,7 @@ export function browserDownloadFolder(
           received += value.byteLength;
           onProgress(received, total);
         }
-        if (exact && total !== null && received !== total) {
+        if (total !== null && (exact ? received !== total : received < total)) {
           throw new Error("The download ended early.");
         }
         await writable.close();

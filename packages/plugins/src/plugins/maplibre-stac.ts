@@ -96,6 +96,7 @@ import {
   canDownloadToFolder,
   clampParallelDownloads,
   defaultParallelDownloads,
+  isDownloadableHref,
   MAX_PARALLEL_DOWNLOADS,
   MIN_PARALLEL_DOWNLOADS,
   pickDownloadTarget,
@@ -437,7 +438,7 @@ let labels: StacLabels = {
   bulkAddProgress: (done, total) => `Adding ${done} of ${total}…`,
   bulkAdded: (count) => `Added ${count} asset(s) to the map.`,
   bulkFailed: (names) => `Failed: ${names}.`,
-  bulkSkipped: (count) => `${count} selected item(s) have no such asset.`,
+  bulkSkipped: (count) => `Skipped ${count} selected item(s) without a usable asset.`,
   downloadAsset: "Asset to download",
   downloadToFolder: "Download to folder…",
   downloadUnsupported: "Downloading to a folder needs the desktop app, Chrome or Edge.",
@@ -1879,7 +1880,7 @@ function buildPanel(container: HTMLElement): () => void {
     progressRow.style.display = downloadAbort ? "flex" : "none";
     fillAssetMenu(bulkAddSelect, labels.bulkAdd, items, canAdd);
     fillAssetMenu(bulkDownloadSelect, undefined, items, (_item, _key, asset) =>
-      /^https?:/i.test(asset.href),
+      isDownloadableHref(asset.href),
     );
     const supported = canDownloadToFolder(appRef);
     bulkDownloadButton.title = supported ? "" : labels.downloadUnsupported;
@@ -1957,6 +1958,10 @@ function buildPanel(container: HTMLElement): () => void {
     }
     // Planned before the picker opens, so ticks changed while it is open do not shift the set.
     const { jobs, missing } = planDownloads(checkedItems(), key);
+    if (!jobs.length) {
+      setStatus(labels.bulkSkipped(missing.length), true);
+      return;
+    }
     bulkBusy = true;
     updateSelectionBar();
     const abort = new AbortController();

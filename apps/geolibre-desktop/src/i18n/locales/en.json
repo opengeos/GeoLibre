@@ -6266,7 +6266,7 @@
     "bulkAddProgress": "Adding {{done}} of {{total}}…",
     "bulkAdded": "Added {{count}} asset(s) to the map.",
     "bulkFailed": "Failed: {{names}}.",
-    "bulkSkipped": "{{count}} selected item(s) have no such asset.",
+    "bulkSkipped": "Skipped {{count}} selected item(s) without a usable asset.",
     "downloadAsset": "Asset to download",
     "downloadToFolder": "Download to folder…",
     "downloadUnsupported": "Downloading to a folder needs the desktop app, Chrome or Edge.",

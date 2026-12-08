@@ -809,5 +809,6 @@ test("a search with no results shows no selection bar", async ({ page }) => {
   await connect(page, API);
   await page.getByLabel("Limit search to the current map extent").uncheck();
   await page.getByRole("button", { name: "Search items" }).click();
+  await expect(page.getByText("No STAC items matched these filters.")).toBeVisible();
   await expect(page.getByText("Select all")).toBeHidden();
 });

@@ -234,3 +234,17 @@ test("a cross-origin length that differs from the decoded bytes is not a failure
   await folder.save("https://x.test/a", "a.json", () => {}, undefined);
   assert.equal(files.get("a.json"), "decoded body");
 });
+
+test("a cross-origin download shorter than its length is still refused", async () => {
+  const files = new Map<string, string>();
+  const folder = browserDownloadFolder(folderOf(files), async () =>
+    Object.defineProperty(new Response("abc", { headers: { "content-length": "10" } }), "type", {
+      value: "cors",
+    }),
+  );
+  await assert.rejects(
+    folder.save("https://x.test/a", "a.tif", () => {}, undefined),
+    /ended early/,
+  );
+  assert.equal(files.size, 0);
+});
