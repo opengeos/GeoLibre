@@ -18,7 +18,9 @@ export function usesLocalhostCustomSchemeOrigin(platform?: NativeMediaPlatform):
   if (typeof navigator === "undefined") return false;
   const ua = navigator.userAgent ?? "";
   const navPlatform = navigator.platform ?? "";
-  return /Android/i.test(ua) || /Win/i.test(navPlatform) || /Windows/i.test(ua);
+  // navigator.platform is "Win32" or "Win64" on Windows. Unanchored, the
+  // pattern also matched the "Darwin" that happy-dom reports on a macOS host.
+  return /Android/i.test(ua) || /^Win/i.test(navPlatform) || /Windows/i.test(ua);
 }
 
 function nativeProtocolOrigin(scheme: string, platform?: NativeMediaPlatform): string {

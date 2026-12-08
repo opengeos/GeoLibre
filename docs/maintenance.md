@@ -218,7 +218,7 @@ together.
 
 ### `mapbox-gl`
 
-Mapbox is pinned to an exact version (3.36.0, checked against Mapbox Standard
+Mapbox is pinned to an exact version (3.36.1, checked against Mapbox Standard
 with a valid access token). Keep the npm version, CDN version, and integrity
 hashes together, and repeat the `e2e/mapbox-*.spec.ts` run with `MAPBOX_TOKEN`
 set before taking the next upgrade.

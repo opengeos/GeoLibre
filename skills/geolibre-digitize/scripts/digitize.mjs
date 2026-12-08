@@ -196,8 +196,8 @@ function saveState(state) {
 // shell often lacks; borrow them from a running desktop process. Only the
 // four display variables are read from that process's environment, which
 // holds the user's other secrets too: keep it to those.
-function displayEnv() {
-  if (process.platform !== "linux" || process.env.DISPLAY || process.env.WAYLAND_DISPLAY) return {};
+function displayEnv(spawn = spawnSync, { platform = process.platform, env = process.env } = {}) {
+  if (platform !== "linux" || env.DISPLAY || env.WAYLAND_DISPLAY) return { env: {} };
   const names = [
     "plasmashell",
     "gnome-shell",
@@ -209,28 +209,35 @@ function displayEnv() {
     "cinnamon",
   ];
   for (const name of names) {
-    const found = spawnSync("pgrep", ["-u", String(os.userInfo().uid), "-x", name], {
+    const found = spawn("pgrep", ["-u", String(os.userInfo().uid), "-x", name], {
       encoding: "utf8",
     });
-    // No pgrep on this machine: there is nothing to borrow a display from.
-    if (found.error) return null;
+    // No pgrep (or pgrep failed to spawn): there is nothing to borrow a display from.
+    if (found.error) {
+      return {
+        error:
+          found.error.code === "ENOENT"
+            ? "pgrep not found; set DISPLAY or pass --headless"
+            : `pgrep failed (${found.error.message}); set DISPLAY or pass --headless`,
+      };
+    }
     const pid = (found.stdout || "").trim().split("\n")[0];
     if (!pid) continue;
     try {
-      const env = {};
+      const foundEnv = {};
       for (const entry of fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0")) {
         const eq = entry.indexOf("=");
         const key = entry.slice(0, eq);
         if (["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"].includes(key)) {
-          env[key] = entry.slice(eq + 1);
+          foundEnv[key] = entry.slice(eq + 1);
         }
       }
-      if (env.DISPLAY || env.WAYLAND_DISPLAY) return env;
+      if (foundEnv.DISPLAY || foundEnv.WAYLAND_DISPLAY) return { env: foundEnv };
     } catch {
       /* unreadable environ: try the next process */
     }
   }
-  return null;
+  return { error: "no desktop display found for a headed browser; pass --headless or set DISPLAY" };
 }
 
 function pw(state, args, extra = {}) {
@@ -266,11 +273,40 @@ function browserOpen(state) {
   }
 }
 
-// Run files hold a call's params; none outlives the process, however it ends.
+// Run files hold a call's params. Normal exits clean up via the exit hook;
+// stale files left by a killed process are swept at CLI startup without
+// installing signal handlers that would defer termination during spawnSync.
 const runFiles = new Set();
-process.on("exit", () => {
+function cleanupRunFiles() {
   for (const file of runFiles) fs.rmSync(file, { force: true });
-});
+  runFiles.clear();
+}
+process.on("exit", cleanupRunFiles);
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== "ESRCH";
+  }
+}
+
+function sweepStaleRunFiles(dir = STATE_DIR, isAlive = processAlive) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const match = /^\.run-(\d+)-[a-z0-9]+\.js$/i.exec(name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    if (!isAlive(pid)) fs.rmSync(path.join(dir, name), { force: true });
+  }
+}
 
 function tryRun(state, body, params = {}, extra = {}) {
   // The body runs in the browser CLI from its source text, so it can name
@@ -940,10 +976,12 @@ async function bodyDraw(page, P, T) {
         );
       }
     }
+    const before = new Set(await T.ids());
     const old = F.replace ? await T.remove(F.replace) : null;
     if (F.replace && !old) {
       throw new Error(`there is no ${F.replace} to replace; look again for the current ids`);
     }
+    if (F.replace) before.delete(F.replace);
     let made = null;
     let failure = "the shape did not finish (no new feature); it was cancelled with Escape";
     try {
@@ -952,6 +990,14 @@ async function bodyDraw(page, P, T) {
       failure = String((error && error.message) || error);
       // Cancel whatever part of the shape is on the map.
       await page.keyboard.press("Escape").catch(() => {});
+      const saved = (await T.ids().catch(() => [])).find((id) => !before.has(id));
+      if (saved) {
+        made = {
+          id: saved,
+          untagged: Object.keys(F.tags),
+          warning: `traced, but failed afterwards (${failure}); check its geometry and tags`,
+        };
+      }
     }
     if (!made) {
       // The outline being replaced is already deleted: trace it again as it was.
@@ -974,7 +1020,7 @@ async function bodyDraw(page, P, T) {
       throw new Error(`${failure}${note}`);
     }
     return page.evaluate(
-      async ({ id, untagged, formError, style }) => {
+      async ({ id, untagged, warning, style }) => {
         const D = window.__digitize;
         await D.styleSketches(style);
         const f = (await D.features()).find((item) => item.id === id);
@@ -982,12 +1028,19 @@ async function bodyDraw(page, P, T) {
           id,
           ...(f ? { shape: f.shape, tags: f.tags, px: f.px.map((p) => p.map(Math.round)) } : {}),
           ...(untagged.length ? { untagged } : {}),
-          ...(formError
-            ? { warning: `traced, but the tag form failed (${formError}); set its tags with tag` }
-            : {}),
+          ...(warning ? { warning } : {}),
         };
       },
-      { id: made.id, untagged: made.untagged, formError: made.formError || null, style: P.style },
+      {
+        id: made.id,
+        untagged: made.untagged,
+        warning:
+          made.warning ||
+          (made.formError
+            ? `traced, but the tag form failed (${made.formError}); set its tags with tag`
+            : null),
+        style: P.style,
+      },
     );
   };
 
@@ -1290,9 +1343,9 @@ const commands = {
     };
     const url = `${app}/?embed=1&welcome=0&lat=${center[1]}&lon=${center[0]}&zoom=${zoom}`;
     const headed = !opts.headless;
-    const env = headed ? displayEnv() : {};
-    if (headed && env === null)
-      fail("no desktop display found for a headed browser; pass --headless or set DISPLAY");
+    const display = headed ? displayEnv() : { env: {} };
+    if (display.error) fail(display.error);
+    const env = display.env;
     // Opening again closes the session's browser, and its sketches with it.
     // Without --force that happens only when the session is known to be empty
     // or its browser is known to be gone.
@@ -1382,22 +1435,7 @@ const commands = {
 
   goto(opts) {
     const state = loadState(opts.session);
-    const params = {
-      duration: number(opts, "duration", 900, { min: 0, max: 20000 }),
-      caption: opts.caption,
-    };
-    if (opts.frame !== undefined) {
-      const frame = (state.frames || [])[number(opts, "frame", 0, { min: 1, whole: true }) - 1];
-      if (!frame) fail(`no frame ${opts.frame}; run frames --bbox first`);
-      params.center = frame.center;
-      params.zoom = frame.zoom;
-    } else {
-      if (opts.center) params.center = lngLat(opts.center, "--center");
-      if (opts.by) params.by = numbers(opts.by, 2, "--by");
-      if (opts.zoom !== undefined) params.zoom = number(opts, "zoom", 19, { min: 0, max: 24 });
-      if (!params.center && !params.by && params.zoom === undefined)
-        fail("goto needs --center, --by, --zoom or --frame");
-    }
+    const params = resolveGoto(opts, state);
     const info = run(state, bodyGoto, params);
     state.look = null;
     saveState(state);
@@ -1468,7 +1506,12 @@ const commands = {
     } catch (error) {
       fail(`could not read features from ${source}: ${error.message}`);
     }
-    const list = (Array.isArray(raw) ? raw : (raw && raw.features) || [raw]).map(normalizeFeature);
+    if (raw && typeof raw === "object" && "features" in raw && !Array.isArray(raw.features)) {
+      fail('"features" must be an array of features');
+    }
+    const list = (
+      Array.isArray(raw) ? raw : Array.isArray(raw?.features) ? raw.features : [raw]
+    ).map(normalizeFeature);
     if (!state.look && !opts.force)
       fail("run look first: draw works in the pixels of the latest look image");
     // Tags are typed into the Feature properties form, so each key needs a field.
@@ -1730,10 +1773,41 @@ const commands = {
   },
 };
 
-export { cleanFeature, parseArgs, parseField, squareRing, toOsmXml };
+function resolveGoto(opts, state) {
+  const params = {
+    duration: number(opts, "duration", 900, { min: 0, max: 20000 }),
+    caption: opts.caption,
+  };
+  if (opts.frame !== undefined) {
+    const frame = (state.frames || [])[number(opts, "frame", 0, { min: 1, whole: true }) - 1];
+    if (!frame) fail(`no frame ${opts.frame}; run frames --bbox first`);
+    params.center = frame.center;
+    params.zoom =
+      opts.zoom !== undefined ? number(opts, "zoom", 19, { min: 0, max: 24 }) : frame.zoom;
+  } else {
+    if (opts.center) params.center = lngLat(opts.center, "--center");
+    if (opts.by) params.by = numbers(opts.by, 2, "--by");
+    if (opts.zoom !== undefined) params.zoom = number(opts, "zoom", 19, { min: 0, max: 24 });
+    if (!params.center && !params.by && params.zoom === undefined)
+      fail("goto needs --center, --by, --zoom or --frame");
+  }
+  return params;
+}
+
+export {
+  cleanFeature,
+  displayEnv,
+  parseArgs,
+  parseField,
+  resolveGoto,
+  squareRing,
+  sweepStaleRunFiles,
+  toOsmXml,
+};
 
 // Run as a command; stay quiet when imported.
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  sweepStaleRunFiles();
   const [command, ...rest] = process.argv.slice(2);
   const opts = parseArgs(rest);
   for (const [name, value] of Object.entries(opts)) {
