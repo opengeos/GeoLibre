@@ -207,12 +207,15 @@ have your latest changes.
 
 ### Linux desktop app
 
-The Linux desktop app runs in WebKitGTK, which has its own GPU quirks. The app
-sets the WebKitGTK rendering options known to work for your WebKitGTK version
-and GPU at startup (including the DMA-BUF renderer settings on NVIDIA), and
-works around a WebAssembly crash on CPUs without AVX. A value you set yourself
-in the environment, such as `WEBKIT_DISABLE_DMABUF_RENDERER=1`, always wins, so
-that is the first thing to try if the window is blank or the map flickers. See
+The Linux desktop app runs in WebKitGTK, which has its own GPU and fontconfig
+quirks. At startup it sets the WebKitGTK rendering options known to work for
+your WebKitGTK version and GPU (including the DMA-BUF renderer settings on
+NVIDIA), isolates its fontconfig cache from corrupted or cross-version user
+caches and desktop `.woff`/`.woff2` fonts, and works around a WebAssembly crash
+on CPUs without AVX. A value you set yourself in the environment, such as
+`WEBKIT_DISABLE_DMABUF_RENDERER=1` or `FONTCONFIG_FILE=/etc/fonts/fonts.conf`,
+always wins, so those are the first things to try if the window is blank or the
+map flickers. See
 [Linux desktop troubleshooting](../getting-started.md#linux-desktop-troubleshooting).
 
 ## Plugins do not appear to activate

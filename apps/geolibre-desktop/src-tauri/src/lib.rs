@@ -59,6 +59,7 @@ mod http_client;
 mod image_scope;
 mod in_flight;
 mod jupyter;
+mod linux_fontconfig;
 mod linux_webkit;
 // Live MCP command relay served by the shell itself (no sidecar or Jupyter),
 // so every desktop build, the Mac App Store one included, can be driven by the

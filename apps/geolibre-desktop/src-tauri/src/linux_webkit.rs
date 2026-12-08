@@ -1,6 +1,6 @@
 //! Linux WebKitGTK environment workarounds applied before the webview starts:
-//! the DMABUF renderer choice, the no-AVX WebAssembly OSR crash, and portal
-//! file dialogs.
+//! fontconfig cache isolation, the DMABUF renderer choice, the no-AVX
+//! WebAssembly OSR crash, and portal file dialogs.
 
 #[cfg(target_os = "linux")]
 use std::fs;
@@ -113,6 +113,7 @@ fn linux_needs_wasm_osr_workaround(cpu_supports_avx: bool, opted_out: bool) -> b
 
 #[cfg(target_os = "linux")]
 pub(crate) fn configure_linux_webkit() {
+    crate::linux_fontconfig::configure_linux_fontconfig();
     // WebKitGTK's DMABUF renderer could fail to allocate GBM buffers on older
     // graphics stacks, leaving the Tauri window blank, so it used to be
     // disabled here unconditionally. Disabling it also forces a slow readback

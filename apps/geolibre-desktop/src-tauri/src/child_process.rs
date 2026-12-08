@@ -256,10 +256,49 @@ pub(crate) fn clear_appimage_python_env(command: &mut Command) {
     }
 }
 
+/// Drop `FONTCONFIG_FILE` from managed sidecar/Jupyter child processes when it
+/// points to GeoLibre's own WebKitGTK workaround config, while preserving any
+/// explicit `FONTCONFIG_FILE` the user or distribution set.
+///
+/// Sidecar and Jupyter spawn Python tools (such as uv, matplotlib, GDAL, and
+/// user notebooks) that do not use WebKitGTK/Skia and may bundle their own
+/// fontconfig or write caches. Dropping GeoLibre's managed `FONTCONFIG_FILE`
+/// keeps these managed children from writing foreign cache files into
+/// GeoLibre's private WebKitGTK cache directory (external apps launched via
+/// `tauri-plugin-opener` are handled on the next launch by
+/// `linux_fontconfig`'s private cache sanitizer).
+#[cfg(all(target_os = "linux", not(feature = "mas")))]
+fn clear_managed_fontconfig_env_for(
+    command: &mut Command,
+    current_fontconfig_file: Option<&OsStr>,
+    managed: Option<&std::path::Path>,
+) {
+    let Some(managed) = managed else {
+        return;
+    };
+    if current_fontconfig_file == Some(managed.as_os_str()) {
+        command.env_remove("FONTCONFIG_FILE");
+    }
+}
+
+#[cfg(all(target_os = "linux", not(feature = "mas")))]
+fn clear_managed_fontconfig_env(command: &mut Command) {
+    let current = env::var_os("FONTCONFIG_FILE");
+    clear_managed_fontconfig_env_for(
+        command,
+        current.as_deref(),
+        crate::linux_fontconfig::managed_fontconfig_file(),
+    );
+}
+
+#[cfg(all(not(target_os = "linux"), not(feature = "mas")))]
+fn clear_managed_fontconfig_env(_command: &mut Command) {}
+
 #[cfg(not(feature = "mas"))]
 pub(crate) fn configure_sidecar_process(command: &mut Command) {
     // Both callers (the sidecar and Jupyter launches) run Python through uv.
     clear_appimage_python_env(command);
+    clear_managed_fontconfig_env(command);
     configure_sidecar_process_impl(command);
 }
 
@@ -722,5 +761,39 @@ mod tests {
             gone,
             "surviving descendant in process group must be terminated"
         );
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn clear_managed_fontconfig_env_strips_only_geolibre_managed_path() {
+        let managed = std::path::Path::new("/tmp/geolibre-managed-fonts.conf");
+
+        // When FONTCONFIG_FILE matches GeoLibre's managed config, remove it from the child.
+        let mut cmd = Command::new("true");
+        super::clear_managed_fontconfig_env_for(&mut cmd, Some(managed.as_os_str()), Some(managed));
+        assert!(cmd
+            .get_envs()
+            .any(|(k, v)| k == OsStr::new("FONTCONFIG_FILE") && v.is_none()));
+
+        // When FONTCONFIG_FILE is a user-provided config, do not schedule a removal
+        // and preserve unrelated child env removals.
+        let mut user_cmd = Command::new("true");
+        user_cmd.env_remove("UNRELATED_VAR");
+        super::clear_managed_fontconfig_env_for(
+            &mut user_cmd,
+            Some(OsStr::new("/etc/fonts/custom.conf")),
+            Some(managed),
+        );
+        assert!(!user_cmd
+            .get_envs()
+            .any(|(k, v)| k == OsStr::new("FONTCONFIG_FILE") && v.is_none()));
+        assert!(user_cmd
+            .get_envs()
+            .any(|(k, v)| k == OsStr::new("UNRELATED_VAR") && v.is_none()));
+
+        // When FONTCONFIG_FILE is unset, leave the child environment untouched.
+        let mut unset_cmd = Command::new("true");
+        super::clear_managed_fontconfig_env_for(&mut unset_cmd, None, Some(managed));
+        assert!(unset_cmd.get_envs().next().is_none());
     }
 }
