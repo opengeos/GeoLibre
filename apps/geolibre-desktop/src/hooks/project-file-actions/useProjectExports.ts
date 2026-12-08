@@ -1,6 +1,4 @@
 import {
-  applyGroupEffects,
-  DEFAULT_LEGEND_CONFIG,
   DEFAULT_PROJECT_NAME,
   extractLayerStyleEntries,
   serializeLayerStylesFile,
@@ -23,17 +21,11 @@ import {
   collectGeojsonLayersForExport,
   isExportDataAllowed,
 } from "../../lib/geojson-zip-export";
-import { colormapColors } from "@geolibre/plugins/colormap-colors";
-import { buildAutoLegend } from "../../lib/auto-legend";
 import { buildProjectHtml, viewerChromeParams } from "../../lib/html-export";
-import {
-  buildLightweightHtml,
-  lightweightExportCandidates,
-} from "../../lib/lightweight-html-export";
+import { buildProjectLightweightHtml } from "../../lib/lightweight-html-project";
 import { isLayersPanelCollapsed } from "../../lib/layer-panel-collapse";
 import { pickLayerStylesFile } from "../../lib/layer-style-files";
 import { notify } from "../../lib/notify";
-import { bakeStoryMarkerImages } from "../../lib/storymap-marker-images";
 import { APP_LAYERS_FILE_HOST, buildLayersFileContent } from "../../lib/startup-layers";
 import {
   browserSaveFallsBackToDownload,
@@ -75,7 +67,7 @@ export function useProjectExports({
   buildEmbeddedProject,
   setActionError,
 }: ProjectExportsDeps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [layerStyleImportResult, setLayerStyleImportResult] =
     useState<LayerStyleImportResult | null>(null);
   const [saveLayerEditsDialogOpen, setSaveLayerEditsDialogOpen] = useState(false);
@@ -198,30 +190,10 @@ export function useProjectExports({
       }
       const { project, defaultProjectName } = await buildEmbeddedProject(projectName);
       if (useAppStore.getState().projectGeneration !== exportProjectGeneration) return false;
-      const groups = project.layerGroups ?? [];
-      // The legend reads the group-folded layers, so its opacities match the
-      // page; the export keeps only the entries of the layers it draws.
-      const legend = buildAutoLegend(
-        applyGroupEffects(project.layers, groups),
-        project.legend ?? DEFAULT_LEGEND_CONFIG,
-        { locale: i18n.language, resolveColormapColors: colormapColors },
-      );
-      const { html, skippedLayers, unclusteredLayers } = buildLightweightHtml({
+      const { html, skippedLayers, unclusteredLayers } = await buildProjectLightweightHtml(
         project,
-        title: defaultProjectName,
-        lang: i18n.language,
-        // Marker sprites need a canvas, so they are baked here, as the story
-        // map export does.
-        markerImages: await bakeStoryMarkerImages(
-          lightweightExportCandidates(project.layers, groups),
-        ),
-        legend: {
-          title: project.legend?.title || DEFAULT_LEGEND_CONFIG.title,
-          entries: legend,
-          low: t("legendPanel.low"),
-          high: t("legendPanel.high"),
-        },
-      });
+        defaultProjectName,
+      );
       const savedPath = await saveTextFileWithFallback(html, {
         defaultName,
         filters: [{ name: t("toolbar.item.htmlFile"), extensions: ["html"] }],

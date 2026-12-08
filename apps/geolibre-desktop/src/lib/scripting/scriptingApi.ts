@@ -37,6 +37,10 @@ import { parameterKind } from "../whitebox-param-kind";
 import { canUseLayerForParameter, fetchLayerBytes } from "../whitebox-layer-inputs";
 import { createAppAPI } from "../../hooks/usePlugins";
 import { buildModelToolCatalog } from "../model-tool-catalog";
+import { buildProjectSnapshot } from "../build-project-snapshot";
+import { withIdentifyTarget } from "../lightweight-html-export";
+import { buildProjectLightweightHtml } from "../lightweight-html-project";
+import { buildSelfContainedLayers } from "../self-contained-layers";
 import {
   SCRIPT_MAP_CONTROL_EVENT,
   SCRIPTABLE_MAP_CONTROLS,
@@ -861,6 +865,29 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
       const engine = getController();
       if (!engine) throw new Error("The map is not ready yet");
       return imageBlobToDataUrl(await engine.captureImage());
+    },
+    // The lightweight HTML page of the current project (Project > Export >
+    // Export as lightweight HTML), for Python's `to_html(mode="maplibre")`.
+    toLightweightHtml: async (params) => {
+      // The same self-contained layers the menu exports: a plain snapshot
+      // leaves out fetched URL GeoJSON and desktop file references, as a save
+      // does, and the page would then skip layers the map shows.
+      const { layers: liveLayers, projectGeneration } = useAppStore.getState();
+      const layers = await buildSelfContainedLayers(liveLayers);
+      // Reading a layer's data can take a while; a project opened meanwhile
+      // would mix its view and groups with the old project's layers.
+      if (useAppStore.getState().projectGeneration !== projectGeneration) {
+        throw new Error("The project changed while the page was being built; export again.");
+      }
+      // `setIdentify` is session state, which the snapshot does not carry, so
+      // the caller passes its Identify target for the page's click popups.
+      const project = withIdentifyTarget(
+        buildProjectSnapshot(controllerRefFrom(getController), { layers }),
+        params.identify,
+      );
+      const title =
+        typeof params.title === "string" && params.title.trim() ? params.title : project.name;
+      return buildProjectLightweightHtml(project, title, liveLayers);
     },
   };
   return handlers;

@@ -2,7 +2,6 @@ import {
   DEFAULT_PROJECT_NAME,
   detachProjectCopy,
   estimateGeoArrowSerializedGeoJsonBytes,
-  isFetchedGeoJson,
   materializeLayerGeoJson,
   parseProject,
   projectFromStore,
@@ -27,6 +26,7 @@ import {
   hasEditedGeometry,
 } from "../lib/edited-geometry-save";
 import { getPluginManager } from "./usePlugins";
+import { buildPortableLayers, buildSelfContainedLayers } from "../lib/self-contained-layers";
 import { pluginManifestUrlsForIds } from "../lib/external-plugins";
 import {
   browserSaveFallsBackToDownload,
@@ -868,40 +868,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   const resolveEmbedVectorDataPrompt = (choice: EmbedVectorDataPromptChoice) =>
     settleEmbedVectorDataPrompt(embedVectorDataPrompt, choice);
 
-  // Builds the embed-mode layers: every local vector layer carries its own
-  // features so the project is self-contained (portable to another machine or
-  // share.geolibre.app). Add Vector Layer control layers get their features
-  // materialized into `metadata.embeddedGeoJSON`; plain GeoJSON layers already
-  // hold their `geojson`. The `localFileReloadable` flag is cleared so the
-  // embedded data — not a file path that may not exist elsewhere — is what
-  // restores. Used by the save dialog's Embed choice and by Share (always).
-  const buildEmbeddedLayers = async (
-    layers: GeoLibreLayer[],
-    prebuilt?: Map<string, FeatureCollection>,
-  ): Promise<GeoLibreLayer[]> => {
-    // Reuse a map the caller already materialized (the Embed save path) so each
-    // layer's features aren't read from the control twice, but materialize any
-    // layer it doesn't cover — e.g. one added while the save dialog was open —
-    // so a late addition still gets its data instead of being dropped.
-    const embeddable = new Map(prebuilt);
-    const uncovered = prebuilt ? layers.filter((layer) => !prebuilt.has(layer.id)) : layers;
-    if (uncovered.length > 0) {
-      for (const [id, collection] of await materializeEmbeddableVectorLayers(uncovered)) {
-        embeddable.set(id, collection);
-      }
-    }
-    return layers.map((layer) => {
-      if (hasEditedGeometry(layer)) return embedEditedGeometry(layer);
-      let metadata = layer.metadata;
-      const collection = embeddable.get(layer.id);
-      if (collection) metadata = { ...metadata, embeddedGeoJSON: collection };
-      if (metadata.localFileReloadable === true) {
-        const { localFileReloadable: _drop, ...rest } = metadata;
-        metadata = rest;
-      }
-      return metadata === layer.metadata ? layer : { ...layer, metadata };
-    });
-  };
+  // Builds the embed-mode layers (see buildPortableLayers). Used by the save
+  // dialog's Embed choice, which passes the map it already materialized.
+  const buildEmbeddedLayers = buildPortableLayers;
 
   // Sums the UTF-8 byte size of every local layer's features, for the embed
   // prompt's size warning. Vector control layers are materialized; plain
@@ -1285,14 +1254,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   // original files do not exist, so it must be self-contained — never file
   // references. Used by the Share dialog.
   const buildEmbeddedProject = async (nameOverride?: string) => {
-    const layers = (await buildEmbeddedLayers(useAppStore.getState().layers)).map(
-      // A save leaves a URL-referenced GeoJSON layer's downloaded features out;
-      // a self-contained export carries them. An unmarked copy is embedded.
-      (layer) =>
-        layer.geojson && isFetchedGeoJson(layer.geojson)
-          ? { ...layer, geojson: { ...layer.geojson } }
-          : layer,
-    );
+    // Shared with the scripting API's `toLightweightHtml`, so a Python export
+    // carries the same layers as the Project menu's.
+    const layers = await buildSelfContainedLayers(useAppStore.getState().layers);
     return buildCurrentProject(nameOverride, layers);
   };
 

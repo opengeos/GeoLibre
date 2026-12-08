@@ -11,6 +11,7 @@ import {
   buildLightweightHtml,
   lightweightExportCandidates,
   lightweightLegendEntries,
+  withIdentifyTarget,
 } from "../apps/geolibre-desktop/src/lib/lightweight-html-export";
 
 function pointLayer(id: string, patch: Partial<GeoLibreLayer> = {}): GeoLibreLayer {
@@ -444,6 +445,41 @@ describe("buildLightweightHtml", () => {
       legend: { title: "Legenda", entries: [], low: "Basso", high: "Alto" },
     });
     assert.equal(pageConfig(html).legend, null);
+  });
+});
+
+describe("withIdentifyTarget", () => {
+  const popupLayers = (target: unknown) =>
+    Object.keys(
+      pageConfig(
+        buildLightweightHtml({
+          project: withIdentifyTarget(
+            project([pointLayer("hexagons"), pointLayer("boundary")]),
+            target,
+          ),
+          title: "Padova",
+        }).html,
+      ).popups as Record<string, unknown>,
+    ).sort();
+
+  it("limits the page's click popups to the target a scripting caller passes", () => {
+    assert.deepEqual(popupLayers(["hexagons"]), ["hexagons"]);
+    assert.deepEqual(popupLayers("boundary"), ["boundary"]);
+    assert.deepEqual(popupLayers("all"), ["boundary", "hexagons"]);
+    assert.deepEqual(popupLayers(null), [], "null turns Identify off");
+  });
+
+  it("keeps the project's own target when none, or an invalid one, is passed", () => {
+    assert.deepEqual(popupLayers(undefined), ["boundary", "hexagons"]);
+    assert.deepEqual(popupLayers(42), ["boundary", "hexagons"]);
+    const saved = project([pointLayer("hexagons")], {
+      interaction: { identify: "hexagons", controls: { search: true } },
+    });
+    assert.equal(withIdentifyTarget(saved, undefined), saved);
+    assert.deepEqual(withIdentifyTarget(saved, "all").interaction, {
+      identify: "all",
+      controls: { search: true },
+    });
   });
 });
 
