@@ -168,6 +168,28 @@ after(() => {
   for (const server of servers) server.close();
 });
 
+// Requests past six wait for one to finish, as a browser holds back requests to
+// one host. Node's fetch opens a connection for each instead, and a thinned read
+// of a file without overviews starts 300 at once. macOS queues at most 128
+// unaccepted connections per socket, so it resets the rest.
+const realFetch = globalThis.fetch;
+const waiting: Array<() => void> = [];
+let reading = 0;
+globalThis.fetch = async (...args: Parameters<typeof fetch>) => {
+  if (reading < 6) reading += 1;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+  try {
+    return await realFetch(...args);
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else reading -= 1;
+  }
+};
+after(() => {
+  globalThis.fetch = realFetch;
+});
+
 /** Serves a built file and returns its address. */
 async function host(options: TiffOptions): Promise<string> {
   const server = serve(buildTiff(options));
