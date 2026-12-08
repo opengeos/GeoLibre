@@ -5,6 +5,10 @@ import {
   undo,
   useAppStore,
 } from "@geolibre/core";
+import {
+  getGeoEditorHistoryGeneration,
+  isGeoEditorMounted,
+} from "@geolibre/plugins/geo-editor-state";
 import { useEffect } from "react";
 
 /** True when focus is in a text-editing surface (let the browser handle undo). */
@@ -22,12 +26,33 @@ function isEditableTarget(target: EventTarget | null): boolean {
  */
 export function useUndoRedoShortcuts(): void {
   useEffect(() => {
+    // Snapshot the Geo Editor history generation before document-level bubble
+    // listeners run. `maplibre-gl-geo-editor` calls `preventDefault()` on
+    // Ctrl/Cmd+Z and redo even when its own history stack is empty, so
+    // `defaultPrevented` alone would block app undo/redo whenever the editor
+    // is open. When the editor actually undoes or redoes, its `onHistoryChange`
+    // fires synchronously during the same keydown event and bumps the counter.
+    const preDispatch = new WeakMap<KeyboardEvent, { gen: number; prevented: boolean }>();
+
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      preDispatch.set(e, {
+        gen: getGeoEditorHistoryGeneration(),
+        prevented: e.defaultPrevented,
+      });
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
-      // A control with its own history (the Geo Editor) handles the key and
-      // calls preventDefault. Running the app undo as well would revert the
-      // store sync of the control's undo (issue #3891).
-      if (e.defaultPrevented) return;
+      const before = preDispatch.get(e);
+      preDispatch.delete(e);
+      const geoEditorActed =
+        before !== undefined && getGeoEditorHistoryGeneration() !== before.gen;
+      if (geoEditorActed) return;
+      // Respect preventDefault() from other controls (or pre-cancelled events).
+      // When the Geo Editor is mounted and did not change its history, its
+      // unconditional preventDefault() must not swallow app undo/redo.
+      if (e.defaultPrevented && ((before?.prevented ?? false) || !isGeoEditorMounted())) return;
       if (isEditableTarget(e.target)) return;
       // Undo/redo author the project, so a deployment that withheld
       // `project:edit` withholds the keys too (issue #1673). This handler is
@@ -50,7 +75,11 @@ export function useUndoRedoShortcuts(): void {
         undo();
       }
     };
+    window.addEventListener("keydown", onKeyDownCapture, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDownCapture, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, []);
 }
