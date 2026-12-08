@@ -263,8 +263,10 @@ pub(crate) fn clear_appimage_python_env(command: &mut Command) {
 /// Sidecar and Jupyter spawn Python tools (such as uv, matplotlib, GDAL, and
 /// user notebooks) that do not use WebKitGTK/Skia and may bundle their own
 /// fontconfig or write caches. Dropping GeoLibre's managed `FONTCONFIG_FILE`
-/// keeps those children from writing foreign cache files into GeoLibre's
-/// private WebKitGTK fontconfig cache directory.
+/// keeps these managed children from writing foreign cache files into
+/// GeoLibre's private WebKitGTK cache directory (external apps launched via
+/// `tauri-plugin-opener` are handled on the next launch by
+/// `linux_fontconfig`'s private cache sanitizer).
 #[cfg(all(target_os = "linux", not(feature = "mas")))]
 fn clear_managed_fontconfig_env_for(
     command: &mut Command,

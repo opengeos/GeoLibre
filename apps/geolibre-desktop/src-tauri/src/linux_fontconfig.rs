@@ -118,13 +118,26 @@ fn linux_xdg_config_home(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) 
 }
 
 /// Build the ordered fontconfig search directory list from `FONTCONFIG_PATH`
-/// (colon-separated on Unix) followed by the default `/etc/fonts`.
+/// (colon-separated on Unix) followed by the default `/etc/fonts`. Relative
+/// entries are resolved against `cwd` so emitted `<include>` paths are always
+/// absolute and fontconfig does not re-apply the relative prefix.
 #[cfg(target_os = "linux")]
-fn fontconfig_search_dirs(fontconfig_path: Option<&OsStr>) -> Vec<PathBuf> {
+fn fontconfig_search_dirs(fontconfig_path: Option<&OsStr>, cwd: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(raw_path) = fontconfig_path {
-        for dir in std::env::split_paths(raw_path) {
-            if !dir.as_os_str().is_empty() && !dirs.contains(&dir) {
+        for raw_dir in std::env::split_paths(raw_path) {
+            if raw_dir.as_os_str().is_empty() {
+                continue;
+            }
+            let dir = if raw_dir.is_relative() {
+                match cwd {
+                    Some(base) => base.join(&raw_dir),
+                    None => raw_dir,
+                }
+            } else {
+                raw_dir
+            };
+            if !dirs.contains(&dir) {
                 dirs.push(dir);
             }
         }
@@ -137,12 +150,20 @@ fn fontconfig_search_dirs(fontconfig_path: Option<&OsStr>) -> Vec<PathBuf> {
 }
 
 /// Locate the system `fonts.conf` by searching `search_dirs` in order and
-/// returning the first directory with a readable `fonts.conf`.
+/// returning `(resolved_parent_dir, xml)` for the first readable `fonts.conf`.
+/// Resolving symlinks on the matched `fonts.conf` matches fontconfig's
+/// `fcxml.c` behavior for `prefix="relative"` paths.
 #[cfg(target_os = "linux")]
 fn resolve_system_fonts_conf(search_dirs: &[PathBuf]) -> Option<(PathBuf, String)> {
     for dir in search_dirs {
-        if let Ok(xml) = fs::read_to_string(dir.join("fonts.conf")) {
-            return Some((dir.clone(), xml));
+        let candidate = dir.join("fonts.conf");
+        if let Ok(xml) = fs::read_to_string(&candidate) {
+            let resolved = fs::canonicalize(&candidate).unwrap_or(candidate);
+            let parent = resolved
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| dir.clone());
+            return Some((parent, xml));
         }
     }
     None
@@ -163,6 +184,11 @@ fn parse_cache_version_suffix(name: &str) -> Option<u32> {
 /// writes itself. Fontconfig < 2.17 uses format 9 and never creates cache
 /// symlinks; 2.17 uses formats <= 11; 2.18+ uses format 12 and legitimately
 /// creates backward-compatibility symlinks (`cache-9`..`cache-11` -> `cache-12`).
+///
+/// Poison-filename detection therefore targets older system `libfontconfig`
+/// (< 2.18), where `.cache-12` files or cross-version symlinks are always
+/// foreign. On 2.18+, upgrades to future versions are still reset via the
+/// `fc-version` stamp in `sanitize_private_fontconfig_cache`.
 #[cfg(target_os = "linux")]
 fn max_expected_cache_version(fc_version: i32) -> Option<u32> {
     if fc_version < 21700 {
@@ -655,18 +681,33 @@ impl IncludeSanitizeCtx {
                 Ok(IncludeOutcome::Clean)
             }
         } else if meta.is_file() {
-            let xml = fs::read_to_string(target).map_err(|err| {
+            let bytes = fs::read(target).map_err(|err| {
                 format!(
                     "failed to read included fontconfig file {}: {err}",
                     target.display()
                 )
             })?;
-            // Fast path: skip full XML scanning when the file cannot declare a
-            // cache location or include another file.
-            if !xml.contains("<cachedir") && !xml.contains("<cache") && !xml.contains("<include") {
+            // Fast path on raw bytes: skip UTF-8 decoding and XML scanning when
+            // the file cannot declare a cache location or include another file
+            // (this also lets clean legacy non-UTF-8 conf.d files pass through).
+            let has_relevant_tag = bytes.windows(b"<cachedir".len()).any(|w| w == b"<cachedir")
+                || bytes.windows(b"<cache".len()).any(|w| w == b"<cache")
+                || bytes.windows(b"<include".len()).any(|w| w == b"<include");
+            if !has_relevant_tag {
                 return Ok(IncludeOutcome::Clean);
             }
-            let parent = target.parent().unwrap_or_else(|| Path::new("/etc/fonts"));
+            let xml = String::from_utf8(bytes).map_err(|err| {
+                format!(
+                    "included fontconfig file {} with cache/include directives is not UTF-8: {err}",
+                    target.display()
+                )
+            })?;
+            // Resolve symlinks on the source file before taking its parent,
+            // matching fontconfig's `fcxml.c` behavior for `prefix="relative"`.
+            let resolved_target = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+            let parent = resolved_target
+                .parent()
+                .unwrap_or_else(|| Path::new("/etc/fonts"));
             let search_dirs = self.search_dirs.clone();
             let rewritten = rewrite_fontconfig_xml(&xml, parent, &search_dirs, Some(self))?;
             if !rewritten.stripped_cache && !rewritten.sanitized_include {
@@ -1047,6 +1088,7 @@ fn sanitize_private_fontconfig_cache(
 fn prepare_isolated_fontconfig(
     existing_fontconfig_file: Option<&OsStr>,
     fontconfig_path: Option<&OsStr>,
+    cwd: Option<&Path>,
     xdg_cache_home: Option<&OsStr>,
     xdg_config_home: Option<&OsStr>,
     home: Option<&OsStr>,
@@ -1055,7 +1097,7 @@ fn prepare_isolated_fontconfig(
     if existing_fontconfig_file.is_some_and(|value| !value.is_empty()) {
         return Ok(None);
     }
-    let search_dirs = fontconfig_search_dirs(fontconfig_path);
+    let search_dirs = fontconfig_search_dirs(fontconfig_path, cwd);
     let Some((base_dir, system_xml)) = resolve_system_fonts_conf(&search_dirs) else {
         return Err("could not read a system fonts.conf from FONTCONFIG_PATH or /etc/fonts".into());
     };
@@ -1092,12 +1134,14 @@ fn prepare_isolated_fontconfig(
 pub(crate) fn configure_linux_fontconfig() {
     let existing = std::env::var_os("FONTCONFIG_FILE");
     let fontconfig_path = std::env::var_os("FONTCONFIG_PATH");
+    let cwd = std::env::current_dir().ok();
     let xdg_cache = std::env::var_os("XDG_CACHE_HOME");
     let xdg_config = std::env::var_os("XDG_CONFIG_HOME");
     let home = std::env::var_os("HOME");
     match prepare_isolated_fontconfig(
         existing.as_deref(),
         fontconfig_path.as_deref(),
+        cwd.as_deref(),
         xdg_cache.as_deref(),
         xdg_config.as_deref(),
         home.as_deref(),
@@ -1416,6 +1460,7 @@ mod tests {
             prepare_isolated_fontconfig(
                 Some(OsStr::new("/etc/fonts/fonts.conf")),
                 Some(etc_fonts.as_os_str()),
+                None,
                 Some(xdg_cache.as_os_str()),
                 None,
                 None,
@@ -1429,6 +1474,7 @@ mod tests {
         let conf_path = prepare_isolated_fontconfig(
             Some(OsStr::new("")),
             Some(etc_fonts.as_os_str()),
+            None,
             Some(xdg_cache.as_os_str()),
             None,
             None,
@@ -1496,6 +1542,7 @@ mod tests {
         let conf_path = prepare_isolated_fontconfig(
             None,
             Some(search_path.as_os_str()),
+            None,
             Some(xdg_cache.as_os_str()),
             Some(xdg_config.as_os_str()),
             None,
@@ -1563,6 +1610,7 @@ mod tests {
         let err = prepare_isolated_fontconfig(
             None,
             Some(etc_fonts.as_os_str()),
+            None,
             Some(xdg_cache.as_os_str()),
             None,
             None,
@@ -1570,6 +1618,85 @@ mod tests {
         )
         .expect_err("deep include chain should fail closed rather than treat leaf as clean");
         assert!(err.contains("include depth exceeded"), "{err}");
+    }
+
+    #[test]
+    fn resolves_relative_fontconfig_path_symlink_parents_and_clean_latin1_conf() {
+        let dir = ScratchDir::new("fc-rel-symlink-latin1");
+        let fc_rel = dir.path().join("fc");
+        let conf_d = fc_rel.join("conf.d");
+        let bundle_dir = dir.path().join("fontbundle");
+        let xdg_cache = dir.path().join("xdg-cache");
+        let xdg_config = dir.path().join("xdg-config");
+        let user_fc_dir = xdg_config.join("fontconfig");
+        std::fs::create_dir_all(&conf_d).unwrap();
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+        std::fs::create_dir_all(&user_fc_dir).unwrap();
+
+        // Root config lives under relative search dir `fc` resolved against `dir.path()`.
+        std::fs::write(
+            fc_rel.join("fonts.conf"),
+            "<?xml version=\"1.0\"?>\n<fontconfig>\n  <include ignore_missing=\"yes\">conf.d</include>\n  <cachedir>/var/cache/fontconfig</cachedir>\n</fontconfig>\n",
+        )
+        .unwrap();
+        // Clean legacy ISO-8859-1 conf.d file (contains 0xe9 = 'é', no cache/include tags).
+        std::fs::write(
+            conf_d.join("10-latin1.conf"),
+            b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<!-- caf\xe9 -->\n<fontconfig/>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conf_d.join("50-user.conf"),
+            "<?xml version=\"1.0\"?>\n<fontconfig><include ignore_missing=\"yes\" prefix=\"xdg\">fontconfig/fonts.conf</include></fontconfig>\n",
+        )
+        .unwrap();
+        // Real bundle file has both a <cachedir> and a file-relative <dir prefix="relative">.
+        std::fs::write(
+            bundle_dir.join("fonts.conf"),
+            "<?xml version=\"1.0\"?>\n<fontconfig>\n  <dir prefix=\"relative\">fonts</dir>\n  <cachedir>~/.cache/fontconfig</cachedir>\n</fontconfig>\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            bundle_dir.join("fonts.conf"),
+            user_fc_dir.join("fonts.conf"),
+        )
+        .unwrap();
+
+        let conf_path = prepare_isolated_fontconfig(
+            None,
+            Some(OsStr::new("fc")),
+            Some(dir.path()),
+            Some(xdg_cache.as_os_str()),
+            Some(xdg_config.as_os_str()),
+            None,
+            Some(21500),
+        )
+        .expect("should succeed")
+        .expect("should provision isolated fonts.conf");
+
+        let root_xml = std::fs::read_to_string(&conf_path).unwrap();
+        // Clean Latin-1 file is referenced via absolute path (never relative `fc/...`).
+        assert!(root_xml.contains(&format!(
+            "<include ignore_missing=\"yes\">{}</include>",
+            conf_d.join("10-latin1.conf").display()
+        )));
+        assert!(!root_xml.contains(">fc/"));
+
+        // Mirrored symlinked bundle config anchors `<dir prefix="relative">fonts</dir>`
+        // to the symlink target's parent (`bundle_dir/fonts`), not `user_fc_dir/fonts`.
+        let canonical_bundle = std::fs::canonicalize(&bundle_dir).unwrap();
+        let includes_dir = xdg_cache.join("geolibre/fontconfig/includes");
+        let mirrors: Vec<String> = std::fs::read_dir(&includes_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+            .collect();
+        assert!(mirrors
+            .iter()
+            .any(|xml| xml.contains(&format!("<dir>{}/fonts</dir>", canonical_bundle.display()))));
+        assert!(mirrors
+            .iter()
+            .all(|xml| !xml.contains("~/.cache/fontconfig")));
     }
 
     // Live regression test for issue #3911: verifies against the real `fc-list`
