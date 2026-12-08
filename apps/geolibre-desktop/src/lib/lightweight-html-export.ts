@@ -10,6 +10,7 @@ import {
   applyGroupEffects,
   documentLocale,
   excludeHiddenFieldsFromProject,
+  materializeLayerGeoJson,
   normalizeProjectInteraction,
   redactCredentials,
   styleValue,
@@ -99,6 +100,48 @@ export function lightweightExportCandidates(
   groups: LayerGroup[] = [],
 ): GeoLibreLayer[] {
   return applyGroupEffects(layers, groups).filter((layer) => layer.visible);
+}
+
+function isFeatureCollection(value: unknown): value is FeatureCollection {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    (value as { type?: unknown }).type === "FeatureCollection" &&
+    Array.isArray((value as { features?: unknown }).features)
+  );
+}
+
+/**
+ * Give each GeoJSON layer of a project snapshot the features the page draws.
+ *
+ * A project snapshot is prepared as a save is, which leaves out features the
+ * reopened project reloads from their source: an Add Vector Layer layer keeps
+ * them only in `metadata.embeddedGeoJSON`, and an unedited WFS layer only its
+ * request URL. The page cannot reload either, so it reads the embedded copy,
+ * or the features the live map holds for the same layer. Field exclusion and
+ * credential redaction still apply afterwards, in `buildLightweightHtml`.
+ *
+ * @param project The project snapshot.
+ * @param liveLayers The store layers the snapshot was built from.
+ * @returns The project, with features restored to the layers that lost them.
+ */
+export function withExportFeatures(
+  project: GeoLibreProject,
+  liveLayers: readonly GeoLibreLayer[],
+): GeoLibreProject {
+  const live = new Map(liveLayers.map((layer) => [layer.id, layer]));
+  let changed = false;
+  const layers = project.layers.map((layer) => {
+    if (layer.type !== "geojson" || materializeLayerGeoJson(layer)) return layer;
+    const embedded = layer.metadata?.embeddedGeoJSON;
+    const geojson = isFeatureCollection(embedded)
+      ? embedded
+      : materializeLayerGeoJson(live.get(layer.id));
+    if (!geojson) return layer;
+    changed = true;
+    return { ...layer, geojson };
+  });
+  return changed ? { ...project, layers } : project;
 }
 
 /**

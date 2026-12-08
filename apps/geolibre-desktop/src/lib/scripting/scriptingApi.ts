@@ -872,7 +872,13 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
       // The same self-contained layers the menu exports: a plain snapshot
       // leaves out fetched URL GeoJSON and desktop file references, as a save
       // does, and the page would then skip layers the map shows.
-      const layers = await buildSelfContainedLayers(useAppStore.getState().layers);
+      const { layers: liveLayers, projectGeneration } = useAppStore.getState();
+      const layers = await buildSelfContainedLayers(liveLayers);
+      // Reading a layer's data can take a while; a project opened meanwhile
+      // would mix its view and groups with the old project's layers.
+      if (useAppStore.getState().projectGeneration !== projectGeneration) {
+        throw new Error("The project changed while the page was being built; export again.");
+      }
       // `setIdentify` is session state, which the snapshot does not carry, so
       // the caller passes its Identify target for the page's click popups.
       const project = withIdentifyTarget(
@@ -881,7 +887,7 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
       );
       const title =
         typeof params.title === "string" && params.title.trim() ? params.title : project.name;
-      return buildProjectLightweightHtml(project, title);
+      return buildProjectLightweightHtml(project, title, liveLayers);
     },
   };
   return handlers;

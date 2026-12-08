@@ -8,7 +8,10 @@ import {
   type GeoLibreLayer,
 } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
-import { buildLightweightHtml } from "../apps/geolibre-desktop/src/lib/lightweight-html-export";
+import {
+  buildLightweightHtml,
+  withExportFeatures,
+} from "../apps/geolibre-desktop/src/lib/lightweight-html-export";
 import {
   buildSelfContainedLayers,
   keepFetchedGeoJson,
@@ -47,10 +50,11 @@ function sourceBackedLayers(): GeoLibreLayer[] {
 }
 
 /** The lightweight page of the current store with `layers`, as an export builds it. */
-function exportPage(layers: GeoLibreLayer[]) {
+function exportPage(layers: GeoLibreLayer[], liveLayers?: GeoLibreLayer[]) {
   const state = useAppStore.getState();
+  const snapshot = projectFromStore({ ...state, layers, interaction: state.projectInteraction });
   return buildLightweightHtml({
-    project: projectFromStore({ ...state, layers, interaction: state.projectInteraction }),
+    project: liveLayers ? withExportFeatures(snapshot, liveLayers) : snapshot,
     title: "Padova",
   });
 }
@@ -75,6 +79,55 @@ describe("self-contained export layers", () => {
     assert.deepEqual(skippedLayers, []);
     assert.match(html, /"fetched-source"/);
     assert.match(html, /"local-file-source"/);
+  });
+
+  it("draws an Add Vector Layer layer from its materialized features", async () => {
+    // A save drops the control layer's `geojson` (the control restores it);
+    // the features materialized for the export sit in embeddedGeoJSON.
+    const control = geojsonLayer({
+      id: "control",
+      name: "Control",
+      geojson: points("control"),
+      metadata: { externalNativeLayer: true, sourceKind: "maplibre-gl-vector" },
+    });
+    const [prepared] = await buildSelfContainedLayers([control]);
+    const withEmbedded = {
+      ...prepared,
+      metadata: { ...prepared.metadata, embeddedGeoJSON: points("embedded") },
+    };
+    assert.deepEqual(exportPage([withEmbedded]).skippedLayers, ["Control"], "the save strips it");
+    const { html, skippedLayers } = exportPage([withEmbedded], []);
+    assert.deepEqual(skippedLayers, []);
+    assert.match(html, /"embedded"/, "drawn from the embedded copy");
+  });
+
+  it("draws an unedited WFS layer from the features the map holds", async () => {
+    const wfs = geojsonLayer({
+      id: "wfs",
+      name: "WFS",
+      source: { type: "geojson", url: "https://example.com/wfs?request=GetFeature" },
+      geojson: points("wfs"),
+      metadata: { sourceKind: "wfs-getfeature" },
+    });
+    const layers = await buildSelfContainedLayers([wfs]);
+    assert.deepEqual(exportPage(layers).skippedLayers, ["WFS"], "the save strips it");
+    const { html, skippedLayers } = exportPage(layers, [wfs]);
+    assert.deepEqual(skippedLayers, []);
+    assert.match(html, /"wfs-source"/);
+  });
+
+  it("keeps a field the author excluded out of restored features", () => {
+    const wfs = geojsonLayer({
+      id: "wfs",
+      name: "WFS",
+      source: { type: "geojson", url: "https://example.com/wfs?request=GetFeature" },
+      geojson: points("secret-value"),
+      fieldVisibility: { name: "excluded" },
+      metadata: { sourceKind: "wfs-getfeature" },
+    });
+    const { html, skippedLayers } = exportPage([wfs], [wfs]);
+    assert.deepEqual(skippedLayers, []);
+    assert.doesNotMatch(html, /secret-value/);
   });
 
   it("is what keeps those layers on the page: a plain snapshot drops them", () => {
