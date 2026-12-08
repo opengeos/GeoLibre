@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -206,5 +208,56 @@ describe("geolibre-digitize driver helpers", async () => {
         },
       },
     );
+  });
+
+  it("reports a JSON error when draw receives features as an object", () => {
+    const home = mkdtempSync(join(tmpdir(), "geolibre-digitize-test-"));
+    try {
+      const stateDir = join(home, ".cache", "geolibre-digitize");
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(
+        join(stateDir, "digitize.json"),
+        JSON.stringify({ session: "digitize", dir: home, look: { center: [0, 0], zoom: 18 } }),
+      );
+      const script = join(root, "skills/geolibre-digitize/scripts/digitize.mjs");
+      const res = spawnSync(process.execPath, [script, "draw", "-"], {
+        input: JSON.stringify({ features: {} }),
+        encoding: "utf8",
+        env: { ...process.env, HOME: home },
+      });
+      assert.equal(res.status, 1);
+      assert.equal(res.stderr.trim(), "");
+      const parsed = JSON.parse(res.stdout);
+      assert.equal(parsed.ok, false);
+      assert.match(parsed.error, /type/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("applies --zoom over the frame zoom in goto", () => {
+    const params = driver.resolveGoto(
+      { frame: "1", zoom: "19" },
+      { frames: [{ center: [10, 20], zoom: 16 }] },
+    );
+    assert.deepEqual(params.center, [10, 20]);
+    assert.equal(params.zoom, 19);
+  });
+
+  it("reports missing pgrep distinctly from missing desktop display", () => {
+    const missingPgrep = driver.displayEnv(
+      () => ({ error: Object.assign(new Error("spawnSync pgrep ENOENT"), { code: "ENOENT" }) }),
+      { platform: "linux", env: {} },
+    );
+    assert.match(missingPgrep.error, /pgrep/);
+    assert.match(missingPgrep.error, /DISPLAY/);
+    assert.match(missingPgrep.error, /--headless/);
+  });
+
+  it("registers signal handlers for run file cleanup", () => {
+    const source = skillSources[0];
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      assert.ok(source.includes(`"${signal}"`), `missing ${signal} cleanup handler`);
+    }
   });
 });
