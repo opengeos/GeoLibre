@@ -1823,8 +1823,7 @@ function buildPanel(container: HTMLElement): () => void {
   bulkDownloadButton.style.cssText = style.button;
   downloadRow.append(bulkDownloadSelect, parallelWrap, bulkDownloadButton);
   const progressRow = el("div");
-  progressRow.style.cssText = `${style.row}align-items:center;`;
-  progressRow.hidden = true;
+  progressRow.style.cssText = `${style.row}align-items:center;display:none;`;
   const progressText = el("span");
   progressText.style.cssText = `${style.label}flex:1 1 0;`;
   progressText.setAttribute("role", "status");
@@ -1870,14 +1869,14 @@ function buildPanel(container: HTMLElement): () => void {
   const updateSelectionBar = (): void => {
     const items = checkedItems();
     // A running download keeps the bar, which holds its Cancel button.
-    selectionBar.hidden = !allItems.length && !downloadAbort;
+    // Its inline `display:flex` would override the `hidden` attribute, so set display itself.
+    selectionBar.style.display = allItems.length || downloadAbort ? "flex" : "none";
     selectAll.checked = items.length > 0 && items.length === allItems.length;
     selectAll.indeterminate = items.length > 0 && items.length < allItems.length;
     selectedText.textContent = items.length ? labels.selectedCount(items.length) : "";
     addRow.style.display = items.length ? "flex" : "none";
     downloadRow.style.display = items.length ? "flex" : "none";
     progressRow.style.display = downloadAbort ? "flex" : "none";
-    progressRow.hidden = !downloadAbort;
     fillAssetMenu(bulkAddSelect, labels.bulkAdd, items, canAdd);
     fillAssetMenu(bulkDownloadSelect, undefined, items, (_item, _key, asset) =>
       /^https?:/i.test(asset.href),

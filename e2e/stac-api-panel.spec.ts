@@ -790,3 +790,24 @@ test("ticked results download into a chosen folder under distinct names", async 
   expect(Object.keys(files).sort()).toEqual(["scene-a_shape.geojson", "scene-b_shape.geojson"]);
   expect(files["scene-b_shape.geojson"]).toContain("scene-b/shape.geojson");
 });
+
+test("a search with no results shows no selection bar", async ({ page }) => {
+  await serveApi(page, []);
+  await page.route("https://api.stac.test/v1/search**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        type: "FeatureCollection",
+        features: [],
+        numberMatched: 0,
+        links: [],
+      }),
+    }),
+  );
+  await waitForMap(page);
+  await connect(page, API);
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect(page.getByText("Select all")).toBeHidden();
+});
