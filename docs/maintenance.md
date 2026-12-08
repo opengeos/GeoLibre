@@ -638,12 +638,26 @@ renames or drops a mode just loses that button with no error.
 `EditMode` type and update both the list and that test's pattern, or drop
 both if upstream removed the mode.
 
-The package declares a Geoman peer range (`>=0.9.1 <0.10.0` through 0.12.0)
+The package declares a Geoman peer range (`>=0.9.1 <0.10.0` through 0.12.2)
 that excludes the Geoman 0.10 this repo installs, so a fresh `npm install` of
 a new version stops on ERESOLVE. Until upstream widens the range, take the new
 entry's `version`, `resolved`, `integrity`, `dependencies` and
 `peerDependencies` from `npm view maplibre-gl-geo-editor@<version> --json`,
 edit them into `package-lock.json`, and check with `npm ci`.
+
+### `maplibre-gl-geo-editor` — undo/redo keys
+
+`useUndoRedoShortcuts` (`apps/geolibre-desktop/src/hooks/`) skips a
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y that is already `defaultPrevented`
+(#3891). That relies on two things the package does, neither checked by
+the compiler: its keydown handler is on `document`, so it runs before the
+app's `window` listener, and since 0.12.2 it calls `preventDefault()` only
+when its own `undo()`/`redo()` acted. If a bump moves the listener to
+`window`, the app undo runs too and reverts the restored feature. If it
+prevents the key unconditionally again, app undo stops working whenever
+the editor is open. `tests/upstream-contracts.test.ts` checks both in the
+published bundle. On a bump, still delete a selected sketch, press Ctrl+Z,
+and confirm it comes back and the app history is untouched.
 
 ### `@geoman-io/maplibre-geoman-free` (`packages/plugins/package.json`) — change-mode and shape-marker internals
 
