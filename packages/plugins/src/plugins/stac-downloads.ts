@@ -206,6 +206,9 @@ export interface DownloadDirectoryHandle {
   removeEntry(name: string): Promise<void>;
 }
 
+/** A file in a {@link DownloadDirectoryHandle}. */
+type FileHandle = Awaited<ReturnType<DownloadDirectoryHandle["getFileHandle"]>>;
+
 /** A folder chosen to download into. */
 export interface DownloadFolder {
   /** What to call it in messages. */
@@ -261,15 +264,19 @@ export function browserDownloadFolder(
       const response = await fetcher(url, { signal });
       if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
       const length = Number(response.headers.get("content-length"));
-      // A compressed response's length is not the size of what is written out.
+      // A compressed response's length is not the size of what is written out. A cross-origin
+      // response hides `Content-Encoding` but not `Content-Length`, so there the length only
+      // guides progress and is not held against the bytes received.
       const total = !response.headers.get("content-encoding") && length > 0 ? length : null;
+      const exact = response.type !== "cors" && response.type !== "opaque";
       const name = await claim(fileName);
-      const handle = await directory.getFileHandle(name, { create: true });
-      // The browser writes to a temporary file and swaps it in on close.
-      const writable = await handle.createWritable();
       const reader = response.body.getReader();
+      let writable: Awaited<ReturnType<FileHandle["createWritable"]>> | undefined;
       let received = 0;
       try {
+        const handle = await directory.getFileHandle(name, { create: true });
+        // The browser writes to a temporary file and swaps it in on close.
+        writable = await handle.createWritable();
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -278,11 +285,13 @@ export function browserDownloadFolder(
           received += value.byteLength;
           onProgress(received, total);
         }
-        if (total !== null && received !== total) throw new Error("The download ended early.");
+        if (exact && total !== null && received !== total) {
+          throw new Error("The download ended early.");
+        }
         await writable.close();
       } catch (error) {
         await reader.cancel().catch(() => undefined);
-        await writable.abort().catch(() => undefined);
+        await writable?.abort().catch(() => undefined);
         // The empty file made for the name must not be left looking like a download.
         await directory.removeEntry(name).catch(() => undefined);
         throw error;

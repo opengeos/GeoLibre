@@ -194,3 +194,43 @@ test("a download that fails or ends early leaves no file behind", async () => {
   );
   assert.equal(files.size, 0);
 });
+
+test("a file whose writer cannot open is removed again", async () => {
+  const files = new Map<string, string>();
+  const base = folderOf(files);
+  const folder = browserDownloadFolder(
+    {
+      ...base,
+      async getFileHandle(name, options) {
+        await base.getFileHandle(name, options);
+        return {
+          async createWritable() {
+            throw new Error("no room");
+          },
+        };
+      },
+    },
+    async () => new Response("abc"),
+  );
+  await assert.rejects(
+    folder.save("https://x.test/a", "a.tif", () => {}, undefined),
+    /no room/,
+  );
+  assert.equal(files.size, 0);
+});
+
+test("a cross-origin length that differs from the decoded bytes is not a failure", async () => {
+  const files = new Map<string, string>();
+  // A gzip response seen through CORS: the compressed length shows, its encoding does not.
+  const folder = browserDownloadFolder(folderOf(files), async () =>
+    Object.defineProperty(
+      new Response("decoded body", { headers: { "content-length": "5" } }),
+      "type",
+      {
+        value: "cors",
+      },
+    ),
+  );
+  await folder.save("https://x.test/a", "a.json", () => {}, undefined);
+  assert.equal(files.get("a.json"), "decoded body");
+});

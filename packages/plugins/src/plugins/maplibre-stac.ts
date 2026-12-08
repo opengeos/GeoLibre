@@ -1732,7 +1732,7 @@ function buildPanel(container: HTMLElement): () => void {
   /** The results ticked for a bulk action, by {@link resultKey}. Kept across re-sorts and pages. */
   const checked = new Set<string>();
   /** Item ids repeat across collections, so a tick is held by both. */
-  const resultKey = (item: StacItem): string => `${item.collection ?? ""}/${item.id}`;
+  const resultKey = (item: StacItem): string => JSON.stringify([item.collection ?? "", item.id]);
   const checkboxes = new Map<string, HTMLInputElement>();
   /** Set while a bulk add or download runs. */
   let bulkBusy = false;
