@@ -1818,6 +1818,28 @@ output when a build actually runs. Rebuild, or delete the stale directory.
   changed size cap, limit, or behavioral caveat still has to be carried over by
   hand — update the skill in the same PR. A stale caveat sends an agent down a
   path that no longer works, with no failure anywhere.
+- **The digitizing skill.** `skills/geolibre-digitize/` drives a running
+  GeoLibre from outside to trace features from imagery in the Geo Editor. It
+  holds no reference to the map or the editor; it uses what an embedding page
+  and a person have. Over the `?embed=1` bridge it sends `getView`, `flyTo`,
+  `listLayers`, `addTileLayer`, `addCogLayer`, `setStyle` and
+  `getDrawnFeatures`, plus `geolibre:request-state` and `geolibre:load-project`
+  to set `preferences.map.geoEditor`, and it finds the Sketches layer by
+  `metadata.sourceKind`; `tests/digitize-skill.test.ts` fails when one of those
+  commands stops being a scripting handler or `SKETCHES_SOURCE_KIND` changes.
+  Everything else is a click on DOM that `maplibre-gl-geo-editor` renders,
+  which no test can see:
+  `.geo-editor-tool-button[data-mode]` with modes `polygon`, `line`, `marker`,
+  `select` and `delete`, the `--active` modifier, the "Clear selection" button
+  by `title`, and the Feature properties form
+  (`.geo-editor-attribute-panel`, its `--hidden` modifier and `-close` button,
+  inputs by `name`, `[data-save-btn]`). It also relies on a sketch's `id`
+  surviving into `getDrawnFeatures`, on Select then Delete removing the
+  selection, and on the map element being `.maplibregl-map` with the app's
+  `button[aria-label="GeoEditor"]` to open the toolbar. After bumping
+  `maplibre-gl-geo-editor` or changing any of these, run the skill once against
+  a local build (`open --app http://localhost:5173 --headless`, a `draw` with a
+  `replace`, a `tag`, a `delete`).
 
 ## Module architecture and monolith boundaries
 

@@ -6,6 +6,8 @@ to build GeoLibre maps on your behalf.
 
 It lives in the repository at
 [`skills/geolibre/`](https://github.com/opengeos/GeoLibre/tree/main/skills/geolibre).
+A second one, for [digitizing features from imagery](#digitizing-skill), sits
+beside it.
 
 ## What it is for
 
@@ -62,6 +64,54 @@ claude mcp add geolibre -- geolibre-mcp --root ~/maps
 
 The skill still works without it — it falls back to the Python API and to
 writing project JSON directly.
+
+## Digitizing skill
+
+A second skill,
+[`skills/geolibre-digitize/`](https://github.com/opengeos/GeoLibre/tree/main/skills/geolibre-digitize),
+goes the other way from "you do not need to drive a UI": it has the agent
+digitize features from imagery **in** a running GeoLibre, where you can watch.
+
+Ask for something like _"digitize the buildings and roads around
+35.9606, -83.9207"_ and the agent:
+
+1. Opens <https://web.geolibre.app> in a visible browser with Esri World Imagery
+   and the GeoEditor toolbar (see [Plugins](user-guide/plugins.md)).
+2. Captures the view with a pixel grid, reads the imagery, and decides each
+   feature's vertices.
+3. Traces them with real mouse input: a labelled cursor picks the polygon, line
+   or marker tool, clicks each vertex, and types OSM-style tags
+   (`building=house`, `highway=residential`) into the Feature properties form.
+4. Captures the view again, compares each outline with the imagery under it,
+   and redraws the ones that missed.
+5. Exports GeoJSON, an `.osm` file for JOSM, and a `.geolibre.json` project.
+
+The result lands in the ordinary **Sketches** layer, so you can take the mouse
+at any point and keep editing with the same tools. The session can be recorded
+to video, which makes it a ready demonstration of AI-assisted mapping.
+
+Install it like the first skill, plus the browser driver it uses:
+
+```bash
+cp -r /tmp/geolibre/skills/geolibre-digitize ~/.claude/skills/
+npm install -g @playwright/cli@latest
+```
+
+Things to know:
+
+- **It is a draft for review.** Accuracy depends on the imagery and on the
+  model reading it; expect to correct some outlines. The `.osm` export is
+  marked `upload="false"`, so a person validates it in JOSM or iD before
+  anything reaches OpenStreetMap.
+- **Imagery licensing is yours to check.** Esri permits OpenStreetMap tracing
+  from the default, World Imagery (see the
+  [OSM wiki](https://wiki.openstreetmap.org/wiki/Esri)); check its terms for
+  any other use. `--imagery` accepts any XYZ template or a
+  CORS-readable COG; make sure its terms allow deriving vector data.
+- **It needs a display** for the watchable mode. `--headless` runs without a
+  window and still records video.
+- **It targets the hosted app by default.** `--app http://localhost:5173`
+  points it at a local build instead.
 
 ## Other agent runtimes
 
