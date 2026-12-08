@@ -10,6 +10,8 @@ import {
   applyGroupEffects,
   documentLocale,
   excludeHiddenFieldsFromProject,
+  materializeLayerGeoJson,
+  normalizeProjectInteraction,
   redactCredentials,
   styleValue,
   type GeoLibreLayer,
@@ -98,6 +100,69 @@ export function lightweightExportCandidates(
   groups: LayerGroup[] = [],
 ): GeoLibreLayer[] {
   return applyGroupEffects(layers, groups).filter((layer) => layer.visible);
+}
+
+function isFeatureCollection(value: unknown): value is FeatureCollection {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    (value as { type?: unknown }).type === "FeatureCollection" &&
+    Array.isArray((value as { features?: unknown }).features)
+  );
+}
+
+/**
+ * Give each GeoJSON layer of a project snapshot the features the page draws.
+ *
+ * A project snapshot is prepared as a save is, which leaves out features the
+ * reopened project reloads from their source: an Add Vector Layer layer keeps
+ * them only in `metadata.embeddedGeoJSON`, and an unedited WFS layer only its
+ * request URL. The page cannot reload either, so it reads the embedded copy,
+ * or the features the live map holds for the same layer. Field exclusion and
+ * credential redaction still apply afterwards, in `buildLightweightHtml`.
+ *
+ * @param project The project snapshot.
+ * @param liveLayers The store layers the snapshot was built from.
+ * @returns The project, with features restored to the layers that lost them.
+ */
+export function withExportFeatures(
+  project: GeoLibreProject,
+  liveLayers: readonly GeoLibreLayer[],
+): GeoLibreProject {
+  const live = new Map(liveLayers.map((layer) => [layer.id, layer]));
+  let changed = false;
+  const layers = project.layers.map((layer) => {
+    // Cached: the page build converts the same GeoArrow batch again.
+    if (layer.type !== "geojson" || materializeLayerGeoJson(layer, { cache: true })) return layer;
+    const embedded = layer.metadata?.embeddedGeoJSON;
+    const geojson = isFeatureCollection(embedded)
+      ? embedded
+      : materializeLayerGeoJson(live.get(layer.id));
+    if (!geojson) return layer;
+    changed = true;
+    return { ...layer, geojson };
+  });
+  return changed ? { ...project, layers } : project;
+}
+
+/**
+ * The project with an Identify target a scripting caller passed, for the
+ * page's click popups.
+ *
+ * The app keeps a scripted Identify target (`setIdentify`) as session state,
+ * which a project snapshot does not carry, so Python's
+ * `to_html(mode="maplibre")` sends the target it set along with the command.
+ *
+ * @param project The project snapshot.
+ * @param identify A layer id, a list of layer ids, `"all"` or `null` (off).
+ *   `undefined` or an invalid value keeps the project's own target.
+ * @returns The project, with its `interaction.identify` replaced when given.
+ */
+export function withIdentifyTarget(project: GeoLibreProject, identify: unknown): GeoLibreProject {
+  const target = normalizeProjectInteraction({ identify })?.identify;
+  return target === undefined
+    ? project
+    : { ...project, interaction: { ...project.interaction, identify: target } };
 }
 
 /**

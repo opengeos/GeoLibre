@@ -338,6 +338,7 @@ m.get_features(layer)
 m.get_selected_features(); m.get_drawn_features(); m.user_rois
 m.on_click(fn); m.on_selection_change(fn); m.on_layer_change(fn)
 m.to_image()                                    # a PNG of the rendered map
+m.to_html("light.html", mode="maplibre")        # a lightweight page, without the app
 m.list_algorithms(); m.run_algorithm(...)       # client-side processing
 m.list_whitebox_tools(); m.run_whitebox_tool(...)
 m.run_model_builder(...)
