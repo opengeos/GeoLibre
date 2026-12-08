@@ -673,3 +673,142 @@ test("every menu on a result has a name of its own", async ({ page }) => {
     page.getByRole("combobox", { name: /Add one of this item's assets/ }).first(),
   ).toBeVisible();
 });
+
+/** An API whose two results each hold their own copy of a file with the same name. */
+async function serveTwoScenes(page: Page): Promise<void> {
+  await serveApi(page, []);
+  await page.route("https://api.stac.test/v1/search**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        type: "FeatureCollection",
+        features: ["scene-a", "scene-b"].map((id) =>
+          item(id, "sentinel-2", {
+            data: { href: `https://data.test/${id}/shape.geojson`, type: "application/geo+json" },
+          }),
+        ),
+        numberMatched: 2,
+        links: [],
+      }),
+    }),
+  );
+  await page.route("https://data.test/**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/geo+json",
+      headers: { "access-control-allow-origin": "*" },
+      body: JSON.stringify({
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: { from: route.request().url() },
+            geometry: { type: "Point", coordinates: [5, 51] },
+          },
+        ],
+      }),
+    }),
+  );
+}
+
+/** Searches the two scenes and returns once their cards are listed. */
+async function searchTwoScenes(page: Page): Promise<void> {
+  await waitForMap(page);
+  await connect(page, API);
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect(page.getByRole("checkbox", { name: "Select scene-a" })).toBeVisible();
+}
+
+test("ticked results are added to the map together", async ({ page }) => {
+  await serveTwoScenes(page);
+  await searchTwoScenes(page);
+  const addSelected = page.getByRole("combobox", {
+    name: "Add one asset of every selected item to the map",
+  });
+  await expect(addSelected).toBeHidden();
+
+  await page.getByRole("checkbox", { name: "Select scene-a" }).check();
+  await expect(page.getByText("1 selected")).toBeVisible();
+  await page.getByRole("checkbox", { name: "Select all" }).check();
+  await expect(page.getByRole("checkbox", { name: "Select scene-b" })).toBeChecked();
+  await expect(page.getByText("2 selected")).toBeVisible();
+
+  await addSelected.selectOption("data");
+  await expect(page.getByText("Added 2 assets to the map.")).toBeVisible();
+
+  // A new search starts with nothing ticked.
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect(page.getByRole("checkbox", { name: "Select scene-a" })).not.toBeChecked();
+  await expect(addSelected).toBeHidden();
+});
+
+test("ticked results download into a chosen folder under distinct names", async ({ page }) => {
+  // A stand-in for the browser's folder picker that keeps what is written in the page.
+  await page.addInitScript(() => {
+    const files: Record<string, string> = {};
+    Object.assign(window, {
+      __downloaded: files,
+      showDirectoryPicker: async () => ({
+        name: "picked-folder",
+        async getFileHandle(name: string, options?: { create?: boolean }) {
+          if (!(name in files)) {
+            if (!options?.create) throw new DOMException("missing", "NotFoundError");
+            files[name] = "";
+          }
+          return {
+            async createWritable() {
+              let text = "";
+              return {
+                async write(data: Uint8Array) {
+                  text += new TextDecoder().decode(data);
+                },
+                async close() {
+                  files[name] = text;
+                },
+                async abort() {},
+              };
+            },
+          };
+        },
+        async removeEntry(name: string) {
+          delete files[name];
+        },
+      }),
+    });
+  });
+  await serveTwoScenes(page);
+  await searchTwoScenes(page);
+  await page.getByRole("checkbox", { name: "Select all" }).check();
+  await page.getByRole("button", { name: "Download to folder…" }).click();
+  await expect(page.getByText("Downloaded 2 files to picked-folder.")).toBeVisible();
+
+  const files = await page.evaluate(
+    () => (window as unknown as { __downloaded: Record<string, string> }).__downloaded,
+  );
+  expect(Object.keys(files).sort()).toEqual(["scene-a_shape.geojson", "scene-b_shape.geojson"]);
+  expect(files["scene-b_shape.geojson"]).toContain("scene-b/shape.geojson");
+});
+
+test("a search with no results shows no selection bar", async ({ page }) => {
+  await serveApi(page, []);
+  await page.route("https://api.stac.test/v1/search**", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        type: "FeatureCollection",
+        features: [],
+        numberMatched: 0,
+        links: [],
+      }),
+    }),
+  );
+  await waitForMap(page);
+  await connect(page, API);
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect(page.getByText("No STAC items matched these filters.")).toBeVisible();
+  await expect(page.getByText("Select all")).toBeHidden();
+});

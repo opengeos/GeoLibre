@@ -92,6 +92,17 @@ import {
   type RenderBand,
   type StacRenderSpec,
 } from "./stac-render";
+import {
+  canDownloadToFolder,
+  clampParallelDownloads,
+  defaultParallelDownloads,
+  isDownloadableHref,
+  MAX_PARALLEL_DOWNLOADS,
+  MIN_PARALLEL_DOWNLOADS,
+  pickDownloadTarget,
+  planDownloads,
+  runDownloads,
+} from "./stac-downloads";
 import { el, setDisabled } from "../panel-dom";
 import { addVectorLayersFromUrl } from "./maplibre-vector";
 import { addLidarLayerFromUrl } from "./components/lidar";
@@ -265,6 +276,23 @@ export interface StacLabels {
   groupIndices: string;
   renderNeedsMapLibre: string;
   renderMissingBand: (name: string) => string;
+  selectAll: string;
+  selectResult: (title: string) => string;
+  selectedCount: (count: number) => string;
+  bulkAdd: string;
+  bulkAddHint: string;
+  bulkAddProgress: (done: number, total: number) => string;
+  bulkAdded: (count: number) => string;
+  bulkFailed: (names: string) => string;
+  bulkSkipped: (count: number) => string;
+  downloadAsset: string;
+  downloadToFolder: string;
+  downloadUnsupported: string;
+  parallelDownloads: string;
+  downloadProgress: (done: number, total: number, percent: number) => string;
+  downloadDone: (count: number, folder: string) => string;
+  downloadCancelled: (count: number) => string;
+  cancelDownload: string;
   sortLabel: string;
   sortDefault: string;
   sortNewest: string;
@@ -402,6 +430,27 @@ let labels: StacLabels = {
   groupIndices: "Indices",
   renderNeedsMapLibre: "Renderings need the MapLibre renderer.",
   renderMissingBand: (name) => `This item has no band called ${name}.`,
+  selectAll: "Select all",
+  selectResult: (title) => `Select ${title}`,
+  selectedCount: (count) => `${count} selected`,
+  bulkAdd: "Add selected",
+  bulkAddHint: "Add one asset of every selected item to the map",
+  bulkAddProgress: (done, total) => `Adding ${done} of ${total}…`,
+  bulkAdded: (count) => `Added ${count} ${count === 1 ? "asset" : "assets"} to the map.`,
+  bulkFailed: (names) => `Failed: ${names}.`,
+  bulkSkipped: (count) =>
+    `Skipped ${count} selected ${count === 1 ? "item" : "items"} without a usable asset.`,
+  downloadAsset: "Asset to download",
+  downloadToFolder: "Download to folder…",
+  downloadUnsupported: "Downloading to a folder needs the desktop app, Chrome or Edge.",
+  parallelDownloads: "Parallel downloads",
+  downloadProgress: (done, total, percent) =>
+    `Downloading: ${done} of ${total} file(s), ${percent}%`,
+  downloadDone: (count, folder) =>
+    `Downloaded ${count} ${count === 1 ? "file" : "files"} to ${folder}.`,
+  downloadCancelled: (count) =>
+    `Download cancelled. ${count} ${count === 1 ? "file was" : "files were"} saved.`,
+  cancelDownload: "Cancel download",
   sortLabel: "Sort by date",
   sortDefault: "Server default",
   sortNewest: "Newest first",
@@ -1684,6 +1733,14 @@ function buildPanel(container: HTMLElement): () => void {
   let chosenArea: MergedArea | undefined;
   let selectedItemId: string | null = null;
   const cardsByItemId = new Map<string, HTMLElement>();
+  /** The results ticked for a bulk action, by {@link resultKey}. Kept across re-sorts and pages. */
+  const checked = new Set<string>();
+  /** Item ids repeat across collections, so a tick is held by both. */
+  const resultKey = (item: StacItem): string => JSON.stringify([item.collection ?? "", item.id]);
+  const checkboxes = new Map<string, HTMLInputElement>();
+  /** Set while a bulk add or download runs. */
+  let bulkBusy = false;
+  let downloadAbort: AbortController | null = null;
 
   const setStatus = (message: string, error = false): void => {
     status.textContent = message;
@@ -1730,6 +1787,234 @@ function buildPanel(container: HTMLElement): () => void {
     applySelection(scrollIntoView);
   };
 
+  // The selection bar: pinned above the results, inside the list so it scrolls with the pane.
+  const selectionBar = el("div");
+  selectionBar.style.cssText =
+    "position:sticky;top:0;z-index:1;display:flex;flex-direction:column;gap:4px;padding:6px;" +
+    "border:1px solid hsl(var(--border));border-radius:6px;background:hsl(var(--background));";
+  const selectAllRow = el("label");
+  selectAllRow.style.cssText = "display:flex;gap:6px;align-items:center;cursor:pointer;";
+  const selectAll = el("input");
+  selectAll.type = "checkbox";
+  const selectedText = el("span");
+  selectedText.style.cssText = `${style.label}margin-inline-start:auto;`;
+  selectAllRow.append(selectAll, el("span", labels.selectAll), selectedText);
+  const addRow = el("div");
+  addRow.style.cssText = style.row;
+  const bulkAddSelect = el("select");
+  bulkAddSelect.style.cssText = `${style.input}flex:1 1 0;min-width:0;width:auto;`;
+  bulkAddSelect.title = labels.bulkAddHint;
+  bulkAddSelect.setAttribute("aria-label", labels.bulkAddHint);
+  addRow.append(bulkAddSelect);
+  const downloadRow = el("div");
+  downloadRow.style.cssText = `${style.row}flex-wrap:wrap;align-items:center;`;
+  const bulkDownloadSelect = el("select");
+  bulkDownloadSelect.style.cssText = `${style.input}flex:1 1 100%;min-width:0;`;
+  bulkDownloadSelect.setAttribute("aria-label", labels.downloadAsset);
+  const parallelWrap = el("label");
+  parallelWrap.style.cssText = "display:flex;gap:4px;align-items:center;margin-inline-end:auto;";
+  const parallelCaption = el("span", labels.parallelDownloads);
+  parallelCaption.style.cssText = style.label;
+  const parallelInput = el("input");
+  parallelInput.type = "number";
+  parallelInput.min = String(MIN_PARALLEL_DOWNLOADS);
+  parallelInput.max = String(MAX_PARALLEL_DOWNLOADS);
+  parallelInput.value = String(defaultParallelDownloads(globalThis.navigator?.hardwareConcurrency));
+  parallelInput.style.cssText = `${style.input}width:56px;`;
+  parallelWrap.append(parallelCaption, parallelInput);
+  const bulkDownloadButton = el("button", labels.downloadToFolder);
+  bulkDownloadButton.type = "button";
+  bulkDownloadButton.style.cssText = style.button;
+  downloadRow.append(bulkDownloadSelect, parallelWrap, bulkDownloadButton);
+  const progressRow = el("div");
+  progressRow.style.cssText = `${style.row}align-items:center;display:none;`;
+  const progressText = el("span");
+  progressText.style.cssText = `${style.label}flex:1 1 0;`;
+  progressText.setAttribute("role", "status");
+  const cancelDownloadButton = el("button", labels.cancelDownload);
+  cancelDownloadButton.type = "button";
+  cancelDownloadButton.style.cssText = style.button;
+  cancelDownloadButton.addEventListener("click", () => downloadAbort?.abort());
+  progressRow.append(progressText, cancelDownloadButton);
+  selectionBar.append(selectAllRow, addRow, downloadRow, progressRow);
+
+  /** The ticked results, in the order the list shows them. */
+  const checkedItems = (): StacItem[] => allItems.filter((item) => checked.has(resultKey(item)));
+
+  /** Fills a bulk menu with each asset key and how many of the ticked items have it. */
+  const fillAssetMenu = (
+    select: HTMLSelectElement,
+    placeholder: string | undefined,
+    items: StacItem[],
+    usable: (item: StacItem, key: string, asset: StacAsset) => boolean,
+  ): void => {
+    const previous = select.value;
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      for (const [key, asset] of Object.entries(item.assets ?? {})) {
+        if (asset?.href && usable(item, key, asset)) counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    select.innerHTML = "";
+    if (placeholder) {
+      const option = el("option", placeholder);
+      option.value = "";
+      select.append(option);
+    }
+    for (const [key, count] of counts) {
+      const option = el("option", `${key} (${count})`);
+      option.value = key;
+      select.append(option);
+    }
+    if (counts.has(previous)) select.value = previous;
+  };
+
+  /** Brings the selection bar into step with what is ticked. */
+  const updateSelectionBar = (): void => {
+    const items = checkedItems();
+    // A running download keeps the bar, which holds its Cancel button.
+    // Its inline `display:flex` would override the `hidden` attribute, so set display itself.
+    selectionBar.style.display = allItems.length || downloadAbort ? "flex" : "none";
+    selectAll.checked = items.length > 0 && items.length === allItems.length;
+    selectAll.indeterminate = items.length > 0 && items.length < allItems.length;
+    selectedText.textContent = items.length ? labels.selectedCount(items.length) : "";
+    addRow.style.display = items.length ? "flex" : "none";
+    downloadRow.style.display = items.length ? "flex" : "none";
+    progressRow.style.display = downloadAbort ? "flex" : "none";
+    fillAssetMenu(bulkAddSelect, labels.bulkAdd, items, canAdd);
+    fillAssetMenu(bulkDownloadSelect, undefined, items, (_item, _key, asset) =>
+      isDownloadableHref(asset.href),
+    );
+    const supported = canDownloadToFolder(appRef);
+    bulkDownloadButton.title = supported ? "" : labels.downloadUnsupported;
+    setDisabled(bulkDownloadButton, bulkBusy || !supported || !bulkDownloadSelect.value);
+    bulkAddSelect.disabled = bulkBusy;
+  };
+
+  /** Ticks or unticks every result. */
+  const setAllChecked = (value: boolean): void => {
+    for (const item of allItems) {
+      if (value) checked.add(resultKey(item));
+      else checked.delete(resultKey(item));
+    }
+    for (const [key, box] of checkboxes) box.checked = checked.has(key);
+    updateSelectionBar();
+  };
+  selectAll.addEventListener("change", () => setAllChecked(selectAll.checked));
+
+  /** Up to five names, so one bad bucket does not fill the panel. */
+  const nameList = (names: string[]): string =>
+    names.length > 5 ? `${names.slice(0, 5).join(", ")}, …` : names.join(", ");
+
+  // Adding runs one at a time: each reader opens its own file and moves the camera.
+  bulkAddSelect.addEventListener("change", async () => {
+    const key = bulkAddSelect.value;
+    bulkAddSelect.value = "";
+    if (!key || bulkBusy) return;
+    const using = connection;
+    if (!using) {
+      setStatus(labels.addFailed, true);
+      return;
+    }
+    const items = checkedItems();
+    const usable = items.filter((item) => {
+      const asset = item.assets?.[key];
+      return Boolean(asset?.href) && canAdd(item, key, asset as StacAsset);
+    });
+    bulkBusy = true;
+    updateSelectionBar();
+    const failed: string[] = [];
+    let added = 0;
+    for (const [index, item] of usable.entries()) {
+      if (disposed) break;
+      setStatus(labels.bulkAddProgress(index + 1, usable.length));
+      try {
+        const asset = (item.assets as Record<string, StacAsset>)[key];
+        await visualizeAsset(using, item, key, asset, cogOptions(), controller.signal);
+        added += 1;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : labels.addFailed;
+        failed.push(`${itemTitle(item)} (${reason})`);
+      }
+    }
+    bulkBusy = false;
+    if (disposed) return;
+    updateSelectionBar();
+    const notes = [
+      labels.bulkAdded(added),
+      items.length > usable.length ? labels.bulkSkipped(items.length - usable.length) : "",
+      failed.length ? labels.bulkFailed(nameList(failed)) : "",
+    ];
+    setStatus(notes.filter(Boolean).join(" "), failed.length > 0);
+  });
+
+  bulkDownloadSelect.addEventListener("change", () =>
+    setDisabled(bulkDownloadButton, bulkBusy || !canDownloadToFolder(appRef)),
+  );
+  bulkDownloadButton.addEventListener("click", async () => {
+    const key = bulkDownloadSelect.value;
+    const using = connection;
+    if (!key || bulkBusy) return;
+    if (!using) {
+      setStatus(labels.addFailed, true);
+      return;
+    }
+    // Planned before the picker opens, so ticks changed while it is open do not shift the set.
+    const { jobs, missing } = planDownloads(checkedItems(), key);
+    if (!jobs.length) {
+      setStatus(labels.bulkSkipped(missing.length), true);
+      return;
+    }
+    bulkBusy = true;
+    updateSelectionBar();
+    const abort = new AbortController();
+    const abandon = (): void => abort.abort();
+    try {
+      // First await in the handler: the browser only opens a picker straight from a click.
+      const folder = await pickDownloadTarget(appRef);
+      if (!folder || disposed) return;
+      downloadAbort = abort;
+      controller.signal.addEventListener("abort", abandon, { once: true });
+      updateSelectionBar();
+      const outcome = await runDownloads(
+        jobs,
+        async (job, onProgress, signal) => {
+          // Signed as each file starts, so a token cannot expire while the file waits its turn.
+          const url = await readableHref(using, job.item, job.href, signal);
+          await folder.save(url, job.fileName, onProgress, signal);
+        },
+        {
+          parallel: clampParallelDownloads(Number(parallelInput.value)),
+          signal: abort.signal,
+          onProgress: ({ done, total, percent }) => {
+            progressText.textContent = labels.downloadProgress(done, total, percent);
+          },
+        },
+      );
+      if (disposed) return;
+      const notes = [
+        outcome.cancelled
+          ? labels.downloadCancelled(outcome.completed.length)
+          : labels.downloadDone(outcome.completed.length, folder.label),
+        missing.length ? labels.bulkSkipped(missing.length) : "",
+        outcome.failed.length
+          ? labels.bulkFailed(
+              nameList(outcome.failed.map(({ job, error }) => `${job.fileName} (${error})`)),
+            )
+          : "",
+      ];
+      setStatus(notes.filter(Boolean).join(" "), outcome.failed.length > 0);
+    } catch (error) {
+      if (!disposed) setStatus(error instanceof Error ? error.message : labels.addFailed, true);
+    } finally {
+      controller.signal.removeEventListener("abort", abandon);
+      downloadAbort = null;
+      bulkBusy = false;
+      progressText.textContent = "";
+      if (!disposed) updateSelectionBar();
+    }
+  });
+
   const clearSearchResults = (announce = true): void => {
     // Invalidate a response that may still be in flight before clearing the UI.
     searchGeneration += 1;
@@ -1738,7 +2023,11 @@ function buildPanel(container: HTMLElement): () => void {
     nextPage = undefined;
     searchCursor = undefined;
     results.innerHTML = "";
+    results.append(selectionBar);
     cardsByItemId.clear();
+    checkboxes.clear();
+    checked.clear();
+    updateSelectionBar();
     selectItem(null, false);
     removeFootprints();
     loadMore.hidden = true;
@@ -1776,7 +2065,10 @@ function buildPanel(container: HTMLElement): () => void {
 
   const renderItems = (): void => {
     results.innerHTML = "";
+    results.append(selectionBar);
     cardsByItemId.clear();
+    checkboxes.clear();
+    updateSelectionBar();
     for (const item of allItems) {
       const card = el("div");
       card.style.cssText = style.card;
@@ -1786,11 +2078,24 @@ function buildPanel(container: HTMLElement): () => void {
       // so the map highlight and the list stay in step in both directions.
       card.addEventListener("click", (event) => {
         const target = event.target as HTMLElement;
-        if (target.closest("button, select")) return;
+        if (target.closest("button, select, input")) return;
         selectItem(item.id, false);
       });
       const title = el("div", itemTitle(item));
       title.style.cssText = "font-weight:600;word-break:break-word;";
+      const heading = el("div");
+      heading.style.cssText = "display:flex;gap:6px;align-items:flex-start;";
+      const tick = el("input");
+      tick.type = "checkbox";
+      tick.checked = checked.has(resultKey(item));
+      tick.setAttribute("aria-label", labels.selectResult(itemTitle(item)));
+      tick.addEventListener("change", () => {
+        if (tick.checked) checked.add(resultKey(item));
+        else checked.delete(resultKey(item));
+        updateSelectionBar();
+      });
+      checkboxes.set(resultKey(item), tick);
+      heading.append(tick, title);
       const date = String(item.properties.datetime ?? item.properties.start_datetime ?? "");
       const subtitle = el("div", [item.collection, date.slice(0, 10)].filter(Boolean).join(" · "));
       subtitle.style.cssText = style.label;
@@ -1953,7 +2258,7 @@ function buildPanel(container: HTMLElement): () => void {
         if (renderSelect) actions.append(renderSelect);
         actions.append(downloadSelect);
       }
-      card.append(title, subtitle, actions);
+      card.append(heading, subtitle, actions);
       results.append(card);
     }
   };
@@ -2092,7 +2397,10 @@ function buildPanel(container: HTMLElement): () => void {
       nextPage = response.next;
       searchCursor = response.cursor;
       // A fresh search invalidates the selection; "Load more" keeps it.
-      if (!append) selectedItemId = null;
+      if (!append) {
+        selectedItemId = null;
+        checked.clear();
+      }
       renderItems();
       showFootprints(allItems);
       applySelection(false);

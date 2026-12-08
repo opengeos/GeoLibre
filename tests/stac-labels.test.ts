@@ -40,7 +40,10 @@ test("every string the STAC panel asks for is in the English catalog", () => {
     }
   }
   assert.ok(asked.length > 100, "builds the whole label set");
-  const missing = [...new Set(asked)].filter((key) => typeof lookup(key) !== "string");
+  // A key asked for with a count resolves to its plural forms (`key_one` / `key_other`).
+  const missing = [...new Set(asked)].filter(
+    (key) => typeof lookup(key) !== "string" && typeof lookup(`${key}_other`) !== "string",
+  );
   assert.deepEqual(missing, [], "every key resolves to a string in en.json");
 });
 
