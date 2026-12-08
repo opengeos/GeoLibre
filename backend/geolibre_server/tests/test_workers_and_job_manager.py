@@ -68,7 +68,7 @@ def test_worker_path_rejects_traversal() -> None:
 
 def test_helper_worker_loader_does_not_mutate_sys_path() -> None:
     """Loaded worker scripts with sibling helpers must not prepend site-packages to sys.path."""
-    for name in ("conversion_vector", "obia_segment"):
+    for name in ("conversion_vector", "obia_segment", "raster_tools.slope"):
         source = load_worker_source(name)
         assert "sys.path" not in source
         assert "spec_from_file_location" in source

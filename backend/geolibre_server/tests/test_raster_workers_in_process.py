@@ -816,3 +816,85 @@ def test_aspect_geographic_crs_applies_latitude_scale(
     with rasterio.open(out) as ds:
         center = float(ds.read(1)[2, 2])
     assert center == pytest.approx(315.0, abs=0.5)
+
+
+def test_slope_geographic_crs_east_west_at_60n(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # At 60 deg N, 0.001 deg longitude is ~55.66 m; a 55.66 m rise per col is a 45 deg slope.
+    cols = np.arange(5, dtype="float32")[None, :] * 55.66
+    dem = np.broadcast_to(cols, (5, 5)).copy()
+    src = _write_raster(
+        tmp_path / "dem_ew_60n.tif", dem, crs="EPSG:4326", origin=(0.0, 60.0025), res=0.001
+    )
+    out = tmp_path / "slope_ew.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.slope",
+        {"input_path": str(src), "output_path": str(out), "units": "degrees", "z_factor": 1},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        center = float(ds.read(1)[2, 2])
+    assert center == pytest.approx(45.0, abs=0.5)
+
+
+def test_hillshade_geographic_crs_east_west_at_60n(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # At 60 deg N, 0.001 deg longitude is ~55.66 m; compare against a 55.66 m projected DEM
+    # lit directly from the west (azimuth 270 deg, altitude 45 deg) so xres scaling dominates.
+    cols = np.arange(5, dtype="float32")[None, :] * 20.0
+    dem = np.broadcast_to(cols, (5, 5)).copy()
+    src_geo = _write_raster(
+        tmp_path / "dem_ew_geo.tif", dem, crs="EPSG:4326", origin=(0.0, 60.0025), res=0.001
+    )
+    src_proj = _write_raster(
+        tmp_path / "dem_ew_proj.tif", dem, crs="EPSG:3857", origin=(0.0, 278.3), res=55.66
+    )
+    out_geo = tmp_path / "hs_ew_geo.tif"
+    out_proj = tmp_path / "hs_ew_proj.tif"
+    for src, out in ((src_geo, out_geo), (src_proj, out_proj)):
+        _run_worker(
+            monkeypatch,
+            "raster_tools.hillshade",
+            {"input_path": str(src), "output_path": str(out), "azimuth": 270, "altitude": 45},
+        )
+        _result(capsys)
+    with rasterio.open(out_geo) as ds_geo, rasterio.open(out_proj) as ds_proj:
+        assert abs(int(ds_geo.read(1)[2, 2]) - int(ds_proj.read(1)[2, 2])) <= 1
+
+
+def test_slope_geographic_crs_non_degree_angular_units_grads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # EPSG:4807 uses grads (1 grad = 0.9 deg -> 0.001 grad ~ 100.188 m in latitude).
+    rows = np.arange(5, dtype="float32")[:, None] * (0.001 * 0.9 * 111320.0)
+    dem = np.broadcast_to(rows, (5, 5)).copy()
+    src = _write_raster(
+        tmp_path / "dem_4807.tif", dem, crs="EPSG:4807", origin=(0.0, 0.005), res=0.001
+    )
+    out = tmp_path / "slope_grad.tif"
+    _run_worker(
+        monkeypatch,
+        "raster_tools.slope",
+        {"input_path": str(src), "output_path": str(out), "units": "degrees", "z_factor": 1},
+    )
+    _result(capsys)
+    with rasterio.open(out) as ds:
+        center = float(ds.read(1)[2, 2])
+    assert center == pytest.approx(45.0, abs=0.5)
+
+
+def test_terrain_cell_size_m_rejects_invalid_angular_unit() -> None:
+    from types import SimpleNamespace
+
+    from geolibre_server.workers.terrain_helpers import terrain_cell_size_m
+
+    fake_src = SimpleNamespace(
+        res=(0.001, 0.001),
+        bounds=SimpleNamespace(bottom=0.0, top=0.005),
+        crs=SimpleNamespace(is_geographic=True, units_factor=("unknown", 0.0)),
+    )
+    with pytest.raises(ValueError, match="Unsupported geographic angular unit"):
+        terrain_cell_size_m(fake_src)

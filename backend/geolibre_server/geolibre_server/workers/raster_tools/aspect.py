@@ -3,11 +3,12 @@
 
 def main() -> None:
     import json
-    import math
     import sys
 
     import numpy as np
     import rasterio
+
+    from geolibre_server.workers.terrain_helpers import terrain_cell_size_m
 
     params = json.loads(sys.argv[1])
     input_path = params["input_path"]
@@ -16,12 +17,7 @@ def main() -> None:
 
     with rasterio.open(input_path) as src:
         elev = src.read(1, masked=True).astype("float64")
-        xres, yres = src.res
-        if src.crs is not None and src.crs.is_geographic:
-            mid_lat = (src.bounds.bottom + src.bounds.top) / 2.0
-            lon_scale = max(math.cos(math.radians(mid_lat)), 1e-4)
-            xres = xres * 111320.0 * lon_scale
-            yres = yres * 111320.0
+        xres, yres = terrain_cell_size_m(src)
         profile = src.profile.copy()
 
     # Aspect is a direction, so a z_factor would cancel inside arctan2; it is
