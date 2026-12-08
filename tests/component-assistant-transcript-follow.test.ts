@@ -16,6 +16,13 @@ type RuntimeEnvWindow = { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> };
 function streamedModel() {
   const encoder = new TextEncoder();
   let reply: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let onReady: (() => void) | null = null;
+  const waitForStream = () =>
+    reply
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          onReady = resolve;
+        });
   const send = (delta: object, finishReason: string | null = null) =>
     reply?.enqueue(
       encoder.encode(
@@ -35,6 +42,8 @@ function streamedModel() {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         reply = controller;
+        onReady?.();
+        onReady = null;
       },
     });
     queueMicrotask(() => send({ role: "assistant", content: "" }));
@@ -42,11 +51,13 @@ function streamedModel() {
   };
   return {
     handler,
+    waitForStream,
     write: (text: string) => send({ content: text }),
     end: () => {
       send({}, "stop");
       reply?.enqueue(encoder.encode("data: [DONE]\n\n"));
       reply?.close();
+      reply = null;
     },
   };
 }
@@ -114,6 +125,7 @@ describe("AssistantPanel transcript follow", () => {
 
     send("Tell me about Lisbon.");
     await waitFor(() => assert.equal(streaming(), true));
+    await model.waitForStream();
 
     // A streaming reply that outgrows the transcript is followed to its end.
     // The panel scrolls in an effect that can run after the chunk is on
@@ -149,6 +161,14 @@ describe("AssistantPanel transcript follow", () => {
       assert.equal(box.top, 1100);
     });
 
+    // A scroll-up whose scroll event hasn't fired before the next chunk still
+    // keeps the reader's place instead of being snapped back to the bottom.
+    box.top = 1090;
+    box.content = 1650;
+    model.write("Undispatched scroll-up line. ");
+    await waitFor(() => assert.match(text(), /Undispatched scroll-up line\./));
+    assert.equal(box.top, 1090);
+
     // A new prompt follows its reply even if the reader had scrolled away.
     box.top = 400;
     fireEvent.scroll(transcript);
@@ -157,6 +177,7 @@ describe("AssistantPanel transcript follow", () => {
     box.content = 1700;
     send("And Porto?");
     await waitFor(() => assert.equal(box.top, 1200));
+    await model.waitForStream();
     box.content = 2000;
     model.write("Porto reply. ");
     await waitFor(() => {

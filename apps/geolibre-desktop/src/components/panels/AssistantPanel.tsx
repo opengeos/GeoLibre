@@ -37,7 +37,11 @@ import { isOllamaNetworkFailure, withOllamaOriginHint } from "../../lib/assistan
 import { configForProfile, selectActiveAssistantProfile } from "../../lib/assistant/profiles";
 import { openReplyLink } from "../../lib/assistant/reply-links";
 import { isSendKey } from "../../lib/assistant/send-key";
-import { followsAfterScroll, isAtLiveEdge } from "../../lib/assistant/transcript-follow";
+import {
+  followsAfterScroll,
+  isAtLiveEdge,
+  maxScrollTop,
+} from "../../lib/assistant/transcript-follow";
 import { openExternalLink } from "../../lib/open-external";
 import { openSettingsSection } from "../layout/SettingsDialog";
 import { bedrockAuthFromConfig, hasModelPicker } from "../../lib/assistant/model-discovery";
@@ -188,9 +192,11 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
   // the bottom; scrolling up to reread stops it, and scrolling back down,
   // sending a prompt or clearing the chat starts it again.
   const followOutputRef = useRef(true);
-  // The transcript's scroll offset at its last scroll event, to tell a scroll
-  // up (which stops following) from the panel's own scroll to the bottom.
+  // The transcript's scroll offset and max scroll offset at its last
+  // observation, to tell a reader scroll up from the panel's own scroll to
+  // the bottom or a browser clamp after shrinking content.
   const lastScrollTopRef = useRef(0);
+  const lastMaxScrollTopRef = useRef(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Session-local prompt history. `null` means the user is editing a fresh
   // draft; otherwise it is the recalled entry's index.
@@ -437,10 +443,24 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     if (turns.length === 0 || !followOutputRef.current) return;
     const el = outputRef.current;
     if (!el) return;
+    // Honour a reader scroll-up that has already moved scrollTop even if its
+    // scroll event has not been dispatched yet.
+    followOutputRef.current = followsAfterScroll(
+      true,
+      el,
+      lastScrollTopRef.current,
+      lastMaxScrollTopRef.current,
+    );
+    if (!followOutputRef.current) {
+      lastScrollTopRef.current = el.scrollTop;
+      lastMaxScrollTopRef.current = maxScrollTop(el);
+      return;
+    }
     el.scrollTop = el.scrollHeight;
     // This scroll's event fires a frame later. Measure the reader's next scroll
     // from where it left the transcript, so a scroll up in between still counts.
     lastScrollTopRef.current = el.scrollTop;
+    lastMaxScrollTopRef.current = maxScrollTop(el);
   }, [turns]);
 
   // Making the panel taller can bring the bottom into view without a scroll
@@ -451,7 +471,11 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     const el = outputRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (isAtLiveEdge(el)) followOutputRef.current = true;
+      if (isAtLiveEdge(el)) {
+        followOutputRef.current = true;
+        lastScrollTopRef.current = el.scrollTop;
+        lastMaxScrollTopRef.current = maxScrollTop(el);
+      }
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -567,6 +591,10 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     const assistantId = (turnIdRef.current += 1);
     // Sending is a request to see the answer, wherever the reader had scrolled.
     followOutputRef.current = true;
+    if (outputRef.current) {
+      lastScrollTopRef.current = outputRef.current.scrollTop;
+      lastMaxScrollTopRef.current = maxScrollTop(outputRef.current);
+    }
     setTurns((prev) => [
       ...prev,
       { id: userId, role: "user", text: prompt },
@@ -720,6 +748,8 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
   const clearConversation = () => {
     stop();
     followOutputRef.current = true;
+    lastScrollTopRef.current = 0;
+    lastMaxScrollTopRef.current = 0;
     setTurns([]);
     session.reset();
   };
@@ -995,8 +1025,10 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
             followOutputRef.current,
             el,
             lastScrollTopRef.current,
+            lastMaxScrollTopRef.current,
           );
           lastScrollTopRef.current = el.scrollTop;
+          lastMaxScrollTopRef.current = maxScrollTop(el);
         }}
         className="flex-1 space-y-2 overflow-auto px-3 py-2 text-sm leading-relaxed"
       >

@@ -46,14 +46,16 @@ describe("followsAfterScroll", () => {
   it("stops following on a scroll up that is still within the threshold", () => {
     // A slow trackpad scroll moves a few pixels per event. Within 32 px of the
     // bottom the next chunk would otherwise pull the reader back down.
-    assert.equal(followsAfterScroll(true, transcript(790), 800), false);
+    assert.equal(followsAfterScroll(true, transcript(790), 800, 800), false);
+    // Even a 1 px scroll up stops following when the maximum offset did not shrink.
+    assert.equal(followsAfterScroll(true, transcript(799), 800, 800), false);
   });
 
   it("keeps following when shrinking content makes the browser clamp the offset to the bottom", () => {
     // 100 px of content went away, so the offset dropped from 800 to the new
     // bottom at 700 without the reader scrolling.
     const shrunk = { scrollTop: 700, scrollHeight: 900, clientHeight: 200 };
-    assert.equal(followsAfterScroll(true, shrunk, 800), true);
+    assert.equal(followsAfterScroll(true, shrunk, 800, 800), true);
   });
 
   it("keeps following when a chunk grew the transcript before the panel's own scroll event fired", () => {
