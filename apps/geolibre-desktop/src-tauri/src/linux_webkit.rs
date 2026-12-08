@@ -1,11 +1,15 @@
 //! Linux WebKitGTK environment workarounds applied before the webview starts:
-//! the DMABUF renderer choice, the no-AVX WebAssembly OSR crash, and portal
-//! file dialogs.
+//! the DMABUF renderer choice, the no-AVX WebAssembly OSR crash, fontconfig
+//! cache isolation, and portal file dialogs.
 
+#[cfg(target_os = "linux")]
+use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
 use std::fs;
 #[cfg(target_os = "linux")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::sync::OnceLock;
 
 #[cfg(target_os = "linux")]
 fn nvidia_is_primary_gpu(drm_root: &Path) -> bool {
@@ -112,7 +116,618 @@ fn linux_needs_wasm_osr_workaround(cpu_supports_avx: bool, opted_out: bool) -> b
 }
 
 #[cfg(target_os = "linux")]
+#[link(name = "fontconfig")]
+extern "C" {
+    /// Returns the linked libfontconfig version encoded as
+    /// `MAJOR * 10000 + MINOR * 100 + REVISION` (for example `21500` for
+    /// 2.15.0). Pure constant query: does not initialize fontconfig or read
+    /// any configuration or cache files.
+    fn FcGetVersion() -> std::ffi::c_int;
+}
+
+/// Path to the GeoLibre-managed `FONTCONFIG_FILE` set by
+/// `configure_linux_fontconfig`, if active. Child process helpers check this
+/// so spawned tools do not needlessly inherit GeoLibre's WebKitGTK fontconfig
+/// override while an explicit user `FONTCONFIG_FILE` is still forwarded.
+#[cfg(target_os = "linux")]
+static MANAGED_FONTCONFIG_FILE: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg(all(target_os = "linux", not(feature = "mas")))]
+pub(crate) fn managed_fontconfig_file() -> Option<&'static Path> {
+    MANAGED_FONTCONFIG_FILE.get().map(PathBuf::as_path)
+}
+
+#[cfg(target_os = "linux")]
+fn fontconfig_version() -> i32 {
+    unsafe { FcGetVersion() }
+}
+
+/// Resolve GeoLibre's isolated fontconfig root directory following the XDG
+/// Base Directory specification (`$XDG_CACHE_HOME/geolibre/fontconfig` when
+/// `XDG_CACHE_HOME` is an absolute path, else `$HOME/.cache/geolibre/fontconfig`).
+#[cfg(target_os = "linux")]
+fn linux_fontconfig_root(xdg_cache_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(xdg) = xdg_cache_home {
+        let path = Path::new(xdg);
+        if path.is_absolute() {
+            return Some(path.join("geolibre").join("fontconfig"));
+        }
+    }
+    let home = home.filter(|value| !value.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join(".cache")
+            .join("geolibre")
+            .join("fontconfig"),
+    )
+}
+
+/// Extract the numeric version suffix from a fontconfig cache filename such as
+/// `32038581997cda07b3f6c9cfae0b7656-le64.cache-12` -> `Some(12)`.
+#[cfg(target_os = "linux")]
+fn parse_cache_version_suffix(name: &str) -> Option<u32> {
+    let (_, suffix) = name.rsplit_once(".cache-")?;
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse().ok()
+}
+
+/// Highest fontconfig binary cache format version the linked `libfontconfig`
+/// writes itself. Fontconfig < 2.17 uses format 9 and never creates cache
+/// symlinks; 2.17 uses formats <= 11; 2.18+ uses format 12 and legitimately
+/// creates backward-compatibility symlinks (`cache-9`..`cache-11` -> `cache-12`).
+#[cfg(target_os = "linux")]
+fn max_expected_cache_version(fc_version: i32) -> Option<u32> {
+    if fc_version < 21700 {
+        Some(9)
+    } else if fc_version < 21800 {
+        Some(11)
+    } else {
+        None
+    }
+}
+
+/// Check whether GeoLibre's private fontconfig cache directory contains files
+/// or cross-version symlinks from a newer bundled fontconfig (for example if a
+/// Chromium-based browser launched from the app inherited `FONTCONFIG_FILE` and
+/// wrote `.cache-12` files or `.cache-9 -> .cache-12` symlinks).
+#[cfg(target_os = "linux")]
+fn private_cache_is_poisoned(cache_dir: &Path, fc_version: i32) -> bool {
+    let Some(max_ver) = max_expected_cache_version(fc_version) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(ver) = parse_cache_version_suffix(name) else {
+            continue;
+        };
+        if ver > max_ver {
+            return true;
+        }
+        let path = entry.path();
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            if fc_version < 21700 {
+                return true;
+            }
+            if let Ok(target) = fs::read_link(&path) {
+                let target_is_newer = target
+                    .file_name()
+                    .and_then(OsStr::to_str)
+                    .and_then(parse_cache_version_suffix)
+                    .is_some_and(|target_ver| target_ver > max_ver);
+                if target_is_newer {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn xml_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Locate the closing `>` of an XML opening tag starting at `start` (which must
+/// point at `<`), respecting quoted attribute values.
+#[cfg(target_os = "linux")]
+fn find_xml_tag_end(xml: &str, start: usize) -> Option<usize> {
+    let bytes = xml.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = start + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i),
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Find the closing tag `</{tag_name}>` starting from `from`, allowing optional
+/// ASCII whitespace before `>`. Returns `(start_of_close_tag, end_after_gt)`.
+#[cfg(target_os = "linux")]
+fn find_xml_close_tag(xml: &str, from: usize, tag_name: &str) -> Option<(usize, usize)> {
+    let mut pos = from;
+    while let Some(rel) = xml[pos..].find("</") {
+        let tag_start = pos + rel;
+        let name_start = tag_start + 2;
+        if xml[name_start..].starts_with(tag_name) {
+            let after_name = name_start + tag_name.len();
+            let rest = &xml[after_name..];
+            let ws_len = rest.len()
+                - rest
+                    .trim_start_matches(|c: char| c.is_ascii_whitespace())
+                    .len();
+            let gt_pos = after_name + ws_len;
+            if xml.as_bytes().get(gt_pos) == Some(&b'>') {
+                return Some((tag_start, gt_pos + 1));
+            }
+        }
+        pos = name_start;
+    }
+    None
+}
+
+/// Check if `xml[pos..]` starts with an opening tag `<{tag_name}` terminated by
+/// ASCII whitespace, `>`, or `/`.
+#[cfg(target_os = "linux")]
+fn starts_with_xml_open_tag(xml: &str, pos: usize, tag_name: &str) -> bool {
+    let Some(rest) = xml[pos..].strip_prefix('<') else {
+        return false;
+    };
+    let Some(after) = rest.strip_prefix(tag_name) else {
+        return false;
+    };
+    matches!(
+        after.as_bytes().first(),
+        Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
+    )
+}
+
+/// Check if `xml[pos..]` starts with a closing tag `</{tag_name}>` (with
+/// optional ASCII whitespace before `>`), returning the index after `>`.
+#[cfg(target_os = "linux")]
+fn match_xml_close_tag_at(xml: &str, pos: usize, tag_name: &str) -> Option<usize> {
+    let rest = xml[pos..].strip_prefix("</")?.strip_prefix(tag_name)?;
+    let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    if trimmed.starts_with('>') {
+        let consumed = 2 + tag_name.len() + (rest.len() - trimmed.len()) + 1;
+        Some(pos + consumed)
+    } else {
+        None
+    }
+}
+
+/// Parse an XML attribute list (`attrs`, everything between tag name and `>` or
+/// `/>`) to find the value of `target_name`.
+#[cfg(target_os = "linux")]
+fn xml_attr_value<'a>(attrs: &'a str, target_name: &str) -> Option<&'a str> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let name = &attrs[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            if i == name_start {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1; // '='
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || (bytes[i] != b'"' && bytes[i] != b'\'') {
+            continue;
+        }
+        let quote = bytes[i];
+        i += 1;
+        let val_start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let value = &attrs[val_start..i];
+        i += 1;
+        if name == target_name {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Return `attrs` with the named attribute removed (preserving any other
+/// attributes and surrounding spacing).
+#[cfg(target_os = "linux")]
+fn strip_xml_attr(attrs: &str, target_name: &str) -> String {
+    let bytes = attrs.as_bytes();
+    let mut out = String::with_capacity(attrs.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let ws_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let name = &attrs[name_start..i];
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'=' {
+            j += 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                let quote = bytes[j];
+                j += 1;
+                while j < bytes.len() && bytes[j] != quote {
+                    j += 1;
+                }
+                if j < bytes.len() {
+                    j += 1;
+                    if name == target_name {
+                        i = j;
+                        continue;
+                    }
+                    out.push_str(&attrs[ws_start..j]);
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        if i == ws_start {
+            out.push(attrs[i..].chars().next().unwrap());
+            i += attrs[i..].chars().next().unwrap().len_utf8();
+        } else {
+            out.push_str(&attrs[ws_start..i]);
+        }
+    }
+    out
+}
+
+/// Anchor a relative XML path body to `base_dir`, escaping `base_dir` while
+/// keeping any XML entities already present in `body` intact.
+#[cfg(target_os = "linux")]
+fn anchor_relative_xml_path(base_dir: &str, body: &str) -> String {
+    let trimmed = body.trim();
+    let relative = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let mut anchored = xml_escape(base_dir);
+    if !anchored.ends_with('/') {
+        anchored.push('/');
+    }
+    anchored.push_str(relative);
+    anchored
+}
+
+/// Transform a system `fonts.conf` into an isolated GeoLibre fontconfig file:
+///
+/// 1. Removes `<cachedir>` and legacy `<cache>` elements so WebKitGTK never
+///    reads a poisoned or cross-version user cache in `~/.cache/fontconfig`
+///    (for example `.cache-9 -> .cache-12` symlinks written by Chromium 154+
+///    on distros with older system fontconfig).
+/// 2. Anchors relative `<include>` (and `<dir prefix="relative">`) paths to
+///    `base_dir` (normally `/etc/fonts`) so distro rules, aliases, hinting,
+///    and `~/.config/fontconfig` continue to load unchanged.
+/// 3. Injects `<selectfont><rejectfont>` rules for desktop-installed `.woff`
+///    and `.woff2` files (such as `fonts-opendyslexic` in `/usr/share/fonts/woff`),
+///    plus a `<match target="scan">` fallback assigning a family name to any
+///    scanned font pattern that lacks `FC_FAMILY` so Skia's
+///    `SkFontMgr_fontconfig::GetFamilyNames()` never spins forever on
+///    `FcResultNoMatch`.
+/// 4. Points fontconfig at GeoLibre's private `cache_dir`.
+///
+/// Returns `None` if `system_xml` has no closing `</fontconfig>` tag or if
+/// either path is not valid UTF-8.
+#[cfg(target_os = "linux")]
+fn build_isolated_fontconfig(
+    system_xml: &str,
+    base_dir: &Path,
+    cache_dir: &Path,
+) -> Option<String> {
+    let base_dir_str = base_dir.to_str()?;
+    let cache_dir_str = cache_dir.to_str()?;
+
+    let mut out = String::with_capacity(system_xml.len() + 512);
+    let mut pos = 0;
+    let mut last_close_pos: Option<usize> = None;
+
+    while pos < system_xml.len() {
+        if system_xml[pos..].starts_with("<!--") {
+            let end = system_xml[pos + 4..]
+                .find("-->")
+                .map(|rel| pos + 4 + rel + 3)
+                .unwrap_or(system_xml.len());
+            out.push_str(&system_xml[pos..end]);
+            pos = end;
+            continue;
+        }
+        if system_xml[pos..].starts_with("<![CDATA[") {
+            let end = system_xml[pos + 9..]
+                .find("]]>")
+                .map(|rel| pos + 9 + rel + 3)
+                .unwrap_or(system_xml.len());
+            out.push_str(&system_xml[pos..end]);
+            pos = end;
+            continue;
+        }
+        if let Some(end) = match_xml_close_tag_at(system_xml, pos, "fontconfig") {
+            last_close_pos = Some(out.len());
+            out.push_str(&system_xml[pos..end]);
+            pos = end;
+            continue;
+        }
+        if starts_with_xml_open_tag(system_xml, pos, "cachedir")
+            || starts_with_xml_open_tag(system_xml, pos, "cache")
+        {
+            let tag_name = if starts_with_xml_open_tag(system_xml, pos, "cachedir") {
+                "cachedir"
+            } else {
+                "cache"
+            };
+            let Some(gt) = find_xml_tag_end(system_xml, pos) else {
+                out.push_str(&system_xml[pos..]);
+                break;
+            };
+            let self_closing = system_xml[pos + 1..gt].trim_end().ends_with('/');
+            if self_closing {
+                pos = gt + 1;
+                continue;
+            }
+            if let Some((_, close_end)) = find_xml_close_tag(system_xml, gt + 1, tag_name) {
+                pos = close_end;
+                continue;
+            }
+        }
+        if starts_with_xml_open_tag(system_xml, pos, "include")
+            || starts_with_xml_open_tag(system_xml, pos, "dir")
+        {
+            let tag_name = if starts_with_xml_open_tag(system_xml, pos, "include") {
+                "include"
+            } else {
+                "dir"
+            };
+            if let Some(gt) = find_xml_tag_end(system_xml, pos) {
+                let raw_attrs = &system_xml[pos + 1 + tag_name.len()..gt];
+                let self_closing = raw_attrs.trim_end().ends_with('/');
+                if !self_closing {
+                    if let Some((close_start, close_end)) =
+                        find_xml_close_tag(system_xml, gt + 1, tag_name)
+                    {
+                        let body = &system_xml[gt + 1..close_start];
+                        let trimmed = body.trim();
+                        let prefix = xml_attr_value(raw_attrs, "prefix");
+                        let should_anchor = if tag_name == "include" {
+                            matches!(prefix, None | Some("default") | Some("relative"))
+                        } else {
+                            prefix == Some("relative")
+                        };
+                        if should_anchor
+                            && !trimmed.is_empty()
+                            && !trimmed.starts_with('/')
+                            && !trimmed.starts_with('~')
+                        {
+                            let cleaned_attrs = if prefix == Some("relative") {
+                                strip_xml_attr(raw_attrs, "prefix")
+                            } else {
+                                raw_attrs.to_string()
+                            };
+                            let anchored = anchor_relative_xml_path(base_dir_str, body);
+                            out.push('<');
+                            out.push_str(tag_name);
+                            out.push_str(&cleaned_attrs);
+                            out.push('>');
+                            out.push_str(&anchored);
+                            out.push_str("</");
+                            out.push_str(tag_name);
+                            out.push('>');
+                            pos = close_end;
+                            continue;
+                        }
+                        out.push_str(&system_xml[pos..close_end]);
+                        pos = close_end;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Advance to the next `<` (or end of input) verbatim.
+        let next = system_xml[pos + 1..]
+            .find('<')
+            .map(|rel| pos + 1 + rel)
+            .unwrap_or(system_xml.len());
+        out.push_str(&system_xml[pos..next]);
+        pos = next;
+    }
+
+    let insert_at = last_close_pos?;
+    let injection = format!(
+        "\n  <!-- GeoLibre isolated fontconfig workaround (issue #3911) -->\n\
+         \x20 <selectfont>\n\
+         \x20   <rejectfont>\n\
+         \x20     <glob>*.woff</glob>\n\
+         \x20     <glob>*.woff2</glob>\n\
+         \x20     <glob>*.WOFF</glob>\n\
+         \x20     <glob>*.WOFF2</glob>\n\
+         \x20   </rejectfont>\n\
+         \x20 </selectfont>\n\
+         \x20 <match target=\"scan\">\n\
+         \x20   <test name=\"family\" qual=\"all\" compare=\"eq\">\n\
+         \x20     <string></string>\n\
+         \x20   </test>\n\
+         \x20   <edit name=\"family\" mode=\"assign\">\n\
+         \x20     <string>Unknown</string>\n\
+         \x20   </edit>\n\
+         \x20 </match>\n\
+         \x20 <cachedir>{}</cachedir>\n",
+        xml_escape(cache_dir_str)
+    );
+    out.insert_str(insert_at, &injection);
+    Some(out)
+}
+
+#[cfg(target_os = "linux")]
+fn write_if_changed_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    if fs::read_to_string(path).ok().as_deref() == Some(content) {
+        return Ok(());
+    }
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        path.file_name().and_then(OsStr::to_str).unwrap_or("tmp"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    if let Err(err) = fs::write(&tmp_path, content) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Ensure GeoLibre's private fontconfig cache directory exists and clear it if
+/// the system `libfontconfig` version changed or foreign cache files/symlinks
+/// landed in it.
+#[cfg(target_os = "linux")]
+fn sanitize_private_fontconfig_cache(
+    root: &Path,
+    cache_dir: &Path,
+    fc_version: i32,
+) -> std::io::Result<()> {
+    let stamp_path = root.join("fc-version");
+    let expected_stamp = format!("{fc_version}\n");
+    let version_changed = fs::read_to_string(&stamp_path)
+        .ok()
+        .is_some_and(|existing| existing != expected_stamp);
+
+    if cache_dir.exists() && (version_changed || private_cache_is_poisoned(cache_dir, fc_version)) {
+        let _ = fs::remove_dir_all(cache_dir);
+    }
+    fs::create_dir_all(cache_dir)?;
+    let _ = write_if_changed_atomic(&stamp_path, &expected_stamp);
+    Ok(())
+}
+
+/// Isolate WebKitGTK from poisoned user fontconfig caches and family-less WOFF
+/// fonts (GeoLibre#3911).
+///
+/// WebKitGTK 2.52+ enumerates installed fonts via Skia's
+/// `SkFontMgr_fontconfig::GetFamilyNames()`, which breaks its `FC_FAMILY` loop
+/// only on `FcResultNoId` and continues on `FcResultNoMatch`. Two common Linux
+/// states trigger an infinite 100% CPU loop (or crash) in `WebKitWebProcess`
+/// before the first frame paints, leaving a blank white window:
+///
+/// 1. `~/.cache/fontconfig` containing `.cache-12` files or backward-compat
+///    symlinks (`*.cache-9 -> *.cache-12`) written by newer bundled fontconfig
+///    runtimes (Chrome/Brave/Chromium 154+, Electron) on distros shipping older
+///    system fontconfig (such as Ubuntu 24.04 / Zorin OS 18.2 with 2.15).
+/// 2. Desktop-installed `.woff`/`.woff2` files (such as `fonts-opendyslexic`
+///    under `/usr/share/fonts/woff`) or malformed font files whose fontconfig
+///    pattern lacks `FC_FAMILY`.
+///
+/// Unless the user or distributor already set `FONTCONFIG_FILE`, clone the
+/// system `fonts.conf` into GeoLibre's own cache directory with a private
+/// `<cachedir>`, `.woff`/`.woff2` rejection, and a scan-time fallback family
+/// for any remaining family-less font.
+#[cfg(target_os = "linux")]
+fn prepare_isolated_fontconfig(
+    existing_fontconfig_file: Option<&OsStr>,
+    fontconfig_path: Option<&OsStr>,
+    xdg_cache_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+    fc_version: i32,
+) -> Option<PathBuf> {
+    if existing_fontconfig_file.is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    let base_dir = fontconfig_path
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/etc/fonts"));
+    let system_xml = fs::read_to_string(base_dir.join("fonts.conf")).ok()?;
+    let root = linux_fontconfig_root(xdg_cache_home, home)?;
+    let cache_dir = root.join("cache");
+    let conf_path = root.join("fonts.conf");
+    let xml = build_isolated_fontconfig(&system_xml, &base_dir, &cache_dir)?;
+    fs::create_dir_all(&root).ok()?;
+    sanitize_private_fontconfig_cache(&root, &cache_dir, fc_version).ok()?;
+    write_if_changed_atomic(&conf_path, &xml).ok()?;
+    Some(conf_path)
+}
+
+#[cfg(target_os = "linux")]
+fn configure_linux_fontconfig() {
+    let existing = std::env::var_os("FONTCONFIG_FILE");
+    let fontconfig_path = std::env::var_os("FONTCONFIG_PATH");
+    let xdg_cache = std::env::var_os("XDG_CACHE_HOME");
+    let home = std::env::var_os("HOME");
+    if let Some(conf_path) = prepare_isolated_fontconfig(
+        existing.as_deref(),
+        fontconfig_path.as_deref(),
+        xdg_cache.as_deref(),
+        home.as_deref(),
+        fontconfig_version(),
+    ) {
+        let _ = MANAGED_FONTCONFIG_FILE.set(conf_path.clone());
+        std::env::set_var("FONTCONFIG_FILE", &conf_path);
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn configure_linux_webkit() {
+    configure_linux_fontconfig();
     // WebKitGTK's DMABUF renderer could fail to allocate GBM buffers on older
     // graphics stacks, leaving the Tauri window blank, so it used to be
     // disabled here unconditionally. Disabling it also forces a slow readback
@@ -207,12 +822,15 @@ pub(crate) fn configure_linux_webkit() {}
 #[cfg(all(test, target_os = "linux", not(feature = "mas")))]
 mod tests {
     use super::{
-        cpu_supports_avx, jsc_option_is_off, linux_dmabuf_workaround,
-        linux_needs_wasm_osr_workaround, linux_uses_nvidia_renderer, nvidia_is_primary_gpu,
-        LinuxDmabufWorkaround, WASM_OSR_ENTRY_JSC_OPTIONS,
+        build_isolated_fontconfig, cpu_supports_avx, fontconfig_version, jsc_option_is_off,
+        linux_dmabuf_workaround, linux_fontconfig_root, linux_needs_wasm_osr_workaround,
+        linux_uses_nvidia_renderer, nvidia_is_primary_gpu, parse_cache_version_suffix,
+        prepare_isolated_fontconfig, private_cache_is_poisoned, sanitize_private_fontconfig_cache,
+        write_if_changed_atomic, LinuxDmabufWorkaround, WASM_OSR_ENTRY_JSC_OPTIONS,
     };
     use crate::test_support::ScratchDir;
     use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
 
     #[cfg(all(target_os = "linux", not(feature = "mas")))]
     #[test]
@@ -365,5 +983,295 @@ mod tests {
                 flags.split_whitespace().any(|flag| flag == "avx")
             );
         }
+    }
+
+    // Regression for issue #3911: resolve GeoLibre's isolated fontconfig root
+    // per the XDG Base Directory specification (absolute XDG_CACHE_HOME wins;
+    // relative XDG_CACHE_HOME falls back to $HOME/.cache).
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn resolves_fontconfig_root_from_xdg_or_home() {
+        assert_eq!(
+            linux_fontconfig_root(
+                Some(OsStr::new("/var/tmp/cache")),
+                Some(OsStr::new("/home/u"))
+            ),
+            Some(PathBuf::from("/var/tmp/cache/geolibre/fontconfig"))
+        );
+        assert_eq!(
+            linux_fontconfig_root(
+                Some(OsStr::new("relative/cache")),
+                Some(OsStr::new("/home/u"))
+            ),
+            Some(PathBuf::from("/home/u/.cache/geolibre/fontconfig"))
+        );
+        assert_eq!(
+            linux_fontconfig_root(None, Some(OsStr::new("/home/u"))),
+            Some(PathBuf::from("/home/u/.cache/geolibre/fontconfig"))
+        );
+        assert_eq!(linux_fontconfig_root(None, None), None);
+        assert_eq!(linux_fontconfig_root(None, Some(OsStr::new(""))), None);
+    }
+
+    // Regression for issue #3911: building an isolated fonts.conf strips every
+    // shared <cachedir> and legacy <cache>, anchors relative <include> and
+    // relative <dir> paths to the system config dir, preserves comments and
+    // non-relative paths, rejects desktop .woff/.woff2 files, heals missing
+    // FC_FAMILY patterns, and points at GeoLibre's private cache dir.
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn builds_isolated_fontconfig_stripping_cachedirs_and_anchoring_includes() {
+        let system_xml = r#"<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <!-- <cachedir>/kept/in/comment</cachedir> </fontconfig> -->
+  <dir>/usr/share/fonts</dir>
+  <dir prefix="xdg">fonts</dir>
+  <dir prefix="relative">./extra-fonts</dir>
+  <dir>~/.fonts</dir>
+  <include ignore_missing="yes">conf.d</include>
+  <include prefix="relative" ignore_missing="yes">local.conf</include>
+  <include prefix="xdg" ignore_missing="yes">fontconfig/fonts.conf</include>
+  <include ignore_missing="yes">~/.fonts.conf</include>
+  <include ignore_missing="yes">/etc/other.conf</include>
+  <cachedir>/var/cache/fontconfig</cachedir>
+  <cachedir prefix="xdg">fontconfig</cachedir>
+  <cachedir>~/.fontconfig</cachedir>
+  <cache>~/.fonts.cache-1</cache>
+</fontconfig>
+"#;
+        let isolated = build_isolated_fontconfig(
+            system_xml,
+            Path::new("/etc/fonts"),
+            Path::new("/home/u & co/.cache/geolibre/fontconfig/cache"),
+        )
+        .expect("should transform valid fonts.conf");
+
+        // Comments remain intact.
+        assert!(isolated.contains("<!-- <cachedir>/kept/in/comment</cachedir> </fontconfig> -->"));
+        // Active shared cachedirs and legacy cache elements are stripped.
+        assert!(!isolated.contains("<cachedir>/var/cache/fontconfig</cachedir>"));
+        assert!(!isolated.contains("<cachedir prefix=\"xdg\">fontconfig</cachedir>"));
+        assert!(!isolated.contains("<cachedir>~/.fontconfig</cachedir>"));
+        assert!(!isolated.contains("<cache>~/.fonts.cache-1</cache>"));
+        // Relative includes and relative dirs are anchored to /etc/fonts.
+        assert!(isolated.contains("<include ignore_missing=\"yes\">/etc/fonts/conf.d</include>"));
+        assert!(
+            isolated.contains("<include ignore_missing=\"yes\">/etc/fonts/local.conf</include>")
+        );
+        assert!(isolated.contains("<dir>/etc/fonts/extra-fonts</dir>"));
+        // Non-relative includes and dirs remain untouched.
+        assert!(isolated.contains("<dir>/usr/share/fonts</dir>"));
+        assert!(isolated.contains("<dir prefix=\"xdg\">fonts</dir>"));
+        assert!(isolated.contains("<dir>~/.fonts</dir>"));
+        assert!(isolated.contains(
+            "<include prefix=\"xdg\" ignore_missing=\"yes\">fontconfig/fonts.conf</include>"
+        ));
+        assert!(isolated.contains("<include ignore_missing=\"yes\">~/.fonts.conf</include>"));
+        assert!(isolated.contains("<include ignore_missing=\"yes\">/etc/other.conf</include>"));
+        // Guards and escaped private cachedir are injected before </fontconfig>.
+        assert!(isolated.contains("<glob>*.woff</glob>"));
+        assert!(isolated.contains("<glob>*.woff2</glob>"));
+        assert!(isolated.contains("<test name=\"family\" qual=\"all\" compare=\"eq\">"));
+        assert!(isolated
+            .contains("<cachedir>/home/u &amp; co/.cache/geolibre/fontconfig/cache</cachedir>"));
+        let cachedir_pos = isolated.rfind("<cachedir>").unwrap();
+        let close_pos = isolated.rfind("</fontconfig>").unwrap();
+        assert!(cachedir_pos < close_pos);
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn rejects_system_fontconfig_without_closing_root_tag() {
+        assert_eq!(
+            build_isolated_fontconfig(
+                "<!-- </fontconfig> --><fontconfig><dir>/usr/share/fonts</dir>",
+                Path::new("/etc/fonts"),
+                Path::new("/tmp/cache"),
+            ),
+            None
+        );
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn parses_fontconfig_cache_version_suffixes() {
+        assert_eq!(
+            parse_cache_version_suffix("32038581997cda07b3f6c9cfae0b7656-le64.cache-9"),
+            Some(9)
+        );
+        assert_eq!(
+            parse_cache_version_suffix("32038581997cda07b3f6c9cfae0b7656-le64.cache-12"),
+            Some(12)
+        );
+        assert_eq!(parse_cache_version_suffix("CACHEDIR.TAG"), None);
+        assert_eq!(parse_cache_version_suffix("foo.cache-"), None);
+        assert_eq!(parse_cache_version_suffix("foo.cache-12.tmp"), None);
+    }
+
+    // Regression for issue #3911: fontconfig 2.15 (Ubuntu 24.04 / Zorin OS 18.2)
+    // writes only .cache-9 and never creates symlinks, whereas fontconfig 2.18+
+    // legitimately writes .cache-12 with .cache-9..11 compatibility symlinks.
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn detects_poisoned_private_cache_by_fontconfig_version() {
+        // Clean cache-9 under fontconfig 2.15.0.
+        let clean = ScratchDir::new("fc-clean-9");
+        std::fs::write(clean.path().join("abc-le64.cache-9"), b"ok").unwrap();
+        assert!(!private_cache_is_poisoned(clean.path(), 21500));
+
+        // Foreign cache-12 file under fontconfig 2.15.0.
+        let v12 = ScratchDir::new("fc-v12-on-215");
+        std::fs::write(v12.path().join("abc-le64.cache-12"), b"v12").unwrap();
+        assert!(private_cache_is_poisoned(v12.path(), 21500));
+        assert!(private_cache_is_poisoned(v12.path(), 21700));
+        assert!(!private_cache_is_poisoned(v12.path(), 21804));
+
+        // Cross-version symlink cache-9 -> cache-12 (Chromium bug 565132857).
+        let symlinked = ScratchDir::new("fc-symlink-9-to-12");
+        std::fs::write(symlinked.path().join("abc-le64.cache-12"), b"v12").unwrap();
+        std::os::unix::fs::symlink(
+            "abc-le64.cache-12",
+            symlinked.path().join("abc-le64.cache-9"),
+        )
+        .unwrap();
+        assert!(private_cache_is_poisoned(symlinked.path(), 21500));
+        assert!(private_cache_is_poisoned(symlinked.path(), 21700));
+        assert!(!private_cache_is_poisoned(symlinked.path(), 21804));
+
+        // Any cache symlink under fontconfig 2.15 (even pointing to .cache-9).
+        let any_link = ScratchDir::new("fc-symlink-215");
+        std::os::unix::fs::symlink("other.cache-9", any_link.path().join("abc-le64.cache-9"))
+            .unwrap();
+        assert!(private_cache_is_poisoned(any_link.path(), 21500));
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn sanitizes_private_cache_on_poison_or_version_change() {
+        let root = ScratchDir::new("fc-sanitize");
+        let cache = root.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+
+        // Poisoned cache under fontconfig 2.15.0 gets cleared.
+        std::fs::write(cache.join("abc-le64.cache-12"), b"v12").unwrap();
+        std::os::unix::fs::symlink("abc-le64.cache-12", cache.join("abc-le64.cache-9")).unwrap();
+        sanitize_private_fontconfig_cache(root.path(), &cache, 21500).unwrap();
+        assert!(cache.exists());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("fc-version")).unwrap(),
+            "21500\n"
+        );
+
+        // A valid cache-9 file survives a subsequent startup with the same version.
+        std::fs::write(cache.join("abc-le64.cache-9"), b"v9").unwrap();
+        sanitize_private_fontconfig_cache(root.path(), &cache, 21500).unwrap();
+        assert!(cache.join("abc-le64.cache-9").exists());
+
+        // Upgrading system libfontconfig clears stale entries from the prior version.
+        sanitize_private_fontconfig_cache(root.path(), &cache, 21804).unwrap();
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("fc-version")).unwrap(),
+            "21804\n"
+        );
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn write_if_changed_atomic_updates_cleanly_without_leftover_temps() {
+        let dir = ScratchDir::new("fc-atomic-write");
+        let path = dir.path().join("fonts.conf");
+        write_if_changed_atomic(&path, "<fontconfig/>").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "<fontconfig/>");
+
+        write_if_changed_atomic(&path, "<fontconfig/>").unwrap();
+        write_if_changed_atomic(
+            &path,
+            "<fontconfig><dir>/usr/share/fonts</dir></fontconfig>",
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "<fontconfig><dir>/usr/share/fonts</dir></fontconfig>"
+        );
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn reports_linked_fontconfig_version() {
+        assert!(fontconfig_version() >= 20000);
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn transforms_real_system_fonts_conf_when_present() {
+        let Ok(system_xml) = std::fs::read_to_string("/etc/fonts/fonts.conf") else {
+            return;
+        };
+        let isolated = build_isolated_fontconfig(
+            &system_xml,
+            Path::new("/etc/fonts"),
+            Path::new("/tmp/geolibre-test-fc-cache"),
+        )
+        .expect("real /etc/fonts/fonts.conf should transform cleanly");
+        assert!(!isolated.contains("<cachedir>/var/cache/fontconfig</cachedir>"));
+        assert!(!isolated.contains("<cachedir prefix=\"xdg\">fontconfig</cachedir>"));
+        assert!(isolated.contains("<cachedir>/tmp/geolibre-test-fc-cache</cachedir>"));
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn prepare_isolated_fontconfig_respects_explicit_override_and_provisions_when_unset() {
+        let dir = ScratchDir::new("fc-prepare-e2e");
+        let etc_fonts = dir.path().join("etc-fonts");
+        let xdg_cache = dir.path().join("xdg-cache");
+        std::fs::create_dir_all(&etc_fonts).unwrap();
+        std::fs::write(
+            etc_fonts.join("fonts.conf"),
+            "<?xml version=\"1.0\"?>\n<fontconfig>\n  <dir>/usr/share/fonts</dir>\n  <include ignore_missing=\"yes\">conf.d</include>\n  <cachedir prefix=\"xdg\">fontconfig</cachedir>\n</fontconfig>\n",
+        )
+        .unwrap();
+
+        // An explicit FONTCONFIG_FILE always wins and creates nothing.
+        assert_eq!(
+            prepare_isolated_fontconfig(
+                Some(OsStr::new("/etc/fonts/fonts.conf")),
+                Some(etc_fonts.as_os_str()),
+                Some(xdg_cache.as_os_str()),
+                None,
+                21500,
+            ),
+            None
+        );
+        assert!(!xdg_cache.exists());
+
+        // When unset (or empty), GeoLibre provisions its isolated config and private cache.
+        let conf_path = prepare_isolated_fontconfig(
+            Some(OsStr::new("")),
+            Some(etc_fonts.as_os_str()),
+            Some(xdg_cache.as_os_str()),
+            None,
+            21500,
+        )
+        .expect("should provision isolated fonts.conf");
+        assert_eq!(conf_path, xdg_cache.join("geolibre/fontconfig/fonts.conf"));
+        assert!(xdg_cache.join("geolibre/fontconfig/cache").is_dir());
+        let written = std::fs::read_to_string(&conf_path).unwrap();
+        assert!(!written.contains("<cachedir prefix=\"xdg\">fontconfig</cachedir>"));
+        assert!(written.contains(&format!(
+            "<include ignore_missing=\"yes\">{}/conf.d</include>",
+            etc_fonts.display()
+        )));
+        assert!(written.contains(&format!(
+            "<cachedir>{}/geolibre/fontconfig/cache</cachedir>",
+            xdg_cache.display()
+        )));
     }
 }

@@ -256,10 +256,32 @@ pub(crate) fn clear_appimage_python_env(command: &mut Command) {
     }
 }
 
+/// Drop `FONTCONFIG_FILE` from a managed child process when it points to
+/// GeoLibre's own WebKitGTK workaround config, while preserving any explicit
+/// `FONTCONFIG_FILE` the user or distribution set.
+#[cfg(all(target_os = "linux", not(feature = "mas")))]
+fn clear_managed_fontconfig_env_for(command: &mut Command, managed: Option<&std::path::Path>) {
+    let Some(managed) = managed else {
+        return;
+    };
+    if env::var_os("FONTCONFIG_FILE").as_deref() == Some(managed.as_os_str()) {
+        command.env_remove("FONTCONFIG_FILE");
+    }
+}
+
+#[cfg(all(target_os = "linux", not(feature = "mas")))]
+fn clear_managed_fontconfig_env(command: &mut Command) {
+    clear_managed_fontconfig_env_for(command, crate::linux_webkit::managed_fontconfig_file());
+}
+
+#[cfg(all(not(target_os = "linux"), not(feature = "mas")))]
+fn clear_managed_fontconfig_env(_command: &mut Command) {}
+
 #[cfg(not(feature = "mas"))]
 pub(crate) fn configure_sidecar_process(command: &mut Command) {
     // Both callers (the sidecar and Jupyter launches) run Python through uv.
     clear_appimage_python_env(command);
+    clear_managed_fontconfig_env(command);
     configure_sidecar_process_impl(command);
 }
 
@@ -722,5 +744,36 @@ mod tests {
             gone,
             "surviving descendant in process group must be terminated"
         );
+    }
+
+    #[cfg(all(target_os = "linux", not(feature = "mas")))]
+    #[test]
+    fn clear_managed_fontconfig_env_strips_only_geolibre_managed_path() {
+        let _guard = crate::test_support::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let saved = std::env::var_os("FONTCONFIG_FILE");
+        let managed = std::path::Path::new("/tmp/geolibre-managed-fonts.conf");
+
+        // When FONTCONFIG_FILE matches GeoLibre's managed config, remove it from child.
+        std::env::set_var("FONTCONFIG_FILE", managed);
+        let mut cmd = Command::new("true");
+        super::clear_managed_fontconfig_env_for(&mut cmd, Some(managed));
+        assert!(cmd
+            .get_envs()
+            .any(|(k, v)| k == OsStr::new("FONTCONFIG_FILE") && v.is_none()));
+
+        // When FONTCONFIG_FILE is a user-provided config, preserve it untouched.
+        std::env::set_var("FONTCONFIG_FILE", "/etc/fonts/custom.conf");
+        let mut user_cmd = Command::new("true");
+        super::clear_managed_fontconfig_env_for(&mut user_cmd, Some(managed));
+        assert!(!user_cmd
+            .get_envs()
+            .any(|(k, _)| k == OsStr::new("FONTCONFIG_FILE")));
+
+        match saved {
+            Some(value) => std::env::set_var("FONTCONFIG_FILE", value),
+            None => std::env::remove_var("FONTCONFIG_FILE"),
+        }
     }
 }
