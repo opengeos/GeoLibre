@@ -158,6 +158,36 @@ function normalize(calls: Call[]): unknown {
   );
 }
 
+/**
+ * Replaces each number within rounding error of the fixture's with the
+ * fixture's, so a failing comparison shows only real differences. Math results
+ * can differ in their last bits from one platform to another: on Apple Silicon,
+ * two coordinates of a generated buffer's ring miss the fixture by 1e-16.
+ *
+ * @param actual The recorded log.
+ * @param expected The fixture's log.
+ * @returns The recorded log, with near-equal numbers taken from the fixture.
+ */
+function snapToFixture(actual: unknown, expected: unknown): unknown {
+  if (typeof actual === "number" && typeof expected === "number") {
+    const scale = Math.max(1, Math.abs(actual), Math.abs(expected));
+    return Math.abs(actual - expected) <= 1e-12 * scale ? expected : actual;
+  }
+  if (Array.isArray(actual) && Array.isArray(expected)) {
+    return actual.map((item, i) => snapToFixture(item, expected[i]));
+  }
+  if (isRecord(actual) && isRecord(expected)) {
+    return Object.fromEntries(
+      Object.entries(actual).map(([key, value]) => [key, snapToFixture(value, expected[key])]),
+    );
+  }
+  return actual;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function feature(geometry: Feature["geometry"], properties: Record<string, unknown>): Feature {
   return { type: "Feature", properties, geometry };
 }
@@ -417,7 +447,7 @@ describe("layer-sync vector render call log", () => {
 
   for (const name of Object.keys(actual)) {
     it(`replays the ${name} scenario call for call`, () => {
-      assert.deepEqual(actual[name], expected[name]);
+      assert.deepEqual(snapToFixture(actual[name], expected[name]), expected[name]);
     });
   }
 });

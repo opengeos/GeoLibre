@@ -84,6 +84,27 @@ describe("local-media-url custom URI scheme builders", () => {
       "http://local-cog.localhost/file?path=%2Fdata%2Fdem%203dep.tif",
     );
   });
+
+  it("detects Windows from navigator.platform without matching Darwin", () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const detect = (platform: string, userAgent = "Mozilla/5.0") => {
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: { platform, userAgent },
+      });
+      return usesLocalhostCustomSchemeOrigin();
+    };
+    try {
+      assert.equal(detect("Win32"), true);
+      assert.equal(detect("MacIntel"), false);
+      // happy-dom's navigator on a macOS host.
+      assert.equal(detect("X11; Darwin arm64"), false);
+      assert.equal(detect("Linux armv8l", "Mozilla/5.0 (Linux; Android 15)"), true);
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "navigator", previous);
+      else Reflect.deleteProperty(globalThis, "navigator");
+    }
+  });
 });
 
 describe("gps-wake-lock screen wake lock & track checkpoints", () => {
