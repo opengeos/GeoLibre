@@ -400,8 +400,12 @@ mod tests {
         }
     }
 
+    // Apple filesystems (APFS, HFS+) require UTF-8 names, so `create_dir`
+    // rejects the non-UTF-8 fixture with EILSEQ ("Illegal byte sequence")
+    // before `persist_selection` is ever reached. The path handling under test
+    // is platform-independent, so the Linux run covers it.
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     fn non_utf8_source_ancestors_do_not_panic_or_break_retained_copies() {
         use std::os::unix::ffi::OsStringExt;
         let fixture = Fixture::new();
