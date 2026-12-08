@@ -11,6 +11,7 @@ type GeoEditorRuntime = Pick<
   | "selectGeometryEditFeature"
   | "endLayerGeometryEdit"
   | "isGeoEditorAvailableForImport"
+  | "isGeoEditorMounted"
   | "addFeatureToGeoEditor"
   | "getGeoEditorFeatureCount"
   | "hasViewImportBaseline"
@@ -47,6 +48,25 @@ export const isGeoEditorUsingRightClick: Native["isGeoEditorUsingRightClick"] = 
   runtime?.isGeoEditorUsingRightClick() ?? false;
 export const isGeoEditorAvailableForImport: Native["isGeoEditorAvailableForImport"] = () =>
   runtime?.isGeoEditorAvailableForImport() ?? false;
+export const isGeoEditorMounted: Native["isGeoEditorMounted"] = () =>
+  runtime?.isGeoEditorMounted() ?? false;
+
+let geoEditorHistoryGeneration = 0;
+
+/**
+ * Monotonic counter incremented whenever the Geo Editor's history stack
+ * changes (including synchronously inside its Ctrl/Cmd+Z and redo handlers).
+ * Lets global shortcut handlers distinguish a real editor undo/redo from the
+ * editor's unconditional `preventDefault()` on an empty history stack.
+ */
+export function getGeoEditorHistoryGeneration(): number {
+  return geoEditorHistoryGeneration;
+}
+
+/** Record that the Geo Editor's history stack just changed. */
+export function noteGeoEditorHistoryChange(): void {
+  geoEditorHistoryGeneration += 1;
+}
 export const getGeoEditorFeatureCount: Native["getGeoEditorFeatureCount"] = () =>
   runtime?.getGeoEditorFeatureCount() ?? 0;
 export const hasViewImportBaseline: Native["hasViewImportBaseline"] = () =>
