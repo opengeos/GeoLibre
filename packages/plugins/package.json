@@ -159,7 +159,7 @@
     "maplibre-gl-enviroatlas": "^0.1.1",
     "maplibre-gl-esri-wayback": "^0.2.2",
     "maplibre-gl-fema-wms": "^0.1.2",
-    "maplibre-gl-geo-editor": "^0.12.3",
+    "maplibre-gl-geo-editor": "^0.12.4",
     "maplibre-gl-geoagent": "^0.6.1",
     "maplibre-gl-lidar": "^0.22.0",
     "maplibre-gl-nasa-earthdata": "^0.2.0",
