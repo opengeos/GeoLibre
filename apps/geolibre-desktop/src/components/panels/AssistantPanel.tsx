@@ -451,11 +451,7 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
       lastScrollTopRef.current,
       lastMaxScrollTopRef.current,
     );
-    if (!followOutputRef.current) {
-      lastScrollTopRef.current = el.scrollTop;
-      lastMaxScrollTopRef.current = maxScrollTop(el);
-      return;
-    }
+    if (!followOutputRef.current) return;
     el.scrollTop = el.scrollHeight;
     // This scroll's event fires a frame later. Measure the reader's next scroll
     // from where it left the transcript, so a scroll up in between still counts.

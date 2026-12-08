@@ -162,11 +162,18 @@ describe("AssistantPanel transcript follow", () => {
     });
 
     // A scroll-up whose scroll event hasn't fired before the next chunk still
-    // keeps the reader's place instead of being snapped back to the bottom.
+    // keeps the reader's place instead of being snapped back to the bottom,
+    // and the delayed scroll event arriving while still within 32 px of the
+    // bottom does not undo that decision.
     box.top = 1090;
-    box.content = 1650;
+    box.content = 1610;
     model.write("Undispatched scroll-up line. ");
     await waitFor(() => assert.match(text(), /Undispatched scroll-up line\./));
+    assert.equal(box.top, 1090);
+    fireEvent.scroll(transcript);
+    box.content = 1650;
+    model.write("After delayed scroll event. ");
+    await waitFor(() => assert.match(text(), /After delayed scroll event\./));
     assert.equal(box.top, 1090);
 
     // A new prompt follows its reply even if the reader had scrolled away.
