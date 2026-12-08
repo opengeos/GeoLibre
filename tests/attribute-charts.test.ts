@@ -7,6 +7,7 @@ import {
   computeBar,
   computeBox,
   computeHistogram,
+  computeIndicator,
   computeLine,
   computePie,
   computeScatter,
@@ -572,5 +573,13 @@ describe("computePie", () => {
     const labels = result.slices.map((s) => s.label);
     assert.equal(new Set(labels).size, labels.length); // no duplicate labels
     assert.ok(labels.includes("(other categories)"));
+  });
+});
+
+describe("computeIndicator", () => {
+  it("takes the min and max of a layer too large to spread into arguments", () => {
+    const large = Array.from({ length: 200_000 }, (_, i) => ({ properties: { v: i - 5 } }));
+    assert.equal(computeIndicator(large, "v", "min"), -5);
+    assert.equal(computeIndicator(large, "v", "max"), 199_994);
   });
 });

@@ -6,6 +6,7 @@
  * already builds for both GeoJSON and DuckDB query layers.
  */
 
+import type { IndicatorAggregation } from "@geolibre/core";
 import { typicalRange } from "./typical-range";
 
 export type ChartType = "histogram" | "scatter" | "bar" | "line" | "box" | "pie";
@@ -286,6 +287,39 @@ export function numericValues(rows: ChartRow[], key: string): number[] {
     if (isNumericFieldValue(value)) values.push(value);
   }
   return values;
+}
+
+/** Compute the indicator value from layer data and an aggregation. Returns
+ * null when there is no numeric data to aggregate. Count works on any layer. */
+export function computeIndicator(
+  rows: ChartRow[],
+  field: string | undefined,
+  aggregation: IndicatorAggregation,
+): number | null {
+  if (aggregation === "count") {
+    return rows.length;
+  }
+  if (!field) return null;
+  // Reuse the shared coercion so numeric strings count, as they do in the charts.
+  const values = numericValues(rows, field);
+  if (values.length === 0) return null;
+  switch (aggregation) {
+    case "sum":
+      return values.reduce((a, b) => a + b, 0);
+    case "mean":
+      return values.reduce((a, b) => a + b, 0) / values.length;
+    case "min":
+      return values.reduce((a, b) => Math.min(a, b), Infinity);
+    case "max":
+      return values.reduce((a, b) => Math.max(a, b), -Infinity);
+    case "median": {
+      const sorted = [...values].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+    default:
+      return null;
+  }
 }
 
 export interface HistogramBin {
