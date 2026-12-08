@@ -57,8 +57,8 @@ front, as `name:geometry` pairs with geometry `polygon`, `line`, `point` or
 keyed imagery the form is fixed at `open` (the reply carries `fixedFields`),
 so name every key up front, with `all` for a key that tags more than one
 geometry. Pass a keyed URL from an environment variable
-(`--imagery "$TILES_URL"`), so the key stays out of the transcript. Replies
-hide a URL's query string, not its path: prefer a `?key=` form.
+(`--imagery "$TILES_URL"`), so the key stays out of the transcript; `open`
+keeps the URL out of its own replies.
 
 Pick the zoom from the feature size: buildings at 0.10–0.15 m/px (zoom ≈ 19
 at mid latitudes, a house spans 100–200 px), roads and land use at 0.3–0.6
@@ -194,6 +194,9 @@ Tracing takes about 3 s per feature; a `draw` of 10 features runs ~35 s.
   the new image.
 - **"vertex … is outside the safe rect"**: the point lies under the toolbar, a
   panel or the map's edge strip. Reach it from a neighbouring frame.
+- **"… reaches outside the safe rect, so it could not be restored"**: a
+  `replace` starts only when the old outline lies whole inside the safe rect.
+  `goto` until it does, or `delete` it and draw the new outline.
 - **"there is no … to replace"**: the id is stale, often because a failed
   replace redrew it under a new one. `look` again for the current ids.
 - **"… was left alone"**: the Select click did not land on that feature (the

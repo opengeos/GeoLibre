@@ -35,17 +35,37 @@ const STYLE = {
 
 // ---------------------------------------------------------------- utilities
 
-// A URL's query string is where an imagery key lives, and map libraries put
-// the whole URL in their fetch errors: no reply carries one.
-const redact = (text) => text.replace(/(https?:\/\/[^\s"'\\?]+)\?[^\s"'\\)]+/g, "$1?…");
+// An imagery URL can carry a key, and map libraries put the whole URL in
+// their fetch errors. `open` names the URL here and no reply repeats it or
+// its query string. Nothing else is altered: a tag may hold a URL of its own.
+const secrets = [];
+function keepSecret(url) {
+  const cut = url.indexOf("?");
+  secrets.push([url, cut < 0 ? "<imagery URL>" : `${url.slice(0, cut)}?…`]);
+  if (cut >= 0 && url.length - cut > 1) secrets.push([url.slice(cut), "?…"]);
+}
+const redact = (value) => {
+  if (typeof value === "string") {
+    return secrets.reduce((text, [secret, shown]) => text.split(secret).join(shown), value);
+  }
+  if (Array.isArray(value)) return value.map(redact);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)]));
+  }
+  return value;
+};
+
+// Written synchronously: a reply must be whole before the process exits,
+// and a pipe on macOS is otherwise asynchronous.
+const reply = (value) => fs.writeSync(1, JSON.stringify(redact(value), null, 2) + "\n");
 
 function fail(message) {
-  process.stdout.write(redact(JSON.stringify({ ok: false, error: message }, null, 2)) + "\n");
+  reply({ ok: false, error: message });
   process.exit(1);
 }
 
 function done(value) {
-  process.stdout.write(redact(JSON.stringify({ ok: true, ...value }, null, 2)) + "\n");
+  reply({ ok: true, ...value });
 }
 
 // Flags that never take a value, so `draw --fast features.json` keeps its file.
@@ -246,6 +266,12 @@ function browserOpen(state) {
   }
 }
 
+// Run files hold a call's params; none outlives the process, however it ends.
+const runFiles = new Set();
+process.on("exit", () => {
+  for (const file of runFiles) fs.rmSync(file, { force: true });
+});
+
 function tryRun(state, body, params = {}, extra = {}) {
   // The body runs in the browser CLI from its source text, so it can name
   // only `page`, `P` and `T`: nothing else in this module exists there.
@@ -275,8 +301,10 @@ function tryRun(state, body, params = {}, extra = {}) {
 `,
     { mode: 0o600 },
   );
+  runFiles.add(file);
   const { stdout, stderr } = pw(state, ["--raw", "run-code", `--filename=${file}`], extra);
   fs.rmSync(file, { force: true });
+  runFiles.delete(file);
   for (const line of stdout.split("\n")) {
     if (!line.startsWith('"')) continue;
     try {
@@ -834,20 +862,27 @@ async function bodyDraw(page, P, T) {
             return "the map moved or was resized since the last look, so these pixels no longer match; run look again";
           }
         }
-        const safe = D.safeRect();
-        for (const [x, y] of F.px) {
-          const el = document.elementFromPoint(x, y);
-          const onMap = el && el.classList.contains("maplibregl-canvas");
-          if (!onMap || x < safe.x0 || x > safe.x1 || y < safe.y0 || y > safe.y1) {
-            return `vertex [${x}, ${y}] is outside the safe rect [${safe.x0}, ${safe.y0}]–[${safe.x1}, ${safe.y1}]; reach it from a neighbouring frame`;
-          }
-        }
         D.hud(F.caption);
         return null;
       },
       { F, expect: P.expect },
     );
     if (blocked) throw new Error(blocked);
+    // A click outside the safe rect can land on a control, so no vertex goes there.
+    const unreachable = (px) =>
+      page.evaluate((px) => {
+        const safe = window.__digitize.safeRect();
+        for (const [x, y] of px) {
+          const el = document.elementFromPoint(x, y);
+          const onMap = el && el.classList.contains("maplibregl-canvas");
+          if (!onMap || x < safe.x0 || x > safe.x1 || y < safe.y0 || y > safe.y1) {
+            return `vertex [${x}, ${y}] is outside the safe rect [${safe.x0}, ${safe.y0}]–[${safe.x1}, ${safe.y1}]`;
+          }
+        }
+        return null;
+      }, px);
+    const outside = await unreachable(F.px);
+    if (outside) throw new Error(`${outside}; reach it from a neighbouring frame`);
 
     // Trace one shape and tag it. Returns null when the editor made nothing.
     const trace = async (type, px, tags) => {
@@ -885,6 +920,19 @@ async function bodyDraw(page, P, T) {
       return { id, untagged };
     };
 
+    // A replace deletes first, so it starts only when the old outline could
+    // be traced again from here if the new one failed.
+    if (F.replace) {
+      const target = (await T.features()).find((item) => item.id === F.replace);
+      if (!target) {
+        throw new Error(`there is no ${F.replace} to replace; look again for the current ids`);
+      }
+      if (await unreachable(target.px)) {
+        throw new Error(
+          `${F.replace} reaches outside the safe rect, so it could not be restored if its replacement failed; goto so it lies whole inside, or delete it and draw the new outline`,
+        );
+      }
+    }
     const old = F.replace ? await T.remove(F.replace) : null;
     if (F.replace && !old) {
       throw new Error(`there is no ${F.replace} to replace; look again for the current ids`);
@@ -903,7 +951,9 @@ async function bodyDraw(page, P, T) {
       let note = "";
       if (old) {
         const again = JSON.parse(T.redrawable(old));
-        const back = await trace(again.type, again.px, again.tags).catch(() => null);
+        const back = (await unreachable(again.px))
+          ? null
+          : await trace(again.type, again.px, again.tags).catch(() => null);
         const lost = {};
         for (const key of back ? (back.formError ? Object.keys(again.tags) : back.untagged) : []) {
           lost[key] = again.tags[key];
@@ -1196,6 +1246,7 @@ const commands = {
     let imagery = IMAGERY.esri;
     if (opts.imagery && opts.imagery !== "esri") {
       const url = String(opts.imagery);
+      keepSecret(url);
       const cog = !url.includes("{z}");
       imagery = {
         name: String(opts["imagery-name"] || (cog ? "Imagery (COG)" : "Imagery")),

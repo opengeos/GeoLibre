@@ -143,6 +143,9 @@
     return el ? el.dataset.mode : null;
   };
 
+  // The outline a sketch is shown, clicked and redrawn by. The editor draws
+  // single parts; of a multi-part geometry only the first part counts here
+  // (export writes the whole geometry).
   const ringOf = (geometry) => {
     if (!geometry) return [];
     if (geometry.type === "Point") return [geometry.coordinates];
