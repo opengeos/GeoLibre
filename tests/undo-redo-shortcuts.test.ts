@@ -1,15 +1,14 @@
 import { useAppStore } from "./helpers/dom";
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { renderHook } from "@testing-library/react";
-import { setHistoryCoalesceMs } from "../packages/core/src/history";
-import {
-  noteGeoEditorHistoryChange,
-  provideGeoEditorRuntime,
-} from "../packages/plugins/src/geo-editor-state";
+import { getHistoryCoalesceMs, setHistoryCoalesceMs } from "../packages/core/src/history";
 
 const { useUndoRedoShortcuts } =
   await import("../apps/geolibre-desktop/src/hooks/useUndoRedoShortcuts");
+
+const defaultCoalesceMs = getHistoryCoalesceMs();
+afterEach(() => setHistoryCoalesceMs(defaultCoalesceMs));
 
 const opacity = () => useAppStore.getState().basemapOpacity;
 
@@ -23,53 +22,29 @@ function makeUndoableChange(): void {
   assert.equal(useAppStore.temporal.getState().pastStates.length, 1);
 }
 
-function makeKeyEvent(
-  key: string,
-  opts: { shiftKey?: boolean; handled?: boolean } = {},
-): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", {
+function makeKeyEvent(key: string, opts: { shiftKey?: boolean } = {}): KeyboardEvent {
+  return new KeyboardEvent("keydown", {
     key,
     ctrlKey: true,
     shiftKey: opts.shiftKey ?? false,
     bubbles: true,
     cancelable: true,
   });
-  if (opts.handled) event.preventDefault();
-  return event;
 }
 
-/** Install a minimal Geo Editor runtime stub whose mounted flag the test controls. */
-function makeRuntimeStub(mounted: boolean): Parameters<typeof provideGeoEditorRuntime>[0] {
-  return {
-    getGeometryEditTargetLayerId: () => null,
-    getLastGeometryEditEnd: () => null,
-    isGeoEditorUsingRightClick: () => false,
-    subscribeGeometryEdit: () => () => {},
-    startLayerGeometryEdit: async () => false,
-    selectGeometryEditFeature: () => false,
-    endLayerGeometryEdit: async () => {},
-    isGeoEditorAvailableForImport: () => mounted,
-    isGeoEditorMounted: () => mounted,
-    addFeatureToGeoEditor: async () => false,
-    getGeoEditorFeatureCount: () => 0,
-    hasViewImportBaseline: () => false,
-    loadViewFeaturesIntoEditor: async () => ({ imported: 0, dropped: 0 }),
-    buildEditorSaveCollection: () => null,
+/**
+ * Stand in for the Geo Editor's document keydown listener (maplibre-gl-geo-editor
+ * 0.12.2+): it claims the key with preventDefault only when its history acted.
+ */
+function withEditor(hasHistory: boolean, fn: () => void): void {
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (hasHistory) e.preventDefault();
   };
-}
-
-function withMockGeoEditor(
-  mounted: boolean,
-  onDocKeyDown: (e: KeyboardEvent) => void,
-  fn: () => void,
-): void {
-  provideGeoEditorRuntime(makeRuntimeStub(mounted));
-  document.addEventListener("keydown", onDocKeyDown);
+  document.addEventListener("keydown", onKeyDown);
   try {
     fn();
   } finally {
-    document.removeEventListener("keydown", onDocKeyDown);
-    provideGeoEditorRuntime(makeRuntimeStub(false));
+    document.removeEventListener("keydown", onKeyDown);
   }
 }
 
@@ -89,88 +64,53 @@ describe("useUndoRedoShortcuts", () => {
     }
   });
 
-  it("leaves a Ctrl+Z another control already handled alone (#3891)", () => {
+  it("leaves Ctrl+Z to the Geo Editor when its undo acted (#3891)", () => {
     const { unmount } = renderHook(() => useUndoRedoShortcuts());
     try {
       makeUndoableChange();
-
-      window.dispatchEvent(makeKeyEvent("z", { handled: true }));
-
+      withEditor(true, () => {
+        document.body.dispatchEvent(makeKeyEvent("z"));
+      });
       assert.equal(opacity(), 0.5);
     } finally {
       unmount();
     }
   });
 
-  it("suppresses app undo when the Geo Editor actually undoes on Ctrl+Z", () => {
+  it("leaves redo to the Geo Editor when its redo acted", () => {
     const { unmount } = renderHook(() => useUndoRedoShortcuts());
     try {
       makeUndoableChange();
-      withMockGeoEditor(
-        true,
-        (e) => {
-          noteGeoEditorHistoryChange();
-          e.preventDefault();
-        },
-        () => {
-          document.body.dispatchEvent(makeKeyEvent("z"));
-          assert.equal(opacity(), 0.5);
-        },
-      );
-    } finally {
-      unmount();
-    }
-  });
-
-  it("falls through to app undo and redo when the mounted Geo Editor has empty history", () => {
-    const { unmount } = renderHook(() => useUndoRedoShortcuts());
-    try {
-      makeUndoableChange();
-      // Mirrors maplibre-gl-geo-editor's keydown handler: calls preventDefault()
-      // unconditionally even when undo()/redo() returns false (no onHistoryChange).
-      withMockGeoEditor(
-        true,
-        (e) => {
-          e.preventDefault();
-        },
-        () => {
-          document.body.dispatchEvent(makeKeyEvent("z"));
-          assert.equal(opacity(), 1);
-
-          document.body.dispatchEvent(makeKeyEvent("z", { shiftKey: true }));
-          assert.equal(opacity(), 0.5);
-
-          document.body.dispatchEvent(makeKeyEvent("z"));
-          assert.equal(opacity(), 1);
-
-          document.body.dispatchEvent(makeKeyEvent("y"));
-          assert.equal(opacity(), 0.5);
-        },
-      );
-    } finally {
-      unmount();
-    }
-  });
-
-  it("suppresses app redo when the Geo Editor actually redoes on Ctrl+Y", () => {
-    const { unmount } = renderHook(() => useUndoRedoShortcuts());
-    try {
-      makeUndoableChange();
-      // Undo once in the app so the app has a redo entry waiting.
       window.dispatchEvent(makeKeyEvent("z"));
       assert.equal(opacity(), 1);
 
-      withMockGeoEditor(
-        true,
-        (e) => {
-          noteGeoEditorHistoryChange();
-          e.preventDefault();
-        },
-        () => {
-          document.body.dispatchEvent(makeKeyEvent("y"));
-          assert.equal(opacity(), 1);
-        },
-      );
+      withEditor(true, () => {
+        document.body.dispatchEvent(makeKeyEvent("y"));
+        document.body.dispatchEvent(makeKeyEvent("z", { shiftKey: true }));
+      });
+      assert.equal(opacity(), 1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("runs app undo and redo when the Geo Editor's history is empty", () => {
+    const { unmount } = renderHook(() => useUndoRedoShortcuts());
+    try {
+      makeUndoableChange();
+      withEditor(false, () => {
+        document.body.dispatchEvent(makeKeyEvent("z"));
+        assert.equal(opacity(), 1);
+
+        document.body.dispatchEvent(makeKeyEvent("z", { shiftKey: true }));
+        assert.equal(opacity(), 0.5);
+
+        document.body.dispatchEvent(makeKeyEvent("z"));
+        assert.equal(opacity(), 1);
+
+        document.body.dispatchEvent(makeKeyEvent("y"));
+        assert.equal(opacity(), 0.5);
+      });
     } finally {
       unmount();
     }

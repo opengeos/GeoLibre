@@ -1,8 +1,4 @@
-import {
-  geoEditorFileTools,
-  noteGeoEditorHistoryChange,
-  provideGeoEditorRuntime,
-} from "../geo-editor-state";
+import { geoEditorFileTools, provideGeoEditorRuntime } from "../geo-editor-state";
 export { setGeoEditorFileTools } from "../geo-editor-state";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
 import {
@@ -632,10 +628,7 @@ export function getGeoEditorOptions(
       }
       syncSketchesToStore();
     },
-    onHistoryChange: () => {
-      noteGeoEditorHistoryChange();
-      syncSketchesToStore();
-    },
+    onHistoryChange: () => syncSketchesToStore(),
     onModeChange: () => applySketchesMapDisplay(),
     onSelectionChange: (features) => {
       // Geoman renames reserved user columns on import. Restore their public
@@ -1232,11 +1225,6 @@ export function sketchesStyleForMassing(
  */
 export function isGeoEditorAvailableForImport(): boolean {
   return pluginActive && geoEditorControl != null && editTargetLayerId == null;
-}
-
-/** Whether the Geo Editor control is currently mounted on the map. */
-export function isGeoEditorMounted(): boolean {
-  return pluginActive && geoEditorControl != null;
 }
 
 /**
@@ -2615,7 +2603,6 @@ provideGeoEditorRuntime({
   selectGeometryEditFeature,
   endLayerGeometryEdit,
   isGeoEditorAvailableForImport,
-  isGeoEditorMounted,
   addFeatureToGeoEditor,
   getGeoEditorFeatureCount,
   hasViewImportBaseline,

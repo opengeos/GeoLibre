@@ -5,10 +5,6 @@ import {
   undo,
   useAppStore,
 } from "@geolibre/core";
-import {
-  getGeoEditorHistoryGeneration,
-  isGeoEditorMounted,
-} from "@geolibre/plugins/geo-editor-state";
 import { useEffect } from "react";
 
 /** True when focus is in a text-editing surface (let the browser handle undo). */
@@ -26,32 +22,14 @@ function isEditableTarget(target: EventTarget | null): boolean {
  */
 export function useUndoRedoShortcuts(): void {
   useEffect(() => {
-    // Snapshot the Geo Editor history generation before document-level bubble
-    // listeners run. When the editor actually undoes or redoes, its
-    // `onHistoryChange` fires synchronously during the same keydown event and
-    // bumps the counter, so the app undo stays out of it (issue #3891).
-    // `maplibre-gl-geo-editor` before 0.12.2 also called `preventDefault()`
-    // with an empty history; the counter keeps app undo/redo working then.
-    const preDispatch = new WeakMap<KeyboardEvent, { gen: number; prevented: boolean }>();
-
-    const onKeyDownCapture = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      preDispatch.set(e, {
-        gen: getGeoEditorHistoryGeneration(),
-        prevented: e.defaultPrevented,
-      });
-    };
-
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
-      const before = preDispatch.get(e);
-      preDispatch.delete(e);
-      const geoEditorActed = before !== undefined && getGeoEditorHistoryGeneration() !== before.gen;
-      if (geoEditorActed) return;
-      // Respect preventDefault() from other controls (or pre-cancelled events).
-      // When the Geo Editor is mounted and did not change its history, its
-      // unconditional preventDefault() must not swallow app undo/redo.
-      if (e.defaultPrevented && ((before?.prevented ?? false) || !isGeoEditorMounted())) return;
+      // A control with its own history claims the key with preventDefault.
+      // The Geo Editor (maplibre-gl-geo-editor 0.12.2+) does so only when its
+      // undo/redo acted, so an empty editor history leaves the key to the app.
+      // Running the app undo as well would revert the store sync of the
+      // editor's undo (issue #3891).
+      if (e.defaultPrevented) return;
       if (isEditableTarget(e.target)) return;
       // Undo/redo author the project, so a deployment that withheld
       // `project:edit` withholds the keys too (issue #1673). This handler is
@@ -74,11 +52,7 @@ export function useUndoRedoShortcuts(): void {
         undo();
       }
     };
-    window.addEventListener("keydown", onKeyDownCapture, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDownCapture, true);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 }
