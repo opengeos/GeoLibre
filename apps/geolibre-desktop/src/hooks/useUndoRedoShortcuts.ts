@@ -24,9 +24,10 @@ export function useUndoRedoShortcuts(): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
-      // A control with its own history (the Geo Editor) handles the key and
-      // calls preventDefault. Running the app undo as well would revert the
-      // store sync of the control's undo (issue #3891).
+      // A control with its own history (the Geo Editor) calls preventDefault
+      // when its undo/redo acted, and leaves the key alone when its history
+      // is empty. Running the app undo as well would revert the store sync of
+      // the control's undo (issue #3891).
       if (e.defaultPrevented) return;
       if (isEditableTarget(e.target)) return;
       // Undo/redo author the project, so a deployment that withheld

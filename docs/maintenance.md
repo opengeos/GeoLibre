@@ -638,7 +638,7 @@ renames or drops a mode just loses that button with no error.
 `EditMode` type and update both the list and that test's pattern, or drop
 both if upstream removed the mode.
 
-The package declares a Geoman peer range (`>=0.9.1 <0.10.0` through 0.12.1)
+The package declares a Geoman peer range (`>=0.9.1 <0.10.0` through 0.12.2)
 that excludes the Geoman 0.10 this repo installs, so a fresh `npm install` of
 a new version stops on ERESOLVE. Until upstream widens the range, take the new
 entry's `version`, `resolved`, `integrity`, `dependencies` and
