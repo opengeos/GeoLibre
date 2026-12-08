@@ -782,8 +782,10 @@ class Map(
             The command parameters.
         """
         params: dict[str, Any] = {"title": title}
-        identify = self._ui.get("identify")
-        if identify is not None:
+        # ``None`` is set_identify(None), Identify off, which the page must
+        # receive: without a target it opens click popups on every layer.
+        if "identify" in self._ui:
+            identify = self._ui["identify"]
             params["identify"] = list(identify) if isinstance(identify, list) else identify
         return params
 

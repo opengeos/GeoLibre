@@ -27,6 +27,7 @@ import {
 } from "../lib/edited-geometry-save";
 import { getPluginManager } from "./usePlugins";
 import { buildSelfContainedLayers } from "../lib/self-contained-layers";
+import { prepareCollaborationLayers } from "../lib/collaboration-layers";
 import { pluginManifestUrlsForIds } from "../lib/external-plugins";
 import {
   browserSaveFallsBackToDownload,
@@ -890,17 +891,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
         embeddable.set(id, collection);
       }
     }
-    return layers.map((layer) => {
-      if (hasEditedGeometry(layer)) return embedEditedGeometry(layer);
-      let metadata = layer.metadata;
-      const collection = embeddable.get(layer.id);
-      if (collection) metadata = { ...metadata, embeddedGeoJSON: collection };
-      if (metadata.localFileReloadable === true) {
-        const { localFileReloadable: _drop, ...rest } = metadata;
-        metadata = rest;
-      }
-      return metadata === layer.metadata ? layer : { ...layer, metadata };
-    });
+    return prepareCollaborationLayers(layers, embeddable);
   };
 
   // Sums the UTF-8 byte size of every local layer's features, for the embed

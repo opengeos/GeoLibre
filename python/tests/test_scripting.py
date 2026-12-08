@@ -818,6 +818,15 @@ def test_to_html_maplibre_sends_the_identify_target(m, monkeypatch):
     assert calls[0][1] == {"title": "GeoLibre Map", "identify": ["a", "b"]}
 
 
+def test_to_html_maplibre_sends_identify_off(m, monkeypatch):
+    calls = _reply_with(m, monkeypatch, {"html": "<!DOCTYPE html>", "skippedLayers": []})
+    m.to_html(mode="maplibre")
+    assert "identify" not in calls[0][1], "no set_identify call sends no target"
+    m._ui = {"identify": None}
+    m.to_html(mode="maplibre")
+    assert calls[1][1] == {"title": "GeoLibre Map", "identify": None}
+
+
 def test_to_html_maplibre_writes_path_and_warns_on_skipped_layers(m, monkeypatch, tmp_path):
     _reply_with(m, monkeypatch, {"html": "<!DOCTYPE html>", "skippedLayers": ["Tiles", "DEM"]})
     out = tmp_path / "nested" / "light.html"
