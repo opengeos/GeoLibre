@@ -513,6 +513,34 @@ describe("maplibre-gl-geo-editor", () => {
       ),
     );
   });
+
+  // useUndoRedoShortcuts skips keys the editor claimed (#3891). That needs the
+  // editor's listener to run first (on document, before the app's window
+  // listener) and to claim undo/redo only when its own history acted.
+  it("claims undo/redo keys only when its history acted, from a document listener", () => {
+    const text = readPublishedText("maplibre-gl-geo-editor");
+    const section = "`maplibre-gl-geo-editor` — undo/redo keys";
+    for (const action of ["undo", "redo"]) {
+      assert.ok(
+        new RegExp(
+          `if\\s*\\(\\s*this\\.${action}\\(\\)\\s*\\)\\s*\\w+\\.preventDefault\\(\\)`,
+        ).test(text),
+        contractMessage(
+          "maplibre-gl-geo-editor",
+          section,
+          `the keydown handler no longer calls preventDefault only when \`${action}()\` acted`,
+        ),
+      );
+    }
+    assert.ok(
+      /document\.addEventListener\(\s*"keydown",\s*this\.boundKeyHandler/.test(text),
+      contractMessage(
+        "maplibre-gl-geo-editor",
+        section,
+        "the keyboard shortcut handler is no longer registered on `document`",
+      ),
+    );
+  });
 });
 
 describe("@geoman-io/maplibre-geoman-free", () => {

@@ -645,6 +645,20 @@ entry's `version`, `resolved`, `integrity`, `dependencies` and
 `peerDependencies` from `npm view maplibre-gl-geo-editor@<version> --json`,
 edit them into `package-lock.json`, and check with `npm ci`.
 
+### `maplibre-gl-geo-editor` — undo/redo keys
+
+`useUndoRedoShortcuts` (`apps/geolibre-desktop/src/hooks/`) skips a
+Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y that is already `defaultPrevented`
+(#3891). That relies on two things the package does, neither checked by
+the compiler: its keydown handler is on `document`, so it runs before the
+app's `window` listener, and since 0.12.2 it calls `preventDefault()` only
+when its own `undo()`/`redo()` acted. If a bump moves the listener to
+`window`, the app undo runs too and reverts the restored feature. If it
+prevents the key unconditionally again, app undo stops working whenever
+the editor is open. `tests/upstream-contracts.test.ts` checks both in the
+published bundle. On a bump, still delete a selected sketch, press Ctrl+Z,
+and confirm it comes back and the app history is untouched.
+
 ### `@geoman-io/maplibre-geoman-free` (`packages/plugins/package.json`) — change-mode and shape-marker internals
 
 Geoman's change mode removes a vertex on right-click, but only for LineString,
