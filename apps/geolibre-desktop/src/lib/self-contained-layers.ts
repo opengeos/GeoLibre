@@ -5,6 +5,7 @@
 // menu and the scripting API, so both export the same layers.
 
 import { isFetchedGeoJson, type GeoLibreLayer } from "@geolibre/core";
+import type { FeatureCollection } from "geojson";
 import { materializeEmbeddableVectorLayers } from "@geolibre/plugins/maplibre-vector";
 import { prepareCollaborationLayers } from "./collaboration-layers";
 
@@ -27,18 +28,40 @@ export function keepFetchedGeoJson(layers: GeoLibreLayer[]): GeoLibreLayer[] {
 }
 
 /**
- * Build the layers of a self-contained export from the store layers.
+ * Make local vector layers portable: each carries its own features, so the
+ * project restores on another machine or in the browser.
  *
  * Add Vector Layer control layers get their features materialized into
  * `metadata.embeddedGeoJSON`, desktop file references are replaced by the
- * features they point to, committed edits win over the source, and fetched
- * URL GeoJSON is kept.
+ * features they point to, and committed edits win over the source.
+ *
+ * @param layers - Store layers.
+ * @param prebuilt - Features the caller already materialized, by layer id, so
+ *   they are not read from the control twice. Layers it does not cover (one
+ *   added while a save dialog was open) are materialized here.
+ * @returns The portable layers.
+ */
+export async function buildPortableLayers(
+  layers: GeoLibreLayer[],
+  prebuilt?: ReadonlyMap<string, FeatureCollection>,
+): Promise<GeoLibreLayer[]> {
+  const embeddable = new Map(prebuilt);
+  const uncovered = prebuilt ? layers.filter((layer) => !prebuilt.has(layer.id)) : layers;
+  if (uncovered.length > 0) {
+    for (const [id, collection] of await materializeEmbeddableVectorLayers(uncovered)) {
+      embeddable.set(id, collection);
+    }
+  }
+  return prepareCollaborationLayers(layers, embeddable);
+}
+
+/**
+ * Build the layers of a self-contained export: the portable layers, plus the
+ * features a URL-referenced GeoJSON layer downloaded.
  *
  * @param layers - Store layers.
  * @returns The layers to pass to the project snapshot.
  */
 export async function buildSelfContainedLayers(layers: GeoLibreLayer[]): Promise<GeoLibreLayer[]> {
-  return keepFetchedGeoJson(
-    prepareCollaborationLayers(layers, await materializeEmbeddableVectorLayers(layers)),
-  );
+  return keepFetchedGeoJson(await buildPortableLayers(layers));
 }

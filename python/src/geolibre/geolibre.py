@@ -715,7 +715,8 @@ class Map(
                 popups and a legend, without loading the app. It needs the map
                 shown with a running kernel (like :meth:`to_image`); ``width``,
                 ``height`` and ``app_url`` do not apply. Click popups follow
-                :meth:`set_identify` (``None`` turns them off). A warning names
+                :meth:`set_identify` (``None`` turns them off); without it they open
+                on every layer, as in the app's export. A warning names
                 the layers the page cannot draw, and clustered point layers it
                 draws as individual points.
             timeout: Seconds to wait for the displayed map in ``"maplibre"``

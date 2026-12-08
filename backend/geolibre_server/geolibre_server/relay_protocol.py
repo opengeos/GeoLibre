@@ -56,6 +56,7 @@ METHOD_RESULT_TIMEOUT_SECONDS: dict[str, float] = {
     "addGeoJsonLayer": 60.0,
     "getLayerFeatures": 60.0,
     "toImage": 60.0,
+    "toLightweightHtml": 60.0,
 }
 
 # Origins allowed to open a relay WebSocket: the Tauri webview (tauri:// on

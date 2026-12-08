@@ -467,6 +467,7 @@ def test_notebook_budgets_match_relay():
         "listLayers",
         "getLayerFeatures",
         "toImage",
+        "toLightweightHtml",
         "addGeoJsonLayer",
         "addRasterBytes",
         "runAlgorithm",
