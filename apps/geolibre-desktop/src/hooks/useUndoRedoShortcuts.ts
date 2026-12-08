@@ -46,8 +46,7 @@ export function useUndoRedoShortcuts(): void {
       if (!(e.ctrlKey || e.metaKey)) return;
       const before = preDispatch.get(e);
       preDispatch.delete(e);
-      const geoEditorActed =
-        before !== undefined && getGeoEditorHistoryGeneration() !== before.gen;
+      const geoEditorActed = before !== undefined && getGeoEditorHistoryGeneration() !== before.gen;
       if (geoEditorActed) return;
       // Respect preventDefault() from other controls (or pre-cancelled events).
       // When the Geo Editor is mounted and did not change its history, its

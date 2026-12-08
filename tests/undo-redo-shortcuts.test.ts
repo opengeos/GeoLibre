@@ -23,7 +23,10 @@ function makeUndoableChange(): void {
   assert.equal(useAppStore.temporal.getState().pastStates.length, 1);
 }
 
-function makeKeyEvent(key: string, opts: { shiftKey?: boolean; handled?: boolean } = {}): KeyboardEvent {
+function makeKeyEvent(
+  key: string,
+  opts: { shiftKey?: boolean; handled?: boolean } = {},
+): KeyboardEvent {
   const event = new KeyboardEvent("keydown", {
     key,
     ctrlKey: true,
