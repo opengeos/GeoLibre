@@ -1,4 +1,4 @@
-import type { DashboardWidget, IndicatorAggregation } from "@geolibre/core";
+import type { DashboardWidget } from "@geolibre/core";
 import {
   createLayerSliceSelector,
   MAX_DASHBOARD_COLUMNS,
@@ -21,9 +21,9 @@ import {
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  computeIndicator,
   distinctCategoryValues,
   filterRowsBySelections,
-  numericValues,
   sortRowsByField,
   type CategorySelection,
   type ChartRow,
@@ -45,39 +45,6 @@ const MIN_DASHBOARD_ROW_HEIGHT = 200;
 // and does not re-run its filter memo on every render.
 const EMPTY_SELECTION: string[] = [];
 const EMPTY_SELECTIONS: CategorySelection[] = [];
-
-/** Compute the indicator value from layer data and an aggregation. Returns
- * null when there is no numeric data to aggregate. Count works on any layer. */
-function computeIndicator(
-  rows: ChartRow[],
-  field: string | undefined,
-  aggregation: IndicatorAggregation,
-): number | null {
-  if (aggregation === "count") {
-    return rows.length;
-  }
-  if (!field) return null;
-  // Reuse the shared coercion so numeric strings count, as they do in the charts.
-  const values = numericValues(rows, field);
-  if (values.length === 0) return null;
-  switch (aggregation) {
-    case "sum":
-      return values.reduce((a, b) => a + b, 0);
-    case "mean":
-      return values.reduce((a, b) => a + b, 0) / values.length;
-    case "min":
-      return Math.min(...values);
-    case "max":
-      return Math.max(...values);
-    case "median": {
-      const sorted = [...values].sort((a, b) => a - b);
-      const mid = Math.floor(sorted.length / 2);
-      return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-    }
-    default:
-      return null;
-  }
-}
 
 /** Format a number for display in the indicator tile. Large numbers get
  * locale-aware grouping; small numbers keep up to 2 decimal places. */
