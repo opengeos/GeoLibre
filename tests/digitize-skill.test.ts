@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -206,5 +208,81 @@ describe("geolibre-digitize driver helpers", async () => {
         },
       },
     );
+  });
+
+  it("reports a JSON error when draw receives features as an object", () => {
+    const home = mkdtempSync(join(tmpdir(), "geolibre-digitize-test-"));
+    try {
+      const stateDir = join(home, ".cache", "geolibre-digitize");
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(
+        join(stateDir, "digitize.json"),
+        JSON.stringify({ session: "digitize", dir: home, look: { center: [0, 0], zoom: 18 } }),
+      );
+      const script = join(root, "skills/geolibre-digitize/scripts/digitize.mjs");
+      const res = spawnSync(process.execPath, [script, "draw", "-", "--session", "digitize"], {
+        input: JSON.stringify({ features: {} }),
+        encoding: "utf8",
+        env: { ...process.env, HOME: home },
+      });
+      assert.equal(res.status, 1);
+      assert.equal(res.stderr.trim(), "");
+      const parsed = JSON.parse(res.stdout);
+      assert.equal(parsed.ok, false);
+      assert.match(parsed.error, /"features" must be an array/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("applies --zoom over the frame zoom in goto", () => {
+    const params = driver.resolveGoto(
+      { frame: "1", zoom: "19" },
+      { frames: [{ center: [10, 20], zoom: 16 }] },
+    );
+    assert.deepEqual(params.center, [10, 20]);
+    assert.equal(params.zoom, 19);
+  });
+
+  it("reports pgrep ENOENT distinctly from other pgrep spawn failures", () => {
+    const missingPgrep = driver.displayEnv(
+      () => ({ error: Object.assign(new Error("spawnSync pgrep ENOENT"), { code: "ENOENT" }) }),
+      { platform: "linux", env: {} },
+    );
+    assert.match(missingPgrep.error, /pgrep not found/);
+    assert.match(missingPgrep.error, /DISPLAY/);
+    assert.match(missingPgrep.error, /--headless/);
+
+    const deniedPgrep = driver.displayEnv(
+      () => ({ error: Object.assign(new Error("spawnSync pgrep EACCES"), { code: "EACCES" }) }),
+      { platform: "linux", env: {} },
+    );
+    assert.doesNotMatch(deniedPgrep.error, /pgrep not found/);
+    assert.match(deniedPgrep.error, /EACCES/);
+    assert.match(deniedPgrep.error, /DISPLAY/);
+    assert.match(deniedPgrep.error, /--headless/);
+  });
+
+  it("sweeps stale run files from dead pids while keeping live ones", () => {
+    const dir = mkdtempSync(join(tmpdir(), "geolibre-digitize-sweep-"));
+    try {
+      const deadFile = join(dir, ".run-424242-abc123.js");
+      const liveFile = join(dir, ".run-515151-def456.js");
+      const ownFile = join(dir, `.run-${process.pid}-ghi789.js`);
+      const otherFile = join(dir, "digitize.json");
+      writeFileSync(deadFile, "");
+      writeFileSync(liveFile, "");
+      writeFileSync(ownFile, "");
+      writeFileSync(otherFile, "{}");
+
+      driver.sweepStaleRunFiles(dir, (pid: number) => pid === 515151);
+
+      assert.equal(existsSync(deadFile), false);
+      assert.equal(existsSync(liveFile), true);
+      assert.equal(existsSync(ownFile), true);
+      assert.equal(existsSync(otherFile), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
